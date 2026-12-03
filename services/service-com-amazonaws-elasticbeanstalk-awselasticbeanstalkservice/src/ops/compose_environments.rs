@@ -13,21 +13,21 @@
 //! targets the manifest's links name are completed the same way, since a link names
 //! another environment of the same group.
 //! Which half of "creates OR UPDATES" a label is depends on whether the group already
-//! runs the environment its manifest names. An environment that is RUNNING is updated
-//! by this call and answered as an `EnvironmentDescription`, because it exists. An
-//! environment the group does NOT run yet has to be CREATED, and creating the
-//! environments of a group is work this call STARTS rather than work it completes: the
-//! composition is begun here (`crate::state::begin_composition`) and the clock creates
-//! the environment one status-transition span later, after which it is described, starts
-//! `Launching` and reaches `Ready` the way every other launch does — unless the manifest
-//! associates no IAM instance profile with the environment's instances, or IAM will not
-//! let this caller pass the one it does, which no launch can be provisioned without:
-//! such an environment carries that refusal as an error event and the clock takes it to
-//! `Terminated` instead (`crate::state::environment_launch_failure`). So the answer
-//! describes the environments of the group this call could describe — the ones it
-//! updated — and is EMPTY for a group composed for the first time, whose environments
-//! the client reads through `DescribeEnvironments` once they exist.
-//! Each composed environment carries the name the group completed, the manifest's
+//! runs the environment its manifest names, and the group's environments are created by
+//! THIS call either way: an environment that is RUNNING has the version deployed to it,
+//! and one the group does not run yet is LAUNCHED here, so it exists — `Launching` — by
+//! the instant this call answers, and the clock carries its launch to `Ready` over one
+//! status-transition span timed from the composition rather than from whenever a client
+//! next reads the store. That is why the answer is a list of environment descriptions:
+//! every environment this call composed is described in it, and `DescribeEnvironments`
+//! reports each of them under its manifest-declared name straight away. A manifest that
+//! associates no IAM instance profile with the environment's instances, or one IAM will
+//! not let this caller pass, is a launch that cannot be provisioned: such an environment
+//! carries that refusal as an error event and the clock takes it to `Terminated` instead
+//! (`crate::state::environment_launch_failure`).
+//! Each composed environment carries the name the group completed, the CNAME prefix its
+//! manifest declared (`CName`, completed by the group exactly as the name is, and
+//! generated where the manifest declares none), the manifest's
 //! solution stack, tier, option settings and links to the other environments of the
 //! group. A request none of whose labels names a version of the
 //! application resolves no version at all, so it is refused with the service's
@@ -361,16 +361,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // An environment of that name belonging to ANOTHER application is
             // not one this composition may deploy to: "this name must be unique
             // within a region in your account", which is what every launch is
-            // refused for a name already taken with — one another
-            // application's composition has started creating included.
+            // refused for a name already taken with.
             if store.environment_name_held_elsewhere(&environment_name, &application_name) {
                 return Err(ComposeEnvironmentsError::invalid_parameter_value(format!(
                     "Environment {environment_name} already exists."
                 )));
             }
+            // "CName" is the environment manifest's own member for the prefix of
+            // the address the environment it describes is published under, so a
+            // composed environment takes the prefix its manifest declared — the
+            // group completing a trailing placeholder exactly as it completes
+            // the environment's name — and only a manifest that declares none
+            // leaves the launch the generated prefix.
+            //
+            // A declared prefix is a prefix the caller STATED, so it is held to
+            // the claim every stated prefix is held to
+            // (`crate::state::stated_cname_prefix_refusal`), and a prefix that
+            // fails it cannot publish this environment: the composition is
+            // refused rather than publishing it under a name the manifest did
+            // not ask for. A label whose environment the group already RUNS
+            // deploys to it and publishes nothing new, so there is no prefix to
+            // take for it.
+            let cname_prefix = composed_cname_prefix(&manifest, input.group_name.as_deref());
+            if let Some(cname_prefix) = cname_prefix
+                .as_deref()
+                .filter(|_| !store.runs_environment_named(&environment_name))
+            {
+                if let Some(message) =
+                    crate::state::stated_cname_prefix_refusal(&store, &region, cname_prefix)
+                {
+                    return Err(ComposeEnvironmentsError::invalid_parameter_value(message));
+                }
+                // One call composes SEVERAL manifests, and the environments they
+                // name do not exist yet while the call is resolving them: so the
+                // names this request has already taken are part of what makes a
+                // name unavailable to the manifests behind them, exactly as the
+                // ones live environments hold are. Compared as the LABEL the
+                // published address carries the prefix as, which is what the
+                // store holds a prefix as.
+                let label = ::service_common::data_plane_addressing::dns_label(cname_prefix);
+                let taken_by_this_request = composing.iter().any(|earlier| {
+                    earlier.cname_prefix.as_deref().is_some_and(|earlier| {
+                        ::service_common::data_plane_addressing::dns_label(earlier) == label
+                    })
+                });
+                if taken_by_this_request {
+                    return Err(ComposeEnvironmentsError::invalid_parameter_value(
+                        crate::state::cname_prefix_unavailable_message(
+                            &crate::state::environment_cname(
+                                &addressing.plane_authority,
+                                &region,
+                                cname_prefix,
+                            ),
+                        ),
+                    ));
+                }
+            }
             composing.push(ComposedManifest {
                 version_label: version_label.clone(),
                 environment_name,
+                cname_prefix,
                 manifest,
             });
         }
@@ -381,10 +431,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // would create count against the quota — and each NAME counts once,
         // however many of this request's labels resolve to it, since composing
         // a name the request has already composed updates that one environment
-        // rather than creating a second. An environment an earlier composition
-        // has started creating is one the account is about to hold, so it
-        // counts the same way.
-        let mut launching: ::std::collections::BTreeSet<String> = store.composing_environment_names();
+        // rather than creating a second.
+        let mut launching: ::std::collections::BTreeSet<String> =
+            ::std::collections::BTreeSet::new();
         for composed in &composing {
             if !store.runs_environment_named(&composed.environment_name) {
                 launching.insert(composed.environment_name.clone());
@@ -454,63 +503,44 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
             // Which half of "creates OR UPDATES a group of environments" this
             // label is, is decided by whether the group already runs the
-            // environment its manifest names.
+            // environment its manifest names — and the environments of the
+            // group are created by THIS call either way.
             //
-            // An environment that IS running is UPDATED by this call: it
-            // exists, so the version the manifest carried is deployed to it
-            // here and this call answers the record that deploy left — the
-            // environment the composition updated.
+            // An environment that IS running is UPDATED: the version the
+            // manifest carried is deployed to it here.
             //
-            // An environment the group does NOT run yet has to be CREATED, and
-            // creating the environments of a group is work this call STARTS
-            // rather than work it completes: the manifests have to be composed
-            // into launches before anything exists to describe. So the
-            // composition is begun here and the clock creates the environment
-            // one status-transition span later
-            // (`crate::state::begin_composition`), after which it is described,
-            // starts `Launching` and reaches `Ready` exactly like every other
-            // launch. Nothing of it is described by THIS answer, because at the
-            // instant this call answers there is no environment under that name
-            // yet — the same reason a launch still provisioning reports no
-            // address.
-            if store.runs_environment_named(&composed.environment_name) {
-                let environment = store.compose_environment(crate::state::ComposedEnvironment {
-                    region: &region,
-                    addressing: &addressing,
-                    application_name: &application_name,
-                    version_label: &composed.version_label,
-                    environment_name: &composed.environment_name,
-                    manifest: &composed.manifest,
-                    environment_links,
-                    launch_refusal,
-                    request_id: &request_id,
-                });
-                environments.push(crate::state::environment_description!(
-                    EnvironmentDescription,
-                    &environment
-                ));
-            } else {
-                store.begin_composition(crate::state::ComposedEnvironmentWrite {
-                    region: region.clone(),
-                    addressing: addressing.clone(),
-                    application_name: application_name.clone(),
-                    version_label: composed.version_label.clone(),
-                    environment_name: composed.environment_name.clone(),
-                    manifest: composed.manifest.clone(),
-                    environment_links,
-                    launch_refusal,
-                    request_id: request_id.clone(),
-                });
-            }
+            // An environment the group does NOT run yet is LAUNCHED here, so it
+            // EXISTS the instant this call answers: it is described under the
+            // name its manifest gave it straight away, reports `Launching`, and
+            // the clock carries it to `Ready` over the span it owes every
+            // launch, counted from this composition rather than from whatever
+            // later call happens to read the store.
+            //
+            // Either way the record this leaves is what the call answers, which
+            // is why the answer is a list of environment descriptions.
+            let environment = store.compose_environment(crate::state::ComposedEnvironment {
+                region: &region,
+                addressing: &addressing,
+                application_name: &application_name,
+                version_label: &composed.version_label,
+                environment_name: &composed.environment_name,
+                manifest: &composed.manifest,
+                cname_prefix: composed.cname_prefix.as_deref(),
+                environment_links,
+                launch_refusal,
+                request_id: &request_id,
+            });
+            environments.push(crate::state::environment_description!(
+                EnvironmentDescription,
+                &environment
+            ));
         }
 
         Ok(ComposeEnvironmentsOutput {
-            // "Returns an EnvironmentDescription list": the environments of the
-            // group this call could describe — the ones it UPDATED. An
-            // environment it has only begun creating does not exist yet, so the
-            // list is empty for a group composed for the first time and the
-            // client reads its environments through `DescribeEnvironments`,
-            // where they appear once the clock has created them.
+            // "Returns an EnvironmentDescription list": the environments this
+            // call composed — every one of them, since the call created or
+            // updated each one and each therefore exists by the time it
+            // answers.
             environments: Some(environments),
             // Every environment this call could describe is reported, so there
             // is no page left for a continuation token to name.
@@ -520,9 +550,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// One environment this call is composing: the version label whose source
-/// bundle carried the manifest, the manifest itself, and the environment it
-/// names — the manifest's name with a group template completed by the group the
-/// request named.
+/// bundle carried the manifest, the manifest itself, the environment it names
+/// — the manifest's name with a group template completed by the group the
+/// request named — and the CNAME prefix the manifest declared for it, completed
+/// the same way.
 ///
 /// Every label is resolved to one of these BEFORE the first environment is
 /// touched, so a request with a label that resolves to no manifest leaves the
@@ -530,7 +561,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 struct ComposedManifest {
     version_label: String,
     environment_name: String,
+    /// `None` where the manifest declared no prefix, which leaves the launch
+    /// the one generated for a launch that names none.
+    cname_prefix: Option<String>,
     manifest: crate::state::EnvironmentManifest,
+}
+
+/// The CNAME prefix the environment `manifest` describes is published under:
+/// the manifest's own `CName`, with a trailing group-name placeholder completed
+/// by `group_name` exactly as the manifest's `EnvironmentName` is
+/// (`crate::state::composed_environment_name`), and `None` where the manifest
+/// declares none.
+fn composed_cname_prefix(
+    manifest: &crate::state::EnvironmentManifest,
+    group_name: Option<&str>,
+) -> Option<String> {
+    let declared = manifest.cname_prefix.as_deref()?;
+    Some(crate::state::composed_environment_name(declared, group_name))
 }
 
 /// The message this operation refuses a request whose version labels resolve to

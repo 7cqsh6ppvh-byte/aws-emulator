@@ -30,15 +30,15 @@
 //! operations that take an `EnvironmentName` of their own and fall back to a
 //! manifest for it alike.
 //!
-//! WHEN a composed environment exists depends on which half of "creates or
-//! updates" its label is. An environment the group already runs is updated by
-//! the composing call itself ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::compose_environment`]).
-//! An environment the group does not run yet has to be CREATED, and that is work
-//! the call STARTS: it is held as a [`PendingComposition`] and the clock creates
-//! it one [`STATUS_TRANSITION_SPAN`] later
-//! ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::materialize_due_compositions`]),
-//! so nothing is described under its name until then — the same way a version's
-//! pre-processing settles ([`super::version_processing`]).
+//! The environments of the group are created BY the composing call, whichever
+//! half of "creates or updates" each label is
+//! ([`ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState::compose_environment`]):
+//! an environment the group already runs is deployed to, and one it does not run
+//! yet is LAUNCHED, so it exists — `Launching` — by the instant the call answers
+//! and the clock carries its launch to `Ready` over one
+//! [`STATUS_TRANSITION_SPAN`] timed from the composition. That is why the
+//! operation's answer is a list of environment descriptions: every environment it
+//! composed can be described, and so can every read that follows it.
 //!
 //! Split out of [`super`], which holds the store the environments live in; the
 //! record a composed launch produces is [`super::environment_launch`]'s, shared
@@ -71,6 +71,15 @@ const MANIFEST_TIER_VERSION: &str = "Version";
 /// environment-manifest reference lays `OptionSettings` out.
 const MANIFEST_OPTION_SETTINGS: &str = "OptionSettings";
 
+/// The member that carries the CNAME PREFIX the environment is published under.
+///
+/// Declared beside `EnvironmentName` in Elastic Beanstalk's environment-manifest
+/// (`env.yaml`) reference, whose own example writes it with the group-name
+/// placeholder (`CName: front-A08G28LG+`), so a declared prefix is completed by
+/// the group exactly as a declared environment name is
+/// ([`composed_environment_name`]).
+const MANIFEST_CNAME: &str = "CName";
+
 /// The member that carries its links to the other environments of the group
 /// ("optionally can specify environment links to create"): a mapping of link
 /// name to the manifest name of the environment linked to.
@@ -101,6 +110,10 @@ pub struct EnvironmentManifest {
     /// `EnvironmentName`, as written in the manifest — still carrying its
     /// trailing `+` when the group name completes it.
     pub environment_name: Option<String>,
+    /// `CName`, as written in the manifest — still carrying its trailing `+`
+    /// when the group name completes it, exactly like
+    /// [`Self::environment_name`].
+    pub cname_prefix: Option<String>,
     pub solution_stack: Option<String>,
     pub tier: Option<EnvironmentTier>,
     pub option_settings: Vec<ConfigurationOptionSetting>,
@@ -128,6 +141,7 @@ pub fn environment_manifest(bundle: &ApplicationBundle) -> Option<EnvironmentMan
     let manifest = documents.first()?.as_hash()?;
     Some(EnvironmentManifest {
         environment_name: manifest_get(manifest, MANIFEST_ENVIRONMENT_NAME).and_then(scalar_text),
+        cname_prefix: manifest_get(manifest, MANIFEST_CNAME).and_then(scalar_text),
         solution_stack: manifest_get(manifest, MANIFEST_SOLUTION_STACK).and_then(scalar_text),
         tier: manifest_tier(manifest),
         option_settings: manifest_option_settings(manifest),
@@ -170,45 +184,6 @@ pub fn composed_environment_name(manifest_name: &str, group_name: Option<&str>) 
     }
 }
 
-/// One environment a composition has STARTED creating and the clock has not
-/// created yet: everything [`ComposedEnvironment`] carries, owned, so the write
-/// the call started can be carried out after the call has answered.
-///
-/// Creating the environments of a group is work the call starts rather than
-/// work it completes: a composition "creates or updates a group of
-/// environments" out of the manifests in the named versions' source bundles,
-/// and an environment it has to CREATE does not exist yet when the call
-/// answers. So the environment is registered one [`STATUS_TRANSITION_SPAN`]
-/// later, the same span this service's other started work settles in (a
-/// version's pre-processing, [`super::version_processing`]), after which it is
-/// described, starts `Launching` and reaches `Ready` like every other launch.
-/// Nothing is derived from the reading caller: the region, the addressing, the
-/// manifest and the caller's own permission to pass the environment's instance
-/// profile are all decided by the call that started the composition and carried
-/// here.
-#[derive(Debug, Clone)]
-pub struct ComposedEnvironmentWrite {
-    pub region: String,
-    pub addressing: PublishedAddressing,
-    pub application_name: String,
-    pub version_label: String,
-    pub environment_name: String,
-    pub manifest: EnvironmentManifest,
-    pub environment_links: Vec<EnvironmentLink>,
-    /// See [`ComposedEnvironment::launch_refusal`].
-    pub launch_refusal: Option<String>,
-    pub request_id: String,
-}
-
-/// A composition's write and WHEN the clock owes it: one
-/// [`STATUS_TRANSITION_SPAN`] after the call that started it, whether or not
-/// anybody calls again.
-#[derive(Debug)]
-pub struct PendingComposition {
-    pub due_at: Instant,
-    pub composed: ComposedEnvironmentWrite,
-}
-
 /// One environment a composition is about to compose: the manifest that
 /// describes it, the version label whose bundle carried that manifest, and the
 /// name the group completed.
@@ -228,6 +203,12 @@ pub struct ComposedEnvironment<'a> {
     /// ([`composed_environment_name`]).
     pub environment_name: &'a str,
     pub manifest: &'a EnvironmentManifest,
+    /// The CNAME prefix this environment is published under where its manifest
+    /// declared one (`CName`, with a group template completed by the group the
+    /// request named), and `None` where it declared none — in which case the
+    /// launch takes the prefix every launch that names none takes
+    /// ([`launch_cname_prefix`]).
+    pub cname_prefix: Option<&'a str>,
     /// The links this environment reports, with every target already resolved
     /// to the name the group completed for it.
     pub environment_links: Vec<EnvironmentLink>,
@@ -242,52 +223,6 @@ pub struct ComposedEnvironment<'a> {
 }
 
 impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
-    /// START creating one environment of a group: the write the clock carries
-    /// out one [`STATUS_TRANSITION_SPAN`] later
-    /// ([`Self::materialize_due_compositions`]).
-    ///
-    /// This is the CREATE half of "creates or updates a group of environments":
-    /// an environment the group does not run yet is brought into existence by
-    /// the composition rather than by the call, so nothing is described under
-    /// its name until the clock has created it. The UPDATE half acts on an
-    /// environment that already exists and is carried out by the call itself
-    /// ([`Self::compose_environment`]).
-    ///
-    /// A name counts ONCE: composing a name whose creation is still outstanding
-    /// composes that same environment, so this REPLACES what that creation is
-    /// waiting to write and leaves it due when it was already due — the clock
-    /// owes one creation per name, not one per call. That is also what bounds
-    /// this list: it holds at most one entry per environment name, and the
-    /// quota the composing call enforces bounds how many names the account can
-    /// have at all.
-    pub fn begin_composition(&mut self, composed: ComposedEnvironmentWrite) {
-        if let Some(outstanding) = self.pending_compositions.iter_mut().find(|pending| {
-            pending.composed.environment_name == composed.environment_name
-                && pending.composed.application_name == composed.application_name
-        }) {
-            outstanding.composed = composed;
-            return;
-        }
-        self.pending_compositions.push(PendingComposition {
-            due_at: Instant::now() + STATUS_TRANSITION_SPAN,
-            composed,
-        });
-    }
-
-    /// The names of the environments compositions have started creating and the
-    /// clock has not created yet.
-    ///
-    /// Each one is an environment the account is about to hold, so these count
-    /// against the environment quota exactly as the running ones do, and a
-    /// second composition naming one of them composes that same environment
-    /// rather than a second under the same name.
-    pub fn composing_environment_names(&self) -> BTreeSet<String> {
-        self.pending_compositions
-            .iter()
-            .map(|pending| pending.composed.environment_name.clone())
-            .collect()
-    }
-
     /// Whether a LIVE environment runs under `environment_name` — the one
     /// "creates or updates a group of environments" UPDATES rather than
     /// creates.
@@ -301,9 +236,8 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             .is_some_and(|existing| !existing.is_terminated())
     }
 
-    /// Whether `environment_name` is held for an application OTHER than
-    /// `application_name` — by a live environment of it, or by an environment a
-    /// composition of it has started creating.
+    /// Whether `environment_name` is held by a LIVE environment of an
+    /// application OTHER than `application_name`.
     ///
     /// "This name must be unique within a region in your account", so such a
     /// name is not one this call may create an environment under or deploy to,
@@ -313,75 +247,12 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         environment_name: &str,
         application_name: &str,
     ) -> bool {
-        let running = self
-            .environment_name_index
+        self.environment_name_index
             .get(environment_name)
             .and_then(|id| self.environments.get(id))
             .is_some_and(|existing| {
                 !existing.is_terminated() && existing.application_name != application_name
-            });
-        running
-            || self.pending_compositions.iter().any(|pending| {
-                pending.composed.environment_name == environment_name
-                    && pending.composed.application_name != application_name
             })
-    }
-
-    /// Create every environment whose composition the clock has made due by
-    /// `at`.
-    ///
-    /// The creation was due at that instant whether or not anybody called, so
-    /// carrying it out on the next call that reads the store cannot invent a
-    /// change nothing asked for: each one is a write a composition already
-    /// performed, in the order the compositions performed them.
-    ///
-    /// Two names the composition cannot be carried out under: an application the
-    /// store no longer holds has no environment to compose under it, and a name
-    /// a RUNNING environment of ANOTHER application holds in the meantime is not
-    /// one this composition may create or deploy to ("this name must be unique
-    /// within a region in your account"). Either way that composition creates
-    /// nothing.
-    pub(super) fn materialize_due_compositions(&mut self, at: Instant) {
-        if !self
-            .pending_compositions
-            .iter()
-            .any(|pending| pending.due_at <= at)
-        {
-            return;
-        }
-        let (due, waiting): (Vec<PendingComposition>, Vec<PendingComposition>) =
-            ::std::mem::take(&mut self.pending_compositions)
-                .into_iter()
-                .partition(|pending| pending.due_at <= at);
-        self.pending_compositions = waiting;
-        for pending in due {
-            let composed = pending.composed;
-            if !self.applications.contains_key(&composed.application_name) {
-                continue;
-            }
-            let taken_elsewhere = self
-                .environment_name_index
-                .get(&composed.environment_name)
-                .and_then(|id| self.environments.get(id))
-                .is_some_and(|existing| {
-                    !existing.is_terminated()
-                        && existing.application_name != composed.application_name
-                });
-            if taken_elsewhere {
-                continue;
-            }
-            self.compose_environment(ComposedEnvironment {
-                region: &composed.region,
-                addressing: &composed.addressing,
-                application_name: &composed.application_name,
-                version_label: &composed.version_label,
-                environment_name: &composed.environment_name,
-                manifest: &composed.manifest,
-                environment_links: composed.environment_links,
-                launch_refusal: composed.launch_refusal,
-                request_id: &composed.request_id,
-            });
-        }
     }
 
     /// Compose ONE environment: launch it when the group has no environment of
@@ -398,6 +269,7 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
             version_label,
             environment_name,
             manifest,
+            cname_prefix,
             environment_links,
             launch_refusal,
             request_id,
@@ -421,9 +293,11 @@ impl ComAmazonawsElasticbeanstalkAwselasticbeanstalkserviceState {
         // manifest named and no ARN rather than an ARN nothing answers to.
         let platform_arn = named_platform_version(region, manifest.solution_stack.as_deref(), None)
             .map(|version| version.platform_arn(region));
-        // A manifest declares no CNAME prefix, so a composed environment gets the
-        // generated one every launch that names none gets.
-        let cname_prefix = launch_cname_prefix(self, region, environment_name, &environment_id, None);
+        // The prefix the environment is published under is the one its own
+        // manifest declared, and a manifest that declared none leaves the
+        // launch the generated prefix every launch that names none takes.
+        let cname_prefix =
+            launch_cname_prefix(self, region, environment_name, &environment_id, cname_prefix);
         let environment = Environment::launching(EnvironmentLaunch {
             environment_id,
             environment_name: environment_name.to_string(),

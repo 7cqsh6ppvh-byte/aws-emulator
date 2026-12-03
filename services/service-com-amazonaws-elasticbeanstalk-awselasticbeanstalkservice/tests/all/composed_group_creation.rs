@@ -6,21 +6,20 @@
 //! The rule under test: this operation "creates or updates a group of
 //! environments that each run a separate component of a single application", so
 //! which half of it a supplied version label is depends on whether the group
-//! already runs the environment that label's `env.yaml` manifest names.
+//! already runs the environment that label's `env.yaml` manifest names — and the
+//! group's environments are created BY the call either way.
 //!
-//! * An environment the group does NOT run yet has to be CREATED, and creating
-//!   the environments of a group is work the call STARTS rather than work it
-//!   completes: at the instant the call answers there is no environment under
-//!   that name, so the answer describes none of them and neither does a
-//!   `DescribeEnvironments` taken right after it. The clock creates each one,
-//!   after which it is described under the name its manifest gave it (a group
-//!   template completed by the group), carries that manifest's tier, links and
-//!   configuration, and reaches `Ready` like every other launch.
-//! * An environment the group ALREADY runs is UPDATED by the call: it exists, so
-//!   the call deploys the manifest's version to it and ANSWERS its description.
+//! * An environment the group does NOT run yet is LAUNCHED by the call: it
+//!   EXISTS, `Launching`, at the instant the call answers, so the call describes
+//!   it and so does a `DescribeEnvironments` taken right after it, with no
+//!   further call needed to bring it into existence. It carries the name its
+//!   manifest gave it (a group template completed by the group), that manifest's
+//!   tier, links and configuration, and reaches `Ready` like every other launch.
+//! * An environment the group ALREADY runs is UPDATED by the call: the
+//!   manifest's version is deployed to it and the call answers its description.
 //! * A name counts once however often it is composed: a second composition of a
-//!   name whose creation is still outstanding composes that same environment
-//!   rather than a second one under the same name.
+//!   name the first one created deploys to that same environment rather than
+//!   creating a second one under the same name.
 //!
 //! The table spans what the rule generalises over: how many labels one call
 //! names, whether a manifest's name is a group template or a plain name and
@@ -34,7 +33,8 @@
 //! WHEN it exists and what the call says about it.
 
 use crate::composed_environments::{
-    compose, described_environments, given_application, given_version, manifest, WORKER_TIER_TYPE,
+    compose, composed_environment_names, described_environments, given_application, given_version,
+    manifest, WORKER_TIER_TYPE,
 };
 use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
 
@@ -46,6 +46,9 @@ const GROUP_NAME: &str = "ops";
 /// The `EnvironmentStatus` a composed launch settles in, from the service's own
 /// constant.
 const READY: &str = eb::state::STATUS_READY;
+
+/// And the one it starts in, the instant the composing call answers.
+const LAUNCHING: &str = eb::state::STATUS_LAUNCHING;
 
 /// One manifest of a row: the version label whose source bundle carries it, its
 /// `EnvironmentName`, the tier it declares (none where it is `None`), the links
@@ -97,14 +100,14 @@ async fn given_manifests(emulator: &Emulator, case: &str, manifests: &[ManifestR
     }
 }
 
-/// A composition that has to CREATE the group's environments describes none of
-/// them and creates every one of them: the rows naming ONE label.
+/// A composition CREATES the group's environments, describes every one of them
+/// and leaves each one readable straight away: the rows naming ONE label.
 ///
-/// Split from [`a_composition_starts_creating_every_environment_of_a_group`]
+/// Split from [`a_composition_creates_every_environment_of_a_group`]
 /// below only so the two halves of the table run beside each other rather than
-/// one after the other; both drive [`creates_the_group_it_describes_none_of`].
+/// one after the other; both drive [`creates_the_group_it_describes`].
 #[tokio::test]
-async fn a_composition_starts_creating_the_environment_it_describes_none_of() {
+async fn a_composition_creates_the_environment_it_describes() {
     let rows: [Creation; 2] = [
         Creation {
             case: "one label, a plain name, no group name",
@@ -118,14 +121,14 @@ async fn a_composition_starts_creating_the_environment_it_describes_none_of() {
         },
     ];
     for row in rows {
-        creates_the_group_it_describes_none_of(row).await;
+        creates_the_group_it_describes(row).await;
     }
 }
 
 /// The same rule where one call composes SEVERAL manifests — see
-/// [`a_composition_starts_creating_the_environment_it_describes_none_of`].
+/// [`a_composition_creates_the_environment_it_describes`].
 #[tokio::test]
-async fn a_composition_starts_creating_every_environment_of_a_group() {
+async fn a_composition_creates_every_environment_of_a_group() {
     let rows: [Creation; 2] = [
         Creation {
             case: "two labels, both templates, the web one linking the worker",
@@ -151,14 +154,14 @@ async fn a_composition_starts_creating_every_environment_of_a_group() {
         },
     ];
     for row in rows {
-        creates_the_group_it_describes_none_of(row).await;
+        creates_the_group_it_describes(row).await;
     }
 }
 
-/// One row of the table: compose it, and assert the call describes nothing of
-/// the group, that nothing of the group exists when it answers, and that the
-/// clock then creates every environment the row states.
-async fn creates_the_group_it_describes_none_of(row: Creation) {
+/// One row of the table: compose it, and assert the call describes every
+/// environment of the group as a launch, that each one exists the moment it
+/// answers, and that each then carries what the row states and reaches `Ready`.
+async fn creates_the_group_it_describes(row: Creation) {
     let Creation {
         case,
         group_name,
@@ -178,37 +181,58 @@ async fn creates_the_group_it_describes_none_of(row: Creation) {
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    // The group runs none of these environments yet, so the call has nothing of
-    // it to describe.
-    let answered = composed.values_at("Environments/member/EnvironmentName");
-    assert!(
-        answered.is_empty(),
-        "case {case:?}: a composition that creates the group describes none of it, got \
+    // The group's environments are created by this call, so it describes every
+    // one of them — in the order its labels named them — each in the status a
+    // launch starts in.
+    let answered = composed_environment_names(&composed);
+    let expected = manifests
+        .iter()
+        .map(|(_, _, _, _, environment_name)| (*environment_name).to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        answered, expected,
+        "case {case:?}: a composition must describe the environments it composed, got \
          {answered:?} and body {}",
+        composed.body
+    );
+    let statuses = composed.values_at("Environments/member/Status");
+    assert_eq!(
+        statuses,
+        vec![LAUNCHING; manifests.len()],
+        "case {case:?}: every environment the composition launched reports {LAUNCHING}, got \
+         {statuses:?} and body {}",
         composed.body
     );
     assert!(
         composed.value("NextToken").is_none(),
-        "case {case:?}: an answer with no environment has no page to continue, got body {}",
+        "case {case:?}: every composed environment is reported, so there is no page to continue, \
+         got body {}",
         composed.body
     );
-    // And nothing is described under the composed names either: the creation has
-    // only been started.
+    // And each one EXISTS from the instant the call answered: the very next read
+    // reports it, with no further call needed to bring it into existence.
     let (described, answer) = described_environments(&emulator, case).await;
-    let existing = described
+    let mut existing = described
         .iter()
-        .map(|environment| environment.value("EnvironmentName").unwrap_or_default())
+        .map(|environment| {
+            environment
+                .value("EnvironmentName")
+                .unwrap_or_default()
+                .to_string()
+        })
         .collect::<Vec<_>>();
-    assert!(
-        existing.is_empty(),
-        "case {case:?}: no environment of the group exists when the call answers, got \
+    existing.sort_unstable();
+    let mut expected_existing = expected.clone();
+    expected_existing.sort_unstable();
+    assert_eq!(
+        existing, expected_existing,
+        "case {case:?}: every environment of the group must exist when the call answers, got \
          {existing:?} and body {}",
         answer.body
     );
 
-    // The clock then creates every one of them, under the name the row states,
-    // carrying that manifest's tier and links, and each reaches `Ready` like
-    // every other launch.
+    // Each one then carries the tier and links its own manifest declared and
+    // reaches `Ready` like every other launch.
     for (_, _, tier, links, environment_name) in manifests {
         let created = wait_for_described_environment(&emulator, case, environment_name).await;
         assert_eq!(
@@ -329,13 +353,13 @@ async fn a_composition_of_a_running_environment_answers_the_environment_it_updat
     );
 }
 
-/// A name counts ONCE: a second composition naming an environment whose creation
-/// the first one has not finished composes that same environment, so the group
-/// ends up with one environment under that name running the version the later
-/// composition deployed.
+/// A name counts ONCE: a second composition naming the environment the first one
+/// created deploys to that same environment — even while that environment is
+/// still `Launching` — so the group ends up with one environment under that name
+/// running the version the later composition deployed.
 #[tokio::test]
-async fn composing_a_name_whose_creation_is_outstanding_composes_that_same_environment() {
-    let case = "two compositions of one name before either is created";
+async fn composing_a_name_twice_deploys_to_that_same_environment() {
+    let case = "two compositions of one name while it is still launching";
     let emulator = Emulator::with_object_storage();
     given_application(&emulator, case).await;
     for version_label in ["v-race-1", "v-race-2"] {
@@ -357,8 +381,10 @@ async fn composing_a_name_whose_creation_is_outstanding_composes_that_same_envir
         .await;
     }
 
-    // Both calls arrive while the environment the first one started creating
-    // does not exist yet, so neither describes one.
+    // The first call CREATES the environment the manifest names and the second
+    // one, arriving while it is still launching, composes that SAME environment
+    // — so both describe one environment under that name, with the same id.
+    let mut composed_ids = Vec::new();
     for version_label in ["v-race-1", "v-race-2"] {
         let composed = compose(&emulator, Some(GROUP_NAME), &[version_label]).await;
         assert_eq!(
@@ -367,14 +393,29 @@ async fn composing_a_name_whose_creation_is_outstanding_composes_that_same_envir
              body {}",
             composed.status, composed.body
         );
-        let answered = composed.values_at("Environments/member/EnvironmentName");
-        assert!(
-            answered.is_empty(),
-            "case {case:?}: the composition of {version_label} describes no environment yet, got \
-             {answered:?} and body {}",
+        let answered = composed_environment_names(&composed);
+        assert_eq!(
+            answered,
+            vec!["cg-race-ops".to_string()],
+            "case {case:?}: the composition of {version_label} describes the environment it \
+             composed, got {answered:?} and body {}",
             composed.body
         );
+        composed_ids.push(
+            composed
+                .value("Environments/member/EnvironmentId")
+                .unwrap_or_default()
+                .to_string(),
+        );
     }
+    assert_eq!(
+        composed_ids[0], composed_ids[1],
+        "case {case:?}: a name composed twice is ONE environment, got {composed_ids:?}"
+    );
+    assert!(
+        !composed_ids[0].is_empty(),
+        "case {case:?}: a composed environment must report an id, got {composed_ids:?}"
+    );
 
     wait_for_status(&emulator, case, "cg-race-ops", READY).await;
     let (described, answer) = described_environments(&emulator, case).await;

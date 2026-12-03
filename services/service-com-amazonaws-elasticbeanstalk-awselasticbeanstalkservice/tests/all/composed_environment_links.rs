@@ -31,18 +31,19 @@
 //! whether the target is composed by the same call or by an earlier one, and
 //! which tier each manifest declares (or none).
 //!
-//! A composition CREATES the environments of a group it does not run yet, and
-//! creating them is work the call STARTS, so the call describes none of them:
-//! each row reads every created environment back through `DescribeEnvironments`,
-//! as soon as it is there and again once the whole group has settled, so a link
-//! the service wires but does not store fails the row.
+//! A composition LAUNCHES the environments of a group it does not run yet, so
+//! every one of them exists when the call answers and is described in it: each
+//! row reads every composed environment back through `DescribeEnvironments`
+//! as well, as soon as it is there and again once the whole group has settled,
+//! so a link the service wires but does not store fails the row.
 //!
 //! The manifest writer, the version upload and the composition call are the ones
 //! the `composed_environments` suite owns, and the harness (the router, the form
 //! encoder, the XML reader and the status poll) is `lifecycle`'s.
 
 use crate::composed_environments::{
-    compose, described_environments, given_application, given_version, manifest, WORKER_TIER_TYPE,
+    compose, composed_environment_names, described_environments, given_application, given_version,
+    manifest, WORKER_TIER_TYPE,
 };
 use crate::harness::{wait_for_described_environment, wait_for_status, Emulator, SOLUTION_STACK};
 
@@ -123,8 +124,8 @@ fn stated_links(links: &[(&str, &str)]) -> Vec<(String, String)> {
 /// manifest, under the name the row states, carrying the links the row states.
 ///
 /// The environments are the ones the group does not run yet, so the call
-/// describes none of them and each is read back under the name the row states
-/// once the clock has created it.
+/// LAUNCHES each of them and describes it, and each is read back under the name
+/// the row states.
 async fn composed_with_its_links(emulator: &Emulator, case: &str, manifests: &[ManifestRow]) {
     let labels = manifests
         .iter()
@@ -136,10 +137,15 @@ async fn composed_with_its_links(emulator: &Emulator, case: &str, manifests: &[M
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    assert!(
-        composed.elements_at("Environments/member").is_empty(),
-        "case {case:?}: a composition that CREATES the group's environments describes none of \
-         them, got body {}",
+    let answered = composed_environment_names(&composed);
+    let expected_names = manifests
+        .iter()
+        .map(|(_, _, _, _, environment_name, _)| (*environment_name).to_string())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        answered, expected_names,
+        "case {case:?}: a composition describes the environments it composed, got {answered:?} \
+         and body {}",
         composed.body
     );
     for (_, _, _, _, environment_name, expected_links) in manifests {

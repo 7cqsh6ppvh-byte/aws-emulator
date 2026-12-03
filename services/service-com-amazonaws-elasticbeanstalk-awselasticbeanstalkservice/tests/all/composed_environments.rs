@@ -24,15 +24,14 @@
 //! rule `environment_launch_authorization.rs` owns — so every manifest below
 //! supplies one. A label that describes no environment composes none.
 //!
-//! WHICH half of "creates or updates" a label is decides what the call ANSWERS.
-//! An environment the group already runs is UPDATED by the call and described by
-//! it, because it exists. An environment the group does not run yet has to be
-//! CREATED, and creating the environments of a group is work the call STARTS:
-//! nothing is described under that name until the clock has created it, so the
-//! answer of a group composed for the first time describes no environment, and
-//! every suite below reads the created environments through
-//! `DescribeEnvironments` once they are there
-//! (`crate::harness::wait_for_described_environment`).
+//! WHICH half of "creates or updates" a label is decides WHAT the call does to
+//! the environment, not when that environment exists: an environment the group
+//! already runs is UPDATED by the call, one it does not run yet is LAUNCHED by
+//! it, and either way the environment exists when the call answers and is
+//! described in its answer. Every suite below also reads the composed
+//! environments back through `DescribeEnvironments`
+//! (`crate::harness::wait_for_described_environment`), which is the STORED
+//! record rather than what the composition said.
 //!
 //! A manifest is what a version's PRE-PROCESSING reads and validates, so only a
 //! version that "was successfully pre-processed and validated" can be composed
@@ -333,6 +332,25 @@ pub(crate) async fn described_environments(emulator: &Emulator, case: &str) -> (
     (environments, described)
 }
 
+/// The environment names a composition's own answer describes, in the order it
+/// reported them.
+///
+/// Read per MEMBER rather than as one flat list of names, because a member that
+/// declares links carries an `EnvironmentName` inside each of them too: the
+/// environment's own is the first one of its member element.
+pub(crate) fn composed_environment_names(answer: &Answer) -> Vec<String> {
+    answer
+        .elements_at("Environments/member")
+        .iter()
+        .map(|environment| {
+            environment
+                .value("EnvironmentName")
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect()
+}
+
 /// The value of one option setting of the configuration the environment
 /// `environment_name` runs now.
 async fn configured_value(
@@ -425,14 +443,13 @@ async fn compose_environments_launches_one_environment_per_manifest() {
         "case {case:?}: expected 200 from ComposeEnvironments, got {} and body {}",
         composed.status, composed.body
     );
-    // The group is composed for the FIRST time here, so the composition has to
-    // create both of its environments and neither exists yet when the call
-    // answers: the answer describes the environments of the group it could
-    // describe, which is none.
-    assert!(
-        composed.elements_at("Environments/member").is_empty(),
-        "case {case:?}: a first composition has no environment of the group to describe, got \
-         body {}",
+    // The group is composed for the FIRST time here, so the composition
+    // LAUNCHES both of its environments — each exists when the call answers, so
+    // each is described in its answer.
+    assert_eq!(
+        composed_environment_names(&composed),
+        vec!["c-front", "c-worker"],
+        "case {case:?}: a composition describes the environments it composed, got body {}",
         composed.body
     );
 
@@ -651,10 +668,13 @@ async fn one_template_composed_into_two_groups_holds_one_environment_per_group()
             composed.status, composed.body
         );
         // Each group composes its OWN environment, which neither group runs
-        // yet, so each call starts a creation and describes nothing.
-        assert!(
-            composed.elements_at("Environments/member").is_empty(),
-            "case {case:?}: group {group_name:?} has no environment to describe yet, got body {}",
+        // yet, so each call launches one and describes it.
+        let launched = format!("c-api-{group_name}");
+        assert_eq!(
+            composed_environment_names(&composed),
+            vec![launched],
+            "case {case:?}: group {group_name:?} must describe the environment it composed, got \
+             body {}",
             composed.body
         );
     }
@@ -733,11 +753,12 @@ async fn a_grouped_multi_tier_manifest_set_composes_the_group() {
     );
     let front = format!("c-front-{GROUP_NAME}");
     let worker = format!("c-worker-{GROUP_NAME}");
-    // Neither environment of the group exists yet, so this call describes none
-    // of them: it starts creating both.
-    assert!(
-        composed.elements_at("Environments/member").is_empty(),
-        "case {case:?}: a first composition of the group describes no environment, got body {}",
+    // Neither environment of the group exists before this call, so it launches
+    // both and describes both.
+    assert_eq!(
+        composed_environment_names(&composed),
+        vec![front.clone(), worker.clone()],
+        "case {case:?}: a composition of the group describes both environments, got body {}",
         composed.body
     );
 
@@ -872,10 +893,11 @@ async fn a_template_manifest_beside_a_named_one_composes_both() {
     );
     let completed = format!("c-template-{GROUP_NAME}");
     // Both manifests name an environment the application does not run yet, so
-    // this call starts creating both and describes neither.
-    assert!(
-        composed.elements_at("Environments/member").is_empty(),
-        "case {case:?}: a first composition describes no environment, got body {}",
+    // this call launches both and describes both.
+    assert_eq!(
+        composed_environment_names(&composed),
+        vec![completed.clone(), "c-named".to_string()],
+        "case {case:?}: a composition describes the environments it composed, got body {}",
         composed.body
     );
     for name in [completed.as_str(), "c-named"] {
@@ -968,10 +990,12 @@ async fn composing_a_group_again_deploys_the_new_version_to_it() {
         first.status, first.body
     );
     // The group runs nothing under that name yet, so the first composition
-    // CREATES the environment and describes none.
-    assert!(
-        first.elements_at("Environments/member").is_empty(),
-        "case {case:?}: a first composition describes no environment, got body {}",
+    // CREATES the environment and describes the launch it created.
+    assert_eq!(
+        first.value("Environments/member/Status"),
+        Some(eb::state::STATUS_LAUNCHING),
+        "case {case:?}: a composed launch reports {} when the call answers, got body {}",
+        eb::state::STATUS_LAUNCHING,
         first.body
     );
     wait_for_status(&emulator, case, "c-api", READY).await;

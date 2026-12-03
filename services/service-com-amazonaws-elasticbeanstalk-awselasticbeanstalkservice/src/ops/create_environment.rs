@@ -6,11 +6,12 @@
 //! from what was stored. The request has to name where the environment's configuration
 //! comes from — a configuration template, a solution stack or a custom platform version —
 //! and that absent-parameter check runs before any resource the request names is looked
-//! up. A CNAME prefix the caller supplies has to be one a host name
+//! up. A CNAME prefix the caller states has to be one a host name
 //! label can carry and must not already be held by a live environment — the same rule
 //! `CheckDNSAvailability` reports on. A request that names no `EnvironmentName` takes it
 //! from the environment manifest (`env.yaml`) in the source bundle of the version it
-//! deploys, completed by `GroupName`. The launch is provisioned only if IAM lets this
+//! deploys, completed by `GroupName`, and a request that names no `CNAMEPrefix` takes
+//! the prefix that same manifest declares in `CName`, completed the same way. The launch is provisioned only if IAM lets this
 //! caller pass the IAM instance profile the configuration gives the environment's
 //! instances: one it will not reaches `Terminated` with that refusal in its event stream
 //! rather than `Ready` (`crate::state::environment_launch_failure`). Whether the caller
@@ -400,6 +401,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             ));
         }
 
+        // The environment manifest (`env.yaml`) in the source bundle of the
+        // version this launch deploys, where it carries one: the file that
+        // DESCRIBES the environment, read the way `ComposeEnvironments` reads it
+        // (`crate::state::environment_manifest`). What it declares is what this
+        // launch takes for every member the REQUEST leaves out — the
+        // environment's name and the prefix it is published under — since a
+        // parameter the caller states is the caller's own statement and wins.
+        let manifest = input
+            .version_label
+            .as_ref()
+            .and_then(|version_label| {
+                store
+                    .application_versions
+                    .get(&(input.application_name.clone(), version_label.clone()))
+            })
+            .and_then(|version| version.bundle.as_ref())
+            .and_then(crate::state::environment_manifest);
+
         // `EnvironmentName` is how a request names the environment to launch,
         // and a request that names none names it through the environment
         // manifest (`env.yaml`) in the source bundle of the version it deploys
@@ -412,17 +431,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         let environment_name = match input.environment_name.clone() {
             Some(environment_name) => environment_name,
             None => {
-                let manifest_name = input
-                    .version_label
+                let manifest_name = manifest
                     .as_ref()
-                    .and_then(|version_label| {
-                        store
-                            .application_versions
-                            .get(&(input.application_name.clone(), version_label.clone()))
-                    })
-                    .and_then(|version| version.bundle.as_ref())
-                    .and_then(crate::state::environment_manifest)
-                    .and_then(|manifest| manifest.environment_name);
+                    .and_then(|manifest| manifest.environment_name.clone());
                 let Some(manifest_name) = manifest_name else {
                     return Err(CreateEnvironmentError::missing_required_parameter(
                         "Must specify an EnvironmentName.",
@@ -523,30 +534,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
         }
 
         // The CNAME a prefix forms is a DNS name, so it has to be one a host name
-        // can carry, and it can be reserved by at most ONE live environment and
-        // answered at by at most one — the reservation half of which is what
-        // CheckDNSAvailability reports on. A prefix that fails either half cannot
-        // be used for this environment's URL. Only a prefix the CALLER supplied is
-        // checked for legality: the generated one is derived from values this
-        // service already holds.
-        if let Some(cname_prefix) = input.cname_prefix.as_ref() {
-            if !crate::state::is_legal_cname_prefix(cname_prefix) {
-                return Err(CreateEnvironmentError::invalid_parameter_value(format!(
-                    "Invalid CNAME prefix: {cname_prefix}. A CNAME prefix can contain only \
-                     letters, numbers, and hyphens, and cannot start or end with a hyphen."
-                )));
-            }
-            let cname_prefix_taken =
-                crate::state::environment_holding_cname_prefix(&store, &region, cname_prefix)
-                    .map(|(_, held)| held.to_string());
-            // Two environments can neither reserve nor answer at one name, so a
-            // name any live environment holds cannot be taken — the one it
-            // reserves, and the one it answers at now, which a swap may have
-            // handed it.
-            if let Some(cname) = cname_prefix_taken {
-                return Err(CreateEnvironmentError::invalid_parameter_value(format!(
-                    "DNS name ({cname}) is not available."
-                )));
+        // can carry within the length a prefix is published in, and the name it
+        // forms can be held by at most ONE live environment — the reservation
+        // half of which is what CheckDNSAvailability reports on. Only a prefix
+        // the CALLER stated is held to that claim — through the parameter, or
+        // through the `CName` its manifest declares, which names this
+        // environment's prefix the way the manifest names the environment: the
+        // generated one is derived from values this service already holds. The
+        // claim and its sentences are the store's one reading of that question
+        // (`crate::state::stated_cname_prefix_refusal`), shared with the
+        // composition that launches from a manifest alone.
+        let stated_cname_prefix = match input.cname_prefix.clone() {
+            Some(cname_prefix) => Some(cname_prefix),
+            // A declared prefix ending in the group-name placeholder is
+            // completed by the group exactly as a declared environment name is.
+            None => manifest
+                .as_ref()
+                .and_then(|manifest| manifest.cname_prefix.as_deref())
+                .map(|declared| {
+                    crate::state::composed_environment_name(declared, input.group_name.as_deref())
+                }),
+        };
+        if let Some(cname_prefix) = stated_cname_prefix.as_deref() {
+            if let Some(message) =
+                crate::state::stated_cname_prefix_refusal(&store, &region, cname_prefix)
+            {
+                return Err(CreateEnvironmentError::invalid_parameter_value(message));
             }
         }
 
@@ -649,14 +662,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CreateEnvironment
             );
         // "If not specified, the CNAME is generated automatically by appending a
         // random alphanumeric string to the environment name": which name a launch
-        // that supplied none is published under is the store's one reading of that
+        // that stated none is published under is the store's one reading of that
         // question.
         let cname_prefix = crate::state::launch_cname_prefix(
             &store,
             &region,
             &environment_name,
             &environment_id,
-            input.cname_prefix.as_deref(),
+            stated_cname_prefix.as_deref(),
         );
         // The record itself is the one every launch of this service produces
         // ([`crate::state::EnvironmentLaunch`]), built from what this request
