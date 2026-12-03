@@ -6,19 +6,26 @@
 //! required member, `constraints::validate` for a value outside a declared bound) and
 //! words them in its own conventional envelope — `1 validation error detected: Value
 //! '<value>' at '<member path>' failed to satisfy constraint: <requirement>`. SageMaker
-//! words the same facts differently in six ways, each a property of the shape that was
+//! words the same facts differently in seven ways, each a property of the shape that was
 //! violated — or of the layer that collected the findings — rather than of one request, so
 //! each belongs here rather than in a handler:
 //!
-//! 1. **A `@pattern` is stated WITHOUT the `^`/`$` anchors.** Smithy's `@pattern` is an
-//!    unanchored find, so a model writes `^…$` to demand a whole-value match; the
-//!    requirement a caller is told about is the expression itself. `CreateTrialComponent`
-//!    `DisplayName` (`smithy_query(query="shape",shape="ExperimentEntityName")`:
+//! 1. **A `@pattern` is stated as the expression the WHOLE VALUE must satisfy.** Smithy's
+//!    `@pattern` is an unanchored find, so a model writes `^…$` to demand a whole-value
+//!    match while what a caller is told about is the expression that whole value has to
+//!    satisfy, whose two ends are decided independently — an end the model ANCHORS carries
+//!    its `^`/`$` away with it, and an end the model leaves OPEN is spelled with the
+//!    unconstrained run that end admits ([`whole_value_expression`]).
+//!    `CreateTrialComponent` `DisplayName`
+//!    (`smithy_query(query="shape",shape="ExperimentEntityName")`:
 //!    `^[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}$`) is reported as
-//!    `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}`, and `S3Uri`
+//!    `[a-zA-Z0-9](-*[a-zA-Z0-9]){0,119}`, `S3Uri`
 //!    (`smithy_query(query="shape",shape="S3Uri")`: `^(https|s3)://([^/]+)/?(.*)$`) as
-//!    `(https|s3)://([^/]+)/?(.*)`. The pair is dropped from the RENDERING only — the
-//!    check still runs the model's own expression ([`unanchored`]).
+//!    `(https|s3)://([^/]+)/?(.*)`, and `StartSession`'s `ResourceIdentifier`
+//!    (`smithy_query(query="operation",operation="StartSession")`:
+//!    `^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:.*\/`, which the model anchors at
+//!    its START only) as `arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:.*\/.*`. The
+//!    anchors go from the RENDERING only — the check still runs the model's own expression.
 //! 2. **An enum value set is listed in the order the SERVICE's own table of admissible
 //!    values is WALKED** — ascending bucket of each value's own string hash, a bucket
 //!    holding two values against the order they were put into it ([`stated_order`]) — which
@@ -42,7 +49,19 @@
 //!    per offending element at `<list>.<position>.member` naming only the constraint that
 //!    element broke. The list a clause quotes is the request's own value for that member,
 //!    which no violation carries, so that half is collected per operation from the request
-//!    ([`super::list_element_refusals`]) and handed in here.
+//!    ([`super::refusals_stated_from_request`]) and handed in here. A constraint broken by a
+//!    MAP's VALUES is stated the same way, at the MAP member ([`map_value_clause`]), where
+//!    the framework reports one clause per offending ENTRY at `<map member>.<key>`.
+//! 7. **A clause about a COLLECTION member quotes the COLLECTION the request carried** — a
+//!    map as `{<key>=<value>, …}` (`{}` when it holds nothing), a list as `[<element>, …]`
+//!    — where the framework's walk, which checks a `@length` ON the member before it
+//!    descends into the entries, has only a summary of that collection's SIZE to state
+//!    (`<n> items` / `<n> entries`), which is no value any caller sent
+//!    ([`quoting_collections`]). The collection is the request's own value for that member,
+//!    so the half that needs the request is collected per operation from it
+//!    ([`super::refusals_stated_from_request`]); an EMPTY collection is determined by the
+//!    summary alone, so it is stated wherever a refusal is worded, the centralized seam
+//!    included.
 //!
 //! One LIMIT of rendering 2, stated rather than hidden: a bucket holding two values is
 //! ordered by the order the service's table was FILLED, and codegen hands a violation the
@@ -60,10 +79,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use aws_smithy_schema::Schema;
 use aws_smithy_schema_server::constraints::ViolationKind;
 use service_common::submitted_collections::map_entry_bucket;
-use service_common::validation::{list_of_element, unanchored};
+use service_common::validation::{list_of_element, whole_value_expression, SubmittedEcho};
 use service_common::validation_message::{
-    element_constraint_set, element_set_requirement, hashed_enum_order, stated_enum_value_set,
-    valueless_clause, StatedEnumValueSets,
+    element_constraint_set, element_set_requirement, hashed_enum_order, map_value_set_requirement,
+    quoting_an_empty_submitted_collection, quoting_the_submitted_collection,
+    stated_enum_value_set, valueless_clause, StatedEnumValueSets,
 };
 use smithy_server_runtime::{Refused, Violation};
 
@@ -76,11 +96,6 @@ const VALIDATION_EXCEPTION: &str = "ValidationException";
 /// The text separating a clause's subject from the requirement it states, as the
 /// framework's own [`Violation::message`] writes it.
 const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
-
-/// What a clause states when the value that broke a constraint is a MAP's value: the
-/// whole map is the value, and the requirement is the value shape's whole constraint set
-/// rather than the one bound that failed.
-const MAP_VALUE_REQUIREMENT: &str = "Map value must satisfy constraint: ";
 
 /// The value set the SEARCH surface's resource type is listed over, which is LARGER than
 /// the public model's `ResourceType` enum.
@@ -295,25 +310,28 @@ const SUPPORTED_INSTANCE_TYPE_REQUIREMENT: &str = "Member must be a supported in
 /// `None` when there are none to word.
 ///
 /// `input_schemas` are the operation input shapes a clause stated at a COLLECTION member
-/// reads the element shape's constraint set off ([`element_clause`]), and
-/// `submitted_lists` the lists the request carried, keyed by the member path the walk
-/// reports each at — the value such a clause quotes, which no violation carries. Both are
-/// EMPTY on the centralized refusal seam, which is handed the violations alone: a clause
-/// this service cannot state at the collection keeps the framework's own per-element one,
-/// which is the same answer that seam gave before this grouping existed.
+/// reads the element (or map value) shape's constraint set off ([`element_clause`],
+/// [`map_value_clause`]); `submitted_lists` the lists the request carried and
+/// `submitted_maps` the maps, each keyed by the member path the walk reports it at — the
+/// value such a clause quotes, which no violation carries. All three are EMPTY on the
+/// centralized refusal seam, which is handed the violations alone: a clause this service
+/// cannot state at the collection keeps the framework's own per-element one, which is the
+/// same answer that seam gave before this grouping existed.
 pub(super) fn refusal(
     violations: &[Violation],
     input_schemas: &[&'static Schema],
     submitted_lists: &HashMap<String, String>,
+    submitted_maps: &HashMap<String, String>,
 ) -> Option<Refused> {
     let mut clauses: Vec<String> = Vec::new();
     // An identical clause is stated ONCE: a collection is named once however many of its
-    // elements the walk reported. Recognised through a set rather than by rescanning the
-    // clauses already collected, so the cost stays linear in the violation count — which
-    // the framework's own walk bounds.
+    // elements or entries the walk reported. Recognised through a set rather than by
+    // rescanning the clauses already collected, so the cost stays linear in the violation
+    // count — which the framework's own walk bounds.
     let mut stated: HashSet<String> = HashSet::new();
     for violation in in_stated_clause_order(violations) {
         let clause = element_clause(violation, input_schemas, submitted_lists)
+            .or_else(|| map_value_clause(violation, input_schemas, submitted_maps))
             .unwrap_or_else(|| stated_clause(violation));
         if stated.insert(clause.clone()) {
             clauses.push(clause);
@@ -324,6 +342,87 @@ pub(super) fn refusal(
         code: VALIDATION_EXCEPTION.to_string(),
         message,
     })
+}
+
+/// The clause a constraint broken by a MAP's VALUES is stated as — at the MAP MEMBER,
+/// quoting the whole map that member held and nesting the value shape's COMPLETE declared
+/// constraint set — or `None` for a violation that is not a map value's and for a map whose
+/// value set `input_schemas` does not answer for or whose own value `submitted_maps` does
+/// not carry.
+///
+/// The framework's walk reports such a violation at the ENTRY it found it on (`<map
+/// member>.<key>`, quoting that entry's value and naming only the constraint it broke);
+/// AWS reports it at the map, because the member the caller submitted is the map. So one
+/// map is ONE validation error however many of its entries offend, and the requirement is
+/// everything a value has to satisfy rather than the one bound that happened to fail: the
+/// value shape's declared constraints, read off the model ([`element_constraint_set`] —
+/// the refusal carries only what failed), each worded as this service words a requirement
+/// ([`requirement_text`]).
+///
+/// The KEY a violation names is the caller's own text, so nothing about it is read beyond
+/// the member it sits under: a map whose entry count or keys the request wrote differently
+/// from the built input cannot change the clause, which quotes the map the REQUEST carried.
+/// A violation whose value the validating walk WITHHELD (a `@sensitive` member's, which
+/// that walk drops as it records the violation) states no value at all, so no clause built
+/// here can disclose one: such a violation keeps the framework's own valueless clause.
+fn map_value_clause(
+    violation: &Violation,
+    input_schemas: &[&'static Schema],
+    submitted_maps: &HashMap<String, String>,
+) -> Option<String> {
+    if violation.sensitive {
+        return None;
+    }
+    let (member, _key) = violation.path.split_once('.')?;
+    let mut declared = element_constraint_set(input_schemas, member)?;
+    let rendered = submitted_maps.get(member)?;
+    // ...and last that the value be THERE at all, which every map of this model requires of
+    // its values (none is `@sparse`) — the same requirement the set stated at a LIST member
+    // closes with ([`element_clause`]).
+    declared.push(ViolationKind::MissingRequiredMember);
+    Some(map_value_clause_text(rendered, member, &declared))
+}
+
+/// `violations` with every clause about a COLLECTION member quoting the collection the
+/// request carried, where the framework's walk stored its own summary of that collection's
+/// SIZE in place of a value.
+///
+/// A `@length` on a map or a list is checked ON the member, before the walk descends into
+/// the entries, so the only rendering the framework has for the rejected value is `<n>
+/// items` / `<n> entries` (`vendor/smithy-schema-server/src/constraints.rs`) — a
+/// cardinality, not a value any caller sent. AWS states the collection itself there, and
+/// that is one rule about every collection member of every operation rather than one about
+/// a named member, so it is applied here, over the violations, rather than in any handler:
+///
+/// * `echoes` are the renderings the collecting walk recovered for each violation, in the
+///   same order as `violations` ([`SubmittedEcho`], whose walk owns every bound on what one
+///   clause may quote) — a map as its entries, a list as its elements, each element rendered
+///   as its own value. A clause whose collection that walk could not render in full keeps
+///   the framework's summary, which is the fail-safe direction.
+/// * EMPTY is the one collection the summary alone determines — `0 items` is `[]` and `0
+///   entries` is `{}` — so it is stated with no request at all
+///   ([`quoting_an_empty_submitted_collection`]), which is what lets the centralized refusal
+///   seam, handed the violations alone, state it for every operation.
+///
+/// Both restorings are the shared ones, called rather than restated, so the two layers that
+/// word this service's refusals cannot quote one collection two ways. Nothing else about a
+/// clause is touched: a violation whose stored value is already the caller's own bytes is
+/// returned exactly as the walk recorded it.
+pub(super) fn quoting_collections(
+    violations: Vec<Violation>,
+    echoes: &[SubmittedEcho],
+) -> Vec<Violation> {
+    violations
+        .into_iter()
+        .enumerate()
+        .map(|(position, violation)| {
+            let quoted = match echoes.get(position) {
+                Some(echo) => quoting_the_submitted_collection(violation, echo.clone()),
+                None => violation,
+            };
+            quoting_an_empty_submitted_collection(quoted)
+        })
+        .collect()
 }
 
 /// How wide the table holding one refusal's findings is: a CONSTANT of the layer holding
@@ -487,12 +586,14 @@ fn as_stated(violation: &Violation) -> Violation {
     }
 }
 
-/// A violated constraint as this service renders it: a `@pattern` without its
-/// whole-value anchors, an enum value set as the service's own table lists it, and every
-/// other class exactly as the framework renders it.
+/// A violated constraint as this service renders it: a `@pattern` as the expression the
+/// whole value must satisfy, an enum value set as the service's own table lists it, and
+/// every other class exactly as the framework renders it.
 fn as_rendered(kind: &ViolationKind) -> ViolationKind {
     match kind {
-        ViolationKind::Pattern(expression) => ViolationKind::Pattern(unanchored(expression)),
+        ViolationKind::Pattern(expression) => {
+            ViolationKind::Pattern(whole_value_expression(expression))
+        }
         ViolationKind::EnumValue(values) => ViolationKind::EnumValue(stated_order(values)),
         other => other.clone(),
     }
@@ -516,16 +617,16 @@ fn requirement_text(kind: &ViolationKind) -> String {
     if let Some(requirement) = restated_requirement(kind) {
         return requirement.to_string();
     }
-    let rendered = Violation {
+    let stated = Violation {
         path: String::new(),
         kind: as_rendered(kind),
         value: None,
         sensitive: false,
     }
     .message();
-    match rendered.rsplit_once(CONSTRAINT_SEPARATOR) {
+    match stated.rsplit_once(CONSTRAINT_SEPARATOR) {
         Some((_, requirement)) => requirement.to_string(),
-        None => rendered,
+        None => stated,
     }
 }
 
@@ -562,13 +663,28 @@ const ELISION_ALONE: &str = "...";
 /// SageMaker reports a map-value constraint against the map, not against the entry that
 /// broke it: a caller is told which map it sent and what every value in it has to
 /// satisfy, so the whole map is rendered (`{key=value, …}`) and `requirements` is listed
-/// in full. Entries are listed in key order, so one request renders one way however the
-/// map arrived, and the rendering is bounded by [`MAX_RENDERED_ENTRIES`] and
-/// [`MAX_RENDERED_BYTES`] so a refusal is never sized by the request.
+/// in full. Reached from a HANDLER that enforces a constraint the model cannot express;
+/// the same clause for a constraint the framework's own walk FOUND is
+/// [`map_value_clause`], and both go through [`map_value_clause_text`], so the two cannot
+/// word one map two ways.
 pub(crate) fn map_value_message<'entries>(
     path: &str,
     entries: impl IntoIterator<Item = (&'entries str, &'entries str)>,
     requirements: &[ViolationKind],
+) -> String {
+    envelope_of(&map_value_clause_text(
+        &rendered_map_entries(entries),
+        path,
+        requirements,
+    ))
+}
+
+/// `entries` as this service renders a map inside a clause: `{<key>=<value>, …}` in KEY
+/// order, so one request renders one way however the map arrived, bounded by
+/// [`MAX_RENDERED_ENTRIES`] and [`MAX_RENDERED_BYTES`] so a refusal is never sized by the
+/// request.
+fn rendered_map_entries<'entries>(
+    entries: impl IntoIterator<Item = (&'entries str, &'entries str)>,
 ) -> String {
     let sorted: BTreeMap<&str, &str> = entries.into_iter().collect();
     let mut rendered = String::new();
@@ -592,11 +708,34 @@ pub(crate) fn map_value_message<'entries>(
             ELISION_AFTER_ENTRIES
         });
     }
+    format!("{{{rendered}}}")
+}
+
+/// `entries` as a clause renders the map they came from, through the one renderer of that
+/// form this service has ([`rendered_map_entries`]) — `pub(super)` because the layer that
+/// reads a map back out of the REQUEST is the only one that can quote it, and it must quote
+/// it exactly as a clause this module states does.
+pub(super) fn rendered_submitted_map(entries: &[(String, String)]) -> String {
+    rendered_map_entries(
+        entries
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
+    )
+}
+
+/// One clause stated at a MAP member for a constraint its VALUES broke: `rendered` is that
+/// map as a clause renders it, `path` the map member, and the requirement the value
+/// shape's complete constraint set nested inside the sentence AWS states it in
+/// ([`map_value_set_requirement`]).
+///
+/// THE ONE place this service builds that clause — reached from the handler-stated message
+/// above and from the walk-found clause below.
+fn map_value_clause_text(rendered: &str, path: &str, requirements: &[ViolationKind]) -> String {
     let stated: Vec<String> = requirements.iter().map(requirement_text).collect();
-    envelope_of(&format!(
-        "Value '{{{rendered}}}' at '{path}'{CONSTRAINT_SEPARATOR}{MAP_VALUE_REQUIREMENT}[{}]",
-        stated.join(", ")
-    ))
+    format!(
+        "Value '{rendered}' at '{path}'{CONSTRAINT_SEPARATOR}{}",
+        map_value_set_requirement(&stated)
+    )
 }
 
 /// The validation path of the `Properties` member, as the framework's own path spelling
@@ -738,14 +877,15 @@ mod tests {
     /// asks for, which is handed no input shape and no submitted list, so no clause is
     /// grouped at a collection member.
     fn stated_refusal(violations: &[Violation]) -> Option<Refused> {
-        refusal(violations, &[], &HashMap::new())
+        refusal(violations, &[], &HashMap::new(), &HashMap::new())
     }
 
-    /// A `@pattern` loses the whole-value anchor PAIR and nothing else.
+    /// A `@pattern` is stated as the expression the WHOLE value must satisfy: an anchored
+    /// end loses its anchor, an open end is spelled with the run it admits.
     #[test]
-    fn a_pattern_is_rendered_without_its_whole_value_anchors() {
+    fn a_pattern_is_rendered_as_the_expression_the_whole_value_must_satisfy() {
         // (case, modelled expression, rendered expression)
-        let rows: [(&str, &str, &str); 12] = [
+        let rows: [(&str, &str, &str); 14] = [
             // Source: `smithy_query(query="shape",shape="ExperimentEntityName")`, the
             // target of `CreateTrialComponent$DisplayName`.
             (
@@ -762,27 +902,152 @@ mod tests {
             // Source: `smithy_query(query="shape",shape="ImageUri")`, the target of
             // `ContainerDefinition$Image`.
             ("a one-class expression", r"^[\S]+$", r"[\S]+"),
-            ("anchored at the start only", "^arn:aws:", "^arn:aws:"),
-            ("anchored at the end only", "[0-9]+$", "[0-9]+$"),
-            ("no anchor at all", r"\d{3}", r"\d{3}"),
+            // Source: `smithy_query(query="operation",operation="StartSession")` — the
+            // model anchors `ResourceIdentifier` at its START only, and the end it leaves
+            // open is stated with the run that end admits.
+            (
+                "the modelled session resource identifier",
+                r"^arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:.*\/",
+                r"arn:aws[a-z\-]*:sagemaker:[a-z0-9\-]*:[0-9]{12}:.*\/.*",
+            ),
+            // Source: `smithy_query(query="shape",shape="SecretArn")`, the target of
+            // `GitConfig$SecretArn` — the same start-anchored form on another member.
+            (
+                "the modelled secret ARN",
+                r"^arn:aws[a-z\-]*:secretsmanager:[a-z0-9\-]*:[0-9]{12}:secret:",
+                r"arn:aws[a-z\-]*:secretsmanager:[a-z0-9\-]*:[0-9]{12}:secret:.*",
+            ),
+            ("anchored at the end only", "[0-9]+$", ".*[0-9]+"),
+            ("no anchor at all", r"\d{3}", r".*\d{3}.*"),
+            // Source: `smithy_query(query="shape",shape="InferenceExperimentStatusReason")`
+            // — an expression that already leaves both ends open gains no second run.
+            ("the unconstrained run itself", ".*", ".*"),
             ("an escaped trailing dollar", r"^[a-z]+\$$", r"[a-z]+\$"),
-            // The pair is dropped POSITIONALLY — see
-            // `service_common::validation::unanchored`, which this module reads the rule
-            // from: the published expression is the service's own with that pair written
-            // around it, so an alternation does not keep it (a lambdacore recording shows
-            // AWS dropping it from a top-level alternation).
+            // An expression whose own BRANCHES carry the anchors already describes the
+            // whole value, so it is quoted as the model declares it; one whose branches do
+            // not is kept GROUPED, so the expression quoted still matches what the model's
+            // anchored text matched (`service_common::validation::whole_value_expression`,
+            // which this module reads the rule from).
             ("a fully anchored alternation", "^a$|^b$", "a$|^b"),
-            ("a half-anchored alternation", "^a|b$", "a|b"),
+            ("a half-anchored alternation", "^a|b$", "(a|b)"),
             ("an alternation inside a group", "^(a|b)$", "(a|b)"),
+            // A `^` that opens a character class negates it rather than anchoring, and a
+            // `$` inside one is the literal character.
             ("a negated character class", r"^[^/]+$", r"[^/]+"),
             ("a class holding a literal dollar", "^[a-z$]+$", "[a-z$]+"),
         ];
 
         for (case, modelled, expected) in rows {
-            let actual = unanchored(modelled);
+            let actual = whole_value_expression(modelled);
             assert_eq!(
                 actual, expected,
                 "case {case:?} ({modelled}): expected {expected:?}, got {actual:?}"
+            );
+            let stated = stated_clause(&Violation {
+                path: "member".to_string(),
+                kind: ViolationKind::Pattern(modelled.to_string()),
+                value: Some("rejected".to_string()),
+                sensitive: false,
+            });
+            assert_eq!(
+                stated,
+                format!(
+                    "Value 'rejected' at 'member'{CONSTRAINT_SEPARATOR}Member must satisfy \
+                     regular expression pattern: {expected}"
+                ),
+                "case {case:?} ({modelled}): the clause states the rendered expression, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// A clause about a COLLECTION member quotes the collection the request carried, and
+    /// nothing else about a clause changes.
+    #[test]
+    fn a_collection_clause_quotes_the_collection_the_request_carried() {
+        let violation = |path: &str, kind: ViolationKind, value: &str| Violation {
+            path: path.to_string(),
+            kind,
+            value: Some(value.to_string()),
+            sensitive: false,
+        };
+
+        // (case, the violation the walk found, the echo the collecting walk recovered, the
+        // value the clause states). Rows differ along the collection kind (map, list), its
+        // size (empty, one entry, several), the bound it broke (a minimum, a maximum),
+        // whether the request reached the renderer at all, and whether the value the walk
+        // stored is a collection summary in the first place.
+        type Row = (&'static str, Violation, Option<SubmittedEcho>, &'static str);
+        let rows: [Row; 7] = [
+            (
+                "an empty map, with no request to read",
+                violation("modelVariantActions", ViolationKind::MinLength(1), "0 entries"),
+                None,
+                "{}",
+            ),
+            (
+                "an empty list, with no request to read",
+                violation("desiredModelVariants", ViolationKind::MinLength(1), "0 items"),
+                None,
+                "[]",
+            ),
+            (
+                "a map the request carried",
+                violation("modelVariantActions", ViolationKind::MaxLength(2), "3 entries"),
+                Some(SubmittedEcho::Rendered(
+                    "{one=Retain, three=Promote, two=Remove}".to_string(),
+                )),
+                "{one=Retain, three=Promote, two=Remove}",
+            ),
+            (
+                "a list of structures the request carried",
+                violation(
+                    "searchExpression.filters",
+                    ViolationKind::MaxLength(20),
+                    "21 items",
+                ),
+                Some(SubmittedEcho::Rendered(
+                    "[Filter(name=ExperimentName, operator=Equals, value=one)]".to_string(),
+                )),
+                "[Filter(name=ExperimentName, operator=Equals, value=one)]",
+            ),
+            (
+                "a collection the collecting walk could not render",
+                violation(
+                    "searchExpression.filters",
+                    ViolationKind::MaxLength(20),
+                    "21 items",
+                ),
+                Some(SubmittedEcho::Unrendered),
+                "21 items",
+            ),
+            (
+                "an empty map whose echo is a rendering of it",
+                violation("modelVariantActions", ViolationKind::MinLength(1), "0 entries"),
+                Some(SubmittedEcho::Rendered("{}".to_string())),
+                "{}",
+            ),
+            (
+                "a value that is the caller's own bytes",
+                violation("name", ViolationKind::MinLength(1), ""),
+                None,
+                "",
+            ),
+        ];
+
+        for (case, found, echo, expected) in rows {
+            let echoes: Vec<SubmittedEcho> = echo.into_iter().collect();
+            let stated = quoting_collections(vec![found.clone()], &echoes);
+            assert_eq!(
+                stated[0].value.as_deref(),
+                Some(expected),
+                "case {case:?}: expected the clause to quote {expected:?}, got {:?}",
+                stated[0].value
+            );
+            assert_eq!(
+                (stated[0].path.as_str(), &stated[0].kind),
+                (found.path.as_str(), &found.kind),
+                "case {case:?}: the member and the requirement stay the framework's"
             );
         }
     }
@@ -1447,7 +1712,7 @@ mod tests {
                 .into_iter()
                 .map(|(member, rendered)| (member.to_string(), rendered.to_string()))
                 .collect();
-            let stated = refusal(&violations, &schemas, &submitted)
+            let stated = refusal(&violations, &schemas, &submitted, &HashMap::new())
                 .unwrap_or_else(|| panic!("case {case:?}: expected a stated refusal"));
             assert_eq!(
                 stated.message, expected,

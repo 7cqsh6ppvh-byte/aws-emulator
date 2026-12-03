@@ -21,8 +21,9 @@ use super::*;
 ///
 /// * it parses as a JSON object carrying those two keys,
 /// * every step declares a name no other step in the definition declares,
-/// * every `DependsOn` entry names another step the definition declares — never the
-///   waiting step itself, and never a step of a kind nothing can wait on
+/// * every `DependsOn` entry names another step the definition declares
+///   ([`depended_step_name`]) — never the waiting step itself, and never a step of a kind
+///   nothing can wait on
 ///   ([`PIPELINE_UNDEPENDABLE_STEP_TYPES`]) — and the resulting graph is acyclic,
 /// * every property reference to one of the pipeline's own parameters names a parameter
 ///   the definition declares, and
@@ -220,6 +221,33 @@ fn too_many_steps(declared: usize) -> String {
 /// its work over through under, as the SageMaker Python SDK's `CallbackStep` serialises its
 /// `sqs_queue_url`.
 const PIPELINE_STEP_QUEUE_KEY: &str = "SqsQueueUrl";
+
+/// The key a step REFERENCE names the step it addresses under — the other form a
+/// `DependsOn` entry takes beside the step's bare name ([`depended_step_name`]), where the
+/// entry is an object naming the step under this key and the condition the edge fires on
+/// under `Trigger`.
+const PIPELINE_STEP_REFERENCE_KEY: &str = "Step";
+
+/// The properties a step REFERENCE has, in the order a refusal lists them: the step it
+/// addresses and the condition the edge fires on.
+///
+/// The form's whole grammar, so a reference carrying any other property is refused as a
+/// parse failure ([`unparsable_step_reference`]): a recorded `CreatePipeline` refusal of a
+/// reference carrying a third property names exactly these two as the allowed ones.
+const PIPELINE_STEP_REFERENCE_PROPERTIES: [&str; 2] =
+    [PIPELINE_STEP_REFERENCE_KEY, PIPELINE_STEP_TRIGGER_KEY];
+
+/// The key a step reference names the condition its edge fires on under.
+const PIPELINE_STEP_TRIGGER_KEY: &str = "Trigger";
+
+/// The conditions a step reference's `Trigger` may name, in the order a refusal lists
+/// them: the three terminal statuses the step it addresses can reach, and the one that
+/// fires on any of them.
+///
+/// The value set belongs to the reference FORM rather than to one definition, so every
+/// `DependsOn` entry written that way is held to it; a recorded `CreatePipeline` refusal of
+/// a trigger outside the set lists exactly these four, in this order.
+const PIPELINE_STEP_TRIGGERS: [&str; 4] = ["Completed", "Failed", "Stopped", "Any"];
 
 /// The key a condition step lists the conditions it evaluates under, as the SageMaker
 /// Python SDK's `ConditionStep` serialises its `conditions`.
@@ -500,11 +528,17 @@ fn collect_pipeline_steps<'a>(
                 }
                 out.edges += entries.len();
                 for entry in entries {
-                    match entry.as_str() {
+                    // The REFERENCE form is parsed before the edge it names is resolved,
+                    // so a reference carrying a property the form does not have is a
+                    // definition the compiler never reads as a graph at all.
+                    if let Some(violation) = unparsable_step_reference(entry) {
+                        return Some(violation);
+                    }
+                    match depended_step_name(entry) {
                         Some(dependency) => depends_on.push(dependency),
                         None => {
                             return Some(format!(
-                                "step {name} declares a DependsOn entry that is not a step name"
+                                "step {name} declares a DependsOn entry that names no step"
                             ));
                         }
                     }
@@ -571,6 +605,78 @@ fn collect_pipeline_steps<'a>(
         }
     }
     None
+}
+
+/// Why a `DependsOn` entry written in the REFERENCE form cannot be parsed as one, or
+/// `None` when it can be — and `None` for an entry that is not an object at all, which is
+/// the step's bare name.
+///
+/// A step reference has exactly the two properties
+/// [`PIPELINE_STEP_REFERENCE_PROPERTIES`] names, one of which — the step it addresses — it
+/// must carry, and the condition it fires on is one of
+/// [`PIPELINE_STEP_TRIGGERS`]. A reference that breaks any of the three is a document the
+/// definition's own grammar does not admit: SageMaker refuses it as a PARSE failure, before
+/// any rule about the graph the definition describes, naming the property it could not
+/// place, the one it needed, or the value it could not read. The property named is the
+/// first unknown one the document carries.
+fn unparsable_step_reference(entry: &::serde_json::Value) -> Option<String> {
+    let members = entry.as_object()?;
+    if let Some(unknown) = members.keys().find(|property| {
+        !PIPELINE_STEP_REFERENCE_PROPERTIES.contains(&property.as_str())
+    }) {
+        return Some(format!(
+            "{PIPELINE_DEFINITION_UNREADABLE}Cannot parse object, unknown property \
+             '{unknown}'. Allowed properties are: {}.",
+            PIPELINE_STEP_REFERENCE_PROPERTIES.join(", ")
+        ));
+    }
+    if members
+        .get(PIPELINE_STEP_REFERENCE_KEY)
+        .and_then(::serde_json::Value::as_str)
+        .is_none()
+    {
+        return Some(format!(
+            "{PIPELINE_DEFINITION_UNREADABLE}Cannot parse object, missing required property \
+             '{PIPELINE_STEP_REFERENCE_KEY}'."
+        ));
+    }
+    let trigger = members.get(PIPELINE_STEP_TRIGGER_KEY)?;
+    // A trigger written as anything but one of the conditions is quoted as the document
+    // wrote it, so a caller reads back the value it has to correct.
+    let named = trigger
+        .as_str()
+        .map_or_else(|| trigger.to_string(), str::to_string);
+    (!PIPELINE_STEP_TRIGGERS.contains(&named.as_str())).then(|| {
+        format!(
+            "{PIPELINE_DEFINITION_UNREADABLE}Invalid {PIPELINE_STEP_TRIGGER_KEY} value: \
+             '{named}'. Valid values are: {}.",
+            PIPELINE_STEP_TRIGGERS.join(", ")
+        )
+    })
+}
+
+/// How SageMaker opens the refusal of a definition it cannot READ — a document outside the
+/// grammar, which it reports before anything about the graph that document describes.
+const PIPELINE_DEFINITION_UNREADABLE: &str = "Unable to parse pipeline definition. ";
+
+/// The step one `DependsOn` entry names, or `None` for an entry that names no step at all.
+///
+/// A `DependsOn` entry identifies another step of the same definition, and the schema gives
+/// two forms for that: the step's NAME on its own, and a step REFERENCE object, which names
+/// the step under `Step` and says under `Trigger` when the edge fires. Both name the same
+/// step, so both resolve here; an entry carrying neither (a number, a list, an object
+/// naming no step) names nothing the graph could wait for.
+///
+/// The one reading of a dependency reference: the resolution, the cycle walk and every
+/// refusal read the edges this collected, so no two of them can disagree about which step
+/// an entry named — and so a definition is diagnosed by the step its edge TARGETS whichever
+/// form names it.
+fn depended_step_name(entry: &::serde_json::Value) -> Option<&str> {
+    entry.as_str().or_else(|| {
+        entry
+            .get(PIPELINE_STEP_REFERENCE_KEY)
+            .and_then(::serde_json::Value::as_str)
+    })
 }
 
 /// Whether the steps' `DependsOn` edges form a cycle, i.e. whether the definition's

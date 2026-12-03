@@ -233,6 +233,109 @@ fn unparsable_date(name: &str) -> SearchError {
     ))
 }
 
+/// The TYPE the search index holds a property under, which is what decides the operators a
+/// filter on it may use ([`IndexedType::admits`]).
+///
+/// `Filter$Operator`'s doc states operator support PER PROPERTY TYPE — `Contains` and `In`
+/// are "Only supported for text properties" — so the type is the one fact such a filter has
+/// to be weighed against, and it is read off the MODEL: the shape the record declares the
+/// property as. Text is every string-typed property (an enumerated one included: a string
+/// shape is what codegen gives it, and its members are text), and the three value types
+/// `Search` documents querying against beside text are the other three members here ("You
+/// can query against the following value types: numeric, text, Boolean, and timestamp").
+///
+/// THE OTHER DIRECTION the same doc states — the four relational operators are "Not
+/// supported for text properties" — is NOT an admission rule: a recorded `Search` answers
+/// `GreaterThan` on a text property HTTP 200 with the resources the rest of the expression
+/// selects, so what "not supported" means there is that text has no ordering to compare and
+/// the comparison therefore holds for nothing ([`Scalar::ordering`]), not that the filter is
+/// refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IndexedType {
+    Text,
+    Number,
+    Boolean,
+    Datetime,
+}
+
+impl IndexedType {
+    /// The type's name as a refusal states it.
+    fn stated(self) -> &'static str {
+        match self {
+            Self::Text => "TEXT",
+            Self::Number => "NUMBER",
+            Self::Boolean => "BOOLEAN",
+            Self::Datetime => "DATETIME",
+        }
+    }
+
+    /// The operators a filter on a property of this type may use, in the order a refusal
+    /// lists them.
+    ///
+    /// The order is [`STATED_OPERATOR_ORDER`], the one order this service lists the
+    /// operators in, filtered by [`Self::admits`].
+    fn operators(self) -> Vec<&'static str> {
+        STATED_OPERATOR_ORDER
+            .iter()
+            .copied()
+            .filter(|operator| self.admits(operator))
+            .collect()
+    }
+
+    /// Whether a filter on a property of this type may use `operator`: every type but TEXT
+    /// admits every operator except the two `Filter$Operator` documents "Only supported for
+    /// text properties", and TEXT admits them all (see the type's own docs for the other
+    /// direction).
+    fn admits(self, operator: &str) -> bool {
+        let text_only = operator == OPERATOR_CONTAINS || operator == OPERATOR_IN;
+        match self {
+            Self::Text => true,
+            Self::Number | Self::Boolean | Self::Datetime => !text_only,
+        }
+    }
+}
+
+/// The order this service lists the `Operator` members in when it states the operators a
+/// property type admits: the two equality operators, the two LESS relational ones, the two
+/// GREATER ones, the substring one, the two existence ones and last the comma-delimited
+/// one.
+///
+/// Neither the order the model declares them in
+/// (`smithy_query(query="shape",shape="Operator")` declares `Equals`, `NotEquals`,
+/// `GreaterThan`, `GreaterThanOrEqualTo`, `LessThan`, `LessThanOrEqualTo`, `Contains`,
+/// `Exists`, `NotExists`, `In`) nor a sort of them: a recorded refusal of `Contains` on a
+/// timestamp-typed property lists the eight operators that type admits as `[Equals,
+/// NotEquals, LessThan, LessThanOrEqualTo, GreaterThan, GreaterThanOrEqualTo, Exists,
+/// NotExists]`, which is this order with the two text-only members taken out. Holding the
+/// whole order here, once, is what makes every type's listing the same enumeration of the
+/// same table rather than a list written out per type.
+const STATED_OPERATOR_ORDER: [&str; 10] = [
+    "Equals",
+    "NotEquals",
+    "LessThan",
+    "LessThanOrEqualTo",
+    "GreaterThan",
+    "GreaterThanOrEqualTo",
+    OPERATOR_CONTAINS,
+    OPERATOR_EXISTS,
+    OPERATOR_NOT_EXISTS,
+    OPERATOR_IN,
+];
+
+/// What a refusal says about a filter whose `Operator` the property's indexed type does not
+/// admit: the operator as the request wrote it, the property as the request named it, that
+/// property's type, and the operators that type does admit.
+///
+/// Fixed text around four variable parts, all of them the request's own or the model's.
+fn unsupported_operator(operator: &str, name: &str, property: IndexedType) -> SearchError {
+    crate::scaffolded::Scaffolded::validation(format!(
+        "Operation {operator} is unsupported for {name} property of type {}. Supported \
+         Operations are [{}].",
+        property.stated(),
+        property.operators().join(", ")
+    ))
+}
+
 /// What `Search` refuses a `NextToken` it never issued, and one it issued for a boundary
 /// the result set no longer holds, with: the two are the same fact to the caller — the token
 /// resolves to no page of this result set.
@@ -340,20 +443,52 @@ fn tagged_scalar_property(entity: Option<&'static ::aws_smithy_schema::Schema>, 
     })
 }
 
+/// The TYPE the search index holds the property `path` names under, or `None` for a path
+/// whose type the model does not state.
+///
+/// Decided from the MODEL, as far as a path is resolved against it ([`property_path`]):
+/// only a path that IS a member of the record's shape has a type here, because a member
+/// schema carries its own shape type but not the members of the shape it targets — so a
+/// longer path (`Tags.<key>`, `InputDataConfig.ChannelName`, `Parameters.<name>`) addresses
+/// something whose type this cannot state, and neither can a member the record declares as
+/// a list, a map, a structure or a union: what a filter on one of those compares is a value
+/// nested inside it. A property with no type here admits every modelled operator, which is
+/// the fail-safe direction — the comparison then simply selects what it selects
+/// ([`Scalar`]).
+fn indexed_type(
+    entity: Option<&'static ::aws_smithy_schema::Schema>,
+    path: &str,
+) -> Option<IndexedType> {
+    let segments = path_segments(path);
+    if segments.len() != 1 {
+        return None;
+    }
+    let member = declared_member_schema(entity, segments[0])?;
+    // An enumerated type is a STRING shape at the schema level (its members are text), and
+    // an intEnum an integer one, so neither needs a branch of its own here.
+    match member.shape_type() {
+        ::aws_smithy_schema::ShapeType::String => Some(IndexedType::Text),
+        ::aws_smithy_schema::ShapeType::Byte
+        | ::aws_smithy_schema::ShapeType::Short
+        | ::aws_smithy_schema::ShapeType::Integer
+        | ::aws_smithy_schema::ShapeType::Long
+        | ::aws_smithy_schema::ShapeType::Float
+        | ::aws_smithy_schema::ShapeType::Double
+        | ::aws_smithy_schema::ShapeType::BigInteger
+        | ::aws_smithy_schema::ShapeType::BigDecimal => Some(IndexedType::Number),
+        ::aws_smithy_schema::ShapeType::Boolean => Some(IndexedType::Boolean),
+        ::aws_smithy_schema::ShapeType::Timestamp => Some(IndexedType::Datetime),
+        _ => None,
+    }
+}
+
 /// Whether `path` names a property the record's modelled shape declares as a TIMESTAMP,
 /// which is what makes the filter value written for it a date-time rather than free text.
 ///
-/// Only a path that IS the member is one: a longer path addresses something nested inside
-/// the member it names, and a timestamp has nothing nested inside it.
+/// Read through [`indexed_type`], so one reading of the model decides both the type a
+/// refusal states and the type a value is parsed against.
 fn timestamp_property(entity: Option<&'static ::aws_smithy_schema::Schema>, path: &str) -> bool {
-    let segments = path_segments(path);
-    segments.len() == 1
-        && declared_member_schema(entity, segments[0]).is_some_and(|member| {
-            matches!(
-                member.shape_type(),
-                ::aws_smithy_schema::ShapeType::Timestamp
-            )
-        })
+    indexed_type(entity, path) == Some(IndexedType::Datetime)
 }
 
 /// `path` as the segments it addresses in a rendered resource, or `None` when its first
@@ -591,8 +726,9 @@ fn validate_expression(
 }
 
 /// Refuse a filter whose property the record's shape does not declare, whose operator is
-/// not a modelled `Operator`, which carries no value for an operator that compares one, or
-/// whose value names no instant where the property it compares is a timestamp.
+/// not a modelled `Operator`, whose operator the property's indexed TYPE does not admit,
+/// which carries no value for an operator that compares one, or whose value names no
+/// instant where the property it compares is a timestamp.
 fn validate_filter(
     filter: &Filter,
     entity: Option<&'static ::aws_smithy_schema::Schema>,
@@ -606,6 +742,16 @@ fn validate_filter(
             "Filter Operator must be one of {}; got \"{operator}\".",
             OPERATOR_VALUES.join(", ")
         )));
+    }
+    // Operator support is PER PROPERTY TYPE: `Contains` and `In` are "Only supported for
+    // text properties" (`Filter$Operator`), so one of them on a property of any other type
+    // is refused BEFORE the index is consulted — a filter that could never apply is not a
+    // filter that selected nothing, and answering it with "nothing matched" tells a caller
+    // its resources do not exist.
+    if let Some(property) = indexed_type(entity, &filter.name) {
+        if !property.admits(operator) {
+            return Err(unsupported_operator(operator, &filter.name, property));
+        }
     }
     let compares_a_value = operator != OPERATOR_EXISTS && operator != OPERATOR_NOT_EXISTS;
     if compares_a_value && filter.value.is_none() {

@@ -50,10 +50,15 @@ use std::sync::Arc;
 // handlers that enforce a constraint the model cannot express.
 pub(crate) mod validation;
 
-/// The one refusal this service states from the REQUEST rather than from the violations
+/// The refusals this service states from the REQUEST rather than from the violations
 /// alone — a constraint a list's ELEMENTS break, stated at the list member quoting the list
-/// the request sent — and the operation wrapper it is applied in
-/// ([`list_element_refusals::StatedFromRequest`]).
+/// the request sent, and a clause about a COLLECTION member, which quotes the collection the
+/// request carried — and the operation wrapper they are applied in
+/// ([`refusals_stated_from_request::StatedFromRequest`]).
+mod refusals_stated_from_request;
+
+/// Which LIST a clause stated at a list member may quote — the half of that clause the
+/// framework's own walk cannot carry ([`list_element_refusals::quotable_lists`]).
 mod list_element_refusals;
 
 /// Whether IAM lets a request perform the action it names, which the ML Lineage reads decide
@@ -96,9 +101,10 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// Held for the same reason the presigned-session route is.
     studio_landing: studio_landing::StudioLandingRoute<Eng>,
     /// The wrapper every routable request is served through, so a constraint a list's
-    /// ELEMENTS break is stated at the list member quoting the list the request sent; see
-    /// [`list_element_refusals`]. Held for the same reason the route above is.
-    stated_from_request: list_element_refusals::StatedFromRequest,
+    /// ELEMENTS break is stated at the list member quoting the list the request sent, and a
+    /// clause about a collection member quotes that collection; see
+    /// [`refusals_stated_from_request`]. Held for the same reason the route above is.
+    stated_from_request: refusals_stated_from_request::StatedFromRequest,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -109,7 +115,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             presigned_session: presigned_session::PresignedSessionRoute::new(Arc::clone(&engine)),
             studio_landing: studio_landing::StudioLandingRoute::new(Arc::clone(&engine)),
-            stated_from_request: list_element_refusals::StatedFromRequest,
+            stated_from_request: refusals_stated_from_request::StatedFromRequest,
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -134,6 +140,18 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
 
     /// The route that serves a request addressed at one of the ADDRESSES this service
     /// published for a caller to follow, rather than at a modelled operation.
+    ///
+    /// Matching the method and the path is ROUTING and nothing else: it decides which route
+    /// answers the fetch, never that the fetch may be answered. The CREDENTIAL such an
+    /// address carries is the grant token `CreatePresignedDomainUrl` minted into it, and
+    /// each route verifies that token for itself before it reads or writes anything of the
+    /// resource — a fetch carrying no token, a token no grant of that resource holds, one
+    /// whose window the clock has closed, or one belonging to another domain is answered
+    /// `403` and nothing else (`presigned_session::PresignedSessionRoute::serve`,
+    /// `studio_landing::StudioLandingRoute::serve`). The framework cannot do it for them:
+    /// these addresses are fetched by a browser, which presents no SigV4 credential, so the
+    /// token in the URL is the only credential there is to check and the route that
+    /// published it is the only layer that holds what to check it against.
     fn published_address_route(&self, method: &str, uri: &str) -> Option<&dyn ErasedOperation> {
         self.presigned_session_route(method, uri)
             .or_else(|| self.studio_landing_route(method, uri))
@@ -171,7 +189,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // Studio domain's landing `Url` — are claimed by their PATH: such an address is
         // fetched by a browser, which presents no credential scope and names no route key,
         // so nothing else would claim it (see [`presigned_session::PresignedSessionRoute`]
-        // and [`studio_landing::StudioLandingRoute`]).
+        // and [`studio_landing::StudioLandingRoute`]). Claiming is routing alone: the grant
+        // token the address carries is the credential, and the route that published it
+        // verifies that token itself before answering anything (see
+        // [`Self::published_address_route`]).
         if self
             .published_address_route(parts.method.as_str(), &parts.uri.to_string())
             .is_some()
@@ -197,13 +218,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // The model binds no operation to the addresses this service published for a caller
         // to follow — an opened session is not an API call, and neither is a landing page:
-        // both are what the API's URL leads to — so those addresses are served here.
+        // both are what the API's URL leads to — so those addresses are served here. The
+        // route, not this decision, verifies the grant token such an address carries (see
+        // [`Self::published_address_route`]).
         //
         // Every OTHER request the generated routing table can serve is served through the
-        // wrapper that states the one refusal this service words from the REQUEST — a
+        // wrapper that states the refusals this service words from the REQUEST — a
         // constraint a list's ELEMENTS break, stated at the list member quoting the list the
-        // request sent (see [`list_element_refusals`]) — which delegates to that same table
-        // entry for everything else. The routing stays the model's: a request whose target
+        // request sent, and a clause about a collection member, which quotes that collection
+        // (see [`refusals_stated_from_request`]) — which delegates to that same table entry
+        // for everything else. The routing stays the model's: a request whose target
         // names no modelled operation is declined here, so the framework answers it as the
         // unroutable request it is.
         if let Some(route) = self.published_address_route(req.method(), req.uri()) {
@@ -230,16 +254,26 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `validation`, which restates the code (`ValidationException`)
         // together with the message: a chosen `Refused` replaces both.
         //
-        // It is handed the violations ALONE — no request — so the one clause whose value
-        // half is the request's own (the list a failed ELEMENT belongs to) cannot be
-        // stated here: `list_element_refusals` answers that before this walk is reached,
-        // through the SAME renderer, so the wording cannot differ between the two paths.
+        // It is handed the violations ALONE — no request — so the clauses whose value half
+        // is the request's own cannot be stated in full here: the list a failed ELEMENT
+        // belongs to, and the collection a clause about a collection member quotes. Both are
+        // answered by `refusals_stated_from_request` before this walk is reached, through the
+        // SAME renderer, so the wording cannot differ between the two paths. The one
+        // collection clause that needs no request is the EMPTY collection, which its own
+        // size summary determines completely, so it is stated here — for every operation of
+        // this service, including the ones that wrapper does not collect.
         //
         // Every other refusal class keeps the framework's wording: an unauthenticated
         // caller is answered by the framework's own 403.
         match refusal {
             Refusal::Invalid(violations) => {
-                validation::refusal(violations, &[], &std::collections::HashMap::new())
+                let stated = validation::quoting_collections(violations.clone(), &[]);
+                validation::refusal(
+                    &stated,
+                    &[],
+                    &std::collections::HashMap::new(),
+                    &std::collections::HashMap::new(),
+                )
             }
             _ => None,
         }

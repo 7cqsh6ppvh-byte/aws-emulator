@@ -293,7 +293,10 @@ async fn search_expression_selects_exactly_the_resources_it_holds_for() {
         (
             "ordering-operator-on-a-text-property-matches-nothing",
             // "Not supported for text properties": a name has no ordering to compare, so
-            // the comparison selects nothing rather than ordering the text.
+            // the comparison selects nothing rather than ordering the text. The filter is
+            // ANSWERED rather than refused, which a recorded `Search` of this shape shows;
+            // the operators a property type does not admit at all are
+            // `tests/all/search_filter_operator_admission.rs`'s.
             json!({ "Filters": [{
                 "Name": "ExperimentName",
                 "Operator": "GreaterThan",
