@@ -27,7 +27,7 @@
 //! applied to an attested quantity is exact integer arithmetic and a stored
 //! value round-trips to the modeled decimal string unchanged.
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use super::{apply_rate, prorate, ComAmazonawsBillingAwsbillingState, MINOR_UNITS_PER_UNIT};
 
@@ -67,6 +67,20 @@ pub const ATTESTATION_STATUS_REJECTED: &str = "REJECTED";
 
 /// `DISBURSED`, a terminal status (same doc).
 pub const ATTESTATION_STATUS_DISBURSED: &str = "DISBURSED";
+
+/// How long a requested cancellation takes to take effect, i.e. how long an
+/// attestation carries `PENDING_CANCELLATION` before it reaches the terminal
+/// `CANCELLED`.
+///
+/// A span this emulator chooses — AWS publishes none for it — kept short enough
+/// that a caller can watch a cancellation settle and long enough that a caller
+/// reading the attestation straight after the call still observes the
+/// `PENDING_CANCELLATION` the modeled `InvestmentAttestationStatus` declares,
+/// the reading [`super::SOURCE_VIEW_PROPAGATION`] takes for the one other span
+/// of this service's clock. The instant the cancellation falls due is stored on
+/// the record ([`ContractualInvestmentAttestation::cancellation_completes_at`]),
+/// so nothing waits for the clock to pass.
+pub const CANCELLATION_SETTLEMENT: Duration = Duration::from_secs(3);
 
 /// The `resourceType` an error reports for an investment summary of a contract.
 pub const INVESTMENT_SUMMARY_RESOURCE_TYPE: &str = "investmentsummary";
@@ -456,6 +470,18 @@ pub struct ContractualInvestmentAttestation {
     /// a safe retry repeats, which answers with this attestation instead of
     /// submitting a second one.
     pub client_token: Option<String>,
+    /// "The reason for the cancellation", as the call that asked for it carried
+    /// it — `None` while nobody has asked. No modeled member reports it, so it
+    /// is kept for the record of why the attestation ended rather than to be
+    /// read back out.
+    pub cancellation_reason: Option<String>,
+    /// The instant a requested cancellation takes effect, while one is on its
+    /// way: the record carries `PENDING_CANCELLATION` until then and the
+    /// terminal `CANCELLED` from then
+    /// ([`ComAmazonawsBillingAwsbillingState::settle_due_cancellations`]), one
+    /// [`CANCELLATION_SETTLEMENT`] after the call that asked. `None` for an
+    /// attestation with no cancellation on its way, settled ones included.
+    pub cancellation_completes_at: Option<SystemTime>,
 }
 
 impl std::fmt::Debug for ContractualInvestmentAttestation {
@@ -483,6 +509,8 @@ impl std::fmt::Debug for ContractualInvestmentAttestation {
                 &self.additional_recipients.len(),
             )
             .field("client_token", &self.client_token)
+            .field("cancellation_reason", &self.cancellation_reason)
+            .field("cancellation_completes_at", &self.cancellation_completes_at)
             .finish()
     }
 }
@@ -549,6 +577,31 @@ impl ContractualInvestmentAttestation {
             ATTESTATION_STATUS_PENDING_C_LEVEL_APPROVAL | ATTESTATION_STATUS_PENDING_REVIEW
         )
     }
+
+    /// Whether a cancellation of this attestation has already been asked for,
+    /// so asking again performs nothing further: the record either waits for
+    /// the cancellation to take effect or has reached the `CANCELLED` it takes
+    /// the attestation to.
+    pub fn cancellation_requested(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            ATTESTATION_STATUS_PENDING_CANCELLATION | ATTESTATION_STATUS_CANCELLED
+        )
+    }
+
+    /// Record that the cancellation of this attestation was asked for at `now`,
+    /// for the reason `reason`.
+    ///
+    /// The attestation moves to `PENDING_CANCELLATION` and its cancellation
+    /// falls due one [`CANCELLATION_SETTLEMENT`] later, which is when it
+    /// reaches the terminal `CANCELLED` — so the value it claims against its
+    /// investment is released then, not at the instant it was asked for.
+    pub fn request_cancellation(&mut self, reason: &str, now: SystemTime) {
+        self.status = ATTESTATION_STATUS_PENDING_CANCELLATION.to_string();
+        self.updated_at = now;
+        self.cancellation_reason = Some(reason.to_string());
+        self.cancellation_completes_at = Some(now + CANCELLATION_SETTLEMENT);
+    }
 }
 
 impl ComAmazonawsBillingAwsbillingState {
@@ -585,6 +638,53 @@ impl ComAmazonawsBillingAwsbillingState {
                 contract_arn,
                 investment_summary_id,
             ))
+    }
+
+    /// The attestation `attestation_id` submitted under the contract
+    /// `contract_arn`, or `None` when that contract records none under that id.
+    pub fn investment_attestation(
+        &self,
+        contract_arn: &str,
+        attestation_id: &str,
+    ) -> Option<&ContractualInvestmentAttestation> {
+        self.investment_attestations
+            .get(&ContractualInvestmentAttestation::key_of(
+                contract_arn,
+                attestation_id,
+            ))
+    }
+
+    /// Take every attestation whose requested cancellation has fallen due by
+    /// `now` to the terminal `CANCELLED`, dating the record at the instant the
+    /// cancellation took effect rather than at this reading of the clock.
+    ///
+    /// What the clock already owed, materialised before the store is read: a
+    /// cancellation asked for one [`CANCELLATION_SETTLEMENT`] ago has taken
+    /// effect whether or not anybody asked about it, so every read reports it
+    /// and the value a cancelled attestation no longer claims
+    /// ([`Self::attested_value_claimed_minor`]) is free for another submission.
+    /// Convergent: an attestation whose cancellation has taken effect carries
+    /// no due instant any more, so a second pass moves nothing.
+    pub fn settle_due_cancellations(&mut self, now: SystemTime) {
+        let due: Vec<String> = self
+            .investment_attestations
+            .iter()
+            .filter(|(_, held)| {
+                held.cancellation_completes_at
+                    .is_some_and(|completes_at| completes_at <= now)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in due {
+            let Some(held) = self.investment_attestations.get_mut(&key) else {
+                continue;
+            };
+            let Some(completed_at) = held.cancellation_completes_at.take() else {
+                continue;
+            };
+            held.status = ATTESTATION_STATUS_CANCELLED.to_string();
+            held.updated_at = completed_at;
+        }
     }
 
     /// The investment summaries recorded under the contract `contract_arn`,

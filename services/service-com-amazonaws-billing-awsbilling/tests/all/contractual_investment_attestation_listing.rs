@@ -275,6 +275,10 @@ fn recorded_attestation(
         },
         additional_recipients: Vec::new(),
         client_token: None,
+        // Nothing has asked for these records to be cancelled, so none carries
+        // a reason or a cancellation on its way.
+        cancellation_reason: None,
+        cancellation_completes_at: None,
     }
 }
 

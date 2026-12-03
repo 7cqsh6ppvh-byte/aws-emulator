@@ -259,6 +259,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             unavailable_store("the private pricing contract store is unavailable")
         })?;
         let mut state = state.lock();
+        // What the clock already owed the store, materialised before anything
+        // is read off it: an attestation whose cancellation has taken effect
+        // claims none of its investment's capped value any more, so the room
+        // this submission is weighed against is the room there is now.
+        state.settle_due_cancellations(now);
 
         // The contract the attested investment belongs to. Taken by value: the
         // record is read for its document id, restrictions and investment
@@ -481,6 +486,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             approver,
             additional_recipients,
             client_token: input.client_token.clone(),
+            // Nobody has asked for this attestation to be cancelled, so there
+            // is no reason to record and no cancellation on its way.
+            cancellation_reason: None,
+            cancellation_completes_at: None,
         };
         let stored = state.record_investment_attestation(attestation);
         // The insert cannot report `false` here: it decides the same predicate

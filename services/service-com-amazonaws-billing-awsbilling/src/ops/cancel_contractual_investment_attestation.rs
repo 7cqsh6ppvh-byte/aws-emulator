@@ -1,15 +1,44 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CancelContractualInvestmentAttestation
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CancelContractualInvestmentAttestation`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: the cancellation this asks for is recorded on the stored
+//! attestation
+//! ([`crate::state::ComAmazonawsBillingAwsbillingState::investment_attestations`]),
+//! where a read of the contract's attestations reports the status it moved to.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CancelContractualInvestmentAttestation::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! What this handler decides, in order, and what each decision is made from:
+//!
+//! * the contract. An ARN outside the caller's account is refused before any
+//!   existence lookup (the account boundary every ARN-addressed operation of
+//!   this service draws, [`crate::state::is_caller_account_arn`]); an ARN of
+//!   the caller's own account that no stored contract answers to, and an
+//!   `attestationId` that contract records nothing under, are each the modeled
+//!   404.
+//! * whether the attestation can still be cancelled. "You can cancel an
+//!   attestation only while it is still pending (its `isCancellable` value is
+//!   `true`)": one waiting for its executive approval or for review
+//!   ([`crate::state::ContractualInvestmentAttestation::is_cancellable`]) is
+//!   cancelled, and one that has been disbursed or rejected is the modeled
+//!   409 — its outcome is already settled, so there is nothing left to cancel.
+//! * idempotency. "This operation is idempotent, so retrying is safe", so an
+//!   attestation whose cancellation this API already took — one waiting for it
+//!   to take effect, and one it has already taken to `CANCELLED` — is answered
+//!   with the same empty success and nothing further is performed, including
+//!   the reason and the instant the first call recorded.
+//!
+//! A cancellation does not land the attestation in its terminal status at
+//! once: the record moves to `PENDING_CANCELLATION`, the non-terminal status
+//! the modeled `InvestmentAttestationStatus` declares for an attestation whose
+//! cancellation has been asked for, and reaches `CANCELLED` one
+//! [`crate::state::CANCELLATION_SETTLEMENT`] later — at which point the value
+//! it claimed against its investment's cap is released. That is a change the
+//! CLOCK owes, so the due instant is stored and every reader materialises what
+//! has fallen due ([`crate::state::ComAmazonawsBillingAwsbillingState::settle_due_cancellations`])
+//! rather than anything waiting for it.
+//!
+//! The operation reports nothing: its modeled response carries no member, so
+//! what a caller learns from it is the status the attestation now reports
+//! through `ListContractualInvestmentAttestations`.
 //!
 //! ## Shape of an operation
 //!
@@ -118,6 +147,68 @@ impl From<CancelContractualInvestmentAttestationErrorModeled> for CancelContract
     }
 }
 
+/// The modeled 404 `ResourceNotFoundException` for a `contractArn` this store
+/// holds no private pricing contract under: the sentence the model documents
+/// for the error class ([`crate::state::ARN_NOT_FOUND_MESSAGE`]), beside the
+/// ARN and resource type the error's own members report — the wording
+/// `ListContractualInvestmentAttestations` and
+/// `CreateContractualInvestmentAttestation` refuse the same ARN with.
+fn contract_not_found(contract_arn: &str) -> CancelContractualInvestmentAttestationError {
+    CancelContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: crate::state::ARN_NOT_FOUND_MESSAGE.to_string(),
+            resource_id: contract_arn.to_string(),
+            resource_type: crate::state::CONTRACT_RESOURCE_TYPE.to_string(),
+        },
+    )
+    .into()
+}
+
+/// The modeled 404 `ResourceNotFoundException` for an `attestationId` the
+/// contract records nothing under, naming what kind of resource did not resolve
+/// in the sentence ([`crate::state::not_found_message`], the crate's one
+/// wording for it) and which one in the error's own members.
+fn attestation_not_found(attestation_id: &str) -> CancelContractualInvestmentAttestationError {
+    CancelContractualInvestmentAttestationErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: crate::state::not_found_message("attestation"),
+            resource_id: attestation_id.to_string(),
+            resource_type: crate::state::ATTESTATION_RESOURCE_TYPE.to_string(),
+        },
+    )
+    .into()
+}
+
+/// The modeled 409 `ConflictException` for an attestation whose outcome is
+/// already settled: "You can cancel an attestation only while it is still
+/// pending", so a disbursed or rejected one has nothing left to cancel. The
+/// status it carries is what makes the request conflict with it, so the
+/// sentence names it.
+fn not_pending(
+    attestation: &crate::state::ContractualInvestmentAttestation,
+) -> CancelContractualInvestmentAttestationError {
+    CancelContractualInvestmentAttestationErrorModeled::ConflictException(ConflictException {
+        message: format!(
+            "Attestation {} is {} and is no longer pending, so it can't be cancelled.",
+            attestation.attestation_id, attestation.status
+        ),
+        resource_id: attestation.attestation_id.clone(),
+        resource_type: crate::state::ATTESTATION_RESOURCE_TYPE.to_string(),
+    })
+    .into()
+}
+
+/// The modeled 500 `InternalServerException` for a store this process cannot
+/// reach, so no cancellation is reported for a request nothing could record.
+fn unavailable_store(message: &str) -> CancelContractualInvestmentAttestationError {
+    CancelContractualInvestmentAttestationErrorModeled::InternalServerException(
+        InternalServerException {
+            message: message.to_string(),
+        },
+    )
+    .into()
+}
+
 /// The `CancelContractualInvestmentAttestation` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -154,18 +245,92 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CancelContractualInvestmentAttestation` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CancelContractualInvestmentAttestationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // Every modeled constraint (the `contractArn` and `attestationId`
+        // patterns and lengths, the 1..80 of the cancellation reason) is
+        // refused by the request boundary before this runs, so reaching here
+        // means the input satisfies all of them.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CancelContractualInvestmentAttestation"))
+        // ONE instant for the whole call: the same `now` settles what the clock
+        // already owed and dates the cancellation this call asks for.
+        let now = std::time::SystemTime::now();
+
+        // The account boundary, drawn before any existence lookup, so the
+        // answer to a foreign-account ARN never depends on whether a contract
+        // exists there.
+        if !crate::state::is_caller_account_arn(&input.contract_arn) {
+            return Err(
+                CancelContractualInvestmentAttestationErrorModeled::AccessDeniedException(
+                    crate::state::cross_account_access_denied(
+                        Self::NAME,
+                        &input.contract_arn,
+                        &*self.engine,
+                        ctx,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| unavailable_store("the private pricing contract store is unavailable"))?;
+        let mut state = state.lock();
+        // What the clock already owed the store, materialised before it is
+        // read: a cancellation asked for earlier has taken effect by now, so
+        // this call decides against the status the attestation carries at this
+        // instant rather than the one it carried when it was last written.
+        state.settle_due_cancellations(now);
+
+        // The contract is resolved before the attestation it holds, so a
+        // `contractArn` that names no contract of this account is reported as
+        // the ARN that resolved to nothing rather than as a missing
+        // attestation.
+        if !state
+            .private_pricing_contracts
+            .contains_key(&input.contract_arn)
+        {
+            return Err(contract_not_found(&input.contract_arn));
+        }
+        let mut attestation = state
+            .investment_attestation(&input.contract_arn, &input.attestation_id)
+            .cloned()
+            .ok_or_else(|| attestation_not_found(&input.attestation_id))?;
+
+        // "This operation is idempotent, so retrying is safe": a cancellation
+        // this API already took leaves nothing further to perform, so the
+        // reason and the instant the FIRST call recorded stand and the retry is
+        // answered with the same empty success.
+        if attestation.cancellation_requested() {
+            return Ok(CancelContractualInvestmentAttestationOutput {});
+        }
+        // "You can cancel an attestation only while it is still pending (its
+        // isCancellable value is true)."
+        if !attestation.is_cancellable() {
+            return Err(not_pending(&attestation));
+        }
+
+        attestation.request_cancellation(&input.reason, now);
+        let stored = state.record_investment_attestation(attestation);
+        // The insert replaces the record this call read under the same key,
+        // under the same lock, so it cannot be refused for want of room.
+        debug_assert!(
+            stored,
+            "cancelling an attestation the store holds must replace that very record"
+        );
+
+        // The record of a state-changing call: which attestation of which
+        // contract a cancellation was asked for. Nothing the request carries
+        // beyond those identifiers is recorded — neither the caller's reason
+        // nor anything of the approver or the contract document, both
+        // `@sensitive`.
+        tracing::info!(
+            operation = Self::NAME,
+            account_id = %crate::state::caller_account_id(),
+            contract_arn = %input.contract_arn,
+            attestation_id = %input.attestation_id,
+            outcome = "cancellation_requested",
+            "asked for an investment attestation to be cancelled"
+        );
+
+        Ok(CancelContractualInvestmentAttestationOutput {})
     }
 }
