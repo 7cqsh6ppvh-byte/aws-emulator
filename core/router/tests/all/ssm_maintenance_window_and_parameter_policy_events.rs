@@ -105,6 +105,14 @@ const AGED: Duration = Duration::from_secs(3_700);
 /// sees one that does.
 const POLL_DEADLINE: Duration = Duration::from_secs(90);
 
+/// How long a poll loop pauses before it looks again.
+///
+/// Short enough that the condition is picked up as soon as it holds, and long enough that the
+/// loop is not SPINNING while it waits: a loop that only yields keeps a core busy for the whole
+/// wait, which on a host already running the rest of the suite slows down the very clock-owed
+/// work it is waiting for. See [`POLL_DEADLINE`] for what bounds the wait itself.
+const LOOK_AGAIN_AFTER: Duration = Duration::from_millis(25);
+
 /// Systems Manager, EventBridge and Amazon SQS over ONE engine, as `core/router/src/lib.rs`
 /// mounts them — with the engine, which is where a case moves a window's creation back and
 /// seeds the node a target names.
@@ -331,9 +339,10 @@ async fn delivered_until(
             Instant::now() < deadline,
             "case {case:?}: expected {what} on {url:?}, got {envelopes:?}"
         );
-        // Hand the runtime back, so anything the emulator is doing beside this task makes
-        // progress between attempts rather than only when this one happens to block.
-        ::tokio::task::yield_now().await;
+        // Pause before looking again, so the emulator's own clock-owed work gets the host
+        // rather than this loop spinning on it; what the case waits for is still the
+        // ENVELOPES, never a fixed span.
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
 }
 
@@ -524,7 +533,7 @@ async fn settled_invocation(
             Instant::now() < deadline,
             "case {case:?}: expected {what} with nothing but the clock running, got {reported:?}"
         );
-        ::tokio::task::yield_now().await;
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
 }
 
@@ -556,7 +565,7 @@ async fn settled_run(router: &MultiServiceRouter, case: &str, window_id: &str, s
             "case {case:?}: expected a run reporting {status:?} with nothing but the clock \
              running, got {runs:?}"
         );
-        ::tokio::task::yield_now().await;
+        ::tokio::time::sleep(LOOK_AGAIN_AFTER).await;
     }
 }
 
