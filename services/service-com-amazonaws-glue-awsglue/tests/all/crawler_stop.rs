@@ -198,7 +198,7 @@ async fn a_crawler_with_no_crawl_under_way_has_none_to_stop() {
         );
         assert_eq!(
             error_message(&body),
-            format!("Crawler entry with name {case} does not exist"),
+            format!("Crawler with name {case} does not exist"),
             "case {case:?}: the refusal names the crawler asked for, got {:?}",
             error_message(&body)
         );

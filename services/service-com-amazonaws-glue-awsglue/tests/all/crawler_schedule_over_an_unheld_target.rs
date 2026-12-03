@@ -33,7 +33,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::crawler_s3_target_resolution::{as_reported, s3_targets};
 use crate::job_run_event_target_permission::iam;
-use crate::wire::{call, emulator_on, error_code, error_message, ok, s3_client};
+use crate::wire::{call, emulator_on, error_code, error_message, ok, s3_client, ACCOUNT_ID};
 
 /// The role every crawler here runs as, created through IAM's own `CreateRole`.
 const ROLE_NAME: &str = "glue-crawler-schedule-role";
@@ -293,7 +293,8 @@ async fn the_schedule_toggles_refuse_a_crawler_with_no_schedule_and_an_unknown_c
         (
             "UpdateCrawlerSchedule",
             "EntityNotFoundException",
-            format!("Crawler entry with name {absent} does not exist"),
+            // The schedule WRITE states the crawler's account-qualified identity.
+            format!("Crawler {ACCOUNT_ID}:{absent} not found."),
         ),
     ] {
         let mut request = json!({ "CrawlerName": absent });

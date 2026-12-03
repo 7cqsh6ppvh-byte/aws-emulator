@@ -10,7 +10,9 @@
 //! definition.
 //!
 //! A name no crawler in this account has is this operation's `EntityNotFoundException`,
-//! and an expression that is not the documented `cron(..)` form is its
+//! worded as the schedule WRITE words it — by the crawler's account-qualified identity
+//! ([`crate::state::messages::crawler_schedule_not_found`]) — and an expression that is not
+//! the documented `cron(..)` form is its
 //! `InvalidInputException`: it is not a schedule this service could run, so it is refused
 //! rather than stored and reported back.
 //!
@@ -173,9 +175,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // settled before the schedule is judged.
         let mut store = state.lock();
         let Some(entry) = store.crawlers.get_mut(&input.crawler_name) else {
+            // The schedule WRITE states the miss by the crawler's account-qualified
+            // identity ([`crate::state::messages::crawler_schedule_not_found`]), which is
+            // neither the definition reads' sentence nor the schedule-STATE toggles'.
             return Err(UpdateCrawlerScheduleErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
-                    message: Some(crate::state::messages::crawler_not_found(
+                    message: Some(crate::state::messages::crawler_schedule_not_found(
                         &input.crawler_name,
                     )),
                     from_federation_source: None,

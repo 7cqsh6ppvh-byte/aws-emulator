@@ -66,7 +66,8 @@ pub fn read_miss_message(segment: &str, name: &str) -> String {
 /// The read resolves the ARN through the surface that OWNS the kind, so its miss is that
 /// surface's own sentence: recorded as "Job not found." for a job ARN, as the database
 /// surface's sentence naming the database for a database ARN, as the crawler-definition
-/// surface's naming the crawler for a crawler ARN, and for a registry ARN as the registry
+/// surface's naming the crawler for a crawler ARN, as the trigger surface's for a trigger ARN,
+/// and for a registry ARN as the registry
 /// surface's rendering of the reference it resolved by — the registry name it was handed
 /// none of spelled as the absent member, beside the ARN the request sent. Every other kind
 /// answers the generic entity sentence, which is what the read is recorded to answer for a
@@ -76,6 +77,7 @@ pub fn read_miss_message_of_arn(segment: &str, name: &str, arn: &str) -> String 
         "job" => "Job not found.".to_string(),
         "database" => format!("Database {name} not found."),
         "crawler" => format!("Crawler entry with name {name} does not exist"),
+        "trigger" => "Trigger not found.".to_string(),
         "registry" => format!("Registry is not found. RegistryName: null, RegistryArn: {arn}"),
         _ => ENTITY_NOT_FOUND.to_string(),
     }

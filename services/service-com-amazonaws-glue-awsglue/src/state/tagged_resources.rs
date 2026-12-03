@@ -514,7 +514,8 @@ pub fn tagged_resource_not_found_message(resource: &TaggedResource, resource_arn
 /// every kind — "Job not found." for a job ARN ([`messages::JOB_NOT_FOUND`], the sentence
 /// every job-definition lookup answers), the database surface's sentence naming the database
 /// ([`messages::database_not_found`]) for a database ARN, the crawler-definition surface's
-/// naming the crawler ([`messages::crawler_not_found`]) for a crawler ARN, and the registry
+/// naming the crawler ([`messages::crawler_not_found`]) for a crawler ARN, the trigger
+/// surface's ([`messages::TRIGGER_NOT_FOUND`]) for a trigger ARN, and the registry
 /// surface's rendering of the reference it resolved by
 /// ([`messages::registry_not_found_for_arn`]) for a registry ARN. Each sentence's variable
 /// parts come from the ARN the request sent: a NAME resolved exactly as the store keys that
@@ -535,6 +536,7 @@ pub fn tag_read_not_found_message(resource: &TaggedResource, resource_arn: &str)
         TaggedResourceKind::Job => messages::JOB_NOT_FOUND.to_string(),
         TaggedResourceKind::Database => messages::database_not_found(&resource.name),
         TaggedResourceKind::Crawler => messages::crawler_not_found(&resource.name),
+        TaggedResourceKind::Trigger => messages::TRIGGER_NOT_FOUND.to_string(),
         TaggedResourceKind::Registry => messages::registry_not_found_for_arn(resource_arn),
         _ => messages::TAGGED_RESOURCE_NOT_FOUND.to_string(),
     }

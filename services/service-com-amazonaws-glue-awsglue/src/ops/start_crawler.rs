@@ -285,12 +285,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// in this account has.
 ///
 /// ONE constructor, so the miss reads the same whether it is seen before the data is walked
-/// or after it. The sentence is the one THIS operation words
-/// ([`crate::state::messages::start_crawler_not_found`]), not the crawler-definition read's:
+/// or after it. The sentence is the one the CRAWL surface words
+/// ([`crate::state::messages::crawl_crawler_not_found`]), not the crawler-definition read's:
 /// the two are recorded differently for one and the same absent name.
 fn not_found(name: &str) -> StartCrawlerError {
     StartCrawlerErrorModeled::EntityNotFoundException(EntityNotFoundException {
-        message: Some(crate::state::messages::start_crawler_not_found(name)),
+        message: Some(crate::state::messages::crawl_crawler_not_found(name)),
         from_federation_source: None,
     })
     .into()

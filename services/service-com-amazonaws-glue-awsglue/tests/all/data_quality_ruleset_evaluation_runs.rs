@@ -714,7 +714,7 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
             "a data source naming neither kind of table",
             start_body(&json!({}), &["evaluated-ruleset"], json!({})),
             "InvalidInputException",
-            "DataSource must specify either a GlueTable or a DataQualityGlueTable.".to_string(),
+            "Invalid DataSource: Must contain either GlueTable or DataQualityGlueTable".to_string(),
         ),
         (
             "an additional data source naming neither kind of table",
@@ -724,7 +724,7 @@ async fn a_start_whose_data_source_the_catalog_does_not_hold_is_refused() {
                 json!({ "AdditionalDataSources": { "reference": {} } }),
             ),
             "InvalidInputException",
-            "DataSource must specify either a GlueTable or a DataQualityGlueTable.".to_string(),
+            "Invalid DataSource: Must contain either GlueTable or DataQualityGlueTable".to_string(),
         ),
     ];
 

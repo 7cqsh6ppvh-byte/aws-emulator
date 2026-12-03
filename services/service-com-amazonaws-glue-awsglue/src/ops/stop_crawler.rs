@@ -164,9 +164,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The crawler is taken MUTABLY once: what the refusals read and what the stop
             // writes are then the same record, so a stop that gets past them always performs.
             let Some(crawler) = store.crawlers.get_mut(&input.name) else {
+                // The sentence is the CRAWL surface's, the one this call and `StartCrawler`
+                // share ([`crate::state::messages::crawl_crawler_not_found`]), and not the
+                // crawler-definition reads' ([`crate::state::messages::crawler_not_found`]):
+                // the two are recorded differently for one and the same absent name.
                 return Err(StopCrawlerErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
-                        message: Some(crate::state::messages::crawler_not_found(&input.name)),
+                        message: Some(crate::state::messages::crawl_crawler_not_found(&input.name)),
                         from_federation_source: None,
                     },
                 )

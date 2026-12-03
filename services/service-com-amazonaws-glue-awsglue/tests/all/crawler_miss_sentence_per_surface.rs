@@ -14,10 +14,11 @@
 //!
 //! The rows below span what the rule generalises over: every operation of this service that
 //! refuses an absent crawler (the crawler-definition reads, the definition write, the schedule
-//! write, the run start, and the two schedule-state toggles), the request member each of them
-//! addresses the crawler by, and the name itself (both published length bounds, a space, a tab,
-//! a non-ASCII letter, and a name differing from a stored crawler only in case). The recorded
-//! cases, `StartCrawlerSchedule` and `UpdateCrawler` on a name no crawler has, are two rows.
+//! write, the two calls on the crawl, and the two schedule-state toggles), the request member
+//! each of them addresses the crawler by, and the name itself (both published length bounds, a
+//! space, a tab, a non-ASCII letter, and a name differing from a stored crawler only in case).
+//! The recorded cases, `StartCrawlerSchedule`, `UpdateCrawler`, `StopCrawler` and
+//! `UpdateCrawlerSchedule` on a name no crawler has, are four rows.
 //!
 //! The same rule across `TestConnection`'s two request forms is
 //! `tests/all/test_connection_unified_only_wording.rs`, which spans every connection kind.
@@ -25,7 +26,7 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
 
 /// The role the crawler this suite does hold carries.
 const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/service-role/AWSGlueServiceRole-surfaces";
@@ -40,7 +41,7 @@ const NAME_MIN: usize = 1;
 const NAME_MAX: usize = 255;
 
 /// The sentence the crawler-DEFINITION surface words a miss with: the reads of the crawler
-/// record itself, and the write that replaces its schedule.
+/// record itself, and the listings that resolve one the same way.
 fn definition_sentence(name: &str) -> String {
     format!("Crawler entry with name {name} does not exist")
 }
@@ -50,9 +51,17 @@ fn definition_sentence(name: &str) -> String {
 /// it is the one sentence here with no variable part at all.
 const DEFINITION_WRITE_SENTENCE: &str = "Crawler with provided name does not exist";
 
-/// The sentence the RUN-start surface words the same miss with.
-fn run_start_sentence(name: &str) -> String {
+/// The sentence the two calls on the CRAWL (`StartCrawler`, `StopCrawler`) word the same miss
+/// with.
+fn crawl_sentence(name: &str) -> String {
     format!("Crawler with name {name} does not exist")
+}
+
+/// The sentence the SCHEDULE WRITE (`UpdateCrawlerSchedule`) words the same miss with: the
+/// crawler's account-qualified identity between fixed text, so the account the crawler was
+/// looked for in is part of the sentence.
+fn schedule_write_sentence(name: &str) -> String {
+    format!("Crawler {ACCOUNT_ID}:{name} not found.")
 }
 
 /// The sentence the SCHEDULE-STATE toggles word the same miss with, which states the miss a
@@ -64,12 +73,14 @@ fn schedule_sentence(name: &str) -> String {
 /// Which sentence a surface answers with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Surface {
-    /// The crawler record's own reads, and the write that replaces its schedule.
+    /// The crawler record's own reads, and the listings that resolve one the same way.
     Definition,
     /// The write that replaces the crawler's definition.
     DefinitionWrite,
-    /// Starting a crawl.
-    RunStart,
+    /// Starting a crawl, and interrupting one.
+    Crawl,
+    /// The write that replaces the crawler's schedule.
+    ScheduleWrite,
     /// Putting a schedule back in force, or suspending it.
     ScheduleState,
 }
@@ -80,7 +91,8 @@ impl Surface {
         match self {
             Self::Definition => definition_sentence(name),
             Self::DefinitionWrite => DEFINITION_WRITE_SENTENCE.to_string(),
-            Self::RunStart => run_start_sentence(name),
+            Self::Crawl => crawl_sentence(name),
+            Self::ScheduleWrite => schedule_write_sentence(name),
             Self::ScheduleState => schedule_sentence(name),
         }
     }
@@ -92,10 +104,14 @@ const CRAWLER_SURFACES: [(&str, &str, Surface); 9] = [
     ("GetCrawler", "Name", Surface::Definition),
     ("DeleteCrawler", "Name", Surface::Definition),
     ("UpdateCrawler", "Name", Surface::DefinitionWrite),
-    ("StopCrawler", "Name", Surface::Definition),
+    ("StopCrawler", "Name", Surface::Crawl),
     ("ListCrawls", "CrawlerName", Surface::Definition),
-    ("UpdateCrawlerSchedule", "CrawlerName", Surface::Definition),
-    ("StartCrawler", "Name", Surface::RunStart),
+    (
+        "UpdateCrawlerSchedule",
+        "CrawlerName",
+        Surface::ScheduleWrite,
+    ),
+    ("StartCrawler", "Name", Surface::Crawl),
     ("StartCrawlerSchedule", "CrawlerName", Surface::ScheduleState),
     ("StopCrawlerSchedule", "CrawlerName", Surface::ScheduleState),
 ];
@@ -190,8 +206,9 @@ async fn every_crawler_surface_words_the_miss_its_own_way() {
 }
 
 /// The sentences are DIFFERENT for one and the same absent name, and no surface is served by
-/// another's: in particular the schedule toggles' sentence is not the run start's extended by
-/// accident, and the definition write's names nothing where the reads' names the crawler — a
+/// another's: in particular the schedule toggles' sentence is not the crawl calls' extended by
+/// accident, the schedule write's is neither of them, and the definition write's names nothing
+/// where the reads' names the crawler — a
 /// caller reading the whole message must see the surface's own text, and only the toggles
 /// restate the miss.
 #[tokio::test]
@@ -221,6 +238,13 @@ async fn the_surfaces_sentences_are_not_interchangeable() {
         &json!({ "Name": name }),
     )
     .await;
+    let schedule_write = miss_message(
+        "schedule write",
+        &router,
+        "UpdateCrawlerSchedule",
+        &json!({ "CrawlerName": name }),
+    )
+    .await;
     let schedule = miss_message(
         "schedule toggle",
         &router,
@@ -233,12 +257,14 @@ async fn the_surfaces_sentences_are_not_interchangeable() {
         ("definition read", &definition),
         ("definition write", &definition_write),
         ("run start", &run_start),
+        ("schedule write", &schedule_write),
         ("schedule toggle", &schedule),
     ] {
         for (right_case, right) in [
             ("definition read", &definition),
             ("definition write", &definition_write),
             ("run start", &run_start),
+            ("schedule write", &schedule_write),
             ("schedule toggle", &schedule),
         ] {
             if left_case == right_case {
@@ -261,6 +287,7 @@ async fn the_surfaces_sentences_are_not_interchangeable() {
     for (case, other) in [
         ("definition read", &definition),
         ("run start", &run_start),
+        ("schedule write", &schedule_write),
         ("schedule toggle", &schedule),
     ] {
         assert!(
@@ -269,10 +296,16 @@ async fn the_surfaces_sentences_are_not_interchangeable() {
         );
     }
 
-    // Only the schedule toggles restate the miss after naming the crawler.
+    // Only the schedule toggles restate the miss after stating that the crawler does not
+    // exist; the schedule write states the miss ONCE, after the crawler's account-qualified
+    // identity.
     assert!(
-        schedule.ends_with(" not found."),
+        schedule.contains("does not exist") && schedule.ends_with(" not found."),
         "case schedule toggle: the toggles restate the miss, got {schedule:?}"
+    );
+    assert!(
+        !schedule_write.contains("does not exist") && schedule_write.ends_with(" not found."),
+        "case schedule write: it states the miss once, got {schedule_write:?}"
     );
     for (case, other) in [
         ("definition read", &definition),
@@ -281,7 +314,7 @@ async fn the_surfaces_sentences_are_not_interchangeable() {
     ] {
         assert!(
             !other.ends_with(" not found."),
-            "case {case}: only the schedule toggles restate the miss, got {other:?}"
+            "case {case}: only the schedule surfaces state the miss that way, got {other:?}"
         );
     }
 

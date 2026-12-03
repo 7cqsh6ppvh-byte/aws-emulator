@@ -3,13 +3,14 @@
 //! The wording of every refusal this service answers with, so one miss reads the same
 //! wherever it is reported.
 
-/// A crawler lookup (`GetCrawler`, `DeleteCrawler`, `StopCrawler`, and the listings and
-/// definitions that resolve one the same way) for a name no crawler in this account has.
-/// Built from the request's `Name`, which is stored and matched exactly as sent.
+/// A crawler lookup (`GetCrawler`, `DeleteCrawler`, and the listings and definitions that
+/// resolve one the same way) for a name no crawler in this account has. Built from the
+/// request's `Name`, which is stored and matched exactly as sent.
 ///
-/// RECORDED template for the crawler-DEFINITION reads. The run surface words the very same
-/// miss its own way ([`start_crawler_not_found`]), and so does the definition WRITE
-/// ([`CRAWLER_NOT_FOUND_FOR_UPDATE`]), so none of the three may be borrowed for another.
+/// RECORDED template for the crawler-DEFINITION reads. The CRAWL surface words the very same
+/// miss its own way ([`crawl_crawler_not_found`]), and so does the definition WRITE
+/// ([`CRAWLER_NOT_FOUND_FOR_UPDATE`]) and the schedule WRITE
+/// ([`crawler_schedule_not_found`]), so none of the four may be borrowed for another.
 pub fn crawler_not_found(name: &str) -> String {
     format!("Crawler entry with name {name} does not exist")
 }
@@ -19,22 +20,24 @@ pub fn crawler_not_found(name: &str) -> String {
 /// RECORDED constant, and the whole message: the definition WRITE states the miss over the
 /// member the request addressed the crawler by and withholds the value, where the definition
 /// READS name it ([`crawler_not_found`]) and the start of a crawl words it a third way
-/// ([`start_crawler_not_found`]) — the sentence belongs to the operation that refuses and
+/// ([`crawl_crawler_not_found`]) — the sentence belongs to the operation that refuses and
 /// not to the resource, so the requested name is NOT interpolated here.
 pub const CRAWLER_NOT_FOUND_FOR_UPDATE: &str = "Crawler with provided name does not exist";
 
-/// `StartCrawler` for a `Name` no crawler in this account has.
+/// The CRAWL surface — `StartCrawler` and `StopCrawler`, the pair that runs and interrupts a
+/// crawl — for a `Name` no crawler in this account has.
 ///
 /// RECORDED template, and NOT [`crawler_not_found`]: the two are recorded side by side for
 /// one and the same absent name — the crawler-definition read states "Crawler entry with
-/// name ...", the start of a crawl states "Crawler with name ..." — so the sentence belongs
-/// to the operation that refuses and not to the service. The only variable part is the
-/// request's `Name`, echoed exactly as sent; the rest is fixed text.
+/// name ...", a call on the crawl states "Crawler with name ..." — so the sentence belongs
+/// to the surface that refuses and not to the resource. The only variable part is the
+/// request's `Name`, echoed exactly as sent; the rest is fixed text, which carries no
+/// terminal period.
 ///
-/// Pinned for THIS operation, the one the corpus records. The sibling run call
-/// (`StopCrawler`) keeps its own wording rather than being reworded on this operation's
-/// evidence.
-pub fn start_crawler_not_found(name: &str) -> String {
+/// Shared by BOTH calls on the crawl, each of which the corpus records answering this
+/// sentence for an absent name: they act on the same thing — whether a crawl of that crawler
+/// is under way — so they word its absence alike.
+pub fn crawl_crawler_not_found(name: &str) -> String {
     format!("Crawler with name {name} does not exist")
 }
 
@@ -54,10 +57,30 @@ pub fn start_crawler_not_found(name: &str) -> String {
 /// Shared by BOTH toggles, which the corpus records answering one and the same sentence for
 /// one and the same absent name: the pair decides only the schedule's `State`, so the miss
 /// belongs to the schedule surface that answers it. `UpdateCrawlerSchedule` writes the
-/// crawler's DEFINITION instead (it replaces or removes the cron expression), so it keeps
-/// the definition reads' wording above; no recording pins any other sentence for it.
+/// crawler's DEFINITION instead (it replaces or removes the cron expression), and words the
+/// miss its own way ([`crawler_schedule_not_found`]).
 pub fn schedule_crawler_not_found(name: &str) -> String {
     format!("Crawler with name {name} does not exist not found.")
+}
+
+/// `UpdateCrawlerSchedule` for a `CrawlerName` no crawler in this account has.
+///
+/// RECORDED template: the schedule WRITE states the crawler it looked for by its
+/// ACCOUNT-QUALIFIED identity — the account whose estate it was looked up in, then the
+/// `CrawlerName` the request sent, separated by a colon — between the fixed text "Crawler "
+/// and " not found.". The account component is this emulator's own account
+/// ([`::engine::emulator_account_id`]), the account every resource it serves belongs to,
+/// exactly as the account-qualified settings miss composes its key
+/// ([`column_statistics_task_settings_key_not_found`]).
+///
+/// A sentence of its own, and neither the definition reads' ([`crawler_not_found`]) nor the
+/// schedule-STATE toggles' ([`schedule_crawler_not_found`]): each of the three is recorded
+/// on its own surface for one and the same absent name.
+pub fn crawler_schedule_not_found(name: &str) -> String {
+    format!(
+        "Crawler {}:{name} not found.",
+        ::engine::emulator_account_id()
+    )
 }
 
 /// `UpdateCrawler` for a crawler whose crawl is still in progress ("if a crawler is
@@ -1741,17 +1764,23 @@ pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not avai
 /// asked for.
 pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not exist.";
 
-/// `RegisterConnectionType` whose `ConnectionType` does not carry the prefix the member
-/// itself requires ("must be prefixed with "REST-" to indicate it is a REST-based
-/// connector" — `RegisterConnectionTypeRequest$ConnectionType`).
+/// `RegisterConnectionType` whose `ConnectionType` is a name it will not register a custom
+/// connection type under — one that does not carry the prefix the member itself requires
+/// ("must be prefixed with "REST-" to indicate it is a REST-based connector" —
+/// `RegisterConnectionTypeRequest$ConnectionType`).
 ///
-/// NOT recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException`, and nothing registered — and the sentence states the member that
-/// was validated and the prefix it must carry, the way this crate's other grammar refusals
-/// of an identifier do. It names nothing of the
-/// request, so every rejected name is refused with the same words.
-pub fn connection_type_prefix_required(prefix: &str) -> String {
-    format!("Invalid ConnectionType format. Valid connection types begin with {prefix}")
+/// RECORDED constant: the refusal states the WHOLE grammar the service admits for such a
+/// name — the prefix, that the name is in upper case throughout, and the characters it may be
+/// built from — rather than only the rule the value happened to break, so a caller that fixes
+/// one of them learns the rest from the same sentence. It names nothing of the request, so
+/// every rejected name is refused with the same words. The prefix is interpolated from the
+/// one constant that states it ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]), so the
+/// sentence and the check can never state two different prefixes.
+pub fn invalid_custom_connection_type(prefix: &str) -> String {
+    format!(
+        "Invalid connection type. ConnectionType must start with {prefix} prefix, be in all \
+         uppercase, and contain only alphanumeric characters and hyphens."
+    )
 }
 
 /// `RegisterConnectionType` for a `ConnectionType` this account has already registered a
@@ -2743,12 +2772,15 @@ pub fn data_quality_profile_not_found(profile_id: &str) -> String {
 pub const DATA_QUALITY_MODEL_HAS_NO_STATISTICS: &str =
     "The profile holds no statistics to train a model on.";
 
-/// A data quality run start whose `DataSource` carries neither kind of Glue table. NOT
-/// recorded: what is pinned is the behaviour — 400 with the operation's modelled
-/// `InvalidInputException` — and the sentence names the members the input has to carry
-/// one of, the way [`PARTITION_VALUES_REQUIRED`] names its member.
+/// A data quality run start, and the data quality listings that FILTER by a data source,
+/// whose `DataSource` carries neither kind of Glue table.
+///
+/// RECORDED constant: the whole sentence is fixed text — the `Invalid DataSource: ` prefix
+/// the service groups this error class under, then the two member names, spelled as the model
+/// spells them (`DataSource$GlueTable`, `DataSource$DataQualityGlueTable`), and no terminal
+/// period. It names nothing of the request.
 pub const DATA_SOURCE_REQUIRES_A_TABLE: &str =
-    "DataSource must specify either a GlueTable or a DataQualityGlueTable.";
+    "Invalid DataSource: Must contain either GlueTable or DataQualityGlueTable";
 
 /// `DataQualityRulesetEvaluationRun$ErrorString` of a run whose data source could not be
 /// read, so none of its rules was evaluated against any data.

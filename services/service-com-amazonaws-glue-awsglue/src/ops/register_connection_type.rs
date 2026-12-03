@@ -13,7 +13,10 @@
 //! The name is the whole address of such a type — every operation over one names it by
 //! `ConnectionType` alone — so it must be the name of no type already registered, and must
 //! carry the prefix the member itself requires ("must be prefixed with "REST-""). A name
-//! that does not carry the prefix is the operation's modelled `InvalidInputException`; a
+//! that does not carry the prefix is the operation's modelled `InvalidInputException`,
+//! carrying the sentence the service states for a name it will not register — which states
+//! the whole grammar of a custom type's name, not only the rule the value broke
+//! ([`crate::state::messages::invalid_custom_connection_type`]); a
 //! name this account already registered is the already-exists conflict
 //! (`AlreadyExistsException`, widened in through `extra_errors` below), naming the
 //! colliding type. Both are decided before anything is
@@ -220,14 +223,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Must be between 1 and 255 characters and must be prefixed with "REST-" to
         // indicate it is a REST-based connector": the length is a modelled constraint,
         // already refused before this handler runs, and the prefix is this member's own
-        // grammar, which is refused here.
+        // grammar, which is refused here — with the sentence the service states for a name
+        // it will not register, which states the whole grammar of such a name rather than
+        // only the rule the value broke
+        // ([`crate::state::messages::invalid_custom_connection_type`]).
         if !input
             .connection_type
             .starts_with(crate::state::CUSTOM_CONNECTION_TYPE_PREFIX)
         {
             return Err(RegisterConnectionTypeErrorModeled::InvalidInputException(
                 InvalidInputException {
-                    message: Some(crate::state::messages::connection_type_prefix_required(
+                    message: Some(crate::state::messages::invalid_custom_connection_type(
                         crate::state::CUSTOM_CONNECTION_TYPE_PREFIX,
                     )),
                     from_federation_source: None,
