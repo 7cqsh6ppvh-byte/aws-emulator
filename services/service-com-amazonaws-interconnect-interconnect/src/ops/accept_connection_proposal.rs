@@ -284,27 +284,6 @@ fn judge_against_store(
     };
     let connection = &stored.connection;
 
-    // The tag set the accepted connection would be LEFT holding, judged once the
-    // proposal is resolved by the one rule every writer of a connection's tags uses:
-    // each entry inside the lengths the model gives `TagKey` and `TagValue`, no key in
-    // the namespace AWS reserves for its own system tags, and no more entries than a
-    // resource holds once the write is merged. What the REQUEST itself carries was
-    // judged ahead of the lookup above ([`judge_request`]), so the entry-count bound on
-    // the merged set is what this adds. Judged BEFORE anything is written, so a refused
-    // acceptance leaves the proposal exactly as it was.
-    if let Some(message) = input
-        .tags
-        .as_ref()
-        .and_then(|tags| crate::state::tag_write_violation(connection.tags.as_ref(), tags))
-    {
-        return Err(
-            AcceptConnectionProposalErrorModeled::InterconnectValidationException(
-                InterconnectValidationException { message },
-            )
-            .into(),
-        );
-    }
-
     // An acceptance is made on a connection that still EXISTS: one being deleted,
     // deleted or failed has no connectivity an acceptance could bring up, so there is
     // nothing left to accept on it at all
@@ -351,6 +330,33 @@ fn judge_against_store(
                 InterconnectClientException {
                     message: crate::state::proposal_already_accepted_message(&connection.id),
                 },
+            )
+            .into(),
+        );
+    }
+
+    // The tag set the acceptance would LEAVE the connection holding, judged by the one
+    // rule every writer of a connection's tags uses: each entry inside the lengths the
+    // model gives `TagKey` and `TagValue`, no key in the namespace AWS reserves for its
+    // own system tags, and no more entries than a resource holds once the write is
+    // merged. What the REQUEST itself carries was judged ahead of the lookup above
+    // ([`judge_request`]), so the entry-count bound on the merged set is what this adds,
+    // and that bound is a verdict about the record's CURRENT tag set — which is the
+    // sibling tag writers' (`TagResource` adds keys, `UntagResource` removes them) and
+    // not this acceptance's. It is therefore judged only on the call that actually
+    // performs the merge, after the replay above has answered the repeat that performs
+    // none: a repeat writes nothing, so there is no merged set for it to leave and
+    // nothing those writers did to the record since can refuse it. Judged BEFORE
+    // anything is written, so a refused acceptance leaves the proposal exactly as it
+    // was.
+    if let Some(message) = input
+        .tags
+        .as_ref()
+        .and_then(|tags| crate::state::tag_write_violation(connection.tags.as_ref(), tags))
+    {
+        return Err(
+            AcceptConnectionProposalErrorModeled::InterconnectValidationException(
+                InterconnectValidationException { message },
             )
             .into(),
         );

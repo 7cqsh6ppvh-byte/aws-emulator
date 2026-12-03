@@ -863,3 +863,441 @@ async fn an_accepted_proposal_is_accepted_again_only_as_the_same_acceptance() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// A repeat, once the sibling tag writers have been at the record
+// ---------------------------------------------------------------------------
+//
+// The RULE these rows check: a verdict about the tag set a write would LEAVE a
+// resource holding is judged only on the call that performs that write. A repeat of an
+// acceptance already made performs none, so it is answered with the connection that
+// acceptance made whatever `TagResource` and `UntagResource` have done to the record's
+// tag set since — and the bound itself is untouched by that ordering: the acceptance
+// that DOES merge its tags is still refused when the merged set would pass what one
+// resource holds.
+
+use service_com_amazonaws_interconnect_interconnect::state::{
+    proposal_already_accepted_message, tag_write_violation, MAX_TAGS_PER_RESOURCE,
+};
+
+/// One row: the acceptance to make, and what the two sibling tag writers leave on the
+/// record before the very same acceptance is repeated.
+#[derive(Debug, Clone)]
+struct ReplayCase {
+    name: &'static str,
+    region: &'static str,
+    /// The optional description the acceptance supplies.
+    description: Option<String>,
+    /// The tag set the acceptance asks for; an empty set is sent as no `tags` member at
+    /// all.
+    accepted_tags: BTreeMap<String, String>,
+    /// Whether `UntagResource` removes every key the acceptance wrote, before the fresh
+    /// keys below are written.
+    untag_accepted: bool,
+    /// How many fresh keys `TagResource` then writes onto the record.
+    fresh: usize,
+}
+
+/// The replay table.
+///
+/// The rows that remove the acceptance's own keys and then fill the record to the
+/// bound are the ones whose repeat is left outside that bound while it is judged
+/// against the RECORD: the acceptance's keys are no longer there to be rewritten, so
+/// merging them again would take the record past `MAX_TAGS_PER_RESOURCE`. The rest span
+/// the record states either side of it — a record emptied of tags, a record at the
+/// bound the acceptance's own key is still part of, and an acceptance that carried no
+/// tags at all — and the rows alternate the Region the request is signed for.
+fn replay_table() -> Vec<ReplayCase> {
+    vec![
+        ReplayCase {
+            name: "one tag removed, then the record filled to the bound",
+            region: REGIONS[0],
+            description: Some("replay after one tag went".to_string()),
+            accepted_tags: BTreeMap::from([("a".to_string(), "1".to_string())]),
+            untag_accepted: true,
+            fresh: MAX_TAGS_PER_RESOURCE,
+        },
+        ReplayCase {
+            name: "two tags removed, then the record filled to the bound",
+            region: REGIONS[1],
+            description: None,
+            accepted_tags: BTreeMap::from([
+                ("owner".to_string(), "team-replay".to_string()),
+                ("stage".to_string(), "accepted".to_string()),
+            ]),
+            untag_accepted: true,
+            fresh: MAX_TAGS_PER_RESOURCE,
+        },
+        ReplayCase {
+            name: "an acceptance carrying no tags, record filled to the bound",
+            region: REGIONS[0],
+            description: Some("replay with no tags member".to_string()),
+            accepted_tags: BTreeMap::new(),
+            untag_accepted: false,
+            fresh: MAX_TAGS_PER_RESOURCE,
+        },
+        ReplayCase {
+            name: "the acceptance's own key kept, record filled to the bound",
+            region: REGIONS[1],
+            description: Some("replay at the bound".to_string()),
+            accepted_tags: BTreeMap::from([("a".to_string(), "1".to_string())]),
+            untag_accepted: false,
+            fresh: MAX_TAGS_PER_RESOURCE - 1,
+        },
+        ReplayCase {
+            name: "the record emptied of every tag",
+            region: REGIONS[0],
+            description: None,
+            accepted_tags: BTreeMap::from([("a".to_string(), "1".to_string())]),
+            untag_accepted: true,
+            fresh: 0,
+        },
+    ]
+}
+
+/// `count` tag entries none of the acceptances here carries, so what a row's record
+/// holds is decided by the tag writers alone.
+fn fresh_tags(count: usize) -> BTreeMap<String, String> {
+    (0..count)
+        .map(|index| (format!("fresh-{index}"), "yes".to_string()))
+        .collect()
+}
+
+/// `TagResource` on `arn` in `region`, required to succeed.
+async fn tag_resource(
+    emulator: &Emulator,
+    region: &str,
+    arn: &str,
+    tags: &BTreeMap<String, String>,
+) {
+    emulator
+        .ic_ok_in(region, "TagResource", json!({ "arn": arn, "tags": tags }))
+        .await;
+}
+
+/// `UntagResource` on `arn` in `region`, required to succeed.
+async fn untag_resource(emulator: &Emulator, region: &str, arn: &str, keys: &[String]) {
+    emulator
+        .ic_ok_in(
+            region,
+            "UntagResource",
+            json!({ "arn": arn, "tagKeys": keys }),
+        )
+        .await;
+}
+
+/// A proposal of this row's own, created with no tags of its own so what the record
+/// holds below is what the row's writers put there.
+async fn proposal_for(emulator: &Emulator, region: &str, seed: usize) -> Value {
+    let placements = crate::emulator::placements_in(emulator, region).await;
+    let placement = &placements[seed % placements.len()];
+    crate::emulator::create_with_tags_in(emulator, region, placement, seed, &BTreeMap::new()).await
+}
+
+/// How the service words the merged-set bound for a write of `incoming` onto a resource
+/// holding `existing`, taken from the ONE rule every tag writer of this crate applies
+/// rather than from a copy of its wording.
+fn bound_message(
+    existing: &BTreeMap<String, String>,
+    incoming: &BTreeMap<String, String>,
+) -> String {
+    let existing: std::collections::HashMap<String, String> =
+        existing.clone().into_iter().collect();
+    let incoming: std::collections::HashMap<String, String> =
+        incoming.clone().into_iter().collect();
+    tag_write_violation(Some(&existing), &incoming)
+        .expect("a merged set past the bound is what the rule words a refusal for")
+}
+
+/// RULE: a byte-identical repeat of an acceptance already made is answered with the
+/// connection that acceptance made — HTTP 200, the record as it now stands — whatever
+/// `UntagResource` and `TagResource` have done to the record's tag set since, and the
+/// repeat writes nothing of its own.
+#[tokio::test]
+async fn an_acceptance_replay_is_not_refused_for_what_the_tag_writers_did_since() {
+    let emulator = Emulator::new();
+    let gateways = emulator.ready_gateways(&GATEWAY_ROWS).await;
+    let attach_point = json!({ "directConnectGateway": gateways[0].clone() });
+
+    for (index, case) in replay_table().into_iter().enumerate() {
+        let proposal = proposal_for(&emulator, case.region, 7_000 + index).await;
+        let activation_key = text(&proposal, "activationKey");
+        let identifier = text(&proposal, "id");
+        let arn = text(&proposal, "arn");
+
+        let request = accept_request(
+            &activation_key,
+            &attach_point,
+            case.description.as_ref(),
+            &case.accepted_tags,
+        );
+        let accepted = emulator
+            .ic_ok_in(case.region, "AcceptConnectionProposal", request.clone())
+            .await["connection"]
+            .clone();
+        assert_eq!(
+            tags_of(&accepted),
+            case.accepted_tags,
+            "case {:?}: expected the acceptance to leave the tag set it asked for, got {:?}",
+            case.name,
+            accepted["tags"]
+        );
+
+        // What the sibling tag writers do to the record after the acceptance.
+        if case.untag_accepted && !case.accepted_tags.is_empty() {
+            let keys: Vec<String> = case.accepted_tags.keys().cloned().collect();
+            untag_resource(&emulator, case.region, &arn, &keys).await;
+        }
+        let fresh = fresh_tags(case.fresh);
+        if !fresh.is_empty() {
+            tag_resource(&emulator, case.region, &arn, &fresh).await;
+        }
+
+        // The record as those writers left it, which is what every reader of it —
+        // the repeat below included — reports from here on.
+        let before = read_back(&emulator, case.region, &identifier).await;
+        let mut expected_held = fresh.clone();
+        if !case.untag_accepted {
+            expected_held.extend(case.accepted_tags.clone());
+        }
+        let held = tags_of(&before);
+        assert_eq!(
+            held, expected_held,
+            "case {:?}: expected the writers' own tag set on the record, got {held:?}",
+            case.name
+        );
+
+        // The SAME acceptance, repeated byte for byte.
+        let (status, body) = emulator
+            .ic_in(case.region, "AcceptConnectionProposal", request.clone())
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {:?}: expected the repeat to report the connection the acceptance made, got {status} with {body:?}",
+            case.name
+        );
+        let again = body["connection"].clone();
+        assert_eq!(
+            text(&again, "id"),
+            identifier,
+            "case {:?}: expected the repeat to report that same connection, got {again:?}",
+            case.name
+        );
+        assert_eq!(
+            without_state(&again),
+            without_state(&before),
+            "case {:?}: expected the repeat to report the record as it now stands, got {again:?}",
+            case.name
+        );
+        assert!(
+            ACCEPTED_STATES.contains(&text(&again, "state").as_str()),
+            "case {:?}: expected the repeat to report an accepted state, got {:?}",
+            case.name,
+            again["state"]
+        );
+
+        // And the repeat wrote nothing: the tag set is still the one the writers left,
+        // so it did not merge the acceptance's tags onto the record a second time.
+        let after = read_back(&emulator, case.region, &identifier).await;
+        assert_eq!(
+            tags_of(&after),
+            held,
+            "case {:?}: expected the repeat to write no tag, got {:?}",
+            case.name,
+            after["tags"]
+        );
+        assert_eq!(
+            without_state(&after),
+            without_state(&before),
+            "case {:?}: expected the repeat to leave the record exactly as it was, got {after:?}",
+            case.name
+        );
+    }
+}
+
+/// RULE: the merged-set bound is a verdict about the WRITE, so the acceptance that
+/// actually merges its tags is still refused by it — the modelled validation error,
+/// worded by the one rule every tag writer here applies — with nothing written, leaving
+/// the proposal exactly as acceptable as it was.
+#[tokio::test]
+async fn the_merged_tag_bound_still_refuses_the_acceptance_that_writes_the_tags() {
+    let emulator = Emulator::new();
+    let gateways = emulator.ready_gateways(&GATEWAY_ROWS).await;
+    let attach_point = json!({ "directConnectGateway": gateways[0].clone() });
+    let region = REGIONS[0];
+
+    // The record is filled to the bound BEFORE the acceptance is made, so the
+    // acceptance is the call whose merge would pass it. Rows differ in how far past the
+    // bound the acceptance asks, and in whether it also rewrites a key the record holds.
+    let held = fresh_tags(MAX_TAGS_PER_RESOURCE);
+    let overflowing: Vec<(&str, BTreeMap<String, String>)> = vec![
+        (
+            "one key past the bound",
+            BTreeMap::from([("one-too-many".to_string(), "yes".to_string())]),
+        ),
+        (
+            "two keys past the bound",
+            BTreeMap::from([
+                ("one-too-many".to_string(), "yes".to_string()),
+                ("two-too-many".to_string(), "yes".to_string()),
+            ]),
+        ),
+        (
+            "a key the record holds rewritten, beside one past the bound",
+            BTreeMap::from([
+                ("fresh-0".to_string(), "rewritten".to_string()),
+                ("one-too-many".to_string(), "yes".to_string()),
+            ]),
+        ),
+    ];
+
+    for (index, (name, asked)) in overflowing.into_iter().enumerate() {
+        let proposal = proposal_for(&emulator, region, 7_100 + index).await;
+        let activation_key = text(&proposal, "activationKey");
+        let identifier = text(&proposal, "id");
+        let arn = text(&proposal, "arn");
+        tag_resource(&emulator, region, &arn, &held).await;
+
+        let (status, body) = emulator
+            .ic_in(
+                region,
+                "AcceptConnectionProposal",
+                accept_request(&activation_key, &attach_point, None, &asked),
+            )
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected the merged-set bound to refuse the acceptance, got {status} with {body:?}"
+        );
+        assert!(
+            code(&body).contains("InterconnectValidationException"),
+            "case {name:?}: expected InterconnectValidationException, got {:?}",
+            code(&body)
+        );
+        assert_eq!(
+            message(&body),
+            bound_message(&held, &asked),
+            "case {name:?}: expected the bound's own wording, got {:?}",
+            message(&body)
+        );
+
+        // Nothing was written: the tag set is the one the writer left, and the proposal
+        // is still there to be accepted.
+        let refused = read_back(&emulator, region, &identifier).await;
+        assert_eq!(
+            tags_of(&refused),
+            held,
+            "case {name:?}: expected the refusal to change no tag, got {:?}",
+            refused["tags"]
+        );
+        let accepted = emulator
+            .ic_ok_in(
+                region,
+                "AcceptConnectionProposal",
+                accept_request(&activation_key, &attach_point, None, &BTreeMap::new()),
+            )
+            .await["connection"]
+            .clone();
+        assert!(
+            ACCEPTED_STATES.contains(&text(&accepted, "state").as_str()),
+            "case {name:?}: expected the refused proposal to still be acceptable, got {accepted:?}"
+        );
+    }
+}
+
+/// RULE: a request on a proposal whose acceptance has been made that asks for anything
+/// other than that acceptance is this service's own client fault, and stays so once the
+/// tag writers have rewritten the record's tag set: the already-accepted verdict is
+/// what answers it, never a verdict about the record's current tags, and the
+/// `@sensitive` key is echoed by neither.
+#[tokio::test]
+async fn a_differing_repeat_after_the_tag_writers_is_still_the_already_accepted_refusal() {
+    let emulator = Emulator::new();
+    let gateways = emulator.ready_gateways(&GATEWAY_ROWS).await;
+    let attach_point = json!({ "directConnectGateway": gateways[0].clone() });
+    let other = json!({ "directConnectGateway": gateways[1].clone() });
+    let region = REGIONS[0];
+    let description = "the acceptance that was made".to_string();
+    let accepted_tags = BTreeMap::from([("a".to_string(), "1".to_string())]);
+
+    let proposal = proposal_for(&emulator, region, 7_200).await;
+    let activation_key = text(&proposal, "activationKey");
+    let identifier = text(&proposal, "id");
+    let arn = text(&proposal, "arn");
+    emulator
+        .ic_ok_in(
+            region,
+            "AcceptConnectionProposal",
+            accept_request(
+                &activation_key,
+                &attach_point,
+                Some(&description),
+                &accepted_tags,
+            ),
+        )
+        .await;
+
+    // The record's tag set is rewritten out from under the acceptance: its own key
+    // goes, and the set is filled to the bound with keys it never carried.
+    untag_resource(&emulator, region, &arn, &["a".to_string()]).await;
+    tag_resource(&emulator, region, &arn, &fresh_tags(MAX_TAGS_PER_RESOURCE)).await;
+    let before = read_back(&emulator, region, &identifier).await;
+
+    // Rows differ in WHICH member of the acceptance the repeat asks differently in.
+    let differing: Vec<(&str, Value)> = vec![
+        (
+            "another attach point",
+            accept_request(&activation_key, &other, Some(&description), &accepted_tags),
+        ),
+        (
+            "another description",
+            accept_request(
+                &activation_key,
+                &attach_point,
+                Some(&"a different description".to_string()),
+                &accepted_tags,
+            ),
+        ),
+        (
+            "another tag value",
+            accept_request(
+                &activation_key,
+                &attach_point,
+                Some(&description),
+                &BTreeMap::from([("a".to_string(), "2".to_string())]),
+            ),
+        ),
+    ];
+
+    for (name, body) in differing {
+        let (status, answered) = emulator
+            .ic_in(region, "AcceptConnectionProposal", body)
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {name:?}: expected an accepted proposal to refuse a different acceptance, got {status} with {answered:?}"
+        );
+        assert!(
+            code(&answered).contains("InterconnectClientException"),
+            "case {name:?}: expected InterconnectClientException, got {:?}",
+            code(&answered)
+        );
+        assert_eq!(
+            message(&answered),
+            proposal_already_accepted_message(&identifier),
+            "case {name:?}: expected the already-accepted wording, got {:?}",
+            message(&answered)
+        );
+        assert!(
+            !message(&answered).contains(&activation_key),
+            "case {name:?}: expected the refusal not to echo the sensitive key, got {:?}",
+            message(&answered)
+        );
+        let after = read_back(&emulator, region, &identifier).await;
+        assert_eq!(
+            without_state(&after),
+            without_state(&before),
+            "case {name:?}: expected the refused repeat to change nothing, got {after:?}"
+        );
+    }
+}
