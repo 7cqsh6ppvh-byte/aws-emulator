@@ -17,12 +17,14 @@
 //!   is what tells a client the layer that answered is not the service behind it — under the
 //!   wire code [`AUTHORIZER_REFUSAL_CODE`], carrying its sentence under
 //!   [`AUTHORIZER_DETAIL_KEY`];
-//! * the sentence is FIXED, and it is ONE sentence for both questions the layer asks:
-//!   [`DOMAIN_NOT_VALID_MESSAGE`] for a `domainId` that is not a domain id at all (outside
-//!   what `DomainId` declares) and for one that IS a domain id and resolves to no domain this
-//!   account holds live in the Region — never allocated, already deleted, or live in another
-//!   Region. It names nothing read off the request, so probing ids through this endpoint tells
-//!   a caller nothing about which ones exist, nor even whether the id it sent was well formed;
+//! * the sentence is FIXED, and there is ONE per question the layer asks — the two are not
+//!   interchangeable: [`DOMAIN_NOT_VALID_MESSAGE`] for a `domainId` that is not a domain id at
+//!   all (outside what `DomainId` declares), and
+//!   [`DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE`] for one that IS a domain id and resolves to no
+//!   domain this account holds live in the Region — never allocated, already deleted, or live
+//!   in another Region. Neither names anything read off the request, so probing ids through
+//!   this endpoint tells a caller nothing about which ones exist: the account-scoped sentence
+//!   is the same whether the id was never allocated or its domain is gone;
 //! * a refusal of the request's OWN values, which happens only once the domain is
 //!   authorized, discloses no value the request carried: a value bound to the request URI is
 //!   refused with the standard constraint clause naming the member and the requirement it
@@ -97,17 +99,26 @@ pub const AUTHORIZER_REFUSAL_CODE: &str = "AccessDeniedException";
 /// distinction for the planes that answer WITH a modelled shape).
 pub const AUTHORIZER_DETAIL_KEY: &str = "Message";
 
-/// The sentence the layer states for a `domainId` it will not serve the request for — both
-/// for a value that is not a domain id at all (outside what `DomainId` declares) and for one
-/// that IS a domain id and resolves to no domain this account holds live in the Region.
+/// The sentence the layer states for a value that is not a domain id AT ALL — one outside
+/// what `DomainId` declares, which the layer judges without reading any state.
 ///
-/// Wholly fixed text: it names neither the value the request supplied nor the member it
-/// supplied it for, and it is ONE sentence for both answers on purpose. The layer in front of
-/// the service decides the request against the resource it addresses BEFORE the resource's
-/// existence is confirmed or denied, so an id that was never allocated, one whose domain has
-/// been deleted, one live in another Region and one that is no domain id at all are
-/// indistinguishable to the caller and the refusal is no oracle for which ids exist.
+/// Wholly fixed text: it names neither the value the request supplied nor the member it was
+/// supplied for. It is the GRAMMAR answer only, and is never stated for a well-formed id:
+/// telling a caller its id is not valid when the id is valid and merely resolves to nothing
+/// would diagnose the wrong failure.
 pub const DOMAIN_NOT_VALID_MESSAGE: &str = "Domain is not valid.";
+
+/// The sentence the layer states for a value that IS a domain id and resolves to no domain
+/// this account holds live in the Region — never allocated, already deleted, or live in
+/// another Region.
+///
+/// Wholly fixed text, and ONE sentence for every one of those cases on purpose: the layer in
+/// front of the service decides the request against the resource it addresses BEFORE the
+/// resource's existence is confirmed or denied, so an id that was never allocated, one whose
+/// domain has been deleted and one live in another Region are indistinguishable to the caller
+/// and the refusal is no oracle for which ids exist. It names neither the id nor the account,
+/// because the refusal is account-scoped authorization rather than an existence answer.
+pub const DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE: &str = "Domain cannot be found for this account.";
 
 /// The media type this service renders a body in.
 const JSON_CONTENT_TYPE: &str = "application/json";
@@ -268,11 +279,13 @@ impl<Eng: Send + Sync + 'static, Inner: ErasedOperation> DomainAuthorized<Eng, I
         }
         // The second: does it resolve to a domain this account holds live in the Region the
         // request was signed for? A domain on its way out or already gone resolves to
-        // nothing here, which is the same answer as one that never existed.
+        // nothing here, which is the same answer as one that never existed — and a
+        // different answer from the grammar failure above, because the id the request sent
+        // IS a domain id.
         let state = crate::state::service_state(&*self.engine)?;
         let region = crate::state::region_of(ctx);
         let resolved = state.lock().live_domain(&region, &domain_id).is_some();
-        (!resolved).then(|| refusal_response(DOMAIN_NOT_VALID_MESSAGE))
+        (!resolved).then(|| refusal_response(DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE))
     }
 }
 
@@ -465,12 +478,16 @@ mod tests {
     }
 
     /// RULE: the layer's refusal is its own status, code, key and fixed sentence — nothing
-    /// read off the request appears in it.
+    /// read off the request appears in it, and each question the layer asks has its own
+    /// sentence.
     #[test]
     fn the_layers_refusal_states_its_own_status_code_and_sentence() {
         for (case, message) in [
             ("a value that is not a domain id", DOMAIN_NOT_VALID_MESSAGE),
-            ("a domain id that resolves to nothing", DOMAIN_NOT_VALID_MESSAGE),
+            (
+                "a domain id that resolves to nothing",
+                DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            ),
         ] {
             let answered = refusal_response(message);
             assert_eq!(

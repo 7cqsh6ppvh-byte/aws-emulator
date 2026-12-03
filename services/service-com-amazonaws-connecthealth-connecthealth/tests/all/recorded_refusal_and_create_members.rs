@@ -45,7 +45,7 @@ use serde_json::{json, Value};
 
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
-    DOMAIN_NOT_VALID_MESSAGE,
+    DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::domain_not_found_message;
 
@@ -338,9 +338,10 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
             member: MODEL_MEMBER_DETAIL,
         });
     }
-    // The patient-insights runtime host's AUTHORIZATION layer, whose refusal is one FIXED
+    // The patient-insights runtime host's AUTHORIZATION layer, whose refusal is a FIXED
     // sentence naming nothing read off the request, under the key that layer writes it at
-    // (`src/service/authorizer_refusal.rs`).
+    // (`src/service/authorizer_refusal.rs`): a well-formed id that resolves to no domain of
+    // this account takes that layer's account-scoped sentence.
     rows.push(Refusal {
         case: "StartPatientInsightsJob under a domain that does not resolve".to_string(),
         method: "POST",
@@ -348,7 +349,7 @@ async fn every_refusal_reports_its_detail_text_in_the_modelled_member() {
         body: Some(minimal_body()),
         status: AUTHORIZER_REFUSAL_STATUS,
         code: AUTHORIZER_REFUSAL_CODE,
-        opening: DOMAIN_NOT_VALID_MESSAGE.to_string(),
+        opening: DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE.to_string(),
         whole: true,
         member: AUTHORIZER_DETAIL_KEY,
     });

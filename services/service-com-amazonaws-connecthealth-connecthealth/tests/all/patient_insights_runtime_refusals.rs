@@ -4,15 +4,16 @@
 //!
 //! `StartPatientInsightsJob` and `GetPatientInsightsJob` are served by that endpoint
 //! (`smithy_query(query="operation",operation="StartPatientInsightsJob,GetPatientInsightsJob",model_path="services/service-com-amazonaws-connecthealth-connecthealth/smithy-model/com-amazonaws-connecthealth-connecthealth.json")`
-//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Five
+//! reports `endpoint.hostPrefix` `runtime.` on both), and its refusals are its own. Seven
 //! rules, each asserted over a TABLE of inputs rather than one recorded request:
 //!
 //! 1. That host resolves the domain a request addresses BEFORE the request's own values are
 //!    judged, and refuses a caller it cannot resolve one for with its own AUTHORIZATION
-//!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and ONE FIXED sentence, carrying
-//!    nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE`, which is the answer both for
-//!    a value that is not a domain id at all (outside what `DomainId` declares) and for one
-//!    that is and resolves to no domain this account
+//!    refusal: HTTP `AUTHORIZER_REFUSAL_STATUS` and a FIXED sentence per question it asks,
+//!    carrying nothing read off the request — `DOMAIN_NOT_VALID_MESSAGE` for a value that is
+//!    not a domain id at all (outside what `DomainId` declares), and
+//!    `DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE` for one that IS a domain id and resolves to no
+//!    domain this account
 //!    holds live in the Region. Every way each can happen is a row, for BOTH operations of
 //!    the endpoint: a value of a foreign prefix, below and above the modelled length, with
 //!    characters outside the modelled class; and an id this service never allocated (both
@@ -45,6 +46,10 @@
 //! 6. Every sentence this endpoint fixes is the one AWS states, character for character,
 //!    terminal period included — pinned against literals here, because the TEXT is the
 //!    requirement a client matches on.
+//! 7. The two questions of rule 1 are never collapsed onto one sentence, and neither of them
+//!    reaches the control-plane surface: the same id that earns the runtime endpoint's
+//!    account-scoped refusal is still answered by `GetDomain` with the modelled
+//!    `ResourceNotFoundException` that names it.
 //!
 //! The harness (`Emulator`, `error_code`, `string_at`), the two routes, the reader, the
 //! minimal request body and the web-app setup that keeps a domain in `DELETING` are the
@@ -58,10 +63,10 @@ use serde_json::{json, Value};
 use service_com_amazonaws_connecthealth_connecthealth::ops::types::INSIGHTS_TYPE_VALUES;
 use service_com_amazonaws_connecthealth_connecthealth::service::authorizer_refusal::{
     AUTHORIZER_DETAIL_KEY, AUTHORIZER_REFUSAL_CODE, AUTHORIZER_REFUSAL_STATUS,
-    DOMAIN_NOT_VALID_MESSAGE,
+    DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE, DOMAIN_NOT_VALID_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::service::error_detail::{
-    insights_job_type_word, insights_sources_over_limit_message,
+    domain_not_found_message, insights_job_type_word, insights_sources_over_limit_message,
     REQUEST_VALIDATION_FAILED_MESSAGE,
 };
 use service_com_amazonaws_connecthealth_connecthealth::state::{
@@ -284,9 +289,11 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
     poll_until_unheld(&emulator, &purged).await;
 
     // One row per way the authorization layer can fail to resolve a domain, each expecting
-    // the ONE sentence it states for all of them. The first group is not a domain id at all —
-    // outside `DomainId`'s own `@pattern` or `@length`, at each published bound and one past
-    // each; the second IS one and resolves to nothing for this account in this Region.
+    // the sentence it states for the question that failed. The first group is not a domain id
+    // at all — outside `DomainId`'s own `@pattern` or `@length`, at each published bound and
+    // one past each — and takes the grammar sentence; the second IS a domain id and resolves
+    // to nothing for this account in this Region, which is the account-scoped sentence,
+    // identical whichever way the id fails to resolve.
     let rows: Vec<(String, String, &str)> = vec![
         (
             "a foreign prefix at a length inside the bound".to_string(),
@@ -316,37 +323,37 @@ async fn the_runtime_hosts_authorizer_refuses_every_domain_it_cannot_resolve() {
         (
             "a never-allocated id at the shortest modelled length".to_string(),
             unallocated_domain_id("dom-", 'a', 20),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a never-allocated id at the longest modelled length".to_string(),
             unallocated_domain_id("dom-", 'z', 25),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a never-allocated id of the other modelled prefix".to_string(),
             unallocated_domain_id("hai-", '0', 21),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a never-allocated id of digits".to_string(),
             unallocated_domain_id("dom-", '3', 24),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "an id this service allocated and no longer holds".to_string(),
             purged.clone(),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a domain on its way out".to_string(),
             deleting.clone(),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
         (
             "a live domain of another Region".to_string(),
             other_region.clone(),
-            DOMAIN_NOT_VALID_MESSAGE,
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
         ),
     ];
 
@@ -1122,8 +1129,8 @@ fn the_endpoints_fixed_sentences_are_the_ones_aws_states() {
         ),
         (
             "a domain id that resolves to nothing for this account",
-            DOMAIN_NOT_VALID_MESSAGE,
-            "Domain is not valid.",
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+            "Domain cannot be found for this account.",
         ),
         (
             "a value of the request body outside its shape",
@@ -1140,5 +1147,136 @@ fn the_endpoints_fixed_sentences_are_the_ones_aws_states() {
             stated, expected,
             "case {case:?}: expected {expected:?}, got {stated:?}"
         );
+    }
+}
+
+/// RULE: the authorization layer asks TWO questions and states a sentence of its own for
+/// each — a value that is not a domain id at all takes the grammar sentence, while a value
+/// that IS a domain id and resolves to no domain this account holds live in the Region takes
+/// the account-scoped sentence, whichever way it fails to resolve (never allocated, or its
+/// deletion completed) — and the control-plane read of the very same id keeps the modelled
+/// `ResourceNotFoundException` that names it.
+///
+/// Driven over BOTH operations of the endpoint, and with a job this service really started,
+/// so the read addressed at the gone domain names a job that did exist: the refusal is about
+/// the domain, not about the job.
+#[tokio::test]
+async fn each_authorizer_question_states_its_own_sentence() {
+    let emulator = Emulator::new("us-west-2");
+
+    // A domain of this account with a job under it, read back while the domain lives, then
+    // deleted and purged: the id stays well formed and stops resolving.
+    let deleted = string_at(
+        &emulator
+            .create_domain(&json!({ "name": "clinic-runtime-deleted" }))
+            .await,
+        "domainId",
+    );
+    let (status, started) = emulator
+        .send("POST", &start_path(&deleted), Some(&minimal_body()))
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"a start under the live domain\": expected 200, got {status} with {started}"
+    );
+    let job_id = string_at(&started, "jobId");
+    let (status, read) = emulator
+        .send("GET", &job_path(&deleted, &job_id), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"the job while its domain lives\": expected 200, got {status} with {read}"
+    );
+
+    let (status, body) = emulator
+        .send("DELETE", &format!("/domain/{deleted}"), None)
+        .await;
+    assert_eq!(
+        status, 200,
+        "case \"DeleteDomain\": expected 200, got {status} with {body}"
+    );
+    poll_until_unheld(&emulator, &deleted).await;
+
+    // The control-plane surface keeps its own answer for the same id: the modelled 404,
+    // which DOES name the domain that is gone.
+    let (status, refused) = emulator
+        .send("GET", &format!("/domain/{deleted}"), None)
+        .await;
+    assert_eq!(
+        (status, error_code(&refused).as_str()),
+        NOT_FOUND,
+        "case \"GetDomain for the deleted domain\": expected {NOT_FOUND:?}, got {status} with \
+         {refused}"
+    );
+    let stated = detail("GetDomain for the deleted domain", &refused);
+    let expected = domain_not_found_message(&deleted);
+    assert_eq!(
+        stated, expected,
+        "case \"GetDomain for the deleted domain\": expected {expected:?}, got {stated:?}"
+    );
+
+    // One row per class, each with the sentence that class earns: two ways of being no
+    // domain id at all, and two ways of being one that resolves to nothing here.
+    let rows: Vec<(&str, String, &str)> = vec![
+        (
+            "a foreign prefix inside the modelled length",
+            format!("res-{}", "0".repeat(17)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "one character below the shortest modelled length",
+            format!("dom-{}", "a".repeat(15)),
+            DOMAIN_NOT_VALID_MESSAGE,
+        ),
+        (
+            "a well-formed id this service never allocated",
+            unallocated_domain_id("hai-", '7', 22),
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+        ),
+        (
+            "a well-formed id whose domain has been deleted",
+            deleted.clone(),
+            DOMAIN_NOT_FOUND_FOR_ACCOUNT_MESSAGE,
+        ),
+    ];
+
+    for (row, domain_id, sentence) in &rows {
+        for (operation, method, path, body) in [
+            (
+                "GetPatientInsightsJob",
+                "GET",
+                job_path(domain_id, &job_id),
+                None,
+            ),
+            (
+                "StartPatientInsightsJob",
+                "POST",
+                start_path(domain_id),
+                Some(minimal_body()),
+            ),
+        ] {
+            let case = format!("{operation}: {row} ({domain_id})");
+            let (status, refused) = emulator.send(method, &path, body.as_ref()).await;
+            assert_eq!(
+                (status, error_code(&refused).as_str()),
+                NOT_AUTHORIZED,
+                "case {case:?}: expected {NOT_AUTHORIZED:?}, got {status} with {refused}"
+            );
+            let stated = authorizer_detail(&case, &refused);
+            assert_eq!(
+                stated, *sentence,
+                "case {case:?}: expected the sentence this class earns, {sentence:?}, got \
+                 {stated:?}"
+            );
+            // Neither identifier the request carried may appear anywhere in the refusal: a
+            // sentence that named one would make the refusal an existence oracle.
+            let rendered = refused.to_string();
+            for (what, value) in [("the domain id", domain_id.as_str()), ("the job id", &job_id)] {
+                assert!(
+                    !rendered.contains(value),
+                    "case {case:?}: {what} must not appear in the refusal, got {rendered}"
+                );
+            }
+        }
     }
 }
