@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRetrievalInstructionVersions
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRetrievalInstructionVersions`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: the numbered versions of one retrieval instruction, newest first; DRAFT is
+//! not listed, and the page resumes where the previous one stopped.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRetrievalInstructionVersions::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +152,97 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRetrievalInstructionVersions` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRetrievalInstructionVersionsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRetrievalInstructionVersions"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                ListRetrievalInstructionVersionsErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the bedrock-agent store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A token this service did not hand out names no position in the listing, which is a
+        // bad request rather than an empty page. The positions are the ones this plane's
+        // shared version cursor carries, with the DRAFT arm rejected: DRAFT is not listed
+        // here, so no page of this listing ever stops at it.
+        let resume = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => match crate::state::VersionCursor::parse(token) {
+                Some(crate::state::VersionCursor::Numbered(version)) => Some(version),
+                Some(crate::state::VersionCursor::Draft) | None => {
+                    return Err(
+                        ListRetrievalInstructionVersionsErrorModeled::ValidationException(
+                            ValidationException {
+                                message: Some(
+                                    "nextToken is not a pagination token this service issued"
+                                        .to_string(),
+                                ),
+                                field_list: Some(vec![ValidationExceptionField {
+                                    name: "nextToken".to_string(),
+                                    message: "not a pagination token this service issued"
+                                        .to_string(),
+                                }]),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            },
+        };
+
+        // `maxResults` is "the maximum number of items to return in a single page", so it
+        // shortens the page and nothing lengthens it past the page this listing reports when
+        // the request names none.
+        let page_size = input
+            .max_results
+            .map_or(
+                crate::state::MAX_RETRIEVAL_INSTRUCTION_VERSIONS_PER_PAGE,
+                |requested| {
+                    usize::try_from(requested)
+                        .unwrap_or(crate::state::MAX_RETRIEVAL_INSTRUCTION_VERSIONS_PER_PAGE)
+                },
+            )
+            .clamp(1, crate::state::MAX_RETRIEVAL_INSTRUCTION_VERSIONS_PER_PAGE);
+
+        // A read: the versions are reported as they stand, and the only write is the one the
+        // CLOCK already made due — a content review that was owed at this instant whether or
+        // not anyone had listed a version.
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.materialise_due_transitions(now);
+
+        // An instruction that holds no version reports an empty listing, so an empty page is
+        // not what tells a caller the instruction is missing: that is the modelled refusal,
+        // answered before anything is enumerated.
+        if !state
+            .retrieval_instructions
+            .contains_key(&input.retrieval_instruction_id)
+        {
+            return Err(
+                ListRetrievalInstructionVersionsErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::retrieval_instruction_not_found_message(
+                            Self::NAME,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let (retrieval_instruction_version_summaries, next_token) = state
+            .page_of_retrieval_instruction_versions(
+                &input.retrieval_instruction_id,
+                resume,
+                page_size,
+            );
+
+        Ok(ListRetrievalInstructionVersionsOutput {
+            retrieval_instruction_version_summaries,
+            next_token,
+        })
     }
 }

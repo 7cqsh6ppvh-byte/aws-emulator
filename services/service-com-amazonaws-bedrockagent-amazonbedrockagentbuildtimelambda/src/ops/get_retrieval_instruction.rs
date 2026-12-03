@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRetrievalInstruction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRetrievalInstruction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: a read reports the retrieval instruction's DRAFT — its current reviewed
+//! content — or the immutable numbered version the request selects.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRetrievalInstruction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -197,18 +192,68 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRetrievalInstruction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRetrievalInstructionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRetrievalInstruction"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(GetRetrievalInstructionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the bedrock-agent store is unavailable".to_string()),
+                },
+            )
+            .into());
+        };
+
+        // A read: the stored retrieval instruction is reported as it stands, and the only
+        // write is the one the CLOCK already made due — a content review that was owed at
+        // this instant whether or not anyone had read the instruction.
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.materialise_due_transitions(now);
+
+        // The newest version that EXISTS, which a DRAFT read reports as `latestVersion`, is
+        // read before the record so one immutable borrow does not outlive the other.
+        let latest_version =
+            state.latest_retrieval_instruction_version(&input.retrieval_instruction_id);
+        let Some(record) = state
+            .retrieval_instructions
+            .get(&input.retrieval_instruction_id)
+        else {
+            return Err(GetRetrievalInstructionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::retrieval_instruction_not_found_message(
+                        Self::NAME,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // Which version is being read: `retrievalInstructionVersion`, which is documented
+        // "a version number, or DRAFT for the retrieval instruction's current reviewed
+        // content. When omitted, DRAFT is used. This default is permanent".
+        let requested_version = input
+            .retrieval_instruction_version
+            .as_deref()
+            .unwrap_or(crate::state::DRAFT_VERSION);
+        if requested_version == crate::state::DRAFT_VERSION {
+            return Ok(record.to_draft_output(latest_version));
+        }
+
+        // A numbered version is reported from the snapshot the cut stored, so an update of
+        // the draft never moves it; a number the instruction holds no version under names no
+        // resource, which is refused apart from a missing instruction.
+        let Some(version) = state
+            .retrieval_instruction_version_of(&input.retrieval_instruction_id, requested_version)
+        else {
+            return Err(GetRetrievalInstructionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::retrieval_instruction_version_not_found_message(Self::NAME),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        Ok(version.to_get_output())
     }
 }

@@ -233,6 +233,11 @@ mod prompts;
 /// the order it reports them in, and the page it hands out.
 mod prompt_listing;
 
+/// The retrieval-instruction slice of this state: the record `CreateRetrievalInstruction`
+/// stores and `GetRetrievalInstruction` reports, the immutable versions cut from it, and
+/// the content review both a create and an update put in flight.
+mod retrieval_instructions;
+
 /// WHICH values this service's front door states that an enumerated type admits, and
 /// in which order — the one listing both the request boundary's refusals and a
 /// handler-stated discriminator clause are built from.
@@ -253,6 +258,7 @@ pub use prompt_listing::*;
 pub use prompts::*;
 pub use published_enum_value_sets::*;
 pub use pushed_documents::*;
+pub use retrieval_instructions::*;
 pub use resource_policies::*;
 pub use service_role::*;
 pub use tagged_resources::*;
@@ -3099,6 +3105,26 @@ pub struct ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
     /// replay is read at, so one token reused for another prompt cannot displace the
     /// version it already names.
     pub prompt_version_client_tokens: HashMap<(String, String), u32>,
+    /// Every retrieval instruction that exists, keyed by its 10-character
+    /// `retrievalInstructionId`. The instruction's working DRAFT is this record,
+    /// so no copy of it sits beside it.
+    pub retrieval_instructions: HashMap<String, RetrievalInstructionRecord>,
+    /// `clientToken` -> `retrievalInstructionId`, so a retried
+    /// `CreateRetrievalInstruction` carrying the same `@idempotencyToken` returns
+    /// the retrieval instruction it already created.
+    pub retrieval_instruction_client_tokens: HashMap<String, String>,
+    /// Every numbered retrieval-instruction version that exists, keyed by the
+    /// `retrievalInstructionId` it was cut from and its version number. The pair
+    /// is the version's identity, so one instruction never reports another's
+    /// versions. The instruction's DRAFT is NOT here: it is the record itself.
+    pub retrieval_instruction_versions: HashMap<(String, u32), RetrievalInstructionVersionRecord>,
+    /// `(retrievalInstructionId, clientToken)` -> the version number that request
+    /// cut, so a retried `CreateRetrievalInstructionVersion` carrying the same
+    /// `@idempotencyToken` reports the version it already cut rather than cutting
+    /// a second one. The key carries the instruction the replay is read at, so one
+    /// token reused for another instruction cannot displace the version it already
+    /// names.
+    pub retrieval_instruction_version_client_tokens: HashMap<(String, String), u32>,
     /// Feeds id minting; never returned to a caller.
     id_sequence: u64,
 }
@@ -3538,6 +3564,10 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
                     .map(|(span, after)| (due + span, after));
             }
         }
+        // A retrieval instruction's content review was decided when the create or
+        // the update accepted it, so what the clock owes is the reporting of that
+        // outcome and the content it makes the instruction serve.
+        self.materialise_due_retrieval_instruction_reviews(now);
         // A document's status is a CHAIN too, applied the same way: each
         // transition at the instant it came due, and the next due that instant
         // plus its own span.

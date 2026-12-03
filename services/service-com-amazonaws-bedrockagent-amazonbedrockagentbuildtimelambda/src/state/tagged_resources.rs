@@ -219,9 +219,13 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
                 .flow_aliases
                 .get(&(flow_id.clone(), alias_id.clone()))
                 .map(|record| &record.tags),
-            // An agent ALIAS and a retrieval instruction are not stored by any operation
-            // of this emulator yet: there is no record to read tags off.
-            TaggableResource::AgentAlias(_, _) | TaggableResource::RetrievalInstruction(_) => None,
+            TaggableResource::RetrievalInstruction(retrieval_instruction_id) => self
+                .retrieval_instructions
+                .get(retrieval_instruction_id)
+                .map(|record| &record.tags),
+            // An agent ALIAS is not stored by any operation of this emulator yet: there is
+            // no record to read tags off.
+            TaggableResource::AgentAlias(_, _) => None,
         }
     }
 
@@ -256,7 +260,11 @@ impl ComAmazonawsBedrockagentAmazonbedrockagentbuildtimelambdaState {
                 .flow_aliases
                 .get_mut(&(flow_id.clone(), alias_id.clone()))
                 .map(|record| &mut record.tags),
-            TaggableResource::AgentAlias(_, _) | TaggableResource::RetrievalInstruction(_) => None,
+            TaggableResource::RetrievalInstruction(retrieval_instruction_id) => self
+                .retrieval_instructions
+                .get_mut(retrieval_instruction_id)
+                .map(|record| &mut record.tags),
+            TaggableResource::AgentAlias(_, _) => None,
         }
     }
 }

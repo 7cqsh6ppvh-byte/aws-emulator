@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateRetrievalInstructionVersion
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateRetrievalInstructionVersion`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: a cut freezes the retrieval instruction's reviewed content as the next
+//! numbered version, synchronously; numbers are allocated monotonically and never reused.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateRetrievalInstructionVersion::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -170,18 +165,141 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateRetrievalInstructionVersion` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateRetrievalInstructionVersionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateRetrievalInstructionVersion"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                CreateRetrievalInstructionVersionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the bedrock-agent store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let retrieval_instruction_id = input.retrieval_instruction_id.clone();
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.materialise_due_transitions(now);
+
+        // `clientToken` is an @idempotencyToken: a repeat of the same request reports the
+        // version the first call created rather than creating a second one.
+        if let Some(existing) = input
+            .client_token
+            .as_deref()
+            .and_then(|token| {
+                state
+                    .retrieval_instruction_version_client_tokens
+                    .get(&(retrieval_instruction_id.clone(), token.to_string()))
+                    .copied()
+            })
+            .and_then(|version| {
+                state
+                    .retrieval_instruction_versions
+                    .get(&(retrieval_instruction_id.clone(), version))
+            })
+        {
+            return Ok(existing.to_create_output());
+        }
+
+        // The version number is this instruction's next and the quota is this instruction's:
+        // both are read before the snapshot, so the refusals below name the instruction the
+        // request addressed.
+        let version = state.next_retrieval_instruction_version(&retrieval_instruction_id);
+        let version_count = state.retrieval_instruction_version_count(&retrieval_instruction_id);
+
+        let Some(record) = state.retrieval_instructions.get(&retrieval_instruction_id) else {
+            return Err(
+                CreateRetrievalInstructionVersionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::retrieval_instruction_not_found_message(
+                            Self::NAME,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // A version is cut from the instruction's REVIEWED content, so there is nothing to
+        // cut while a create or an update review is still in flight: that is the modelled
+        // `ConflictException`, naming the state the instruction stands in.
+        let reviewed = (!record.last_transition_status.is_in_flight())
+            .then(|| record.instruction.clone())
+            .flatten();
+        let Some(reviewed) = reviewed else {
+            return Err(
+                CreateRetrievalInstructionVersionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::resource_status_conflict_message(
+                            Self::NAME,
+                            record.last_transition_status.as_wire(),
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        // Two bounds stop one instruction's version state growing without end, and
+        // `ServiceQuotaExceededException` is the modelled refusal for either: the store's own
+        // bound on the versions one instruction holds, and the model's — a version past the
+        // widest the modelled `RetrievalInstructionNumericalVersion` token carries could not
+        // be reported on the wire at all. Each names the bound it hit. Both are checked AFTER
+        // the idempotency replay above, so a retry of an accepted cut is still served.
+        let exceeded = if version_count >= crate::state::RETRIEVAL_INSTRUCTION_VERSION_QUOTA {
+            Some(format!(
+                "this retrieval instruction already holds the maximum of {} versions",
+                crate::state::RETRIEVAL_INSTRUCTION_VERSION_QUOTA
+            ))
+        } else if version > crate::state::MAX_RETRIEVAL_INSTRUCTION_VERSION {
+            Some(format!(
+                "this retrieval instruction has already been versioned at {}, the highest a \
+                 retrieval instruction version can be numbered",
+                crate::state::MAX_RETRIEVAL_INSTRUCTION_VERSION
+            ))
+        } else {
+            None
+        };
+        if let Some(message) = exceeded {
+            return Err(
+                CreateRetrievalInstructionVersionErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The version is an IMMUTABLE snapshot of the reviewed content, taken now, under the
+        // next number. Its description is the request's own, independent of the
+        // instruction's. A later update of the draft moves the draft alone.
+        let record = crate::state::RetrievalInstructionVersionRecord::snapshot_of(
+            record,
+            reviewed,
+            version,
+            input.description,
+            now,
+        );
+        let output = record.to_create_output();
+        if let Some(token) = input.client_token {
+            state
+                .retrieval_instruction_version_client_tokens
+                .insert((retrieval_instruction_id.clone(), token), version);
+        }
+        state
+            .retrieval_instruction_versions
+            .insert((retrieval_instruction_id.clone(), version), record);
+        // The instruction has now been versioned at this number, and numbering never goes
+        // back: the next cut takes the next number even if this version is deleted.
+        if let Some(instruction) = state
+            .retrieval_instructions
+            .get_mut(&retrieval_instruction_id)
+        {
+            instruction.versions_cut = version;
+        }
+
+        Ok(output)
     }
 }

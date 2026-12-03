@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteRetrievalInstruction
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteRetrievalInstruction`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: a delete removes the retrieval instruction, which it can do only while the
+//! instruction has no versions and no review in flight, or removes one numbered version and
+//! leaves everything else as it was.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteRetrievalInstruction::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +162,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteRetrievalInstruction` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteRetrievalInstructionErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteRetrievalInstruction"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DeleteRetrievalInstructionErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some("the bedrock-agent store is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let retrieval_instruction_id = input.retrieval_instruction_id.clone();
+        // The removal happens here and now: `DeleteRetrievalInstructionResponse` carries only
+        // the ids and the version, and the model gives a delete no status of its own ("Delete
+        // is synchronous and has no representation here"), so there is no transient state for
+        // a reader to observe and nothing for the clock to owe.
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.materialise_due_transitions(now);
+
+        // The instruction is resolved first whichever resource is addressed: one that is not
+        // stored is a missing `RetrievalInstruction`, however the request spelled the
+        // version.
+        let Some(record) = state.retrieval_instructions.get(&retrieval_instruction_id) else {
+            return Err(
+                DeleteRetrievalInstructionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::retrieval_instruction_not_found_message(
+                            Self::NAME,
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        let arn = record.arn.clone();
+        let last_transition_status = record.last_transition_status;
+
+        let Some(requested_version) = input.retrieval_instruction_version.clone() else {
+            // No version named: the instruction itself goes — but only while nothing stands
+            // in the way. It is documented to be refused with `ConflictException` "while the
+            // retrieval instruction has versions or while lastTransitionStatus is CREATING or
+            // UPDATING", and each refusal states which of the two it is.
+            let versions = state.retrieval_instruction_version_count(&retrieval_instruction_id);
+            if versions > 0 {
+                return Err(DeleteRetrievalInstructionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(
+                            crate::state::retrieval_instruction_has_versions_conflict_message(
+                                Self::NAME,
+                                versions,
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
+            if last_transition_status.is_in_flight() {
+                return Err(DeleteRetrievalInstructionErrorModeled::ConflictException(
+                    ConflictException {
+                        message: Some(crate::state::resource_status_conflict_message(
+                            Self::NAME,
+                            last_transition_status.as_wire(),
+                        )),
+                    },
+                )
+                .into());
+            }
+            state.remove_retrieval_instruction(&retrieval_instruction_id);
+            return Ok(DeleteRetrievalInstructionOutput {
+                retrieval_instruction_id,
+                retrieval_instruction_arn: arn,
+                // The response's `version` is the number of the version that was deleted, and
+                // what this call deleted is the instruction itself.
+                version: None,
+            });
+        };
+
+        // A number the instruction holds no version under is a missing
+        // `RetrievalInstructionVersion`, refused apart from a missing instruction exactly as
+        // the read of a version refuses them. The number the response reports is read off the
+        // stored record before anything is written, so the answer names the resource that was
+        // there rather than the token the request spelled it with.
+        let Some(version) = state
+            .retrieval_instruction_version_of(&retrieval_instruction_id, &requested_version)
+            .map(|record| record.version)
+        else {
+            return Err(
+                DeleteRetrievalInstructionErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(
+                            crate::state::retrieval_instruction_version_not_found_message(
+                                Self::NAME,
+                            ),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        };
+        // The instruction and the versions cut either side of this one stay exactly as they
+        // were, and so does its numbering: the next cut takes the next number rather than the
+        // one this version held.
+        state.remove_retrieval_instruction_version(&retrieval_instruction_id, &requested_version);
+
+        Ok(DeleteRetrievalInstructionOutput {
+            retrieval_instruction_id,
+            retrieval_instruction_arn: arn,
+            version: Some(version.to_string()),
+        })
     }
 }
