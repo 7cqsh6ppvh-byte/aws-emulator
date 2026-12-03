@@ -32,32 +32,36 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call of this suite is signed for. `us-east-1` is the Region a bucket is
 /// created in without a location constraint, so the setup names one Region only.
-const REGION: &str = "us-east-1";
+///
+/// This module owns the harness that mounts this service BESIDE the object store that owns a
+/// run's output location, so the items the suites reading a run's outputs reuse are
+/// `pub(crate)`.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The bucket every run of this suite writes into.
-const BUCKET: &str = "omics-run-outputs";
+pub(crate) const BUCKET: &str = "omics-run-outputs";
 
 /// The prefix inside it the `outputUri` names, so the run's own prefix is nested under one.
-const OUTPUT_PREFIX: &str = "runs/output";
+pub(crate) const OUTPUT_PREFIX: &str = "runs/output";
 
 /// The workflow name every definition below declares.
-const WORKFLOW_NAME: &str = "emulated";
+pub(crate) const WORKFLOW_NAME: &str = "emulated";
 
 /// How long a poll keeps looking before it gives up: many times over the spans this
 /// emulator's own lifecycle takes, so a loaded host has room while a fast one never waits.
-const POLL_DEADLINE: Duration = Duration::from_secs(60);
+pub(crate) const POLL_DEADLINE: Duration = Duration::from_secs(60);
 
 /// How long one look waits before looking again.
-const POLL_PAUSE: Duration = Duration::from_millis(25);
+pub(crate) const POLL_PAUSE: Duration = Duration::from_millis(25);
 
 /// One emulator with this service and the object store mounted on the SAME engine, exactly
 /// as the assembled router mounts them.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -77,12 +81,17 @@ impl Emulator {
     }
 
     /// The object store's own client, built the way this service's own delivery builds it.
-    fn s3(&self) -> ::aws_sdk_s3::Client {
+    pub(crate) fn s3(&self) -> ::aws_sdk_s3::Client {
         ::service_common::s3_client::s3_client(&self.callback(), REGION)
     }
 
     /// One restJson1 call against this service.
-    async fn call(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, Value) {
+    pub(crate) async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> (u16, Value) {
         let credential = format!(
             "AWS4-HMAC-SHA256 Credential=AKIDOMICSTEST/20260101/{REGION}/omics/aws4_request, \
              SignedHeaders=host, Signature=0000"
@@ -113,7 +122,7 @@ impl Emulator {
 /// A definition archive holding one document at `main.wdl`, base64-encoded as a JSON request
 /// carries a blob member. Built with the maintained implementation of the format, entirely in
 /// memory.
-fn definition_zip(document: &str) -> String {
+pub(crate) fn definition_zip(document: &str) -> String {
     let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     let options: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default()
         .compression_method(zip::CompressionMethod::Deflated);
