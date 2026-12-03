@@ -2196,6 +2196,25 @@ pub fn run_statement(
     answer
 }
 
+/// The statement with the PostgreSQL EXPRESSION FORMS the embedded engine has no grammar for
+/// written as the calls this server computes them by ([`super::pg_expressions`]): a comparison
+/// quantified over an array, and the `interval` type with the arithmetic over it.
+///
+/// Read and written as the CLIENT's own statement — the tokens as they stand, before the
+/// session's own values are substituted and before either dialect's syntax is rendered for the
+/// engine — because what each form MEANS is decided by the types the statement states, and a
+/// cast to `timestamptz` is one of them. The rewritten statement is tokenized again, exactly
+/// as the statement a MySQL server adjusted to fit a column is
+/// ([`super::mysql_strict_mode::fitted`]); a statement carrying none of the forms, and one
+/// whose rewriting does not tokenize, is handed on exactly as it was.
+fn with_postgres_expressions(wire: EngineWire, stream: Vec<Token>) -> Vec<Token> {
+    let written: String = stream.iter().map(ToString::to_string).collect();
+    let Some(rewritten) = super::pg_expressions::postgres_expressions(wire, &written) else {
+        return stream;
+    };
+    statement_tokens(wire, &rewritten).unwrap_or(stream)
+}
+
 /// The rows the query of a `COPY … TO STDOUT` streams.
 ///
 /// The query is prepared the way every statement of a session is — the qualifiers it names
@@ -2234,6 +2253,7 @@ pub fn streamed_rows(
         }
     }
     let (target, stream) = resolve_qualifiers(database, facts, &stream)?;
+    let stream = with_postgres_expressions(facts.wire, stream);
     let prepared = dialect::render_for_engine(facts, &stream);
     let scales = super::pg_numeric::declared_scales(
         database,
@@ -2425,6 +2445,7 @@ pub(super) fn run_statement_at(
         None => None,
     };
     let stream = adjusted.unwrap_or(stream);
+    let stream = with_postgres_expressions(facts.wire, stream);
     let prepared = dialect::render_for_engine(facts, &stream);
     // The EXACT-DECIMAL arithmetic in it, computed exactly: a cast to `numeric` and the
     // operators over it are the engine's own decimal functions rather than its binary
@@ -2949,7 +2970,7 @@ pub fn describe_statement(
     let Ok((target, stream)) = resolve_qualifiers(database, facts, &stream) else {
         return Vec::new();
     };
-    let prepared = dialect::render_for_engine(facts, &stream);
+    let prepared = dialect::render_for_engine(facts, &with_postgres_expressions(facts.wire, stream));
     let scales = super::pg_numeric::declared_scales(
         database,
         facts,

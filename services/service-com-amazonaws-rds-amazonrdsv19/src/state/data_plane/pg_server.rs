@@ -1459,6 +1459,12 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
         // own surface says what each of them answers with.
         return Some(named);
     }
+    if let Some(named) = super::pg_expressions::function_result_type(function) {
+        // The expression forms the engine has no grammar for, served as functions of this
+        // server's own ([`super::pg_expressions`]): a quantified comparison is a predicate,
+        // and an interval shifts an instant.
+        return Some(named);
+    }
     match function {
         "pg_postmaster_start_time" => Some("timestamptz"),
         "pg_is_in_recovery" => Some("boolean"),

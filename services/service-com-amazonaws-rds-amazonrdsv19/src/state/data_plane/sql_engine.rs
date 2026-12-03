@@ -1959,6 +1959,7 @@ fn open_confined_database(
     super::engine_time::register_time_functions(&conn, view)?;
     super::mysql_insert_id::register_insert_id_function(&conn, view)?;
     super::pg_numeric::register_numeric_functions(&conn)?;
+    super::pg_expressions::register_expression_functions(&conn)?;
     super::exact_columns::register_exact_storage_function(&conn)?;
     Ok(conn)
 }
@@ -2906,6 +2907,7 @@ fn confine_to_the_instance(context: AuthContext<'_>) -> Authorization {
             if ::service_common::sqlite_confinement::sql_function_is_permitted(function_name)
                 || super::pg_server::is_server_function(function_name)
                 || super::pg_numeric::is_engine_function(function_name)
+                || super::pg_expressions::is_engine_function(function_name)
                 || super::exact_columns::is_engine_function(function_name)
                 || super::engine_time::is_time_function(function_name)
                 || super::mysql_insert_id::is_mysql_only_function(function_name)

@@ -1334,6 +1334,9 @@ pub(super) fn type_oid(column: &ColumnInfo, sample: Option<&Cell>) -> i32 {
             "time" | "time without time zone" => Some((1083, 1183)),
             "timestamp" | "timestamp without time zone" => Some((1114, 1115)),
             "timestamptz" | "timestamp with time zone" => Some((1184, 1185)),
+            // `interval` — "time span" (PostgreSQL, "Date/Time Types"), the type an interval
+            // literal and the reading of one answer with.
+            "interval" => Some((1186, 1187)),
             "numeric" | "decimal" => Some((1700, 1231)),
             // `inet` — "IPv4 and IPv6 hosts and networks" (PostgreSQL, "Network Address
             // Types"), the type the server-address functions answer with.

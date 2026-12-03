@@ -116,6 +116,10 @@ pub mod pg_aws_s3;
 pub mod pg_binary;
 pub mod pg_code_block;
 pub mod pg_copy;
+/// The PostgreSQL EXPRESSION FORMS the embedded engine has no grammar for — a comparison
+/// quantified over an array, and the `interval` type with the arithmetic over it — computed by
+/// the engine through functions of this server's own.
+pub mod pg_expressions;
 pub mod pg_grants;
 /// The SQL-standard `information_schema` views of a PostgreSQL database: what a driver, an
 /// ORM or a migration tool reads the shape of the database out of.
