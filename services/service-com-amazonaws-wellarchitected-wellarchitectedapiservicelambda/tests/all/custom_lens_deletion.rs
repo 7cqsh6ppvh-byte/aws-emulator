@@ -10,8 +10,8 @@
 //!    same publication vocabulary `ListLenses` filters its own `LensStatus` on. `ALL`
 //!    removes every version and the draft, so the lens itself is gone; `DRAFT` removes
 //!    only the content no version has been published from, leaving the lens at its latest
-//!    published version; `PUBLISHED` removes only the published versions, leaving the
-//!    content the lens carries as a draft again. A lens with nothing left is gone from the
+//!    published version; `PUBLISHED` removes only the published versions, leaving the lens
+//!    the content no version was published from. A lens with nothing left is gone from the
 //!    store. Rows differ along the publication state the lens is in when the delete
 //!    arrives — a draft nothing was published from, one version, several versions, and a
 //!    draft imported over published versions — because the rule is about that state and
@@ -466,19 +466,24 @@ async fn deleting_the_draft_leaves_the_lens_at_its_latest_published_version() {
     }
 }
 
-/// Rule 1, `PUBLISHED`: only the versions published from the lens go. The lens stands,
-/// carrying the content it had as a draft again — so a `GetLens` no longer retrieves it, no
-/// version of it resolves any more, and the status filter finds it under `DRAFT`. The rows
-/// are how many versions the lens had published, and whether its content was one of them.
+/// Rule 1, `PUBLISHED`: only the versions published from the lens go, and what the lens is
+/// left with is the content NO version was published from. A lens carrying a draft over
+/// those versions stands as that draft — so a `GetLens` no longer retrieves it, no version
+/// of it resolves any more, and the status filter finds it under `DRAFT`; a lens whose
+/// content IS one of the deleted versions has nothing of its own left, so the lens itself
+/// is gone, exactly as a delete of the draft of a lens no version was published from
+/// removes it. The rows are how many versions the lens had published, and whether its
+/// content was one of them.
 #[tokio::test]
-async fn deleting_the_published_versions_leaves_the_lens_as_a_draft() {
-    let shapes: [(&str, Shape); 3] = [
-        ("one-version", Shape::Published(1)),
-        ("three-versions", Shape::Published(3)),
-        ("redrafted-over-one-version", Shape::Redrafted(1)),
+async fn deleting_the_published_versions_leaves_only_the_unpublished_content() {
+    // (case, the lens's state, whether the lens survives the delete)
+    let shapes: [(&str, Shape, bool); 3] = [
+        ("one-version", Shape::Published(1), false),
+        ("three-versions", Shape::Published(3), false),
+        ("redrafted-over-one-version", Shape::Redrafted(1), true),
     ];
 
-    for (case, shape) in shapes {
+    for (case, shape, survives) in shapes {
         let client = Client::new();
         let lens = prepare(&client, case, shape).await;
         let content = lens.current().to_string();
@@ -492,21 +497,16 @@ async fn deleting_the_published_versions_leaves_the_lens_as_a_draft() {
         .await;
         assert_deleted(&deleted, case);
 
-        // The lens stands as a draft, so it is no longer retrievable by `GetLens` — a lens
-        // "cannot be applied to workloads or shared … until it's published with
-        // CreateLensVersion" (`ImportLens` doc) — while `ExportLens` still answers the
-        // content it kept.
+        // Whatever it left, the lens is not a published one any more: `GetLens` answers
+        // only a published lens — one that "cannot be applied to workloads or shared …
+        // until it's published with CreateLensVersion" (`ImportLens` doc) is not — and no
+        // version of it resolves.
         let read = get_lens(&client, &lens.arn, None).await;
         assert_eq!(
             (read.status, read.error_code.as_str()),
             (404, "ResourceNotFoundException"),
-            "case {case:?}: a lens with no published version left is a draft, got {read:?}"
-        );
-        let current = export(&client, &lens.arn, None).await;
-        assert_eq!(
-            member(&current, "LensJSON"),
-            exported_form(&content),
-            "case {case:?}: the lens must keep the content it carried, got {current:?}"
+            "case {case:?}: a lens with no published version left is not retrievable, got \
+             {read:?}"
         );
         for (version, _) in &lens.versions {
             let pinned = get_lens(&client, &lens.arn, Some(version)).await;
@@ -522,15 +522,51 @@ async fn deleting_the_published_versions_leaves_the_lens_as_a_draft() {
                 "case {case:?}: version {version} must export nothing, got {pinned_export:?}"
             );
         }
-        let drafts = listed_arns(&client, state::LENS_STATUS_TYPE_DRAFT, case).await;
-        assert!(
-            drafts.contains(&lens.arn),
-            "case {case:?}: the lens must be listed as a draft, got {drafts:?}"
-        );
         let published = listed_arns(&client, state::LENS_STATUS_TYPE_PUBLISHED, case).await;
         assert!(
             !published.contains(&lens.arn),
             "case {case:?}: the lens must no longer be listed as published, got {published:?}"
+        );
+
+        let drafts = listed_arns(&client, state::LENS_STATUS_TYPE_DRAFT, case).await;
+        if !survives {
+            // Nothing the lens carried was unpublished, so the delete left no content and
+            // the lens itself is gone from every read of it.
+            assert!(
+                !is_stored(&client, &lens.arn),
+                "case {case:?}: a lens the delete left no content on must be gone from the \
+                 store"
+            );
+            assert!(
+                !drafts.contains(&lens.arn),
+                "case {case:?}: a lens that is gone is listed nowhere, got {drafts:?}"
+            );
+            let whole = listed_arns(&client, state::LENS_STATUS_TYPE_ALL, case).await;
+            assert!(
+                !whole.contains(&lens.arn),
+                "case {case:?}: a lens that is gone is listed nowhere, got {whole:?}"
+            );
+            let current = export(&client, &lens.arn, None).await;
+            assert_eq!(
+                current.status, 404,
+                "case {case:?}: a lens that is gone exports nothing, got {current:?}"
+            );
+            continue;
+        }
+
+        // The draft imported over the deleted versions is what the lens stands as, so
+        // `ExportLens` still answers that content and the status filter finds it under
+        // `DRAFT`.
+        let current = export(&client, &lens.arn, None).await;
+        assert_eq!(
+            member(&current, "LensJSON"),
+            exported_form(&content),
+            "case {case:?}: the lens must keep the content no version published, got \
+             {current:?}"
+        );
+        assert!(
+            drafts.contains(&lens.arn),
+            "case {case:?}: the lens must be listed as a draft, got {drafts:?}"
         );
 
         // The lens can publish again, which proves the version names were really freed
@@ -824,13 +860,25 @@ async fn deleting_a_lens_drops_its_shares_while_a_partial_delete_keeps_them() {
     /// Shares granted over the wire per row, well below the per-lens share quota.
     const GRANTS: usize = 2;
 
-    // (case, the status the delete names, whether the lens survives it)
-    let cases: [(&str, &str, bool); 2] = [
-        ("all", state::LENS_STATUS_TYPE_ALL, false),
-        ("published", state::LENS_STATUS_TYPE_PUBLISHED, true),
+    // (case, the status the delete names, whether a document is imported over the shared
+    // lens before the delete, whether the lens survives the delete)
+    let cases: [(&str, &str, bool, bool); 3] = [
+        ("all", state::LENS_STATUS_TYPE_ALL, false, false),
+        (
+            "published-with-nothing-left",
+            state::LENS_STATUS_TYPE_PUBLISHED,
+            false,
+            false,
+        ),
+        (
+            "published-over-a-draft",
+            state::LENS_STATUS_TYPE_PUBLISHED,
+            true,
+            true,
+        ),
     ];
 
-    for (case, status, survives) in cases {
+    for (case, status, redrafted, survives) in cases {
         let client = Client::new();
         let lens = prepare(&client, case, Shape::Published(1)).await;
         let kept = prepare(&client, &format!("{case}-kept"), Shape::Published(1)).await;
@@ -871,6 +919,31 @@ async fn deleting_a_lens_drops_its_shares_while_a_partial_delete_keeps_them() {
             "case {case:?}: both invitations must be outstanding before the delete, got \
              {before:?}"
         );
+
+        if redrafted {
+            // A document imported over the shared lens is content no version was published
+            // from, so deleting the lens's published versions leaves the lens standing —
+            // the case whose shares have to stay. The import is accepted the moment it is
+            // recorded, so nothing waits for its job here.
+            let document = lens_document(
+                &format!("Deletable lens {case} redraft"),
+                None,
+                &[("security", 2, 3)],
+            )
+            .to_string();
+            let update = import(
+                &client,
+                &document,
+                Some(&lens.arn),
+                &format!("redraft-{case}"),
+                None,
+            )
+            .await;
+            assert_eq!(
+                update.status, 200,
+                "case {case:?}: the redraft import must be accepted, got {update:?}"
+            );
+        }
 
         assert_deleted(
             &delete_lens(&client, &lens.arn, status, &format!("del-{case}")).await,

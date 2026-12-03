@@ -139,6 +139,10 @@ mod consolidated_report;
 /// service writes one, shared by the lens review report and the consolidated report.
 mod report_pdf;
 mod store;
+/// The published content of the custom lenses a delete took away, kept for the lens
+/// REVIEWS still against them — and the resolution of what one lens review is against,
+/// over the live lens and that content together.
+mod deleted_lenses;
 /// The `Risk` the risk rules a LENS DOCUMENT authors rate an answer at — the condition
 /// language of the lens JSON format, evaluated against the choices an answer records.
 mod risk_rules;
@@ -407,6 +411,15 @@ pub const LENS_STATUS_CURRENT: &str = "CURRENT";
 /// has superseded — what a review reports between the publish that supersedes its version
 /// and the upgrade that moves it to the latest one.
 pub const LENS_STATUS_NOT_CURRENT: &str = "NOT_CURRENT";
+
+/// `LensStatus$DELETED`: the lens review is against a lens whose owner has deleted the
+/// published content it reviews.
+///
+/// "After the lens is deleted, Amazon Web Services accounts and users that you shared the
+/// lens with can continue to use it, but they will no longer be able to apply it to new
+/// workloads" (`DeleteLens` doc): the review a resource already carries outlives the lens,
+/// and this is the status that announces the deletion to a client reading it.
+pub const LENS_STATUS_DELETED: &str = "DELETED";
 
 /// One question of an AWS-official lens, as this emulator's lens content: the pillar it
 /// belongs to, the id it is named by on the wire, its title and the best practices it
@@ -2086,7 +2099,7 @@ pub struct LensReviewRecord {
 /// A lens review reports and counts what the LENS defines, and this emulator holds lens
 /// content in two halves that never overlap: an AWS-official lens's content is its catalog
 /// row ([`official_lens`]) and a custom lens's is the document the version the review is
-/// against carries ([`LensRecord::content_at`]). Every derivation over "what does this lens
+/// against carries ([`LensRecord::version_content`]). Every derivation over "what does this lens
 /// ask?" — a question listing, a risk or question roll-up, a pillar summary, a `PillarId`
 /// or `QuestionId` a request supplies — resolves one of them through
 /// [`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::lens_content_at`] and
@@ -2427,8 +2440,10 @@ pub struct ReviewedLens {
     /// that version names the lens.
     pub lens_name: Option<String>,
     /// `ReviewTemplateLensReview$LensStatus` / `LensReview$LensStatus`:
-    /// [`LENS_STATUS_CURRENT`] while the review is against the lens's latest version and
-    /// [`LENS_STATUS_NOT_CURRENT`] once a later one has been published.
+    /// [`LENS_STATUS_CURRENT`] while the review is against the lens's latest version,
+    /// [`LENS_STATUS_NOT_CURRENT`] once a later one has been published, and
+    /// [`LENS_STATUS_DELETED`] once the published content the review is against has been
+    /// deleted.
     pub lens_status: Option<String>,
 }
 
@@ -3228,29 +3243,24 @@ impl LensRecord {
     /// there.
     ///
     /// This is the content a review that pins NO version is against; a review that pins one
-    /// reads [`Self::content_at`].
+    /// reads [`Self::version_content`].
     pub fn reviewed_content(&self) -> Option<&LensContent> {
         self.latest_version()
             .map(|(_, published)| &published.content)
     }
 
-    /// The content ONE version of this lens carries — the content a review PINNED at
-    /// `version` asks.
+    /// The content of ONE named version of this lens, and nothing when this lens does not
+    /// carry that version (or when the review names none).
     ///
     /// A lens review is a review against ONE version of the lens, and a published version
-    /// is immutable, so the pillars and questions a review asks are the ones the version it
-    /// is against defines: publishing a later version does not move them, which is what
-    /// `UpgradeLensReview` and `UpgradeReviewTemplateLensReview` are for. A review that
-    /// pins no version, and one pinned at a version this lens does not carry, is against
-    /// the lens's latest ([`Self::reviewed_content`]) — the same fallback
-    /// [`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::lens_name_at`]
-    /// reads the lens's NAME through, so a review's name and its question set always come
-    /// from one version.
-    pub fn content_at(&self, version: Option<&str>) -> Option<&LensContent> {
+    /// is immutable, so this is the exact content such a review asks; resolving what a
+    /// review pinned at a version this lens no longer carries is against is the caller's
+    /// ([`ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::custom_lens_content_at`],
+    /// the one place that falls back).
+    pub fn version_content(&self, version: Option<&str>) -> Option<&LensContent> {
         version
             .and_then(|version| self.versions.get(version))
             .map(|published| &published.content)
-            .or_else(|| self.reviewed_content())
     }
 
     /// Drop the content of this lens that no version has been published from, leaving it
@@ -4386,6 +4396,13 @@ pub struct ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// Every stored custom lens, keyed by its 32-lowercase-hex lens id — the resource
     /// part of its ARN, which is how a `LensAlias` names it.
     pub lenses: HashMap<String, LensRecord>,
+    /// The published versions `DeleteLens` has taken from a custom lens, keyed the same way
+    /// as [`Self::lenses`] — the content the reviews against those versions are against,
+    /// which outlives the lens exactly as they do ([`Self::remember_deleted_lens`], the
+    /// only place it is written, which also BOUNDS it at the ceiling the live catalog is
+    /// held at). It is reached only through [`Self::deleted_lens`], never through
+    /// [`Self::lens_by_alias`], so a deleted lens is gone from every read OF THE LENS.
+    pub deleted_lenses: HashMap<String, LensRecord>,
     /// `ImportLens`'s `ClientRequestToken` -> what the original request imported.
     /// Caller input keys it, so it is a BOUNDED [`TokenLedger`]: write it through
     /// [`TokenLedger::remember`], which holds it at

@@ -123,11 +123,14 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
 
     /// A fresh lens id: 32 lowercase hex characters, the form the `LensAlias` doc's
     /// custom lens ARN ends in (`…:lens/0123456789abcdef01234567890abcdef`), and unused
-    /// by any stored lens. Minted the same way, from the store and the clock.
+    /// by any stored lens — including one a delete took the content of, whose versions
+    /// are still read by the reviews against them ([`Self::deleted_lenses`]), so a fresh
+    /// lens can never be mistaken for one of those. Minted the same way, from the store
+    /// and the clock.
     pub fn mint_lens_id(&mut self) -> String {
         loop {
             let id = self.next_hex_id();
-            if !self.lenses.contains_key(&id) {
+            if !self.lenses.contains_key(&id) && !self.deleted_lenses.contains_key(&id) {
                 return id;
             }
         }
@@ -664,7 +667,8 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// holds that content in two halves that never overlap: an AWS-official lens (named by
     /// its alias or by its account-less ARN, [`is_aws_official_lens`]) is its catalog row
     /// ([`official_lens`]), and a custom lens is the pillars and questions the document of
-    /// one of its published versions defines ([`LensRecord::content_at`]). This is the ONE
+    /// one of its published versions defines ([`Self::custom_lens_content_at`]). This is
+    /// the ONE
     /// place that resolution lives, so a listing of a review's answers, a risk or question
     /// roll-up, a pillar summary and the judgement of a `PillarId` a request supplies
     /// cannot disagree about what a lens asks.
@@ -701,8 +705,7 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
                 )
             });
         }
-        self.lens_by_alias(lens)
-            .and_then(|record| record.content_at(version))
+        self.custom_lens_content_at(lens, version)
             .map_or_else(LensContentView::default, |content| {
                 LensContentView::new(
                     content
@@ -955,12 +958,15 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// minted — Region- and account-scoped — and this store holds. A custom lens this
     /// store does not hold is reported by the ARN the caller named it with: a custom lens
     /// cannot be reviewed until `CreateLensVersion` publishes it — its own stub — so this
-    /// emulator has no other ARN for it.
+    /// emulator has no other ARN for it. A lens a delete took the content of keeps being
+    /// reported by the ARN its import minted, because the reviews against that content
+    /// outlive the lens ([`Self::deleted_lens`]).
     pub fn lens_arn_of(&self, lens: &str) -> String {
         if is_aws_official_lens(lens) {
             return official_lens_arn(lens);
         }
         self.lens_by_alias(lens)
+            .or_else(|| self.deleted_lens(lens))
             .map_or_else(|| lens.to_string(), |record| record.lens_arn.clone())
     }
 
@@ -988,7 +994,9 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     ///
     /// A custom lens is named BY ITS CONTENT ("name" of the lens document), so a version
     /// published from other content can name it differently and the name is read off the
-    /// version a review is against; a version this store does not hold falls back to the
+    /// version a review is against ([`Self::custom_lens_content_at`], which is also what
+    /// keeps the name of a lens a delete took the content of readable through the reviews
+    /// against it); a version this store does not hold falls back to the
     /// lens's latest, which is also what a review pinning no version is against. An
     /// AWS-official lens's name is the catalog's, which its one shipped version is the
     /// content of.
@@ -996,11 +1004,12 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         if is_aws_official_lens(lens) {
             return lens_metadata(lens).map(|metadata| metadata.name);
         }
-        let record = self.lens_by_alias(lens)?;
-        let published = version
-            .and_then(|version| record.versions.get(version))
-            .or_else(|| record.latest_version().map(|(_, published)| published))?;
-        Some(published.content.definition.name.as_str())
+        Some(
+            self.custom_lens_content_at(lens, version)?
+                .definition
+                .name
+                .as_str(),
+        )
     }
 
     /// The `LensVersion` a review of `lens` is against: the version the lens's content is
@@ -1118,15 +1127,47 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         ReviewedLens {
             lens_arn: self.lens_arn_of(lens),
             lens_name: self.lens_name_at(lens, version).map(str::to_string),
-            lens_status: version.zip(latest).map(|(version, latest)| {
-                if version == latest {
-                    LENS_STATUS_CURRENT.to_string()
-                } else {
-                    LENS_STATUS_NOT_CURRENT.to_string()
-                }
-            }),
+            lens_status: self.reviewed_lens_status(lens, version, latest),
             lens_version: version.map(str::to_string),
         }
+    }
+
+    /// The `LensStatus` ONE lens review reports: what the lens catalog says NOW about the
+    /// lens that review is a review of, as of the version it is against.
+    ///
+    /// `LensStatus` publishes `CURRENT`, `NOT_CURRENT`, `DEPRECATED`, `DELETED` and
+    /// `UNSHARED` (`smithy_query(query="shape", shape="LensStatus")`), and the catalog
+    /// answers three of them:
+    ///
+    /// * the version the review is against is the lens's latest — the review is on the
+    ///   lens's current content ([`LENS_STATUS_CURRENT`]);
+    /// * the lens has published a later version — the review is behind
+    ///   ([`LENS_STATUS_NOT_CURRENT`], what an upgrade of the review clears);
+    /// * the lens publishes no version here any more because a delete took the content the
+    ///   review is against ([`Self::deleted_lens`]) — the lens is gone and the review says
+    ///   so ([`LENS_STATUS_DELETED`]).
+    ///
+    /// The other two members name conditions this emulator's lens catalog cannot be in:
+    /// nothing in this API deprecates a lens, and a lens is unshared from the account that
+    /// was granted it, where every custom lens here is the one emulator account's own
+    /// ([`LensRecord::lens_type`]). A lens this emulator holds NO content for and no delete
+    /// took any from — an AWS-official alias the catalog does not carry — has no version to
+    /// be at, so such a review reports no status rather than claiming the lens was deleted.
+    fn reviewed_lens_status(
+        &self,
+        lens: &str,
+        version: Option<&str>,
+        latest: Option<&str>,
+    ) -> Option<String> {
+        if let (Some(version), Some(latest)) = (version, latest) {
+            return Some(if version == latest {
+                LENS_STATUS_CURRENT.to_string()
+            } else {
+                LENS_STATUS_NOT_CURRENT.to_string()
+            });
+        }
+        self.deleted_lens(lens)
+            .map(|_| LENS_STATUS_DELETED.to_string())
     }
 
     /// The two versions ONE lens review is BEHIND by — `(the version the review is pinned
@@ -1430,8 +1471,10 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     /// recorded against it with the create tokens that resolved into them — the same rule
     /// [`Self::remove_workload`] applies to a workload's shares, which also takes the
     /// invitations those shares raised, since an invitation is reached only through the
-    /// share that offers it. The lens's draft content, its published versions and its tags
-    /// live INSIDE [`LensRecord`], so they go with the record itself.
+    /// share that offers it. The lens's draft content and its tags live INSIDE
+    /// [`LensRecord`], so they go with the record itself; its published versions are kept
+    /// for the lens REVIEWS still against them ([`Self::remember_deleted_lens`]), which
+    /// outlive the lens, and are reachable only through those reviews.
     ///
     /// [`Self::delete_lens_tokens`] is NOT among them, exactly as in
     /// [`Self::remove_workload`]: a token that names the delete itself has to survive the
@@ -1445,6 +1488,15 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
         self.lens_shares.remove(lens_id);
         self.create_lens_share_tokens
             .retain(|token| token.lens_id != lens_id);
+        // A deleted lens is content for the reviews against it and nothing else: it has no
+        // draft to export, no import to report and no tags to read, because every read OF
+        // THE LENS is the lookup's 404 from here on. Cloned member by member, so the
+        // content this drops is never copied.
+        let mut deleted = record.clone();
+        deleted.draft = None;
+        deleted.import_completes_at = None;
+        deleted.tags.clear();
+        self.remember_deleted_lens(deleted);
         Some(record)
     }
 
@@ -1454,16 +1506,31 @@ impl ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState {
     ///
     /// The publish tokens that resolved to those versions go with them, so a retry
     /// carrying one publishes afresh rather than replaying a version that is gone — the
-    /// rule [`Self::remove_lens`] applies to every token of a lens it removes.
+    /// rule [`Self::remove_lens`] applies to every token of a lens it removes. The versions
+    /// themselves are kept for the lens reviews still against them
+    /// ([`Self::remember_deleted_lens`]), exactly as a removed lens's are.
     ///
     /// `false` when no lens is stored under `lens_id`, so nothing was dropped.
     pub fn remove_lens_published_versions(&mut self, lens_id: &str) -> bool {
         let Some(record) = self.lenses.get_mut(lens_id) else {
             return false;
         };
-        record.versions.clear();
+        // The versions MOVE to the kept content — the lens keeps only what no version was
+        // published from — and what identifies the lens is copied beside them, so neither
+        // the draft nor the versions are cloned.
+        let deleted = LensRecord {
+            lens_id: record.lens_id.clone(),
+            lens_arn: record.lens_arn.clone(),
+            owner: record.owner.clone(),
+            created_at: record.created_at,
+            tags: BTreeMap::new(),
+            draft: None,
+            import_completes_at: None,
+            versions: std::mem::take(&mut record.versions),
+        };
         self.create_lens_version_tokens
             .retain(|token| token.lens_id != lens_id);
+        self.remember_deleted_lens(deleted);
         true
     }
 

@@ -9,16 +9,22 @@
 //!
 //! * `DRAFT` drops the content no version has been published from, leaving the lens at
 //!   its latest published version.
-//! * `PUBLISHED` drops every version published from the lens, leaving the content it
-//!   carries as a draft again.
+//! * `PUBLISHED` drops every version published from the lens, leaving it the content no
+//!   version was published from — a draft imported over those versions — so the lens
+//!   stands as a draft again.
 //! * `ALL` drops both, so the lens itself is gone.
 //!
-//! A lens with nothing left — its draft deleted and no version ever published from it —
-//! is removed from the store, and with it the shares recorded against it and the tokens
-//! that resolved into its content
+//! A lens with nothing left — its draft deleted and no version ever published from it, or
+//! its published versions deleted and no draft imported over them — is removed from the
+//! store, and with it the shares recorded against it and the tokens that resolved into its
+//! content
 //! (`crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::remove_lens`),
-//! so a `GetLens` of it is the lookup's 404. Content the request's status selects nothing
-//! of is that same 404: a lens whose content is published has no draft to delete, and one
+//! so a `GetLens` of it is the lookup's 404. The lens REVIEWS a workload or a review
+//! template already carries outlive it, so the published versions a delete takes stay
+//! readable through those reviews, which report the lens as `DELETED`
+//! (`crate::state::ComAmazonawsWellarchitectedWellarchitectedapiservicelambdaState::remember_deleted_lens`).
+//! Content the request's status selects nothing of is that same 404: a lens whose content
+//! is published has no draft to delete, and one
 //! no version was published from has no published version to delete. An Amazon Web
 //! Services official lens is refused 400 — AWS publishes its own lenses, so a caller
 //! cannot delete one. The `@idempotencyToken` is honoured: a RETRY — the same
@@ -311,7 +317,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                store.remove_lens_published_versions(&lens_id);
+                // Dropping the published versions leaves the lens whatever content NO
+                // version was published from — a draft imported over them — so the lens
+                // stands as a draft again. A lens whose content IS one of the versions
+                // being dropped has nothing of its own left, so the record itself goes:
+                // the same fallback the draft delete above applies, read from the other
+                // side. Either way the versions the delete took stay readable through the
+                // lens REVIEWS against them, which outlive the lens
+                // (`crate::state::...::remember_deleted_lens`).
+                if carries_draft {
+                    store.remove_lens_published_versions(&lens_id);
+                } else {
+                    store.remove_lens(&lens_id);
+                }
             }
         }
 
