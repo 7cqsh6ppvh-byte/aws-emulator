@@ -821,6 +821,23 @@ pub fn management_account_target_message(target_id: &str) -> String {
     )
 }
 
+/// The `InvalidParameterValueException` message for a request whose
+/// `OrganizationTarget` names the organization's management account on an
+/// operation that does not CREATE a configuration — the delete, which removes
+/// configuration types from the target it names.
+///
+/// States the rule the request broke as the shared union states it — "The
+/// management account can't be specified as an account target", whose `accountId`
+/// member adds "You can't specify the management account"
+/// (`smithy_query(query="shape",shape="OrganizationTarget")`) — and the target it
+/// named, which is the one value the caller has to replace. The put words the
+/// same refusal by its own documented sentence
+/// ([`management_account_target_message`]), which speaks of the configuration it
+/// would have created.
+pub fn management_account_target_not_allowed_message(target_id: &str) -> String {
+    format!("The management account {target_id} cannot be specified as an account target.")
+}
+
 /// The `InvalidParameterValueException` message for a put that would leave the
 /// store holding more than [`MAX_ORGANIZATION_ENROLLMENT_CONFIGURATIONS`]
 /// configurations.

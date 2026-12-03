@@ -18,6 +18,12 @@
 //! configuration, so no account's enrollment status and no association moves
 //! with it.
 //!
+//! The target may not name the organization's management account — "The
+//! management account can't be specified as an account target", the rule the
+//! `OrganizationTarget` union states for both operations that carry one — so
+//! such a request is refused with the modelled 400 before the client-token
+//! ledger and the store are reached.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -189,6 +195,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let target_id = crate::state::target_id_of(&input.target).to_string();
 
+        // "The management account can't be specified as an account target" —
+        // the rule the `OrganizationTarget` union states for every operation
+        // that carries one, so a request naming it is refused here BEFORE the
+        // client-token ledger and the store are reached, exactly as the sibling
+        // put refuses it. Which account is the management account is read from
+        // the Organizations store rather than assumed here.
+        let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
+        if hierarchy.is_management_account(&target_id) {
+            return Err(invalid_parameter(
+                crate::state::management_account_target_not_allowed_message(&target_id),
+            ));
+        }
+
         // The request as THIS handler reads it, which is what its client token
         // ties (`crate::state::request_fingerprint`): the token itself is left
         // out, and the configuration types are read by MEMBERSHIP — the delete
@@ -260,4 +279,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // and the organization rule mode every account reader reports.
         Ok(DeleteOrganizationEnrollmentConfigurationOutput {})
     }
+}
+
+/// The modelled 400 (`InvalidParameterValueException`, "One or more parameter
+/// values are not valid") this operation words a bad request with: it is the
+/// only client-input error the model declares for it, since this service
+/// declares no `ValidationException`.
+fn invalid_parameter(message: String) -> DeleteOrganizationEnrollmentConfigurationError {
+    DeleteOrganizationEnrollmentConfigurationErrorModeled::InvalidParameterValueException(
+        InvalidParameterValueException {
+            message: Some(message),
+        },
+    )
+    .into()
 }
