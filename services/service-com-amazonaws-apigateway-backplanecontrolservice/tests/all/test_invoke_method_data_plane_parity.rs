@@ -461,6 +461,30 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             ],
         },
         Parity {
+            // A name the query string carries SEVERAL times: the single-valued reading of it
+            // is the LAST value, and the multi-value spelling names them all — one reading,
+            // so a simulated call and a served one derive the same result from the same
+            // query string.
+            case: "a status derived from a repeated query parameter, read both ways",
+            path_part: "derived-repeated",
+            query: "?code=500&code=200",
+            verb: "GET",
+            integration: derived_integration(
+                "#set($every = $method.request.multivaluequerystring.code)\
+                 #if($every.size() == 2) {\"statusCode\": $input.params('code')} \
+                 #else {\"statusCode\": 503} #end",
+            ),
+            method_responses: derived_method_responses.clone(),
+            integration_responses: derived_integration_responses.clone(),
+            headers: vec![("Content-Type", "application/json")],
+            status: 200,
+            body: branch_body(CATCH_ALL_ROUTE),
+            reported_headers: vec![
+                ("Content-Type", "application/json"),
+                (ROUTE_HEADER, CATCH_ALL_ROUTE),
+            ],
+        },
+        Parity {
             case: "a #if/#else choice over a query parameter the condition does not admit",
             path_part: "derived-choice",
             query: "?scope=external",

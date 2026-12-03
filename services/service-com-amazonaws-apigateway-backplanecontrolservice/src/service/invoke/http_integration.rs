@@ -476,7 +476,7 @@ fn mapped_payload(
         RequestMapping::Mapped(template) => rendered_mapping_template(template, &call.inputs)
             .map(|rendering| (rendering.text.into_bytes(), rendering.request))
             .map_err(|reason| UnservedIntegration {
-                refusal: API_CONFIGURATION_ERROR,
+                refusal: unrenderable_request_refusal(&call.inputs),
                 reason: format!(
                     "the {} request template of {} bytes is not one this emulator renders: \
                      {reason}",

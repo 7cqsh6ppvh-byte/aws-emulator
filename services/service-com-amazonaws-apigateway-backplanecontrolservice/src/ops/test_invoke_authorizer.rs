@@ -386,7 +386,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A simulation addresses no resource of the api, so there is no resource
             // template for a path parameter to be bound against.
             path: BTreeMap::new(),
-            querystring: crate::service::invoke::sent_query_parameters(query.unwrap_or_default()),
+            querystring: crate::service::invoke::single_valued_query(
+                &simulated_request::every_query_parameter(query),
+            ),
+            // EVERY value a repeated query-string name of the simulated request carries,
+            // read off the same query string.
+            querystring_values: simulated_request::every_query_parameter(query),
             header: headers.single_valued(),
             stage_variables: simulated_variables,
             context: BTreeMap::from([
@@ -451,7 +456,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             Some(refusal) => {
                 let response_type = refusal.response_type();
-                let status = crate::service::invoke::refusal_rendering(Some(&api), refusal).status;
+                let status = crate::service::invoke::refusal_rendering(
+                    Some(&api),
+                    refusal,
+                    Some(call.inputs()),
+                )
+                .status;
                 log.line(format!(
                     "Answered through this API's {response_type} gateway response: the client \
                      would have received HTTP {status}"

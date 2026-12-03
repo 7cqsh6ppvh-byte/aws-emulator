@@ -159,10 +159,13 @@ fn rows() -> Vec<Row> {
             expected: Some("a&b=c d"),
         },
         Row {
-            case: "a base64 decode of text that is not that encoding at all",
+            case: "a base64 decode of text whose characters are all outside the alphabet",
             template: "$util.base64Decode($input.params('v'))",
-            sent: "not%20base64%21",
-            expected: None,
+            // Every character of `!!!` is outside the alphabet, so none of them carries any
+            // bits and the decoding is empty — the conversion answers a value either way,
+            // which is what lets a template compare a decoded token and branch on it.
+            sent: "%21%21%21",
+            expected: Some(""),
         },
         Row {
             case: "a base64 encode inside the blob member of a rendered JSON document",
@@ -185,7 +188,7 @@ fn rows() -> Vec<Row> {
             expected: Some(r#"a\"b\\c"#),
         },
         Row {
-            case: "a $util method whose output the documentation does not state",
+            case: "the JSON parse of text that is no JSON document at all",
             template: "$util.parseJson($input.params('v'))",
             sent: "plain",
             expected: None,

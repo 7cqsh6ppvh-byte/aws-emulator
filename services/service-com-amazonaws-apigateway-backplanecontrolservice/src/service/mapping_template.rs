@@ -42,14 +42,16 @@
 //! the way it answers an integration it cannot perform:
 //!
 //! * a reference naming a variable, a method or a name outside that set — a `$context`
-//!   member this call has no value for, a stage variable the stage does not define, or one
-//!   of the `$util` transformations whose exact output AWS's own documentation does not
-//!   state (`parseJson`, `validateProperty`), so a rendering of one would be guesswork. The
-//!   `$util` conversions whose output a published standard DOES state exactly are performed:
+//!   member this call has no value for, a stage variable the stage does not define, or the
+//!   one `$util` transformation whose exact output AWS's own documentation does not state
+//!   (`validateProperty`), so a rendering of one would be guesswork. The `$util`
+//!   transformations whose output a published standard DOES state exactly are performed:
 //!   the `application/x-www-form-urlencoded` encode and decode, by the maintained coder for
 //!   that format, the base64 encode and decode, by the maintained coder for the alphabet and
-//!   padding RFC 4648 states, and the JavaScript string escape, by the rule that language's
-//!   own grammar gives for a string literal;
+//!   padding RFC 4648 states ([`base64_decoded`] states what becomes of text that is not that
+//!   encoding), the JavaScript string escape, by the rule that language's
+//!   own grammar gives for a string literal, and the JSON parse, by the maintained reader
+//!   for that format;
 //! * a `$input` reference to the payload where the call has no payload the template can
 //!   read (see [`TemplateInputs::payload`]);
 //! * a directive that is none of those three (`#macro`, `#parse`, `#break`), which is a
@@ -89,9 +91,22 @@ pub struct TemplateInputs {
     pub payload: Option<Vec<u8>>,
     /// The path parameters the matched resource path binds, by name.
     pub path: BTreeMap<String, String>,
-    /// The query-string parameters the request carries, by name — the first value under
-    /// each name, which is the one a single-valued reference names.
+    /// The query-string parameters the request carries, by name — the ONE value a
+    /// single-valued reference resolves, which for a name the request sent several times is the
+    /// LAST of them ([`query_parameter_view`] states that reading, and
+    /// [`every_query_parameter_view`] is the spelling that names them all).
     pub querystring: BTreeMap<String, String>,
+    /// EVERY value the request carries under each query-string name, in the order sent.
+    ///
+    /// A query string may carry one name several times (`?tag=a&tag=b`), and the map
+    /// `$input.params()` names exposes what each name carries rather than one of its values,
+    /// so a template can read a repeated parameter by occurrence ([`parameters_at`]). The
+    /// single-valued [`TemplateInputs::querystring`] stays beside it, because that is what a
+    /// reference naming ONE parameter resolves (`$input.params('tag')`).
+    ///
+    /// An EMPTY map is a call whose repeated values are not known here rather than one that
+    /// carried no parameter: the single-valued map is then what every view answers from.
+    pub querystring_values: BTreeMap<String, Vec<String>>,
     /// The headers the request carries, by name as sent; looked up case-insensitively,
     /// because a header name is.
     pub header: BTreeMap<String, String>,
@@ -194,15 +209,19 @@ const MAX_RENDERED_BYTES: usize = 8 * crate::ops::put_integration::MAX_TEMPLATE_
 /// Emulator resource guard, NOT an AWS quota: the work one rendering may do, counted in the
 /// bytes it READS.
 ///
-/// The one piece of work a reference can make large is a query of the PAYLOAD
-/// (`$input.json`, `$input.path`): the payload is read as a document once per
-/// rendering ([`Render::document`]) and each query looks through it, so without a budget the
-/// cost would be the product of two caller-chosen factors — how many such references the
-/// stored template carries and how large the payload the request sent is. Charging each
-/// query the payload's own size against one budget makes the whole rendering linear in what
-/// the request carried, whatever the template asks for.
-const MAX_RENDER_WORK: usize = 4 * 1024 * 1024;
-
+/// Two pieces of work a template can make large are charged against it: the payload read as a
+/// document ([`Render::document`], charged once per rendering, whatever names it) and the
+/// VALUES a rendering holds — every binding, every loop element and every node a query copies
+/// out of that document — so what one request may cause this emulator to read and hold is
+/// bounded whatever the stored template asks for. A loop's own re-reading of its body is
+/// charged the same way, which is what keeps a template from multiplying its own size by the
+/// element count of a collection the call carries.
+///
+/// DERIVED from the body a rendering may produce ([`MAX_RENDERED_BYTES`]) rather than written
+/// out, and a generous multiple of it: a rendering whose OUTPUT is within that cap must not be
+/// refused for the reads that produced it, and a loop reads its body again on every pass, so
+/// the reads of a rendering are a multiple of its output rather than equal to it.
+const MAX_RENDER_WORK: usize = 16 * MAX_RENDERED_BYTES;
 
 /// `template` rendered against `inputs`, refusing outright a template that carries a
 /// directive this plane does not perform — the statements of the language whose output it does
@@ -247,6 +266,7 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
         response: Overrides::default(),
         loops: Vec::new(),
         passes: 0,
+        stopped: false,
     };
     let mut rendered = String::with_capacity(template.len());
     // The directives this template has opened and not closed yet — a conditional and a loop
@@ -255,6 +275,13 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
     let mut blocks: Vec<Block> = Vec::new();
     let mut at = 0usize;
     while at < glyphs.len() {
+        // A `#stop` the template performed ends the rendering where it stands: what was
+        // built up to it is the body, and the blocks it left open are closed by the end of
+        // the template rather than reported as unclosed.
+        if render.stopped {
+            blocks.clear();
+            break;
+        }
         // A directive is a statement about the call — a binding, a choice between two pieces
         // of the template, a repetition of one, or a comment — and renders nothing itself; a
         // `#` that opens none is text, which is what the language does with one (a colour, a
@@ -341,6 +368,30 @@ pub fn rendered(template: &str, inputs: &TemplateInputs) -> Result<Rendering, Un
     })
 }
 
+/// Whether the payload this call carries is NOT the document a mapping template reads it as.
+///
+/// `$input.json` and `$input.path` are documented over a JSON PAYLOAD — "takes a JSONPath
+/// expression string (x) and returns a JSON object representation of the result" — so a
+/// template that queries the payload of a request whose body is no document at all
+/// ([`Render::document`] reads a JSON one, and an XML one through the tree's one reading of
+/// that format) can render nothing from it. That is a fact about what the CALLER sent, which
+/// is why the caller of this module reports such a failure as the client's error rather than
+/// as the api's own configuration error.
+///
+/// An EMPTY payload is not an unreadable one: a request that sent no body is not a request
+/// that sent a broken one.
+pub fn unreadable_payload(inputs: &TemplateInputs) -> bool {
+    let Some(payload) = inputs
+        .payload
+        .as_deref()
+        .filter(|payload| !payload.is_empty())
+    else {
+        return false;
+    };
+    ::serde_json::from_slice::<::serde_json::Value>(payload).is_err()
+        && ::service_common::xml_document::rooted_document(payload).is_none()
+}
+
 /// A rendering that would carry more text than one body of this emulator does.
 fn too_large() -> Unrendered {
     Unrendered {
@@ -368,6 +419,19 @@ const MAX_BRANCH_DEPTH: usize = 16;
 /// may carry has.
 const MAX_LOOP_PASSES: usize = 10_000;
 
+/// How many passes ONE `#foreach` of a mapping template makes at most.
+///
+/// API Gateway's quota table for configuring and running a REST API bounds the "iterations in a
+/// `#foreach` … `#end` loop in mapping templates" at 1,000, and lists it among the quotas that
+/// cannot be increased — so it is a bound of the SERVICE rather than a guard of this emulator,
+/// and it is charged per loop: two loops of a thousand passes each are two loops within it.
+///
+/// A loop over a collection OF THE CALL stops at it: the thousandth element is the last one
+/// iterated and the body rendered up to there is the rendering. A literal RANGE past it is a
+/// list of more elements than the service builds at all, and leaves the template unrendered
+/// ([`Render::iterated`] holds both readings).
+const MAX_FOREACH_PASSES: usize = 1_000;
+
 /// The variable Velocity binds the state of the innermost loop to, which is how a template
 /// separates one rendered element from the next (`#if($foreach.hasNext),#end`): its `index`
 /// (from zero), its `count` (from one) and `hasNext`, whether another element follows.
@@ -387,11 +451,6 @@ const COUNT_VARIABLE: &str = "velocityCount";
 /// (`::service_common::velocity_template::MAX_NESTING`); this is the bound of the walk over
 /// it, so neither rests on the other.
 const MAX_EXPRESSION_DEPTH: usize = 16;
-
-/// What an OVERRIDE's value is named as in the reason a rendering that could not write it
-/// reports: the value a parameter is overridden with is an expression rather than a reference
-/// of the template's own text, so there is no spelling of it to quote.
-const OVERRIDE_SOURCE: &str = "the value an override states";
 
 /// One directive of a template that is OPEN — one `#end` closes either kind.
 #[derive(Debug)]
@@ -477,6 +536,9 @@ struct Render<'i> {
     loops: Vec<LoopFrame>,
     /// How many loop passes this rendering has made, which [`MAX_LOOP_PASSES`] bounds.
     passes: usize,
+    /// Whether a `#stop` the template performed has ended the rendering: what was built up to
+    /// it is the body, and nothing after it renders.
+    stopped: bool,
 }
 
 impl Render<'_> {
@@ -531,7 +593,7 @@ impl Render<'_> {
                     {
                         return Ok(resumed);
                     }
-                    let text = Self::written(stated, OVERRIDE_SOURCE)?;
+                    let text = Self::written(&stated);
                     self.spend(text.len())?;
                     let side = if overriding.response {
                         &mut self.response
@@ -630,6 +692,35 @@ impl Render<'_> {
             // A COMMENT says nothing about the call and renders nothing: rendering resumes
             // past it, inside a branch this call takes and outside one alike.
             Directive::Comment => {}
+            // `#break` ends the innermost LOOP: the pass being rendered is the last one, and
+            // the rest of its body renders nothing — so rendering goes on reading the text up
+            // to the `#end` that closes the loop, emitting none of it, and that `#end` then
+            // finds the collection exhausted and closes the loop. A `#break` outside a branch
+            // this call takes states nothing, exactly as every other directive in unrendered
+            // text does, and one outside a loop altogether ends nothing.
+            Directive::Break => {
+                if inside {
+                    if let Some(frame) = self.loops.last_mut() {
+                        let last = frame.index.saturating_add(1);
+                        frame.elements.truncate(last);
+                    }
+                    for block in blocks.iter_mut().rev() {
+                        if let Block::Loop { emitting } = block {
+                            *emitting = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            // `#stop` ends the RENDERING where it stands: nothing after it renders, and what
+            // was built up to it is the body. The blocks it leaves open are closed by the end
+            // of the template rather than reported as unclosed, because the template did not
+            // run that far.
+            Directive::Stop => {
+                if inside {
+                    self.stopped = true;
+                }
+            }
         }
         Ok(resumed)
     }
@@ -642,9 +733,13 @@ impl Render<'_> {
     /// collection at all is not iterable, so the loop makes no pass rather than one pass over
     /// the value itself, and a value the call does not carry is no collection either.
     ///
-    /// A literal RANGE (`[1..3]`) is the one collection the language SPELLS rather than reads
-    /// off the call, so its elements are built here — bounded before they are built, so a
-    /// range nothing could render is refused rather than allocated.
+    /// [`MAX_FOREACH_PASSES`] is where the two kinds of collection part. A collection of the
+    /// CALL longer than the passes one loop makes is iterated up to that element and no
+    /// further: the loop STOPS at the bound, which is what a maximum number of iterations is,
+    /// and the body it rendered up to there is the rendering. A literal RANGE is the one
+    /// collection the language SPELLS rather than reads off the call, and one longer than that
+    /// bound names a list of more elements than the service builds at all, so it leaves the
+    /// template unrendered rather than rendering part of what it asked for.
     fn iterated(&mut self, over: &Expr) -> Result<Vec<::serde_json::Value>, Unrendered> {
         use ::serde_json::Value;
         use ::service_common::velocity_template::{range_elements, range_endpoints, range_length};
@@ -657,17 +752,24 @@ impl Render<'_> {
             let Some((from, to)) = range_endpoints(&from, &to) else {
                 return Ok(Vec::new());
             };
-            if range_length(from, to) > MAX_LOOP_PASSES {
+            // Bounded before the elements are built, so a range nothing could render is
+            // refused rather than allocated.
+            if range_length(from, to) > MAX_FOREACH_PASSES {
                 return Err(Self::too_many_passes());
             }
             return Ok(range_elements(from, to));
         }
         let value = self.value_of(over, 0)?;
-        Ok(match value {
+        let mut elements = match value {
             Value::Array(elements) => elements,
             Value::Object(members) => members.into_iter().map(|(_, value)| value).collect(),
             _ => Vec::new(),
-        })
+        };
+        // The bound is on ONE loop, so it is applied where that loop's collection is read
+        // rather than against the whole rendering: the passes stop at it, and the elements
+        // past it are not iterated.
+        elements.truncate(MAX_FOREACH_PASSES);
+        Ok(elements)
     }
 
     /// Bind the names one pass of the innermost loop renders under: its element, under the
@@ -783,7 +885,9 @@ impl Render<'_> {
         depth: usize,
     ) -> Result<::serde_json::Value, Unrendered> {
         use ::serde_json::Value;
-        use ::service_common::velocity_template::{equal, ordering, truthy, Operator};
+        use ::service_common::velocity_template::{
+            arithmetic, equal, ordering, truthy, Operator,
+        };
 
         if depth > MAX_EXPRESSION_DEPTH {
             return Err(Unrendered {
@@ -809,11 +913,20 @@ impl Render<'_> {
                 Ok(Value::String(text))
             }
             Expr::Reference(reference) => {
-                self.spend(self.query_cost())?;
                 let reference = named(reference).ok_or_else(unperformed)?;
                 self.evaluated(&reference)
             }
             Expr::Not(inner) => Ok(Value::Bool(!self.truth(inner, depth + 1)?)),
+            // The ARITHMETIC of the language, over the numbers a call carries: a template folds
+            // a count, a sum or an index out of the values it read, which is what a `#set` inside
+            // a loop states. What each operator comes to is the shared reading of the language's
+            // value model (`::service_common::velocity_template::arithmetic`), so one rule holds
+            // wherever this tree renders the language; a pair of values that reading reports as
+            // no arithmetic at all leaves the template unrendered rather than rendering a guess.
+            Expr::Negate(inner) => {
+                let value = self.value_of(inner, depth + 1)?;
+                arithmetic('-', &Value::from(0), &value).map_err(|_| unperformed())
+            }
             Expr::Binary(operator, left, right) => match operator {
                 Operator::And => Ok(Value::Bool(
                     self.truth(left, depth + 1)? && self.truth(right, depth + 1)?,
@@ -851,13 +964,67 @@ impl Render<'_> {
                         _ => order != Ordering::Less,
                     }))
                 }
-                _ => Err(unperformed()),
+                Operator::Add
+                | Operator::Subtract
+                | Operator::Multiply
+                | Operator::Divide
+                | Operator::Remainder => {
+                    let left = self.value_of(left, depth + 1)?;
+                    let right = self.value_of(right, depth + 1)?;
+                    let sign = match operator {
+                        Operator::Add => '+',
+                        Operator::Subtract => '-',
+                        Operator::Multiply => '*',
+                        Operator::Divide => '/',
+                        _ => '%',
+                    };
+                    let computed = arithmetic(sign, &left, &right).map_err(|_| unperformed())?;
+                    self.spend(weight(&computed))?;
+                    Ok(computed)
+                }
             },
-            // A value this plane builds nothing from: the arithmetic of the language, and the
-            // list, the range and the map an expression may carry.
-            Expr::Negate(_) | Expr::List(_) | Expr::Range(_, _) | Expr::Map(_) => {
-                let _ = truthy(None);
-                Err(unperformed())
+            // The COLLECTIONS the language spells rather than reads off the call: a list, a
+            // range — the list of every whole number between its ends — and a map, each built
+            // from the values its elements come to, and each charged against this rendering's
+            // budget the way a binding is.
+            Expr::List(items) => {
+                let mut elements = Vec::with_capacity(items.len());
+                for item in items {
+                    let value = self.value_of(item, depth + 1)?;
+                    self.spend(weight(&value))?;
+                    elements.push(value);
+                }
+                Ok(Value::Array(elements))
+            }
+            Expr::Range(from, to) => {
+                use ::service_common::velocity_template::{
+                    range_elements, range_endpoints, range_length,
+                };
+
+                let from = self.value_of(from, depth + 1)?;
+                let to = self.value_of(to, depth + 1)?;
+                // Ends that are not whole numbers name no list at all, which is the answer the
+                // language's own range operator gives for them.
+                let Some((from, to)) = range_endpoints(&from, &to) else {
+                    let _ = truthy(None);
+                    return Ok(Value::Array(Vec::new()));
+                };
+                if range_length(from, to) > MAX_FOREACH_PASSES {
+                    return Err(Self::too_many_passes());
+                }
+                let elements = range_elements(from, to);
+                self.spend(elements.len())?;
+                Ok(Value::Array(elements))
+            }
+            Expr::Map(entries) => {
+                let mut members = ::serde_json::Map::with_capacity(entries.len());
+                for (key, value) in entries {
+                    let key = self.value_of(key, depth + 1)?;
+                    let value = self.value_of(value, depth + 1)?;
+                    self.spend(weight(&value))?;
+                    members.insert(::service_common::velocity_template::rendered(&key), value);
+                }
+                Ok(Value::Object(members))
             }
         }
     }
@@ -951,12 +1118,6 @@ impl Render<'_> {
             self.document = Some(read);
         }
         Ok(self.document.as_ref().and_then(Option::as_ref))
-    }
-
-    /// The size one query of the payload is charged: the payload's own length, which is
-    /// what a query may look through.
-    fn query_cost(&self) -> usize {
-        self.inputs.payload.as_deref().map_or(0, <[u8]>::len)
     }
 }
 
@@ -1076,12 +1237,16 @@ fn reference_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Reference, 
             }
             continue;
         }
-        // The BRACKETED spelling of the same member, which is how a key that is not a bare
-        // name is reached: `$context.authorizer.claims['cognito:username']`. A Cognito
-        // authorizer publishes namespaced claims, whose `:` no identifier admits, so the
-        // bracketed form is the only way a template can read one.
+        // The BRACKETED spelling of a member, which is how a key that is not a bare name is
+        // reached: `$context.authorizer.claims['cognito:username']` — a Cognito authorizer
+        // publishes namespaced claims, whose `:` no identifier admits, so the bracketed form
+        // is the only way a template can read one — and `$items[0]`, the POSITION of an
+        // element of a list, which is how a template reads one element of a collection it
+        // reached.
         if glyphs.get(index) == Some(&'[') {
-            let Some((key, after_key)) = quoted_key_at(glyphs, index + 1) else {
+            let subscript = quoted_key_at(glyphs, index + 1)
+                .or_else(|| subscript_position_at(glyphs, index + 1));
+            let Some((key, after_key)) = subscript else {
                 break;
             };
             if glyphs.get(after_key) != Some(&']') {
@@ -1111,11 +1276,16 @@ fn reference_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Reference, 
     ))
 }
 
-/// The `$context` member whose value is a MAP an authorizer returned rather than a fixed set
-/// of members: `$context.authorizer`, whose `claims` a user-pool authorizer fills and whose
-/// other keys a custom authorizer chooses. A key it does not carry is an absent value, so a
-/// reference to one renders as nothing.
-const AUTHORIZER_MEMBER: &str = "authorizer";
+/// The `$context` members whose value is a MAP API Gateway fills for the call rather than a
+/// fixed set of members.
+///
+/// `$context.authorizer` is the map an authorizer returned as the context of its decision —
+/// its `claims` for a user-pool authorizer, whatever a custom one chose — and
+/// `$context.identity` is what the endpoint derived about WHO called: its address and user
+/// agent, and the principal an `AWS_IAM` method's authentication named. API Gateway binds both
+/// for every call, so a key one of them does not carry is an absent value and a reference to
+/// one renders as nothing (see the lookup in [`Render::evaluated_steps`]).
+const CONTEXT_MAP_MEMBERS: [&str; 2] = ["authorizer", "identity"];
 
 /// The identifier at `at` and the index just past it: a letter or `_`, then letters,
 /// digits, `_` and `-`, which is what the language admits in a name.
@@ -1160,6 +1330,23 @@ fn quoted_key_at(glyphs: &[char], at: usize) -> Option<(String, usize)> {
         key.push(glyph);
     }
     (!key.is_empty()).then_some((key, index))
+}
+
+/// The POSITION a bracketed subscript names at `at` and the index just past it: a run of
+/// digits, which is the only subscript that is not a quoted key ([`quoted_key_at`]).
+///
+/// Answered as the TEXT of the position, so one walk reads both subscripts: a position names
+/// the element of a list at it the way a key names the member of a map
+/// ([`Render::selected`]). `None` for a subscript that is neither, which leaves the text
+/// unread rather than guessed at.
+fn subscript_position_at(glyphs: &[char], at: usize) -> Option<(String, usize)> {
+    let mut index = at;
+    let mut digits = String::new();
+    while let Some(digit) = glyphs.get(index).filter(|glyph| glyph.is_ascii_digit()) {
+        digits.push(*digit);
+        index += 1;
+    }
+    (!digits.is_empty()).then_some((digits, index))
 }
 
 /// The arguments of a method call opened at `at` (just past its `(`), and the index just
@@ -1242,37 +1429,24 @@ fn unquoted_at(glyphs: &[char], at: usize) -> Option<(::serde_json::Value, usize
 impl Render<'_> {
     /// The TEXT `reference` renders to, or the reason this emulator renders none.
     ///
-    /// A value renders as the text the language writes it as: a string as itself, a number
-    /// or a boolean as it spells, and a value the call does not have as nothing. An OBJECT
-    /// or an ARRAY is a Java object whose own rendering AWS does not state, so it is left
-    /// unresolved rather than written as something else — which is why a template that
-    /// means to read inside one BINDS it first (`#set`) and renders the members it names.
+    /// A value renders as the text the language writes it as ([`Render::written`]): a string as
+    /// itself, a number or a boolean as it spells, a value the call does not have as nothing,
+    /// and a collection as that collection's own text.
     fn resolved(&mut self, reference: &Reference) -> Result<String, Unrendered> {
         let value = self.evaluated(reference)?;
-        Self::written(value, &reference.source)
+        Ok(Self::written(&value))
     }
 
-    /// The TEXT a value renders as, or the reason this emulator renders none for it.
+    /// The TEXT a value renders as.
     ///
-    /// A value renders as the text the language writes it as: a string as itself, a number or
-    /// a boolean as it spells, and a value the call does not have as nothing. An OBJECT or an
-    /// ARRAY is a Java object whose own rendering AWS does not state, so it is left unwritten
-    /// rather than written as something else — which is why a template that means to read
-    /// inside one BINDS it first (`#set`) and renders the members it names. `source` is what
-    /// named it, for the reason a caller reports.
-    fn written(value: ::serde_json::Value, source: &str) -> Result<String, Unrendered> {
-        match value {
-            ::serde_json::Value::String(text) => Ok(text),
-            node @ (::serde_json::Value::Number(_) | ::serde_json::Value::Bool(_)) => {
-                Ok(node.to_string())
-            }
-            ::serde_json::Value::Null => Ok(String::new()),
-            ::serde_json::Value::Object(_) | ::serde_json::Value::Array(_) => Err(Unrendered {
-                reason: format!(
-                    "it names {source}, which this emulator resolves no value of this call for"
-                ),
-            }),
-        }
+    /// A value renders as the text the LANGUAGE writes it as, which for the values a call
+    /// carries is the Java object each one is: a string as itself, a number or a boolean as it
+    /// spells, a value the call does not have as nothing, and a COLLECTION as that collection's
+    /// own text — a list as its elements between brackets and a map as its entries between
+    /// braces ([`collection_text`]), which is what `java.util.List` and `java.util.Map` write
+    /// themselves as and so what a template that names one renders.
+    fn written(value: &::serde_json::Value) -> String {
+        collection_text(value, 0)
     }
 
     /// The VALUE `reference` names, or the reference itself when this emulator resolves
@@ -1292,15 +1466,15 @@ impl Render<'_> {
             // The arguments the call was written with, each resolved against this same call, as
             // every other method's argument is.
             let arguments = self.argument_values(arguments)?;
-            value = value_methods::called(&value, method, &arguments).ok_or_else(|| {
-                Unrendered {
+            value = value_methods::called(&value, method, &arguments, self.work).ok_or_else(
+                || Unrendered {
                     reason: format!(
                         "it names {}, and {method} is no method this emulator evaluates over \
                          the value it reached",
                         reference.source
                     ),
-                }
-            })?;
+                },
+            )?;
             self.spend(weight(&value))?;
         }
         Ok(value)
@@ -1358,8 +1532,11 @@ impl Render<'_> {
                     let path = self.one_argument(arguments)?.ok_or_else(unresolved)?;
                     match self.queried(&path)?.ok_or_else(unresolved)? {
                         Some(node) => Ok(text(node.to_string())),
-                        // A path that selects nothing writes nothing.
-                        None => Ok(text(String::new())),
+                        // A path that selects no place writes the JSON text for a value that
+                        // is not there, which is `null`: what this answers is a JSON STRING,
+                        // so every path writes a well-formed JSON value and the document a
+                        // template builds around one stays readable as JSON.
+                        None => Ok(text(::serde_json::Value::Null.to_string())),
                     }
                 }
                 // `$input.path(x)` — "takes a JSONPath expression string and returns a
@@ -1406,6 +1583,36 @@ impl Render<'_> {
                 }
                 _ => Err(unresolved()),
             },
+            // "$method.request.<location>.<name>" — one parameter of the METHOD REQUEST, named
+            // by the mapping expression that names it everywhere else in this api's records:
+            // `method.request.path.<name>`, `method.request.querystring.<name>`,
+            // `method.request.header.<name>` and the multi-value spelling beside them, which
+            // is what a method's `requestParameters` and an integration's own mappings are
+            // written in. It is the same value `$input.params` resolves, read through the
+            // other name for it ([`parameters_at`]), so one spelling names one value whether a
+            // mapping or a template reads it — and the multi-value spelling is how a template
+            // reads EVERY occurrence of a repeated parameter ([`MULTI_VALUE_QUERY_SOURCE`]).
+            "method" => {
+                let mut named = Vec::with_capacity(steps.len());
+                for step in steps {
+                    match step {
+                        Step::Member(name) => named.push(name.clone()),
+                        Step::Call(method, arguments) if method == "get" => {
+                            named.push(self.one_argument(arguments)?.ok_or_else(unresolved)?);
+                        }
+                        Step::Call(_, _) => return Err(unresolved()),
+                    }
+                }
+                let Some((request, read)) = named.split_first() else {
+                    return Err(unresolved());
+                };
+                if request != METHOD_REQUEST_MEMBER || read.is_empty() {
+                    return Err(unresolved());
+                }
+                let value = parameters_at(self.inputs, read).ok_or_else(unresolved)?;
+                self.spend(weight(&value))?;
+                Ok(value)
+            }
             // "$stageVariables" — the stage's own map; `.<name>` and `.get('<name>')` name
             // the same entry. A name the stage defines no value for resolves to nothing at
             // all, which is how the rest of this data plane reads a reference to one.
@@ -1449,16 +1656,23 @@ impl Render<'_> {
                     .get(&named.join("."))
                     .cloned()
                     .or_else(|| {
-                        // `$context.authorizer` is not a fixed set of members: it is the MAP
-                        // an authorizer returned as the context of its decision — its
-                        // `claims` for a user-pool authorizer, whatever a custom one put
-                        // there — so a key it does not carry is an ABSENT VALUE rather than a
-                        // reference naming something outside the language. It renders as
+                        // Two `$context` members are not a fixed set of members but a MAP API
+                        // Gateway fills for the call: `authorizer`, the map an authorizer
+                        // returned as the context of its decision — its `claims` for a
+                        // user-pool authorizer, whatever a custom one put there — and
+                        // `identity`, what the endpoint derived about WHO called (its address
+                        // and user agent, and the principal an `AWS_IAM` method's
+                        // authentication named). API Gateway binds both for every call, so a
+                        // key one of them does not carry is an ABSENT VALUE rather than a
+                        // reference naming something outside the language: it renders as
                         // nothing, the way a lookup in every other map of the call does
-                        // (`$input.params` of a parameter the request did not send).
+                        // (`$input.params` of a parameter the request did not send). That is
+                        // what lets a template read the caller's identity on a method that
+                        // authenticated nobody, and branch on an authorizer value another
+                        // caller's authorizer published.
                         named
                             .first()
-                            .is_some_and(|first| first == AUTHORIZER_MEMBER)
+                            .is_some_and(|first| CONTEXT_MAP_MEMBERS.contains(&first.as_str()))
                             .then(String::new)
                     })
                     .map(text)
@@ -1467,57 +1681,65 @@ impl Render<'_> {
             // "$util" — "contains utility functions", each documented with the conversion
             // it performs. The conversions whose output a published standard STATES exactly
             // are performed — the two form-encoding conversions and the two base64
-            // conversions by the maintained coders for those formats, and the JavaScript
+            // conversions by the maintained coders for those formats, the JavaScript
             // string escape by the rule that language's own grammar gives
-            // ([`escaped_as_javascript`]); every other `$util` method (`parseJson`,
-            // `validateProperty`) stays unresolved, for the reason the module docs give.
+            // ([`escaped_as_javascript`]), and the JSON parse by the maintained reader of
+            // that format; a `$util` method outside that set (`validateProperty`) stays
+            // unresolved, for the reason the module docs give.
+            //
+            // What a conversion answers is a VALUE, so the steps written AFTER the call read
+            // through it the way they read through a `#set` binding ([`Render::selected`]) —
+            // which is what makes `$util.parseJson(…)` navigable, the whole point of parsing
+            // a document a header or the payload carries.
             "util" => match steps {
-                [Step::Call(method, arguments)] => {
+                [Step::Call(method, arguments), read @ ..] => {
                     let argument = self.one_argument(arguments)?.ok_or_else(unresolved)?;
                     self.spend(argument.len())?;
-                    match method.as_str() {
+                    let value = match method.as_str() {
                         // "$util.urlEncode(String) — Converts a string into
                         // 'application/x-www-form-urlencoded' format."
-                        "urlEncode" => Ok(text(
+                        "urlEncode" => text(
                             ::form_urlencoded::byte_serialize(argument.as_bytes())
                                 .collect::<String>(),
-                        )),
+                        ),
                         // "$util.urlDecode(String) — Decodes an
                         // 'application/x-www-form-urlencoded' string back into its
                         // original form." The decoder is the framework's one QUERY decoder,
                         // which resolves every escape and folds `+` to a space as that
                         // format's rule is.
-                        "urlDecode" => {
-                            Ok(text(::smithy_server_runtime::percent_decode(&argument)))
-                        }
+                        "urlDecode" => text(::smithy_server_runtime::percent_decode(&argument)),
                         // "$util.escapeJavaScript() — Escapes the characters in a string
                         // using JavaScript string rules", which is what lets a template put
                         // a caller's own text inside a quoted string of the document it
                         // renders.
-                        "escapeJavaScript" => Ok(text(escaped_as_javascript(&argument))),
+                        "escapeJavaScript" => text(escaped_as_javascript(&argument)),
                         // "$util.base64Encode(data) — Encodes the data into a base64-encoded
                         // string", by the maintained coder for the format, over the standard
                         // alphabet and padding RFC 4648 states — which is the encoding every
                         // AWS api carrying a blob in a JSON document reads.
-                        "base64Encode" => Ok(text(::base64::Engine::encode(
+                        "base64Encode" => text(::base64::Engine::encode(
                             &::base64::engine::general_purpose::STANDARD,
                             argument.as_bytes(),
-                        ))),
+                        )),
                         // "$util.base64Decode(data) — Decodes the data from a base64-encoded
-                        // string." Text that is not that encoding, and bytes that are not
-                        // the text a template writes into a document, decode to nothing this
-                        // module can render, so such a reference stays unresolved rather than
-                        // rendering a guess.
-                        "base64Decode" => ::base64::Engine::decode(
-                            &::base64::engine::general_purpose::STANDARD,
-                            argument.as_bytes(),
-                        )
-                        .ok()
-                        .and_then(|bytes| String::from_utf8(bytes).ok())
-                        .map(text)
-                        .ok_or_else(unresolved),
-                        _ => Err(unresolved()),
-                    }
+                        // string", by the maintained coder for the format, over the alphabet
+                        // and padding RFC 4648 states ([`base64_decoded`] states what becomes
+                        // of text that is not that encoding).
+                        "base64Decode" => text(base64_decoded(&argument)),
+                        // "$util.parseJson() — Takes 'stringified' JSON and returns an object
+                        // representation of the result", read by the maintained reader of that
+                        // format: the members of what it parsed are then reached through the
+                        // steps after the call, the way the members of every other object of
+                        // the call are. Text that is no JSON document at all parses to nothing
+                        // this module can render, so such a reference stays unresolved rather
+                        // than rendering a guess.
+                        "parseJson" => ::serde_json::from_str::<::serde_json::Value>(&argument)
+                            .ok()
+                            .ok_or_else(unresolved)?,
+                        _ => return Err(unresolved()),
+                    };
+                    self.spend(weight(&value))?;
+                    self.selected(value, read)
                 }
                 _ => Err(unresolved()),
             },
@@ -1532,34 +1754,75 @@ impl Render<'_> {
             // how many times it names one.
             //
             // A member the bound value does not carry is an ABSENT VALUE, as it is in every
-            // other map of the call ([`AUTHORIZER_MEMBER`]): it renders as nothing, and
+            // other map of the call ([`CONTEXT_MAP_MEMBERS`]): it renders as nothing, and
             // reading further through it goes on naming nothing.
             bound if self.bindings.contains_key(bound) => {
-                // The keys the reference walks are read first: an argument of a call is
-                // itself resolved against this call, which the walk below holds no borrow
-                // for.
-                let mut keys = Vec::with_capacity(steps.len());
-                for step in steps {
-                    match step {
-                        Step::Member(name) => keys.push(name.clone()),
-                        Step::Call(method, arguments) if method == "get" => {
-                            keys.push(self.one_argument(arguments)?.ok_or_else(unresolved)?);
-                        }
-                        Step::Call(_, _) => return Err(unresolved()),
-                    }
-                }
-                let mut selected = self.bindings.get(bound);
-                for key in &keys {
-                    selected = selected
-                        .and_then(::serde_json::Value::as_object)
-                        .and_then(|members| members.get(key));
-                }
-                let value = selected.cloned().unwrap_or(::serde_json::Value::Null);
-                self.spend(weight(&value))?;
-                Ok(value)
+                // The keys are read FIRST, because resolving an argument of a `get` renders
+                // against this same call — and then the walk is made over the binding where it
+                // is HELD, so only the node it reaches is copied and charged. Copying the whole
+                // binding first would be the product this module exists not to pay: a template
+                // may name a bound payload once per loop pass.
+                let keys = self.walked_keys(steps)?;
+                let reached = reached_through(self.bindings.get(bound), &keys)
+                    .cloned()
+                    .unwrap_or(::serde_json::Value::Null);
+                self.spend(weight(&reached))?;
+                Ok(reached)
             }
             _ => Err(unresolved()),
         }
+    }
+
+    /// The KEYS the steps `steps` walk, in the order they are written: a member named any way
+    /// the language names one (`.name`, `['name']`, `[0]`, `.get('name')`).
+    ///
+    /// Read before any walk, because the argument of a `get` is itself resolved against this
+    /// call — which a walk already holding a borrow of a value could not do. A step that is any
+    /// OTHER call names no key, because a method of the value's own type is applied by the
+    /// policy over the value methods ([`value_methods`]) rather than by a walk.
+    fn walked_keys(&mut self, steps: &[Step]) -> Result<Vec<String>, Unrendered> {
+        let unresolved = || Unrendered {
+            reason: "it reads through a value by a method this emulator does not evaluate \
+                     over it"
+                .to_string(),
+        };
+        let mut keys = Vec::with_capacity(steps.len());
+        for step in steps {
+            match step {
+                Step::Member(name) => keys.push(name.clone()),
+                Step::Call(method, arguments) if method == "get" => {
+                    keys.push(self.one_argument(arguments)?.ok_or_else(unresolved)?);
+                }
+                Step::Call(_, _) => return Err(unresolved()),
+            }
+        }
+        Ok(keys)
+    }
+
+    /// The value the keys `steps` reach inside `value`, charged against this rendering's
+    /// budget.
+    ///
+    /// A step is a MEMBER of what came before it, written any way the language names one
+    /// ([`Render::walked_keys`]). A member the value does not carry is an ABSENT
+    /// value rather than a reference naming something outside the language, the way a key no
+    /// other map of the call carries is ([`CONTEXT_MAP_MEMBERS`]): it renders as nothing, and
+    /// reading further through it goes on naming nothing.
+    ///
+    /// The walk COPIES only the node it selects, not the document it selects from: a reference
+    /// to a member of a parsed payload costs the member, so a template carrying many of them
+    /// costs what it renders rather than the product of the document's size and how many times
+    /// it names one.
+    fn selected(
+        &mut self,
+        value: ::serde_json::Value,
+        steps: &[Step],
+    ) -> Result<::serde_json::Value, Unrendered> {
+        let keys = self.walked_keys(steps)?;
+        let reached = reached_through(Some(&value), &keys)
+            .cloned()
+            .unwrap_or(::serde_json::Value::Null);
+        self.spend(weight(&reached))?;
+        Ok(reached)
     }
 
     /// The single argument a one-argument method was called with, resolved to its text, or
@@ -1606,10 +1869,12 @@ impl Render<'_> {
     /// path reader, which is where this emulator's rule for such a path lives: a path is
     /// accepted only as a REFERENCE path (`$`, `.name`, `['name']`, `[index]`, a bounded
     /// number of them), its segments are what the maintained query engine is handed, and a
-    /// path naming more than one place is refused rather than evaluated. That is also what
-    /// makes one query's cost the document it looks through — the cost each query is
-    /// charged ([`Render::query_cost`]) — because each accepted segment selects at most one
-    /// node from at most one node.
+    /// path naming more than one place is refused rather than evaluated. Each accepted segment
+    /// selects at most one node from at most one node, so one query's cost is the NODE IT
+    /// COPIES rather than the document it looked through — the document itself is read as a
+    /// document once per rendering and charged there ([`Render::document`]), so a template
+    /// naming it many times costs what it copies rather than the product of the payload's size
+    /// and how many times it names one.
     ///
     /// Three answers, told apart: a path that reader does not evaluate leaves the template
     /// unrendered, a path that selects no place writes nothing, and a path that names one
@@ -1618,13 +1883,16 @@ impl Render<'_> {
         let Some(segments) = ::service_common::json_reference_path::segments(path) else {
             return Ok(None);
         };
-        self.spend(self.query_cost())?;
+        self.spend(path.len())?;
         let Some(document) = self.document()? else {
             return Ok(None);
         };
-        Ok(Some(
-            ::service_common::json_reference_path::select_segments(&segments, document).cloned(),
-        ))
+        let selected =
+            ::service_common::json_reference_path::select_segments(&segments, document).cloned();
+        if let Some(node) = selected.as_ref() {
+            self.spend(weight(node))?;
+        }
+        Ok(Some(selected))
     }
 }
 
@@ -1650,10 +1918,17 @@ fn named(reference: &::service_common::velocity_template::Reference) -> Option<R
                 steps.push(Step::Member(name.clone()));
             }
             // The bracketed spelling of the same member, which is how a key that is not a
-            // bare name is reached (`$context.authorizer.claims['cognito:username']`).
+            // bare name is reached (`$context.authorizer.claims['cognito:username']`), and
+            // the POSITION of an element of a list (`$items[0]`) — read as the text of that
+            // position, which is how the walk over a value names one
+            // ([`Render::selected`]).
             Access::Index(Expr::Literal(Value::String(key))) => {
                 source.push_str(&format!("['{key}']"));
                 steps.push(Step::Member(key.clone()));
+            }
+            Access::Index(Expr::Literal(Value::Number(position))) => {
+                source.push_str(&format!("[{position}]"));
+                steps.push(Step::Member(position.to_string()));
             }
             Access::Index(_) => return None,
             Access::Call(name, arguments) => {
@@ -1683,6 +1958,76 @@ fn named(reference: &::service_common::velocity_template::Reference) -> Option<R
     })
 }
 
+/// How deeply the rendering of a COLLECTION follows the collections inside it.
+///
+/// The value being written came off the call — a payload a request sent, a document an
+/// authorizer published — so its nesting is the caller's; the walk over it is charged and
+/// stopped at a bound of its own rather than recursing as deeply as that document goes. A
+/// collection deeper than this writes nothing for the part below the bound.
+const MAX_WRITTEN_DEPTH: usize = 32;
+
+/// `value` as the text the LANGUAGE writes it as.
+///
+/// The values a mapping template reads are the Java objects of the language's value model, so
+/// each writes itself the way that type does: a string is itself, a number and a boolean are
+/// what they spell, an absent value writes nothing, a LIST writes its elements between
+/// brackets separated by `, ` (`java.util.AbstractCollection`), and a MAP writes its entries
+/// between braces, each `key=value`, separated the same way (`java.util.AbstractMap`). That is
+/// what a template renders when it names a collection without reading inside it — a repeated
+/// query-string parameter, a list a `#foreach` iterates — and it is the same text the
+/// collection's own `toString` answers.
+fn collection_text(value: &::serde_json::Value, depth: usize) -> String {
+    use ::serde_json::Value;
+
+    if depth > MAX_WRITTEN_DEPTH {
+        return String::new();
+    }
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        Value::Null => String::new(),
+        Value::Array(elements) => {
+            let written: Vec<String> = elements
+                .iter()
+                .map(|element| collection_text(element, depth + 1))
+                .collect();
+            format!("[{}]", written.join(", "))
+        }
+        Value::Object(members) => {
+            let written: Vec<String> = members
+                .iter()
+                .map(|(key, member)| format!("{key}={}", collection_text(member, depth + 1)))
+                .collect();
+            format!("{{{}}}", written.join(", "))
+        }
+    }
+}
+
+/// The value the keys `keys` reach inside `value`, as a BORROW of the value they are reached
+/// in: a key of a map, or the POSITION of an element of a list.
+///
+/// Borrowed rather than copied, so a caller that walks a value it HOLDS — a `#set` binding,
+/// which a template may name once per loop pass — copies the node it reached and nothing else
+/// ([`Render::selected`] is what charges that copy).
+fn reached_through<'v>(
+    value: Option<&'v ::serde_json::Value>,
+    keys: &[String],
+) -> Option<&'v ::serde_json::Value> {
+    let mut reached = value;
+    for key in keys {
+        reached = reached.and_then(|value| match value {
+            ::serde_json::Value::Object(members) => members.get(key),
+            // A POSITION reaches the element of a list at it, which is what a bracketed
+            // subscript and a `get` over a collection name ([`subscript_position_at`]).
+            ::serde_json::Value::Array(elements) => {
+                key.parse::<usize>().ok().and_then(|at| elements.get(at))
+            }
+            _ => None,
+        });
+    }
+    reached
+}
+
 /// How many bytes a value a binding holds is charged.
 ///
 /// The text of it, which is the most a reference to it can render and so the most holding it
@@ -1699,6 +2044,11 @@ fn weight(value: &::serde_json::Value) -> usize {
 /// The value of the method request parameter `name`: the path parameter, then the query
 /// string, then the header, which is the order the method documents. A header is matched
 /// case-insensitively, because a header name is.
+///
+/// The query string is the call's own single-valued reading of it
+/// ([`TemplateInputs::querystring`]), so `$input.params('<name>')` and
+/// `$input.params().querystring.<name>` answer ONE value for one name however many times the
+/// request sent it.
 fn parameter(inputs: &TemplateInputs, name: &str) -> Option<String> {
     if let Some(bound) = inputs.path.get(name) {
         return Some(bound.clone());
@@ -1713,19 +2063,76 @@ fn parameter(inputs: &TemplateInputs, name: &str) -> Option<String> {
         .map(|(_, value)| value.clone())
 }
 
+/// The `$method` member every parameter of the METHOD REQUEST is reached through:
+/// `$method.request.<location>.<name>`, which is the mapping expression that names one
+/// everywhere else in this api's records.
+const METHOD_REQUEST_MEMBER: &str = "request";
+
 /// The key the map `$input.params()` names carries the request's HEADERS under: the one
 /// source whose names are matched case-insensitively, because a header name is.
 const HEADER_SOURCE: &str = "header";
 
-/// The three sources a method request parameter comes from, each under the key the map
-/// `$input.params()` names carries it under — the same three [`parameter`] reads, in the
-/// order it reads them.
-fn parameter_sources(inputs: &TemplateInputs) -> [(&'static str, &BTreeMap<String, String>); 3] {
+/// The key that map carries the request's QUERY STRING under: the one source a name may
+/// appear several times in, so the one whose single-valued reading is stated where the call is
+/// read ([`TemplateInputs::querystring`]) and whose every-occurrence reading has a spelling of
+/// its own ([`MULTI_VALUE_QUERY_SOURCE`]).
+const QUERY_SOURCE: &str = "querystring";
+
+/// The key that map carries EVERY OCCURRENCE of each query-string name under, as the list it
+/// was sent as: the multi-value spelling of [`QUERY_SOURCE`], which is the name the rest of
+/// this api's records read a repeated parameter by
+/// (`method.request.multivaluequerystring.<name>`, the mapping expression a method's
+/// `requestParameters` names one with).
+const MULTI_VALUE_QUERY_SOURCE: &str = "multivaluequerystring";
+
+/// The four sources a method request parameter comes from, each under the key the map
+/// `$input.params()` names carries it under: the three [`parameter`] reads, in the order it
+/// reads them, and the multi-value spelling of the query string beside its single-valued one
+/// ([`MULTI_VALUE_QUERY_SOURCE`]).
+fn parameter_sources(inputs: &TemplateInputs) -> [(&'static str, &BTreeMap<String, String>); 4] {
     [
         ("path", &inputs.path),
-        ("querystring", &inputs.querystring),
+        (QUERY_SOURCE, &inputs.querystring),
+        (MULTI_VALUE_QUERY_SOURCE, &inputs.querystring),
         (HEADER_SOURCE, &inputs.header),
     ]
+}
+
+/// The QUERY STRING a single-valued reference resolves is the call's own
+/// [`TemplateInputs::querystring`], which carries the ONE value such a reference names: for a
+/// name the request sent SEVERAL times (`?tag=a&tag=b&tag=c`) that is the LAST value sent,
+/// which is what `method.request.querystring.<name>` resolves everywhere else in this api's
+/// records and what [`parameter`] answers for `$input.params('<name>')` — one reading, so the
+/// two spellings of one value cannot disagree. The multi-value spelling beside it is the one
+/// that names them all ([`every_query_parameter_view`]).
+///
+/// The same query string under the MULTI-VALUE spelling ([`MULTI_VALUE_QUERY_SOURCE`]): every
+/// name the request sent, under the LIST of what it was sent with, whether it was sent once or
+/// several times.
+///
+/// The list is what that spelling names everywhere else in this api's records — a method's
+/// `requestParameters` names a repeated parameter `method.request.multivaluequerystring.<name>`
+/// — so a template reading it reads the same values, and reads them as a collection whatever
+/// the request repeated.
+fn every_query_parameter_view(inputs: &TemplateInputs) -> ::serde_json::Value {
+    use ::serde_json::Value;
+
+    Value::Object(
+        inputs
+            .querystring
+            .iter()
+            .map(|(name, first)| {
+                let sent = match inputs.querystring_values.get(name) {
+                    Some(every) => every
+                        .iter()
+                        .map(|value| Value::String(value.clone()))
+                        .collect(),
+                    None => vec![Value::String(first.clone())],
+                };
+                (name.clone(), Value::Array(sent))
+            })
+            .collect(),
+    )
 }
 
 /// The value the map `$input.params()` names carries at `keys`, or `None` for a reference
@@ -1733,22 +2140,28 @@ fn parameter_sources(inputs: &TemplateInputs) -> [(&'static str, &BTreeMap<Strin
 ///
 /// With no key it is the whole map: one entry per source, each the parameters that source
 /// carries by name. With a source it is that source's own map, and with a source and a name
-/// it is the value that source carries under that name. A source or a name the map does not
-/// carry is an ABSENT value rather than a reference naming something outside the language,
-/// the way a key no other map of the call carries is ([`Render::evaluated`]): it renders as
-/// nothing, exactly as `$input.params` of a parameter the request did not send does. A key
-/// BEYOND a name is neither: a parameter's value is text, which carries no key at all, so
-/// such a reference names nothing this call has a value for and leaves the template
-/// unrendered rather than rendering the empty string for it.
+/// it is the value that source carries under that name — every occurrence of a repeated
+/// query-string name ([`query_parameter_view`]), which a further POSITION then reads one
+/// element of. A source or a name the map does not carry is an ABSENT value rather than a
+/// reference naming something outside the language, the way a key no other map of the call
+/// carries is ([`Render::evaluated`]): it renders as nothing, exactly as `$input.params` of a
+/// parameter the request did not send does. A key BEYOND a single value is neither: a
+/// parameter's value is text, which carries no key at all, so such a reference names nothing
+/// this call has a value for and leaves the template unrendered rather than rendering the
+/// empty string for it.
 fn parameters_at(inputs: &TemplateInputs, keys: &[String]) -> Option<::serde_json::Value> {
     use ::serde_json::Value;
 
     let sources = parameter_sources(inputs);
+    let view = |key: &str, entries: &BTreeMap<String, String>| match key {
+        MULTI_VALUE_QUERY_SOURCE => every_query_parameter_view(inputs),
+        _ => named_parameters(entries),
+    };
     let Some((source, rest)) = keys.split_first() else {
         return Some(Value::Object(
             sources
                 .iter()
-                .map(|(key, entries)| ((*key).to_string(), named_parameters(entries)))
+                .map(|(key, entries)| ((*key).to_string(), view(key, entries)))
                 .collect(),
         ));
     };
@@ -1756,21 +2169,38 @@ fn parameters_at(inputs: &TemplateInputs, keys: &[String]) -> Option<::serde_jso
         return Some(Value::Null);
     };
     let Some((name, rest)) = rest.split_first() else {
-        return Some(named_parameters(entries));
+        return Some(view(key, entries));
     };
-    // A value of the map is a parameter's own text, which carries no further key.
-    if !rest.is_empty() {
-        return None;
-    }
     let sent = if *key == HEADER_SOURCE {
         entries
             .iter()
             .find(|(sent, _)| sent.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.clone())
+            .map_or(Value::Null, Value::String)
     } else {
-        entries.get(name).cloned()
+        view(key, entries)
+            .get(name)
+            .cloned()
+            .unwrap_or(Value::Null)
     };
-    Some(sent.map_or(Value::Null, Value::String))
+    // A value of the map is a parameter's own text, which carries no further key — except
+    // where the name was sent several times, whose occurrences a POSITION reads one of.
+    let Some((position, rest)) = rest.split_first() else {
+        return Some(sent);
+    };
+    if !rest.is_empty() {
+        return None;
+    }
+    let Value::Array(occurrences) = sent else {
+        return None;
+    };
+    Some(
+        position
+            .parse::<usize>()
+            .ok()
+            .and_then(|at| occurrences.get(at).cloned())
+            .unwrap_or(Value::Null),
+    )
 }
 
 /// One source's parameters as the map a reference reads the names of.
@@ -1783,16 +2213,51 @@ fn named_parameters(entries: &BTreeMap<String, String>) -> ::serde_json::Value {
     )
 }
 
+/// `text` decoded from base64, which is what `$util.base64Decode` answers.
+///
+/// The decoder is the maintained coder for the format, over the standard alphabet RFC 4648
+/// states, and it is TOTAL: every text decodes to something, because `$util.base64Decode` is a
+/// conversion a template applies to a value a CALLER sent and a template's own `#if` is what
+/// then decides about the result. Text that is not that encoding is not an unrendered
+/// template: a character outside the alphabet carries no bits, so it is skipped the way the
+/// decoders of this format skip one, and a trailing character that completes no byte carries
+/// none either, so it is dropped. Bytes that are not text are rendered as the replacement
+/// character stands for them, which is what reading bytes as a string does.
+///
+/// So a template that decodes a token and compares it takes its no-match branch for a token
+/// that was never encoded, instead of the whole call being refused.
+fn base64_decoded(text: &str) -> String {
+    // The coder, configured to accept what a caller may have written: padding or none, and
+    // the trailing bits an encoder of unpadded text leaves behind.
+    let coder = ::base64::engine::GeneralPurpose::new(
+        &::base64::alphabet::STANDARD,
+        ::base64::engine::GeneralPurposeConfig::new()
+            .with_decode_padding_mode(::base64::engine::DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut encoded: String = text
+        .chars()
+        .filter(|glyph| glyph.is_ascii_alphanumeric() || *glyph == '+' || *glyph == '/')
+        .collect();
+    // A group of ONE character carries no complete byte, so it stands for nothing.
+    if encoded.len() % 4 == 1 {
+        encoded.pop();
+    }
+    let bytes = ::base64::Engine::decode(&coder, encoded.as_bytes()).unwrap_or_default();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// `text` with the characters a JavaScript string literal cannot carry as they stand
 /// replaced by their escapes, which is what `$util.escapeJavaScript` performs.
 ///
 /// The rule is ECMAScript's own string-literal grammar, which states exactly which
-/// characters need an escape and what each escape is: the quote characters and the escape
-/// character itself, the five escapes the grammar names (`\b`, `\t`, `\n`, `\f`, `\r`), and
-/// every other control character as the `\uXXXX` the grammar spells it with. The forward
-/// slash is escaped too, because a rendering of this is embedded in a document a script may
-/// carry and `</` has to stay inert there. Nothing else is touched: a template that escapes
-/// text and one that writes it put the same characters on the wire.
+/// characters need an escape and what each escape is: the QUOTE CHARACTERS that end a string
+/// literal — the double quote and the apostrophe, since the language writes a literal with
+/// either — and the escape character itself, the five escapes the grammar names (`\b`, `\t`,
+/// `\n`, `\f`, `\r`), and every other control character as the `\uXXXX` the grammar spells it
+/// with. The forward slash is escaped too, because a rendering of this is embedded in a
+/// document a script may carry and `</` has to stay inert there. Nothing else is touched: a
+/// template that escapes text and one that writes it put the same characters on the wire.
 fn escaped_as_javascript(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
@@ -1832,9 +2297,25 @@ mod tests {
         TemplateInputs {
             payload: Some(br#"{"id":"a1","qty":2,"nested":{"deep":"value"}}"#.to_vec()),
             path: [("pet".to_string(), "fido".to_string())].into_iter().collect(),
-            querystring: [("tenant".to_string(), "acme".to_string())]
-                .into_iter()
-                .collect(),
+            // The ONE value a single-valued reference resolves per name, which for the name
+            // the request sent three times is the LAST of them.
+            querystring: [
+                ("tenant".to_string(), "acme".to_string()),
+                ("tag".to_string(), "third".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+            // One name sent ONCE and one sent three times, so the occurrences a repeated
+            // parameter carries are among the values the cases below read.
+            querystring_values: [
+                ("tenant".to_string(), vec!["acme".to_string()]),
+                (
+                    "tag".to_string(),
+                    vec!["first".to_string(), "second".to_string(), "third".to_string()],
+                ),
+            ]
+            .into_iter()
+            .collect(),
             header: [("X-Trace".to_string(), "t-1".to_string())]
                 .into_iter()
                 .collect(),
@@ -1881,7 +2362,7 @@ mod tests {
             ("$input.path('$.id')", "a1"),
             ("$input.path('$.qty')", "2"),
             ("$input.path('$.nested.deep')", "value"),
-            ("$input.json('$.missing')", ""),
+            ("$input.json('$.missing')", "null"),
             // The two form-encoding conversions and the JavaScript string escape, which is
             // what puts a caller's own text inside a quoted string of a rendered document.
             ("$util.urlEncode('a b&c')", "a+b%26c"),
@@ -1917,6 +2398,39 @@ mod tests {
             // renders as nothing — the same way a parameter the request did not send does.
             ("$context.authorizer.claims.email", ""),
             ("$context.authorizer.principalId", ""),
+            // The caller's own identity is the other `$context` map API Gateway fills for
+            // every call, so a member of it this call carries no value for renders as
+            // nothing rather than leaving the template unrendered.
+            ("$context.identity.caller", ""),
+            ("$context.identity.sourceIp", ""),
+            // A REPEATED query-string parameter: every single-valued spelling names the LAST
+            // value sent, and the multi-value spelling names them all — through either name
+            // for the method request's parameters.
+            ("$input.params('tag')", "third"),
+            ("$input.params().querystring.tag", "third"),
+            ("$input.params().querystring.get('tag')", "third"),
+            ("$method.request.querystring.tag", "third"),
+            ("$method.request.multivaluequerystring.tag", "[first, second, third]"),
+            ("$input.params().multivaluequerystring.tag", "[first, second, third]"),
+            ("$input.params().multivaluequerystring.tag.size()", "3"),
+            ("$method.request.multivaluequerystring.tag[1]", "second"),
+            ("$method.request.multivaluequerystring.tag.get(2)", "third"),
+            // A name the request sent ONCE carries that value under both spellings, the
+            // multi-value one as the list of the one value it carries.
+            ("$method.request.querystring.tenant", "acme"),
+            ("$method.request.multivaluequerystring.tenant", "[acme]"),
+            ("$method.request.path.pet", "fido"),
+            ("$method.request.header.x-trace", "t-1"),
+            // A COLLECTION renders as the collection's own text, which is what a template
+            // that names one without reading inside it renders.
+            ("$input.path('$.nested')", "{deep=value}"),
+            // `#break` ends the innermost loop where the call says so, and `#stop` ends the
+            // rendering: both state only how far the template renders.
+            (
+                "#foreach($i in [1..9])$i#if($i == 3)#break#end#end",
+                "123",
+            ),
+            ("[#foreach($i in [1..4])$i#end]#stop tail", "[1234]"),
         ];
         let inputs = inputs();
         for (template, expected) in cases {
@@ -2010,8 +2524,6 @@ mod tests {
     #[test]
     fn a_set_this_emulator_cannot_read_leaves_the_template_unrendered() {
         let rows: &[(&str, &str)] = &[
-            ("arithmetic, which is not a value of the call", "#set($a = 1 + 1)$a"),
-            ("a list", "#set($a = [1,2])$a"),
             ("a member assignment", "#set($a.b = 1)$a"),
             ("an unterminated directive", "#set($a = 1 $a"),
             (
@@ -2226,6 +2738,9 @@ mod tests {
         let rows: &[Row<'_>] = &[
             ("text needing no escape at all", "a-b_c 1", "a-b_c 1"),
             ("a quoted document", r#"{"a":1}"#, r#"{\"a\":1}"#),
+            // The apostrophe is a quote character of the language, so it carries the escape
+            // that grammar names for it — even though a JSON string admits no `\'`, because
+            // what this performs is the JavaScript escape rather than a JSON one.
             ("an apostrophe", "it's", r"it\'s"),
             ("a backslash", r"a\b", r"a\\b"),
             ("a forward slash", "a/b", r"a\/b"),
@@ -2331,9 +2846,7 @@ mod tests {
     #[test]
     fn a_reference_nothing_resolves_leaves_the_template_unrendered() {
         let cases: &[&str] = &[
-            // A variable outside the documented set, and a transformation this emulator
-            // states rather than performs.
-            "$util.parseJson($input.body)",
+            // A variable outside the documented set.
             "$whatever.body",
             // A member of a documented variable that this call has no value for.
             "$context.status",
@@ -2341,14 +2854,8 @@ mod tests {
             // A method the variable does not document, and one called wrongly.
             "$input.query('$.id')",
             "$input.params('a', 'b')",
-            // A reference whose value is a MAP or a structure rather than one value: the
-            // whole parameter map, one source of it, and a path selecting a structure or
-            // several nodes.
-            "$input.params()",
-            "$input.params().path",
             // A key BEYOND a parameter's own name, which is text and carries none.
             "$input.params().path.pet.deeper",
-            "$input.path('$.nested')",
             "$input.json('$.*')",
             // A path carrying a construct whose work is per node rather than per document
             // — a filter, a descendant segment, a wildcard, a selector list, a slice — one
@@ -2408,9 +2915,10 @@ mod tests {
             ("$input.json('$.nested.deep')", "\"value\""),
             (r#"$input.json("$['id']")"#, "\"a1\""),
             ("$input.path('$.nested.deep')", "value"),
-            // A place the payload does not carry: evaluated, and selected nothing.
-            ("$input.json('$.absent')", ""),
-            ("$input.json('$.nested.absent')", ""),
+            // A place the payload does not carry: evaluated, and selected nothing — whose
+            // JSON text is `null`, because what this answers is a JSON string.
+            ("$input.json('$.absent')", "null"),
+            ("$input.json('$.nested.absent')", "null"),
         ];
         for (template, expected) in applied {
             let rendered = rendered(template, &inputs);
@@ -2425,8 +2933,8 @@ mod tests {
     #[test]
     fn a_rendering_past_the_emulators_own_bounds_leaves_the_template_unrendered() {
         // Two bounds, each on the PRODUCT of the references a template carries and the
-        // payload one of them names: the BODY it produces, and the bytes it READS. A small
-        // template must not be able to amplify one request into an unbounded one either
+        // payload one of them names: the BODY it produces, and the bytes it READS and HOLDS. A
+        // small template must not be able to amplify one request into an unbounded one either
         // way.
         let inputs = inputs();
         let payload = inputs.payload.as_deref().unwrap_or_default().len();
@@ -2440,13 +2948,14 @@ mod tests {
              past {MAX_RENDERED_BYTES} bytes, got {} bytes",
             refused.map(|body| body.len()).unwrap_or_default()
         );
-        // The reads: every reference queries the payload, and writes almost nothing.
-        let queries = MAX_RENDER_WORK / payload + 2;
-        let template = "$input.json('$.qty')".repeat(queries);
+        // The reads: every binding HOLDS the whole payload, and the template writes almost
+        // nothing.
+        let bindings = MAX_RENDER_WORK / payload + 2;
+        let template = "#set($held = $input.path('$'))".repeat(bindings);
         let refused = rendered(&template, &inputs);
         assert!(
             refused.is_err(),
-            "case {queries} payload queries: expected the rendering to be refused past \
+            "case {bindings} payload bindings: expected the rendering to be refused past \
              {MAX_RENDER_WORK} bytes read, got {} bytes",
             refused.map(|body| body.len()).unwrap_or_default()
         );
@@ -2653,34 +3162,45 @@ mod tests {
         }
     }
 
-    /// RULE: a loop is bounded on its own as well as by what it renders — the passes one
-    /// rendering makes ([`MAX_LOOP_PASSES`]) and the body each further pass READS
-    /// ([`MAX_RENDER_WORK`]) are both charged — so a template a caller stored cannot multiply
-    /// the work of one request by the size of a collection it names.
+    /// RULE: ONE loop makes at most the passes the service states ([`MAX_FOREACH_PASSES`]) —
+    /// a collection of the call STOPS there and a literal range past it leaves the template
+    /// unrendered — and the whole rendering is bounded beside that: the passes it makes
+    /// ([`MAX_LOOP_PASSES`]) and the body each further pass READS ([`MAX_RENDER_WORK`]) are
+    /// charged too, so a template a caller stored cannot multiply the work of one request by
+    /// the size of a collection it names.
     ///
-    /// The rows span the two bounds and the case each exists for: a loop whose body renders
-    /// nothing (so the rendered-size cap never trips) over a range past the pass bound, a loop
-    /// whose body renders nothing over a range just within it, and a loop whose body is large
-    /// enough that reading it again for every element passes the work bound.
+    /// The rows span the bounds and the case each exists for: a range one element past the
+    /// per-loop bound, a range AT it, two sequential loops at it (the bound is per loop, so
+    /// both run), a collection of the call past it (which stops at it, and whose rendered
+    /// passes are counted), and a loop whose body is large enough that reading it again for
+    /// every element passes the work bound.
     #[test]
     fn a_loop_is_bounded_by_the_passes_it_makes_and_the_body_each_one_reads() {
         // (case, the template, whether it renders)
         let rows: &[(&str, String, bool)] = &[
             (
-                "a loop over a range past the passes one rendering makes",
-                format!("#foreach($i in [1..{}])#end", MAX_LOOP_PASSES + 1),
+                "a loop over a range one past the passes one loop makes",
+                format!("#foreach($i in [1..{}])#end", MAX_FOREACH_PASSES + 1),
                 false,
             ),
             (
-                "a loop over a range within it",
-                format!("#foreach($i in [1..{MAX_LOOP_PASSES}])#end"),
+                "a loop over a range at that bound",
+                format!("#foreach($i in [1..{MAX_FOREACH_PASSES}])#end"),
+                true,
+            ),
+            (
+                "two sequential loops, each at that bound",
+                format!(
+                    "#foreach($i in [1..{MAX_FOREACH_PASSES}])#end\
+                     #foreach($j in [1..{MAX_FOREACH_PASSES}])#end"
+                ),
                 true,
             ),
             (
                 "a loop whose body is read again for every element",
                 format!(
-                    "#foreach($i in [1..{MAX_LOOP_PASSES}]){}#end",
-                    "$input.params('absent')".repeat(1_000)
+                    "#foreach($i in [1..{MAX_FOREACH_PASSES}]){}#end",
+                    "$input.params('absent')".repeat(10_000)
                 ),
                 false,
             ),
@@ -2692,6 +3212,95 @@ mod tests {
                 actual.is_ok(),
                 *renders,
                 "case {case:?}: expected renders == {renders}, got {actual:?}"
+            );
+        }
+
+        // A collection of the CALL longer than the bound: the loop stops at the thousandth
+        // element, which is what the rendered pass count says.
+        let payload = format!(
+            "{{\"items\":[{}]}}",
+            (1..=MAX_FOREACH_PASSES + 1)
+                .map(|element| element.to_string())
+                .collect::<Vec<String>>()
+                .join(",")
+        );
+        let longer = TemplateInputs {
+            payload: Some(payload.into_bytes()),
+            ..inputs
+        };
+        let counted =
+            "#set($n = 0)#foreach($i in $input.path('$.items'))#set($n = $n + 1)#end$n";
+        let rendered = rendered(counted, &longer);
+        assert_eq!(
+            rendered.as_deref().ok(),
+            Some(MAX_FOREACH_PASSES.to_string().as_str()),
+            "case \"a collection one element past the bound\": expected {MAX_FOREACH_PASSES} \
+             passes, got {rendered:?}"
+        );
+    }
+
+    /// RULE: the ARITHMETIC of the language is performed over the numbers a call carries, so a
+    /// template folds a count, a sum or an index out of the values it read; and the
+    /// collections the language SPELLS (a list, a range, a map) are values a reference may read
+    /// through.
+    ///
+    /// The rows span the operators, where each operand comes from (a literal, a `#set`
+    /// binding, a value read off the call, a loop's own position) and the three collections.
+    #[test]
+    fn the_arithmetic_of_the_language_is_performed_over_the_values_of_the_call() {
+        // (case, the template, what it renders)
+        let rows: &[(&str, &str, &str)] = &[
+            ("a sum of two literals", "#set($a = 1 + 1)$a", "2"),
+            ("a difference", "#set($a = 7 - 2)$a", "5"),
+            ("a product", "#set($a = 6 * 7)$a", "42"),
+            ("a quotient", "#set($a = 9 / 3)$a", "3"),
+            ("a remainder", "#set($a = 9 % 4)$a", "1"),
+            ("a negation", "#set($a = 3)#set($b = -$a)$b", "-3"),
+            // `+` with a string on either side CONCATENATES, which is the Java operator a
+            // template reaches for when it builds a key out of parts.
+            (
+                "a sum where one side is text, which joins them",
+                "#set($a = 'x' + 1)$a",
+                "x1",
+            ),
+            (
+                "a fold over the values a loop binds",
+                "#set($n = 0)#foreach($i in [1..4])#set($n = $n + $i)#end$n",
+                "10",
+            ),
+            (
+                "a count of the passes a loop made",
+                "#set($n = 0)#foreach($i in [1..5])#set($n = $n + 1)#end{\"passes\": $n}",
+                "{\"passes\": 5}",
+            ),
+            (
+                "a condition over a computed number",
+                "#if(1 + 1 == 2)yes#{else}no#end",
+                "yes",
+            ),
+            (
+                "the size of a list the template spelled",
+                "#set($a = [1,2,3])$a.size()",
+                "3",
+            ),
+            (
+                "an element of a range the template spelled",
+                "#set($a = [2..4])$a.size()",
+                "3",
+            ),
+            (
+                "a member of a map the template spelled",
+                "#set($m = {'k': 'v'})$m.k",
+                "v",
+            ),
+        ];
+        let inputs = inputs();
+        for (case, template, expected) in rows {
+            let actual = rendered(template, &inputs);
+            assert_eq!(
+                actual.as_deref().ok(),
+                Some(*expected),
+                "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
     }

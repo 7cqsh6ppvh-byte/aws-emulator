@@ -388,6 +388,9 @@ fn a_substituted_gateway_context_value_is_never_scanned_for_another_reference() 
         let rendered = rendered_gateway_template(
             &row.template,
             &refusal(row.message.clone(), row.detail.clone()),
+            // The refusals this table renders are the ones taken before the request resolved
+            // to an api and a stage, which carry no call to render `$context` from.
+            None,
         );
         assert_eq!(
             rendered, row.expected,

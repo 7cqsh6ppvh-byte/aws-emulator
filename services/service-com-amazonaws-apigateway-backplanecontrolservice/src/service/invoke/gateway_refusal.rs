@@ -12,6 +12,10 @@
 
 use super::*;
 
+use crate::ops::put_integration_response::{
+    CONTEXT_MAPPING_PREFIX, STAGE_VARIABLE_MAPPING_PREFIX,
+};
+
 /// One refusal of the data plane: the GATEWAY RESPONSE TYPE it is answered through — which
 /// decides its status code, and which customization of the API applies to it — and the
 /// sentence API Gateway's own default body carries for it.
@@ -254,10 +258,15 @@ pub(super) const AUTHORIZER_FAILURE: GatewayRefusal = GatewayRefusal {
 /// The request's content type maps to no integration request template and the
 /// integration's `passthroughBehavior` does not let an unmapped body through: `415`
 /// `{"message":"Unsupported Media Type"}`.
+///
+/// The class is the client-input one ([`BAD_REQUEST_EXCEPTION`]): what the endpoint refused is
+/// the CONTENT TYPE the request declared, which is the caller's to change, so a client reads
+/// the same class off this 415 as off the two halves of a request validator's finding — and
+/// never the untyped refusal that leaves the prose of the body as its only handle.
 pub(super) const UNSUPPORTED_MEDIA_TYPE: GatewayRefusal = GatewayRefusal {
     response_type: "UNSUPPORTED_MEDIA_TYPE",
     message: Some(Cow::Borrowed("Unsupported Media Type")),
-    error_type: None,
+    error_type: Some(BAD_REQUEST_EXCEPTION),
     validation_detail: Cow::Borrowed(""),
     message_member: MESSAGE_MEMBER,
 };
@@ -364,11 +373,41 @@ pub(super) fn bad_request_body(detail: String) -> GatewayRefusal {
     GatewayRefusal {
         response_type: BAD_REQUEST_BODY_TYPE,
         message: Some(Cow::Borrowed("Invalid request body")),
-        error_type: Some("BadRequestException"),
+        error_type: Some(BAD_REQUEST_EXCEPTION),
         validation_detail: Cow::Owned(detail),
         message_member: MESSAGE_MEMBER,
     }
 }
+
+/// A mapping template of the INTEGRATION REQUEST could not be rendered because of the
+/// PAYLOAD the request itself carried — a body that is no document the template's
+/// `$input.json`/`$input.path` can query ([`mapping_template::unreadable_payload`]): `400`
+/// through `BAD_REQUEST_BODY`, carrying the sentence API Gateway refuses a payload it could
+/// not process with and the client-error class of the model's own `BadRequestException`
+/// (`@httpError 400`).
+///
+/// The distinction this refusal draws is WHOSE fault the unrendered template is. A template
+/// that names something this api's records do not carry is the api's own configuration error
+/// ([`API_CONFIGURATION_ERROR`], `500`); a template that could not read the body the CALLER
+/// sent is the caller's, so it is reported as a client error — otherwise an SDK retries a
+/// request that can never succeed.
+///
+/// The sentence is FIXED: it names neither the template, the path it queried nor what about
+/// the payload stopped it.
+pub(super) const BAD_REQUEST_PAYLOAD: GatewayRefusal = GatewayRefusal {
+    response_type: BAD_REQUEST_BODY_TYPE,
+    message: Some(Cow::Borrowed("Could not process payload")),
+    error_type: Some(BAD_REQUEST_EXCEPTION),
+    validation_detail: Cow::Borrowed(""),
+    message_member: MESSAGE_MEMBER,
+};
+
+/// The exception class the endpoint reports for every refusal of a request whose own content
+/// the api could not accept — the two halves of a request validator's finding and a payload a
+/// mapping template could not process ([`BAD_REQUEST_PAYLOAD`]). It is the class the model
+/// declares for a client input error (`BadRequestException`, `@httpError 400`), which is what
+/// an SDK keys "do not retry this" off.
+pub(super) const BAD_REQUEST_EXCEPTION: &str = "BadRequestException";
 
 /// The usage plan metering this request's API key admits no further request at this
 /// instant: `429` `{"message":"Too Many Requests"}` through `THROTTLED`. The plan's
@@ -407,7 +446,7 @@ pub(super) fn bad_request_parameters(missing: &[String]) -> GatewayRefusal {
         message: Some(Cow::Owned(format!(
             "Missing required request parameters: [{named}]"
         ))),
-        error_type: Some("BadRequestException"),
+        error_type: Some(BAD_REQUEST_EXCEPTION),
         validation_detail: Cow::Owned(format!("[{named}]")),
         message_member: MESSAGE_MEMBER,
     }
@@ -515,15 +554,52 @@ pub(super) const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorExc
 /// itself, the gateway response type the refusal is answered through, and the validation
 /// detail, which is a PLAIN string and which only a refusal that VALIDATED the request
 /// has ([`GatewayRefusal::validation_detail`]).
-pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(&'static str, String)> {
+pub(super) fn gateway_context(refusal: &GatewayRefusal) -> Vec<(String, String)> {
     // Longest path first: `context.error.message` is a PREFIX of
     // `context.error.messageString`, so substituting it first would leave `String` behind.
-    vec![
+    [
         ("context.error.validationErrorString", refusal.validation_detail.to_string()),
         ("context.error.messageString", refusal.quoted_message()),
         ("context.error.responseType", refusal.response_type.to_string()),
         ("context.error.message", refusal.message_text().to_string()),
     ]
+    .into_iter()
+    .map(|(path, value)| (path.to_string(), value))
+    .collect()
+}
+
+/// The references a gateway response's template resolves off THE CALL that earned the
+/// refusal: every `$context` member the call carries and every `$stageVariables` entry in
+/// force for it, each under the name a template writes it as.
+///
+/// A gateway response's template is a mapping template — "a map of Velocity templates", keyed
+/// by content type, exactly as an integration's `requestTemplates` is — so it is rendered
+/// against the SAME values of the call a mapping template is: the api and stage that answered
+/// it, the path and verb asked for, who called, and the stage's own variables
+/// ([`call_context`] fills them, and [`TemplateInputs`] is what every other template of this
+/// call is rendered from). Nothing of the api's own records decides which names resolve, so a
+/// customized error body names the call the way a customized integration body does.
+///
+/// `None` for a refusal taken before this request resolved to an api and a stage at all (the
+/// edge's own size refusal, an endpoint serving no api): such a call has no `$context` to
+/// render, so a reference to one travels on as the template wrote it.
+fn call_references(call: Option<&TemplateInputs>) -> Vec<(String, String)> {
+    let Some(call) = call else {
+        return Vec::new();
+    };
+    let context = call.context.iter().map(|(member, value)| {
+        (
+            format!("{CONTEXT_MAPPING_PREFIX}{member}"),
+            value.clone(),
+        )
+    });
+    let variables = call.stage_variables.iter().map(|(name, value)| {
+        (
+            format!("{STAGE_VARIABLE_MAPPING_PREFIX}{name}"),
+            value.clone(),
+        )
+    });
+    context.chain(variables).collect()
 }
 
 /// Emulator resource guard, NOT an AWS quota: the largest body one gateway-response template
@@ -543,13 +619,14 @@ pub(super) const MAX_RENDERED_GATEWAY_BYTES: usize = 256 * 1024;
 /// The body a gateway response's `application/json` template renders to for `refusal`, or
 /// `None` when this emulator cannot render it.
 ///
-/// The template's `$context` references are resolved from [`gateway_context`], in both
-/// spellings the language writes a reference in (`$context.error.message` and
-/// `${context.error.message}`); a reference to anything else is left in the body exactly as
-/// the template wrote it, which is what the language itself does with a reference it cannot
-/// resolve. A template carrying a DIRECTIVE is a template that has to be EXECUTED, which
-/// this emulator does not do: it renders nothing rather than a body it guessed at, and the
-/// caller gets API Gateway's own default body for the response type.
+/// The template's `$context` references are resolved from [`gateway_context`] and from the
+/// CALL that earned the refusal ([`call_references`]), in both spellings the language writes a
+/// reference in (`$context.error.message` and `${context.error.message}`); a reference to
+/// anything else is left in the body exactly as the template wrote it, which is what the
+/// language itself does with a reference it cannot resolve. A template carrying a DIRECTIVE is
+/// a template that has to be EXECUTED, which this emulator does not do: it renders nothing
+/// rather than a body it guessed at, and the caller gets API Gateway's own default body for
+/// the response type.
 ///
 /// ONE left-to-right pass over the TEMPLATE, so a value that has been substituted is never
 /// scanned again, and the body is bounded by [`MAX_RENDERED_GATEWAY_BYTES`]. The values come
@@ -558,16 +635,24 @@ pub(super) const MAX_RENDERED_GATEWAY_BYTES: usize = 256 * 1024;
 /// reference and make the body the PRODUCT of the values' sizes rather than their sum. It is
 /// the same no-rescan contract [`expanded_uri`] and [`resolved_references`] state, for the
 /// same reason.
-pub(super) fn rendered_gateway_template(template: &str, refusal: &GatewayRefusal) -> Option<String> {
+pub(super) fn rendered_gateway_template(
+    template: &str,
+    refusal: &GatewayRefusal,
+    call: Option<&TemplateInputs>,
+) -> Option<String> {
     if carries_velocity_directive(template) {
         return None;
     }
     // Both spellings of each name, built once rather than once per reference; longest name
-    // first, as [`gateway_context`] orders them, so `$context.error.messageString` is
-    // recognized before the `$context.error.message` it opens with.
-    let references: Vec<(String, String, String)> = gateway_context(refusal)
+    // first, so a name another one OPENS WITH is recognized before it
+    // (`$context.error.messageString` before the `$context.error.message` it opens with, and
+    // `$context.identity.sourceIp` before a `$context.identity` nothing resolves).
+    let mut named = gateway_context(refusal);
+    named.extend(call_references(call));
+    named.sort_by_key(|named| ::std::cmp::Reverse(named.0.len()));
+    let references: Vec<(String, String, String)> = named
         .into_iter()
-        .map(|(path, value)| (format!("{{{path}}}"), path.to_string(), value))
+        .map(|(path, value)| (format!("{{{path}}}"), path, value))
         .collect();
     let mut rendered = String::with_capacity(template.len());
     let mut rest = template;
@@ -633,15 +718,21 @@ pub struct RenderedRefusal {
 /// expression naming what the customization writes on the response, and a gateway response
 /// writes HEADERS ([`crate::ops::put_gateway_response::GATEWAY_RESPONSE_HEADER_PREFIXES`]),
 /// so a mapping declared there reaches the caller on the response the type is served with.
-/// The mapping this resolves is the documented static value in single quotes
-/// ([`static_mapping_literal`]) — the literal between the quotes is the header's value;
-/// a mapping that reads a value off the REQUEST names nothing here, because a gateway
-/// response is rendered from the refusal rather than from the request that earned it.
+/// Each mapping is resolved against the CALL that earned the refusal
+/// ([`mapped_gateway_parameter`]): the documented static literal in single quotes, one
+/// parameter of the request, one variable of the stage, or one value of the call's context.
+///
+/// `call` is what every template of this call is rendered against ([`TemplateInputs`]), or
+/// `None` for a refusal taken before the request resolved to an api and a stage at all.
 ///
 /// Separate from [`refusal_response`] because the data plane SENDS this rendering while
 /// `TestInvokeMethod` REPORTS it as the simulated response, and a developer's
 /// customization must reach both.
-pub fn refusal_rendering(api: Option<&RestApiEntry>, refusal: GatewayRefusal) -> RenderedRefusal {
+pub fn refusal_rendering(
+    api: Option<&RestApiEntry>,
+    refusal: GatewayRefusal,
+    call: Option<&TemplateInputs>,
+) -> RenderedRefusal {
     let documented = crate::state::default_gateway_status_code(refusal.response_type)
         .and_then(|code| code.parse::<u16>().ok())
         .unwrap_or(UNPLACEABLE_REFUSAL_STATUS);
@@ -658,12 +749,12 @@ pub fn refusal_rendering(api: Option<&RestApiEntry>, refusal: GatewayRefusal) ->
     let templated = customized
         .and_then(|response| response.response_templates.as_ref())
         .and_then(|templates| templates.get(JSON_CONTENT_TYPE))
-        .and_then(|template| rendered_gateway_template(template, &refusal));
+        .and_then(|template| rendered_gateway_template(template, &refusal, call));
     let body = match templated {
         Some(template) => template.into_bytes(),
         None => default_refusal_body(&refusal),
     };
-    let mut headers = gateway_response_headers(customized);
+    let mut headers = gateway_response_headers(customized, call);
     // The response NAMES the error shape it is the wire form of, in the header an SDK reads a
     // restJson1 error code out of ([`ERROR_TYPE_HEADER`]), for every refusal whose exception
     // class is known ([`GatewayRefusal::error_type`]). Part of the RENDERING rather than of
@@ -684,6 +775,7 @@ pub fn refusal_rendering(api: Option<&RestApiEntry>, refusal: GatewayRefusal) ->
 /// served with; see [`refusal_rendering`] for which mappings resolve.
 pub(super) fn gateway_response_headers(
     customized: Option<&crate::ops::types::GetGatewayResponseOutput>,
+    call: Option<&TemplateInputs>,
 ) -> BTreeMap<String, String> {
     let mut mapped = BTreeMap::new();
     for (key, value) in customized
@@ -698,12 +790,54 @@ pub(super) fn gateway_response_headers(
         else {
             continue;
         };
-        let literal = static_mapping_literal(value);
-        if let Some(literal) = literal {
-            mapped.insert(name.to_string(), literal.to_string());
+        if let Some(resolved) = mapped_gateway_parameter(value, call) {
+            mapped.insert(name.to_string(), resolved);
         }
     }
     mapped
+}
+
+/// The value one `responseParameters` mapping of a gateway response resolves to for this
+/// call, or `None` for a mapping whose source the call carries nothing under.
+///
+/// A gateway response's `responseParameters` take the SAME mapping expressions every other
+/// parameter mapping of this api takes: "a static value enclosed within a pair of single
+/// quotes", a `method.request.{location}.{name}` naming one parameter of the request that
+/// earned the refusal — its path parameters, its query string, its headers — a
+/// `stageVariables.{name}` naming one variable of the stage it reached, and a
+/// `context.{variable}` naming one value of the call's context. That is what makes a
+/// customized gateway response able to carry a CORS header back to the browser whose request
+/// tripped it, which is the whole purpose of mapping one.
+///
+/// A source the call carries no value under maps NO header, rather than a header carrying the
+/// empty string: a mapping is "the value of the source" and an absent source has none. A
+/// mapping expression outside those forms names nothing here either — the operation that
+/// stores one refuses it ([`crate::ops::put_gateway_response`]), so it cannot be served.
+fn mapped_gateway_parameter(value: &str, call: Option<&TemplateInputs>) -> Option<String> {
+    if let Some(literal) = static_mapping_literal(value) {
+        return Some(literal.to_string());
+    }
+    let call = call?;
+    if let Some(name) = value.strip_prefix(METHOD_REQUEST_HEADER_PREFIX) {
+        return call
+            .header
+            .iter()
+            .find(|(sent, _)| sent.eq_ignore_ascii_case(name))
+            .map(|(_, sent)| sent.clone());
+    }
+    if let Some(name) = value.strip_prefix(METHOD_REQUEST_QUERY_PREFIX) {
+        return call.querystring.get(name).cloned();
+    }
+    if let Some(name) = value.strip_prefix(METHOD_REQUEST_PATH_PREFIX) {
+        return call.path.get(name).cloned();
+    }
+    if let Some(name) = value.strip_prefix(STAGE_VARIABLE_MAPPING_PREFIX) {
+        return call.stage_variables.get(name).cloned();
+    }
+    if let Some(variable) = value.strip_prefix(CONTEXT_MAPPING_PREFIX) {
+        return call.context.get(variable).cloned();
+    }
+    None
 }
 
 /// API Gateway's OWN default body for `refusal`: the refusal's message under the member the

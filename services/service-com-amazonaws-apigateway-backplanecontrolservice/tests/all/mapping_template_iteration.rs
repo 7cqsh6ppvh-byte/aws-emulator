@@ -184,12 +184,21 @@ const ROWS: &[Row] = &[
         body: r#"{"items":"ab:held"}"#,
     },
     Row {
-        case: "a directive that is none of the three this plane performs, which leaves the \
+        case: "#break, which ends the loop at the element the call's own condition names",
+        path_part: "broken",
+        answered: ITEMS,
+        template: "#set($root = $input.path('$'))\
+                   {\"first\":\"#foreach($item in $root.Items)$item.id.S#break#end\"}",
+        status: 200,
+        body: r#"{"first":"a"}"#,
+    },
+    Row {
+        case: "a directive that is none of the ones this plane performs, which leaves the \
                template unrendered",
         path_part: "unperformed",
         answered: ITEMS,
-        template: "#set($root = $input.path('$'))\
-                   #foreach($item in $root.Items)$item.id.S#break#end",
+        template: "#macro(each)x#end\
+                   #set($root = $input.path('$'))#foreach($item in $root.Items)#each()#end",
         // The integration could not be performed at all, which is the api's own
         // `API_CONFIGURATION_ERROR` response rather than a body nothing rendered.
         status: 500,

@@ -1635,7 +1635,12 @@ async fn serving<Eng: Send + Sync + 'static>(
                 TemplateInputs {
                     payload: req.body().bytes().map(<[u8]>::to_vec),
                     path: matched_path_parameters(matched_path, &resource_path),
-                    querystring: sent_query_parameters(query_of(req.uri())),
+                    // EVERY value a repeated query-string name carries, which the map
+                    // `$input.params()` exposes under its multi-value spelling, and the ONE
+                    // value a single-valued reference resolves, which is the last of them
+                    // ([`single_valued_query`]).
+                    querystring: single_valued_query(&every_query_parameter(query_of(req.uri()))),
+                    querystring_values: every_query_parameter(query_of(req.uri())),
                     header: sent_headers(req),
                     stage_variables: stage_variables.clone(),
                     context,
@@ -1685,14 +1690,19 @@ async fn serving<Eng: Send + Sync + 'static>(
             ) {
                 Authorized::Published(published) => published,
                 Authorized::Refused(refusal) => {
-                    break 'planned Planned::answered(refusal_response(Some(api), refusal))
+                    break 'planned Planned::answered(refusal_response_of_call(
+                        Some(api),
+                        Some(&call.inputs),
+                        refusal,
+                    ))
                 }
                 Authorized::Pending(pending) => {
                     // Asked once per request: a second pass that still has no result is an
                     // authorizer this call cannot obtain a decision from at all.
                     if decided.is_some() {
-                        break 'planned Planned::answered(refusal_response(
+                        break 'planned Planned::answered(refusal_response_of_call(
                             Some(api),
+                            Some(&call.inputs),
                             AUTHORIZER_FAILURE,
                         ));
                     }
@@ -1739,8 +1749,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                             verb = %verb,
                             "the api's resource policy does not allow this invoke"
                         );
-                        break 'planned Planned::answered(refusal_response(
+                        break 'planned Planned::answered(refusal_response_of_call(
                             Some(api),
+                            Some(&call.inputs),
                             access_denied(message),
                         ));
                     }
@@ -1762,8 +1773,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                         verb = %verb,
                         "the caller is not authorized to invoke this method"
                     );
-                    break 'planned Planned::answered(refusal_response(
+                    break 'planned Planned::answered(refusal_response_of_call(
                         Some(api),
+                        Some(&call.inputs),
                         access_denied(message),
                     ));
                 }
@@ -1782,8 +1794,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                 ) {
                     Some(admission) => Some(admission),
                     None => {
-                        break 'planned Planned::answered(refusal_response(
+                        break 'planned Planned::answered(refusal_response_of_call(
                             Some(api),
+                            Some(&call.inputs),
                             INVALID_API_KEY,
                         ))
                     }
@@ -1800,7 +1813,11 @@ async fn serving<Eng: Send + Sync + 'static>(
             // half is decided here, from the request's own query string and headers; the BODY
             // half is prepared here and decided below, off the lock.
             if let Some(refusal) = parameters_refusal(api, deployed_method, &call) {
-                break 'planned Planned::answered(refusal_response(Some(api), refusal));
+                break 'planned Planned::answered(refusal_response_of_call(
+                    Some(api),
+                    Some(&call.inputs),
+                    refusal,
+                ));
             }
             let pending_body = pending_body_check(api, deployed_method, &call);
 
@@ -1835,7 +1852,11 @@ async fn serving<Eng: Send + Sync + 'static>(
                         verb = %verb,
                         "the caller is not authorized to invalidate this stage's cached response"
                     );
-                    break 'planned Planned::answered(refusal_response(Some(api), refusal));
+                    break 'planned Planned::answered(refusal_response_of_call(
+                        Some(api),
+                        Some(&call.inputs),
+                        refusal,
+                    ));
                 }
             };
             // A request the CANARY is serving reads and fills the stage's cluster only where
@@ -1868,8 +1889,9 @@ async fn serving<Eng: Send + Sync + 'static>(
                         // log: an integration that was never performed is what a developer
                         // reading the trace has to be told about ([`stage_logs`]).
                         recorded.stopped_by(&unserved);
-                        break 'planned Planned::answered(refusal_response(
+                        break 'planned Planned::answered(refusal_response_of_call(
                             Some(api),
+                            Some(&call.inputs),
                             unserved.refusal,
                         ));
                     }
@@ -1937,8 +1959,16 @@ async fn serving<Eng: Send + Sync + 'static>(
             let metering = admission
                 .filter(|admission| !admission.plans.is_empty())
                 .map(|admission| Metering {
-                    quota_exceeded: refusal_response(Some(api), QUOTA_EXCEEDED),
-                    throttled: refusal_response(Some(api), THROTTLED),
+                    quota_exceeded: refusal_response_of_call(
+                        Some(api),
+                        Some(&integration.call.inputs),
+                        QUOTA_EXCEEDED,
+                    ),
+                    throttled: refusal_response_of_call(
+                        Some(api),
+                        Some(&integration.call.inputs),
+                        THROTTLED,
+                    ),
                     admission,
                 });
             // The STAGE's own throttle of this method, from the `methodSettings` entry in
@@ -1956,7 +1986,11 @@ async fn serving<Eng: Send + Sync + 'static>(
                         &wire_verb(verb),
                     ),
                     limits,
-                    throttled: refusal_response(Some(api), THROTTLED),
+                    throttled: refusal_response_of_call(
+                        Some(api),
+                        Some(&integration.call.inputs),
+                        THROTTLED,
+                    ),
                 });
             Planned::Ready(Box::new(Plan {
                 integration,
@@ -2035,7 +2069,7 @@ async fn serving<Eng: Send + Sync + 'static>(
         if let Some(refusal) = pending.refusal(req.body().bytes()) {
             let store = state.lock();
             let api = resolve(&store, &addressed).map(|resolved| resolved.api);
-            return refusal_response(api, refusal);
+            return refusal_response_of_call(api, Some(&integration.call.inputs), refusal);
         }
     }
 
@@ -2058,7 +2092,7 @@ async fn serving<Eng: Send + Sync + 'static>(
         recorded.stopped_by(&unserved);
         let store = state.lock();
         let api = resolve(&store, &addressed).map(|resolved| resolved.api);
-        refusal_response(api, unserved.refusal)
+        refusal_response_of_call(api, Some(&integration.call.inputs), unserved.refusal)
     };
 
     // The request has got past everything the method declares about it, so now — and only
@@ -3285,6 +3319,13 @@ pub struct MethodRequest {
 }
 
 impl MethodRequest {
+    /// What a MAPPING TEMPLATE of this call is rendered against, and what a gateway response
+    /// this call is refused through is rendered against too ([`refusal_rendering`]): one
+    /// reading of the call, so a template and a refusal name it the same way.
+    pub fn inputs(&self) -> &TemplateInputs {
+        &self.inputs
+    }
+
     /// What a request off the wire declares and accepts, what its templates render
     /// against, and what a proxy integration's event names it by.
     ///
@@ -3823,6 +3864,27 @@ fn rendered_mapping_template(
     mapping_template::rendered(template, inputs).map_err(|unrendered| unrendered.reason)
 }
 
+/// WHICH refusal a REQUEST mapping template this emulator could not render earns, for the
+/// call whose values it was rendered against.
+///
+/// Whose fault the unrendered template is decides the class of the answer: a template that
+/// could not read the PAYLOAD THE CALLER SENT is the caller's error
+/// ([`mapping_template::unreadable_payload`], [`BAD_REQUEST_PAYLOAD`] — `400`), and a
+/// template this api's own records cannot be rendered into is the api's
+/// ([`API_CONFIGURATION_ERROR`] — `500`). One rule for every integration type whose request
+/// is MAPPED, so a `MOCK`, an `AWS` and an `HTTP` integration classify the same failure the
+/// same way.
+///
+/// The RESPONSE direction is not this question: a response template reads the payload the
+/// BACKEND answered, which no caller sent, so a failure there stays the api's own.
+pub(super) fn unrenderable_request_refusal(inputs: &TemplateInputs) -> GatewayRefusal {
+    if mapping_template::unreadable_payload(inputs) {
+        BAD_REQUEST_PAYLOAD
+    } else {
+        API_CONFIGURATION_ERROR
+    }
+}
+
 /// The body the selected integration response renders, and what that rendering STATED about
 /// the method response ([`mapping_template::Overrides`]).
 ///
@@ -3910,11 +3972,13 @@ const VELOCITY_DIRECTIVES: &[&str] = &[
 /// `#set`, which states a BINDING of a name to a value of the call, the conditional family,
 /// which states a CHOICE between two pieces of the template decided by those same values, and
 /// `#foreach`, which states a REPETITION of one piece of it per element of a collection among
-/// them — all performed by the renderer ([`mapping_template`]) — beside the COMMENT, which
-/// states nothing at all and renders nothing (read by its MARKER rather than by a name, so it
-/// is not in this list). Every other directive (a macro, an include, a `#break`) is left
-/// unperformed.
-const PERFORMED_DIRECTIVES: &[&str] = &["set", "if", "elseif", "else", "end", "foreach"];
+/// them — all performed by the renderer ([`mapping_template`]) — and the two statements that
+/// END one of those, `#break` and `#stop`, which state only how far the template renders.
+/// Beside them the COMMENT, which states nothing at all and renders nothing (read by its
+/// MARKER rather than by a name, so it is not in this list). Every other directive (a macro,
+/// an include, a parse) is left unperformed.
+const PERFORMED_DIRECTIVES: &[&str] =
+    &["set", "if", "elseif", "else", "end", "foreach", "break", "stop"];
 
 /// Whether `template` carries a Velocity directive this emulator does NOT perform — a
 /// statement whose output no substitution, binding, choice or repetition can stand in for.
@@ -4179,7 +4243,11 @@ fn every_header(req: &RtRequest) -> BTreeMap<String, Vec<String>> {
 ///
 /// The multi-valued view of [`sent_query_parameters`], read by the same framework query
 /// reader so one query string is decoded one way.
-fn every_query_parameter(query: &str) -> BTreeMap<String, Vec<String>> {
+///
+/// `pub(super)` because `TestInvokeMethod` and `TestInvokeAuthorizer` read the query string of
+/// the `pathWithQueryString` a caller simulates the request with ([`simulated_request`]), and
+/// one query string must be read one way whichever side drives it.
+pub(super) fn every_query_parameter(query: &str) -> BTreeMap<String, Vec<String>> {
     let mut sent: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, value) in ::aws_smithy_schema_server::parse_form_urlencoded(query.as_bytes()) {
         if name.is_empty() {
@@ -4188,6 +4256,23 @@ fn every_query_parameter(query: &str) -> BTreeMap<String, Vec<String>> {
         sent.entry(name).or_default().push(value);
     }
     sent
+}
+
+/// The ONE value a SINGLE-VALUED reading of `sent` resolves per name: the LAST value the
+/// request sent it under.
+///
+/// A query string may carry one name several times, and a reference, a mapping expression and
+/// an event member that names ONE value of it resolve the last of them — which is the reading
+/// a proxy integration's event already reports (`lambda_proxy`'s `queryStringParameters` beside
+/// its `multiValueQueryStringParameters`), so the template surface
+/// ([`mapping_template::TemplateInputs::querystring`]) carries that same value rather than a
+/// second reading of one query string.
+pub fn single_valued_query(sent: &BTreeMap<String, Vec<String>>) -> BTreeMap<String, String> {
+    sent.iter()
+        .filter_map(|(name, values)| {
+            values.last().map(|value| (name.clone(), value.clone()))
+        })
+        .collect()
 }
 
 /// The endpoint host a CLIENT named for `req` — the `Host` it carries, or the authority of
@@ -4524,15 +4609,36 @@ fn sigv4_credential_elements(req: &RtRequest) -> Option<Vec<String>> {
     (!elements.is_empty()).then_some(elements)
 }
 
+/// One gateway-response refusal of a call this plane has not resolved to an api and a stage,
+/// rendered as the API serves it on the wire.
+///
+/// Such a refusal is taken before the request names a method at all — the edge's own size
+/// refusal, an endpoint serving no api of this account, a web ACL's block — so there is no
+/// `$context` for the api's customization of the response to be rendered against
+/// ([`refusal_response_of_call`] is what a refusal of a RESOLVED call takes).
+pub(super) fn refusal_response(
+    api: Option<&RestApiEntry>,
+    refusal: GatewayRefusal,
+) -> RtResponse {
+    refusal_response_of_call(api, None, refusal)
+}
+
 /// One gateway-response refusal, rendered as the API serves it on the wire.
 ///
 /// The response NAMES the error shape it is the wire form of, in the header an SDK reads a
 /// restJson1 error code out of, for every refusal whose exception class is known
 /// ([`GatewayRefusal::error_type`]) — the endpoint's own classes, not only the ones this
 /// service's control-plane model declares.
-fn refusal_response(api: Option<&RestApiEntry>, refusal: GatewayRefusal) -> RtResponse {
+///
+/// `call` is what every template of the call is rendered against, for the api's own
+/// customization of the response type ([`refusal_rendering`]).
+fn refusal_response_of_call(
+    api: Option<&RestApiEntry>,
+    call: Option<&TemplateInputs>,
+    refusal: GatewayRefusal,
+) -> RtResponse {
     let content_type = refusal.content_type();
-    let rendered = refusal_rendering(api, refusal);
+    let rendered = refusal_rendering(api, refusal, call);
     let mut response = response_with(rendered.status, content_type, rendered.body);
     for (name, value) in rendered.headers {
         if let Err(refused) = response

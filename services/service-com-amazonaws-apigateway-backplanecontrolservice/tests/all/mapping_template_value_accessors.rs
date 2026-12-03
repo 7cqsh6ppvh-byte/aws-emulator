@@ -11,21 +11,20 @@
 //! plane answers is stated by what it LEAVES OUT rather than by a list of method names: every
 //! accessor whose result is a function of the value and its arguments alone is answered —
 //! including the ones taking a POSITION in the value (`substring()`, `charAt()`), the
-//! comparisons (`equalsIgnoreCase()`) and the joins (`concat()`) — while a method that MUTATES
-//! the value is not, because a reference resolves to a COPY of it, so the change would be made
-//! to something nothing reads afterwards, and neither is one whose result can be a PRODUCT of
-//! two sizes the caller chooses (`replace()`, one copy of its replacement per occurrence),
-//! because the budget a rendering is charged against could only refuse such a result once it
-//! had been built. A template calling an accessor of the first kind is therefore RENDERED,
-//! whatever the accessor's name is, and one calling a method of either other kind leaves the
-//! template unrendered, which is the api's own `API_CONFIGURATION_ERROR` response.
+//! comparisons (`equalsIgnoreCase()`), the joins (`concat()`) and the REPLACEMENTS
+//! (`replace()`, whose result is measured against the rendering's own budget before it is
+//! built) — while a method that MUTATES the value is not, because a reference resolves to a
+//! COPY of it, so the change would be made to something nothing reads afterwards. A template
+//! calling an accessor of the first kind is therefore RENDERED, whatever the accessor's name
+//! is, and one calling a mutation leaves the template unrendered, which is the api's own
+//! `API_CONFIGURATION_ERROR` response.
 //!
 //! The rows vary what the rule generalises over: the ARGUMENT FORM the accessor is called with
 //! (two positions, one position, one quoted string, none at all), the accessor's own result (a
-//! substring, a character, a boolean, a joined string), and the two kinds of method the policy
-//! leaves out. The value they are all called on is one query-string parameter's text, read
-//! through the map `$input.params()` names, so the same wire path the sibling suite drives
-//! carries these rows.
+//! substring, a character, a boolean, a joined string, a replacement), and the kind of method
+//! the policy leaves out. The value they are all called on is one query-string parameter's
+//! text, read through the map `$input.params()` names, so the same wire path the sibling suite
+//! drives carries these rows.
 
 use crate::mapping_template_map_views::{assert_rows, Row, STATUS_ONLY, UNPERFORMED};
 
@@ -107,14 +106,14 @@ const ROWS: &[Row] = &[
         body: UNPERFORMED,
     },
     Row {
-        case: "a method whose result is a PRODUCT of two sizes the caller chooses",
+        case: "a method whose result is a REPLACEMENT of part of the value",
         path_part: "amplified",
         answered: STATUS_ONLY,
         template: "#set($q = $input.params().querystring)\
                    {\"replaced\":\"$q.get('probe').replace('a', 'z')\"}",
         query: PROBE,
-        status: 500,
-        body: UNPERFORMED,
+        status: 200,
+        body: r#"{"replaced":"zbcdef"}"#,
     },
     Row {
         case: "a method that would MUTATE the value, which a reference resolves a copy of",

@@ -1324,13 +1324,14 @@ fn integration_request_body(
     let body = match request_mapping(integration, call) {
         RequestMapping::Mapped(template) => rendered_mapping_template(template, &call.inputs)
             .map(|rendering| rendering.text.into_bytes())
-            .map_err(|reason| {
-                unanswered(&format!(
+            .map_err(|reason| UnservedIntegration {
+                refusal: super::unrenderable_request_refusal(&call.inputs),
+                reason: format!(
                     "the {media} request template of {bytes} bytes is not one this emulator \
                      renders: {reason}",
                     media = call.media_type(),
                     bytes = template.len()
-                ))
+                ),
             })?,
         RequestMapping::PassedThrough => call.inputs.payload.clone().unwrap_or_default(),
         RequestMapping::Unsupported => {
@@ -2023,6 +2024,7 @@ mod tests {
             payload: None,
             path: BTreeMap::from([("item".to_string(), "notes/today.txt".to_string())]),
             querystring: BTreeMap::from([("name".to_string(), "chosen.txt".to_string())]),
+            querystring_values: BTreeMap::new(),
             header: BTreeMap::from([("x-object".to_string(), "headed.txt".to_string())]),
             stage_variables: BTreeMap::new(),
             context: BTreeMap::new(),

@@ -25,8 +25,9 @@
 //! Only a cross-service suite can pin it: the behaviour and the origin are CloudFront's
 //! records, and the thing that REPORTS what reached the origin is an origin another service
 //! serves — an API Gateway stage whose one method is a `MOCK` integration reflecting its own
-//! method request (`$input.params(...)`), so each row reads the parameters the origin request
-//! arrived with off what the viewer was served. The wire harness is
+//! method request (`$input.params(...)`, which resolves the ONE value a single-valued
+//! reference names, the last for a name sent twice), so each row reads the parameters the
+//! origin request arrived with off what the viewer was served. The wire harness is
 //! [`super::cloudfront_apigateway_origin_edge`]'s, reused rather than repeated: that sibling
 //! pins WHICH parts of a request a legacy `ForwardedValues` carries and
 //! [`super::cloudfront_policy_forwarding_to_the_origin`] which parts the two policies carry,
@@ -353,9 +354,13 @@ fn query_rows() -> &'static [QueryRow] {
             flag: "",
         },
         QueryRow {
-            case: "one name sent twice, its first value first",
+            // What reaches the origin is both values, in the order sent; the reflecting
+            // template reads the SINGLE-VALUED reading of the name, which is the LAST value —
+            // the row below sends the same two values the other way round, so the pair shows
+            // the reading rather than the order.
+            case: "one name sent twice, read as the last value it carries",
             query: "alpha=first6&alpha=second6&beta=b6",
-            alpha: "first6",
+            alpha: "second6",
             beta: "b6",
             gamma: "",
             flag: "",
@@ -363,7 +368,7 @@ fn query_rows() -> &'static [QueryRow] {
         QueryRow {
             case: "the same name sent twice in the other order",
             query: "alpha=second6&alpha=first6&beta=b7",
-            alpha: "second6",
+            alpha: "first6",
             beta: "b7",
             gamma: "",
             flag: "",

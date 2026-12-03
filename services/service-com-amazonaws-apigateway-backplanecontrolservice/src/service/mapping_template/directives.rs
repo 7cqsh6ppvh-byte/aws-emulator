@@ -20,7 +20,10 @@
 //!   document for a request that carries a member and another for one that does not;
 //! * `#foreach` / `#end` — a REPETITION of one piece of the template, once per element of a
 //!   collection among those values, which is the only way a template maps a LIST the call
-//!   carries (the items a backend answered, say) into the document it builds.
+//!   carries (the items a backend answered, say) into the document it builds — and, with it,
+//!   the two statements that END one of those: `#break`, which makes the innermost loop take
+//!   no further pass, and `#stop`, which ends the rendering where it stands. Both state only
+//!   HOW FAR the template renders, which is decided by the same values of the call.
 //!
 //! The GRAMMAR is not read here: the language is the same one AppSync's resolver templates
 //! are written in, so a directive, the expression it takes and the line break that ends its
@@ -30,7 +33,7 @@
 //! ([`super::Render::perform`]) — evaluating an expression against the call is the renderer's
 //! own work, because only the renderer holds the call.
 //!
-//! The directives that are none of those three (`#macro`, `#parse`, `#break`) stay
+//! The directives that are none of those three (`#macro`, `#parse`) stay
 //! unperformed, and a template carrying one is refused before rendering. A COMMENT is not one
 //! of them: it states nothing about the call and renders nothing, which is a rendering this
 //! plane can produce exactly ([`Directive::Comment`]).
@@ -56,6 +59,13 @@ pub(super) enum Directive {
     Else,
     /// `#end`
     End,
+    /// `#break`: the statement that ENDS the innermost `#foreach` — no further pass is made
+    /// and the rest of the body renders nothing, which is how a template stops a loop on a
+    /// value of the call.
+    Break,
+    /// `#stop`: the statement that ends the RENDERING — nothing after it renders, which is how
+    /// a template stops building its document on a value of the call.
+    Stop,
     /// `## …` to the end of the line, or `#* … *#`: a COMMENT, which states nothing about the
     /// call and renders nothing.
     Comment,
@@ -215,6 +225,8 @@ pub(super) fn directive_at(
         ),
         "else" => Some(Ok((Directive::Else, parse.at))),
         "end" => Some(Ok((Directive::End, parse.at))),
+        "break" => Some(Ok((Directive::Break, parse.at))),
+        "stop" => Some(Ok((Directive::Stop, parse.at))),
         // A directive this plane does not perform is not read as one: the caller refuses a
         // template carrying it before rendering, and a `#` followed by anything else is text.
         _ => None,
@@ -336,6 +348,8 @@ mod tests {
                     Directive::ElseIf(_) => "elseif".to_string(),
                     Directive::Else => "else".to_string(),
                     Directive::End => "end".to_string(),
+                    Directive::Break => "break".to_string(),
+                    Directive::Stop => "stop".to_string(),
                     Directive::Comment => "comment".to_string(),
                 };
                 (shape, next)
@@ -472,6 +486,9 @@ mod tests {
             ("a line comment ending the template", "## note", "comment", 7),
             ("a block comment", "#* note *#{\"a\": 1}", "comment", 10),
             ("a block comment never closed", "#* note", "comment", 7),
+            ("a loop's own break", "#break", "break", 6),
+            ("a braced break", "#{break}", "break", 8),
+            ("the end of a rendering", "#stop", "stop", 5),
         ];
         for (case, template, shape, next) in rows {
             let actual = read(template);
@@ -493,7 +510,7 @@ mod tests {
             ("a colour in the body", "#fff0aa"),
             ("a hash of its own", "# set($a = 1)"),
             ("a macro", "#macro(m)x#end"),
-            ("a loop's own break", "#break"),
+            ("a name that only starts with break", "#breakfast"),
             ("a name that only starts with foreach", "#foreachable"),
             ("a name that only starts with set", "#settle($a = 1)"),
             ("a name that only starts with if", "#ifconfig"),

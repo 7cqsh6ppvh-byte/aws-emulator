@@ -163,10 +163,15 @@ fn rendered_rows() -> Vec<Rendered> {
             body: r#"{"tenant":"ac me"}"#,
         },
         Rendered {
-            case: "the first value of a repeated query-string parameter",
+            // A name the request sent several times resolves to ONE value through a
+            // single-valued reference, and that is the LAST it sent — the same reading the
+            // mapping expression `method.request.querystring.<name>` and a proxy event's
+            // `queryStringParameters` give it, with the multi-value spelling beside it naming
+            // them all (`crate::mapping_template_language_surface`).
+            case: "the last value of a repeated query-string parameter",
             template: r#"{"tenant":"$input.params('tenant')"}"#,
             query: "?tenant=first&tenant=second",
-            body: r#"{"tenant":"first"}"#,
+            body: r#"{"tenant":"second"}"#,
         },
         Rendered {
             case: "a header, named case-insensitively as a header name compares",
@@ -442,7 +447,7 @@ async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
         ),
         (
             "a transformation this emulator does not perform",
-            r#"{"parsed":"$util.parseJson($input.body)"}"#,
+            r#"{"checked":"$util.validateProperty('a', 'b')"}"#,
         ),
         (
             "a variable outside the documented set",
@@ -455,10 +460,6 @@ async fn a_template_this_emulator_does_not_render_is_a_configuration_error() {
         (
             "a stage variable the stage does not define",
             r#"{"where":"$stageVariables.undefined"}"#,
-        ),
-        (
-            "a JSONPath selecting a structure rather than a value",
-            r#"{"all":"$input.path('$')"}"#,
         ),
     ];
     let gateway = Gateway::new();

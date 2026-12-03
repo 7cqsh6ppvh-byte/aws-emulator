@@ -23,22 +23,24 @@
 //!
 //! So the policy is stated by what it LEAVES OUT ([`answered`]) rather than by a list of the
 //! names it admits, because a list of names is a list of the templates somebody has written so
-//! far. Five kinds are outside it, each for a reason of its own:
+//! far. Three kinds are outside it, each for a reason of its own:
 //!
 //! * a method that MUTATES the value it is called on ([`MUTATING_METHODS`]), because this plane
 //!   resolves a reference to a COPY of the value, so a mutation would be made to something
 //!   nothing reads afterwards;
-//! * a method whose result depends on a regular-expression dialect
-//!   ([`REGULAR_EXPRESSION_METHODS`]), which this emulator does not decide;
-//! * a method whose result can be a PRODUCT of two sizes the caller chooses
-//!   ([`AMPLIFYING_METHODS`]), because the budget one rendering is charged against can only
-//!   refuse such a result once it has been built, and one request may cause no allocation this
-//!   emulator did not account for first;
 //! * [`RENDERING_METHOD`], because what an object or a list renders as is what this plane
 //!   leaves unresolved everywhere else;
 //! * the methods a VARIABLE of the call documents ([`VARIABLE_METHODS`]) — `$input.params('x')`,
 //!   `$util.urlEncode(…)`, the `get` every map of the call is read by — which belong to the
 //!   variable surface and have to stay with the head of the reference for it to resolve them.
+//!
+//! The accessors that take a PATTERN (`matches`, `split`, `replaceAll`) are inside the policy
+//! too, but they are not the shared reading's to answer: their argument is a REGULAR EXPRESSION
+//! rather than text, so this plane evaluates them itself ([`PATTERN_METHODS`]) through the one
+//! bounded compile of a caller-stored pattern this crate makes. And the ONE thing a REPLACEMENT
+//! adds is a result whose size is the PRODUCT of two sizes the caller chooses — how many
+//! occurrences the subject carries and how long the replacement is — so that product is measured
+//! against the budget BEFORE it is built ([`replacement_bytes`]) rather than after.
 //!
 //! Every other call is handed to the shared reading, and a method it reports as no method of
 //! this value's type (or one that answers nothing at all) is this plane's unresolved: the caller
@@ -52,23 +54,31 @@ use super::Step;
 /// nothing reads afterwards.
 const MUTATING_METHODS: [&str; 7] = ["put", "putAll", "add", "addAll", "set", "remove", "clear"];
 
-/// The methods whose result depends on a regular-expression dialect, which this emulator does
-/// not decide: `replaceAll` and `matches` take a pattern, and `split` takes one as its
-/// separator.
-const REGULAR_EXPRESSION_METHODS: [&str; 3] = ["replaceAll", "split", "matches"];
-
-/// The methods whose result can be far LARGER than the value and the arguments it was computed
-/// from: `replace` answers one copy of its replacement per occurrence in the subject, so its
-/// result is the PRODUCT of two sizes a caller chooses — how often the subject repeats the
-/// searched text, and how long the replacement is.
+/// The methods whose result is a REPLACEMENT of part of the value: one copy of the replacement
+/// per occurrence in the subject, so the result's size is the PRODUCT of two sizes a caller
+/// chooses — how many occurrences the subject carries, and how long the replacement is.
 ///
-/// Outside the policy for the reason the budget exists: a rendering is charged for what it reads
-/// and for every value it holds ([`super::MAX_RENDER_WORK`]), but a charge can only be made for
-/// a result once that result has been BUILT, so a product of two caller-chosen sizes is the one
-/// shape of call this plane cannot account for before it allocates. The accessors that stay are
-/// bounded by what they were given: one answers a part of the value, and one the value followed
-/// by its argument, each of which is already charged.
-const AMPLIFYING_METHODS: [&str; 1] = ["replace"];
+/// A rendering is charged for what it reads and for every value it holds
+/// ([`super::MAX_RENDER_WORK`]), and a charge for a result can normally only be made once that
+/// result has been built — so these are the calls whose result is MEASURED first
+/// ([`replacement_bytes`]) and refused before it is allocated. Every other accessor is bounded
+/// by what it was given: one answers a part of the value, and one the value followed by its
+/// argument, each of which is already charged.
+const REPLACING_METHODS: [&str; 2] = ["replace", "replaceAll"];
+
+/// The methods of `java.lang.String` whose argument is a REGULAR EXPRESSION rather than text:
+/// `matches` ("whether or not this string matches the given regular expression"), `split`
+/// ("around matches of the given regular expression") and `replaceAll` ("replaces each
+/// substring of this string that matches the given regular expression").
+///
+/// They are evaluated HERE rather than handed to the shared reading of the value model, because
+/// the shared reading computes over the language's values and takes each argument as the text it
+/// spells — which for these three would answer a plausible wrong document for every pattern a
+/// template writes with a metacharacter. The engine is this crate's ONE bounded compile of a
+/// caller-stored pattern ([`crate::service::invoke::stored_pattern`]), the maintained
+/// linear-time one, so a stored template cannot make a request expensive; a pattern it does not
+/// build is this plane's unresolved, like every other call it answers nothing for.
+const PATTERN_METHODS: [&str; 3] = ["matches", "split", "replaceAll"];
 
 /// The method that renders the value as text, outside the policy because what an object or a
 /// list renders as is what this plane leaves unresolved everywhere else.
@@ -103,10 +113,106 @@ const VARIABLE_METHODS: [&str; 12] = [
 /// value's own type carries it.
 pub(super) fn answered(method: &str) -> bool {
     !MUTATING_METHODS.contains(&method)
-        && !REGULAR_EXPRESSION_METHODS.contains(&method)
-        && !AMPLIFYING_METHODS.contains(&method)
         && method != RENDERING_METHOD
         && !VARIABLE_METHODS.contains(&method)
+}
+
+/// How many bytes the result of a REPLACING call ([`REPLACING_METHODS`]) would carry at most, or
+/// `None` for a call that is not one — so a caller measures the one result whose size is a
+/// product of two sizes it does not choose before that result is built.
+///
+/// The subject followed by one copy of the replacement per occurrence in it. The occurrence
+/// count is the one the method's own argument decides: the LITERAL count for `replace`, whose
+/// argument is text, and for `replaceAll`, whose argument is a pattern, the most any pattern can
+/// produce over the subject — one match between every pair of characters and at each end — so
+/// the measurement is never smaller than the result. Each argument is measured as the TEXT the
+/// call takes it as ([`argument_text`], the same reading the call itself applies), so every
+/// replacing call is measured rather than some of them skipping the check.
+fn replacement_bytes(
+    value: &::serde_json::Value,
+    method: &str,
+    arguments: &[::serde_json::Value],
+) -> Option<usize> {
+    if !REPLACING_METHODS.contains(&method) {
+        return None;
+    }
+    let ::serde_json::Value::String(subject) = value else {
+        return None;
+    };
+    let searched = argument_text(arguments, 0);
+    let replacement = argument_text(arguments, 1);
+    let most = subject.chars().count().saturating_add(1);
+    let occurrences = match method == "replaceAll" || searched.is_empty() {
+        // A pattern's matches are not its text's occurrences, and the empty text occurs between
+        // every pair of characters: both are measured by the most the subject admits.
+        true => most,
+        false => subject.matches(searched.as_str()).count(),
+    };
+    Some(subject.len().saturating_add(occurrences.saturating_mul(replacement.len())))
+}
+
+/// The argument at `index` as the TEXT the value methods take it as: a string as itself and every
+/// other value as the language writes it, which is the reading the shared value model applies to
+/// an argument of these methods.
+fn argument_text(arguments: &[::serde_json::Value], index: usize) -> String {
+    arguments
+        .get(index)
+        .map(::service_common::velocity_template::rendered)
+        .unwrap_or_default()
+}
+
+/// What one of the PATTERN methods answers on `value`, or `None` for a call this plane answers
+/// nothing for: a subject that is no string, a pattern the bounded engine does not build, and a
+/// `replaceAll` whose result would pass `budget`.
+///
+/// `matches` answers whether the WHOLE subject matches, which is what the Java member states, so
+/// the pattern is anchored at both ends. `split` answers the parts between the matches, with the
+/// trailing empty parts removed as that member states. `replaceAll` answers the subject with
+/// every match replaced by the replacement AS IT STANDS, measured against the budget before it
+/// is built ([`replacement_bytes`]).
+fn pattern_call(
+    value: &::serde_json::Value,
+    method: &str,
+    arguments: &[::serde_json::Value],
+    budget: usize,
+) -> Option<::serde_json::Value> {
+    use ::serde_json::Value;
+
+    let Value::String(subject) = value else {
+        return None;
+    };
+    let pattern = argument_text(arguments, 0);
+    if method == "matches" {
+        let whole = crate::service::invoke::stored_pattern(&format!("^(?:{pattern})$"))?;
+        return Some(Value::Bool(whole.is_match(subject)));
+    }
+    let compiled = crate::service::invoke::stored_pattern(&pattern)?;
+    if method == "split" {
+        let mut parts: Vec<&str> = compiled.split(subject).collect();
+        // "Trailing empty strings are therefore not included in the resulting array".
+        while parts.last().is_some_and(|part| part.is_empty()) {
+            parts.pop();
+        }
+        return Some(Value::Array(
+            parts
+                .into_iter()
+                .map(|part| Value::String(part.to_string()))
+                .collect(),
+        ));
+    }
+    if replacement_bytes(value, method, arguments).is_some_and(|produced| produced > budget) {
+        return None;
+    }
+    let replacement = argument_text(arguments, 1);
+    // The replacement is emitted LITERALLY (`NoExpand`): every byte of it is a byte of the
+    // result, which is what makes the measurement above a true upper bound — an engine that
+    // expanded a capture-group reference in it would emit a multiple of the MATCHED text per
+    // occurrence instead, which no measurement of the replacement's own length could cover.
+    Some(Value::String(
+        compiled
+            .replace_all(subject, ::regex::NoExpand(replacement.as_str()))
+            .into_owned(),
+    ))
 }
 
 /// Split `steps` into the steps that name a value of the call and the trailing method calls
@@ -132,15 +238,27 @@ pub(super) fn split(steps: &[Step]) -> (&[Step], Vec<(&str, &[super::Argument])>
 /// plane does not answer on it — which leaves the template unrendered.
 ///
 /// `arguments` are the arguments the call was written with, each already resolved against this
-/// call. The call itself is the shared reading of the language's value methods, so a method it
-/// reports as no method of this value's type, and one that answers nothing at all, are both this
-/// plane's unresolved.
+/// call, and `budget` is how many bytes of reading the rendering has left ([`replacement_bytes`]
+/// is what spends it before a result is built). The accessors whose argument is a PATTERN are
+/// evaluated here, by this plane's own bounded engine ([`pattern_call`]); every other call is the
+/// shared reading of the language's value methods, so a method it reports as no method of this
+/// value's type, and one that answers nothing at all, are both this plane's unresolved.
 pub(super) fn called(
     value: &::serde_json::Value,
     method: &str,
     arguments: &[::serde_json::Value],
+    budget: usize,
 ) -> Option<::serde_json::Value> {
     if !answered(method) {
+        return None;
+    }
+    if PATTERN_METHODS.contains(&method) {
+        return pattern_call(value, method, arguments, budget);
+    }
+    // The one result whose size is a product of two caller-chosen sizes is measured before it
+    // is built, so no request makes this emulator allocate what the rendering's own budget
+    // would then have refused.
+    if replacement_bytes(value, method, arguments).is_some_and(|produced| produced > budget) {
         return None;
     }
     // The shared reading takes the value MUTABLY, because the language's collection methods
@@ -237,9 +355,9 @@ mod tests {
     }
 
     /// RULE: the policy is stated by what it leaves out, so a method is answered unless it
-    /// mutates the value, depends on a regular-expression dialect, can answer a product of two
-    /// caller-chosen sizes, renders the value as text, or is one the variable surface owns —
-    /// whatever the method's name is.
+    /// mutates the value, renders the value as text, or is one the variable surface owns —
+    /// whatever the method's name is, and including the accessors that take a pattern or a
+    /// replacement.
     #[test]
     fn the_policy_is_the_exclusions_rather_than_a_list_of_names() {
         // Rows differ along WHICH exclusion decides, with the names the shared reading computes
@@ -259,10 +377,10 @@ mod tests {
             ("a list mutation", "add", false),
             ("a removal", "remove", false),
             ("an emptying", "clear", false),
-            ("a replacement over a pattern", "replaceAll", false),
-            ("a separation over a pattern", "split", false),
-            ("a match against a pattern", "matches", false),
-            ("a replacement of every occurrence", "replace", false),
+            ("a replacement over a pattern", "replaceAll", true),
+            ("a separation over a pattern", "split", true),
+            ("a match against a pattern", "matches", true),
+            ("a replacement of every occurrence", "replace", true),
             ("the rendering of the value", "toString", false),
             ("the payload reader the variable documents", "path", false),
             ("the parameter reader the variable documents", "params", false),
@@ -386,23 +504,103 @@ mod tests {
             ),
             // A view is a member of a `Map` and of nothing else, so a list carries none.
             ("a list carries no keySet", "keySet", json!([1]), vec![], None),
-            // Outside the policy: a method that mutates the value, one whose result depends on
-            // a regular-expression dialect, one whose result is a product of two caller-chosen
-            // sizes, and the rendering of the value — each left unanswered, so the template is
-            // left unrendered rather than answered.
-            ("a mutation of the value", "put", json!({}), vec![json!("a"), json!(1)], None),
-            ("a replacement over a pattern", "replaceAll", json!("abcd"), vec![json!("a")], None),
+            // The accessors taking a PATTERN, which this plane evaluates through its own
+            // bounded engine: the argument is a REGULAR EXPRESSION, so a metacharacter form
+            // matches what that expression matches rather than its own text.
             (
-                "a replacement of every occurrence",
+                "a match against a pattern the whole value satisfies",
+                "matches",
+                json!("6c3e2a77-0000-4000-8000-9f1c2d3e4f50"),
+                vec![json!("[0-9a-f-]+")],
+                Some(json!(true)),
+            ),
+            (
+                "a match against a pattern only part of the value satisfies",
+                "matches",
+                json!("id-42"),
+                vec![json!("[0-9]+")],
+                Some(json!(false)),
+            ),
+            (
+                "a match against a pattern the engine does not build",
+                "matches",
+                json!("id-42"),
+                vec![json!("[0-9")],
+                None,
+            ),
+            (
+                "a separation over a pattern that is one character",
+                "split",
+                json!("a-b-c"),
+                vec![json!("-")],
+                Some(json!(["a", "b", "c"])),
+            ),
+            (
+                "a separation over a pattern with a metacharacter",
+                "split",
+                json!("a, b,c"),
+                vec![json!(",\\s*")],
+                Some(json!(["a", "b", "c"])),
+            ),
+            (
+                // "Trailing empty strings are therefore not included", so a subject ending in
+                // a match separates into the parts before it alone.
+                "a separation whose trailing parts are empty",
+                "split",
+                json!("a-b--"),
+                vec![json!("-")],
+                Some(json!(["a", "b"])),
+            ),
+            (
+                "a replacement of every occurrence of the searched TEXT",
                 "replace",
                 json!("a.b.c"),
                 vec![json!("."), json!("-")],
+                Some(json!("a-b-c")),
+            ),
+            (
+                // The same arguments to the pattern-taking member: `.` matches every
+                // character, so every character is replaced.
+                "a replacement of every match of the searched PATTERN",
+                "replaceAll",
+                json!("a.b.c"),
+                vec![json!("."), json!("-")],
+                Some(json!("-----")),
+            ),
+            (
+                "a replacement whose pattern matches nothing",
+                "replaceAll",
+                json!("abcd"),
+                vec![json!("x"), json!("y")],
+                Some(json!("abcd")),
+            ),
+            (
+                // The replacement is emitted as it stands, so a `$` of it is a `$` rather
+                // than a reference to what the pattern matched — which is what keeps the
+                // result's size the one the budget was measured against.
+                "a replacement carrying what another engine would expand",
+                "replaceAll",
+                json!("ab"),
+                vec![json!("[ab]"), json!("$0$0")],
+                Some(json!("$0$0$0$0")),
+            ),
+            (
+                "a replacement over a pattern the engine does not build",
+                "replaceAll",
+                json!("abcd"),
+                vec![json!("(a"), json!("y")],
                 None,
             ),
+            // A pattern method is a member of `String` and of nothing else.
+            ("a list carries no matches", "matches", json!([1]), vec![json!("1")], None),
+            // Outside the policy: a method that mutates the value, and the rendering of the
+            // value — each left unanswered, so the template is left unrendered rather than
+            // answered.
+            ("a mutation of the value", "put", json!({}), vec![json!("a"), json!(1)], None),
             ("the rendering of the value", "toString", json!([1, 2]), vec![], None),
         ];
         for (case, method, value, arguments, expected) in rows {
-            let answered = called(&value, method, &arguments);
+            let answered = called(&value, method, &arguments, super::super::MAX_RENDER_WORK);
             assert_eq!(
                 answered, expected,
                 "case {case:?}: expected {expected:?} from {method} on {value}, got \
@@ -416,7 +614,7 @@ mod tests {
     #[test]
     fn a_call_leaves_the_value_it_was_called_on_unchanged() {
         let value = json!(["a", "b"]);
-        let answered = called(&value, "size", &[]);
+        let answered = called(&value, "size", &[], super::super::MAX_RENDER_WORK);
         assert_eq!(
             answered,
             Some(json!(2)),
@@ -427,5 +625,46 @@ mod tests {
             json!(["a", "b"]),
             "case \"a list's size\": expected the value unchanged, got {value}"
         );
+    }
+
+    /// RULE: a result whose size is the PRODUCT of two sizes the caller chose is measured
+    /// against the rendering's remaining budget BEFORE it is built, so a replacement past that
+    /// budget answers nothing at all rather than being allocated and then refused — and the
+    /// measurement is never SMALLER than the result, so a pattern whose matches outnumber its
+    /// own text's occurrences cannot slip past it.
+    #[test]
+    fn a_replacement_past_the_budget_is_refused_before_it_is_built() {
+        // Rows differ along WHICH replacing member is called — the one whose argument is text
+        // and the one whose argument is a pattern — and along where the product falls relative
+        // to the budget the call is given. `aaaa` carries four occurrences of `a` and five
+        // places any pattern can match, so the two members are measured differently and both
+        // measurements cover their own result.
+        type Row<'a> = (&'a str, &'a str, &'a str, usize, Option<::serde_json::Value>);
+        let subject = json!("aaaa");
+        let rows: &[Row<'_>] = &[
+            ("a replacement within the budget", "replace", "a", 64, Some(json!("xxxxxxxx"))),
+            ("a replacement exactly at the budget", "replace", "a", 12, Some(json!("xxxxxxxx"))),
+            ("a replacement one byte past the budget", "replace", "a", 11, None),
+            ("no budget left at all", "replace", "a", 0, None),
+            // Every character matches `.`, so the result is five replacements rather than four
+            // — which is what the measurement has to allow for.
+            (
+                "a pattern replacement within the measured bound",
+                "replaceAll",
+                ".",
+                14,
+                Some(json!("xxxxxxxx")),
+            ),
+            ("a pattern replacement past the measured bound", "replaceAll", ".", 13, None),
+        ];
+        for (case, method, searched, budget, expected) in rows {
+            let answered =
+                called(&subject, method, &[json!(searched), json!("xx")], *budget);
+            assert_eq!(
+                answered, *expected,
+                "case {case:?}: expected {expected:?} under a budget of {budget}, got \
+                 {answered:?}"
+            );
+        }
     }
 }

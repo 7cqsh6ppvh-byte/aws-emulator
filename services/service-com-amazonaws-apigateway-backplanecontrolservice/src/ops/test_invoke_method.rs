@@ -554,7 +554,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .to_vec(),
             ),
             path: path_parameters,
-            querystring: query_parameters,
+            // EVERY value a repeated query-string name of the simulated request carries, which
+            // the map `$input.params()` exposes under its multi-value spelling, and the ONE
+            // value a single-valued reference resolves — both read off the same
+            // `pathWithQueryString`.
+            querystring: crate::service::invoke::single_valued_query(
+                &simulated_request::every_query_parameter(query),
+            ),
+            querystring_values: simulated_request::every_query_parameter(query),
             header: headers.single_valued(),
             stage_variables: simulated_variables.clone(),
             context: BTreeMap::from([
@@ -762,7 +769,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     "Answered through this API's {} gateway response",
                     refusal.response_type()
                 ));
-                let rendered = refusal_rendering(Some(&api), refusal);
+                let rendered = refusal_rendering(Some(&api), refusal, Some(call.inputs()));
                 // The gateway response's own mapped headers reach the REPORT as well as
                 // the wire: a developer's customization of the type is what the caller is
                 // answered with, whether the call reached a socket or not.

@@ -130,14 +130,15 @@ pub(crate) fn split_query(path_with_query: Option<&str>) -> (Option<&str>, Optio
     }
 }
 
-/// EVERY value the simulated query string carries under each name, read by the one reader
-/// this service reads a query string with ([`super::sent_query_parameters`]).
+/// EVERY value the simulated query string carries under each name, in the order written, read
+/// by the one reader of a query string this service has ([`super::every_query_parameter`]).
+///
+/// A caller may write one name SEVERAL times in `pathWithQueryString`, exactly as a request
+/// off the wire may send it, so this reads every occurrence rather than deriving them from the
+/// single-valued reading: the simulated call and the served one then carry one reading of one
+/// query string.
 pub(crate) fn every_query_parameter(query: Option<&str>) -> BTreeMap<String, Vec<String>> {
-    let mut carried: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (name, value) in super::sent_query_parameters(query.unwrap_or_default()) {
-        carried.insert(name, vec![value]);
-    }
-    carried
+    super::every_query_parameter(query.unwrap_or_default())
 }
 
 /// The names of the entries of one map a caller simulates a request with, in name order:
