@@ -656,6 +656,27 @@ fn names_app_instance_child(arn: &str, child_type: &str) -> bool {
     )
 }
 
+/// The APP INSTANCE an app-instance child's ARN hangs off, or `None` when the value names
+/// no child of one.
+///
+/// Every resource this service addresses is written as the app instance's own ARN extended
+/// by `/<child>/<id>` ([`names_app_instance_child`]), so the owning scope is that ARN with
+/// the child's two segments removed — and the result is only answered when it does name an
+/// app instance ([`names_app_instance`]), so a value that reads as a child of something
+/// else yields none.
+///
+/// Read where a decision is scoped to the app instance that owns the resource the request
+/// names rather than to the resource itself: the administrator role an
+/// `AppInstanceAdmin` holds is granted over an app instance
+/// ([`app_instance_admins`]), so an operation reserved for the administrator of ANOTHER
+/// identity's app instance has to name that instance.
+#[must_use]
+pub fn owning_app_instance(child_arn: &str) -> Option<&str> {
+    let (without_id, _) = child_arn.rsplit_once('/')?;
+    let (app_instance, _) = without_id.rsplit_once('/')?;
+    names_app_instance(app_instance).then_some(app_instance)
+}
+
 /// What the service states when a member documented as the ARN of a CHANNEL carries an ARN
 /// that names no channel.
 ///
