@@ -153,18 +153,19 @@ fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> V
     violations
 }
 
-/// The idempotency-token member `Op`'s input declares, when this request carries no value in
-/// it.
+/// The idempotency-token member `Op`'s input declares, when this request STATES that member
+/// with no value in it.
 ///
 /// The member is `@idempotencyToken` and not `@required`, which is why a code-generated client
-/// fills it in — and the parameter the call is idempotent ON is one this service requires: a
-/// request that OMITS the member and one that states it with a value of zero length both state
-/// no value for that parameter, which is the parameter being MISSING rather than carrying a
+/// fills it in: a request that OMITS it states no idempotency at all and is a legal
+/// non-idempotent call, served like any other. A request that STATES the member with a value
+/// of ZERO LENGTH — no value the member could carry, its `@length` starting at one — states a
+/// parameter with nothing in it, which is the parameter being MISSING rather than carrying a
 /// value that is not valid, and that is the refusal this service words for it
 /// ([`crate::state::idempotency_token_required`]), in one place for every call that takes the
 /// member. The neighbouring reading is deliberately left alone: a value that DOES carry
-/// characters the member's grammar excludes is a value that is not valid, stated in the
-/// constraint envelope every other bad value is stated in.
+/// characters, outside the member's grammar or past the bound it allows, is a value that is
+/// not valid, stated in the constraint envelope every other bad value is stated in.
 ///
 /// Read off `Op`'s own input schema, so an operation whose input declares no such member
 /// pays for nothing: the request is not read again for a clause that cannot arise in it.
@@ -179,14 +180,14 @@ fn carries_no_token<Op: Operation>(
     })?;
     // The dotted path the validating walk reports a violation on that member at, spelled by
     // the same speller, so the leaf read here and the leaf a clause names are one text. A
-    // member the request omitted reaches no leaf at all, which is the other way a request
-    // carries no value in it.
+    // member the request omitted reaches no leaf at all, and states nothing for this reading
+    // to find.
     let at = path::member(declared);
     let mut deserializer = protocol.deserialize_input(req, Op::INPUT_SCHEMA).ok()?;
     let input = <Op::Input as DeserializableStruct>::deserialize(&mut *deserializer).ok()?;
     submitted_leaves(&input, Op::INPUT_SCHEMA)
         .into_iter()
-        .all(|(leaf, value)| leaf != at || value.is_empty())
+        .any(|(leaf, value)| leaf == at && crate::state::states_no_token(&value))
         .then_some(IDEMPOTENCY_TOKEN_MEMBER)
 }
 
@@ -259,12 +260,12 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
         protocol: &dyn ServerHttpProtocol,
         req: &WireRequest,
     ) -> Option<InvalidInputException> {
-        // The idempotency token the request carries no value in: a parameter that is
+        // The idempotency token the request STATES with no value in it: a parameter that is
         // missing rather than one whose value is not valid, so it is worded as the missing
         // parameter it is ([`carries_no_token`]) and decided here — from the request
         // alone, before any state this service holds is looked at, so a create refused for it
-        // mints nothing. OMITTING the member and stating it empty are one request to this
-        // reading: neither states a value for the parameter the call is idempotent ON.
+        // mints nothing. A request that OMITS the member states no idempotency at all and is
+        // served: the member is `@idempotencyToken` and not `@required`.
         if carries_no_token::<Op>(protocol, req).is_some() {
             return Some(crate::state::idempotency_token_required());
         }

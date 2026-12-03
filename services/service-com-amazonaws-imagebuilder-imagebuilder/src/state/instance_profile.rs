@@ -22,7 +22,8 @@
 //!
 //! * IAM ANSWERED that this account holds no profile of that name (`NoSuchEntity`) — a fact
 //!   about `instanceProfileName`, so the create is refused as that parameter's value, in the
-//!   sentence AWS words this class in ([`missing_instance_profile_message`]);
+//!   one sentence this service refuses a parameter's value in
+//!   ([`missing_instance_profile_message`]);
 //! * nothing answered the lookup at all — this emulator was assembled with no IAM to ask —
 //!   so nothing about the profile is established and the create proceeds rather than
 //!   refusing a value no answer placed.
@@ -35,18 +36,15 @@ use ::aws_smithy_runtime_api::client::orchestrator::HttpResponse;
 /// refusal of such a value names.
 pub const INSTANCE_PROFILE_NAME_MEMBER: &str = "instanceProfileName";
 
-/// What a refusal of an instance-profile value states, ahead of the member it names.
-const INVALID_PARAMETER_VALUE_OPENING: &str = "Invalid parameter value for ";
-
 /// Why a create or an update naming an instance profile this account holds none of is
 /// refused.
 ///
-/// This class has AWS's OWN wording, which is not the sentence a value a modelled
-/// constraint, a parse or a page token placed is refused in: an instance profile the account
-/// has to already hold is reported as `Invalid parameter value for <member>: <requirement>`,
-/// the member the value arrived in followed by the requirement that value had to satisfy.
-/// The member is the only variable part — nothing of the name the request carried, and no
-/// id, ARN or timestamp, appears in it, and the value itself is WITHHELD.
+/// Stated in the ONE sentence this service refuses a parameter's value in — `The value
+/// supplied for parameter '<member>' is not valid. <requirement>`
+/// ([`::service_common::validation_message::parameter_value_mismatch`]) — the member the
+/// value arrived in followed by the requirement that value had to satisfy. The member is the
+/// only variable part: nothing of the name the request carried, and no id, ARN or timestamp,
+/// appears in it, and the value itself is WITHHELD.
 #[must_use]
 pub fn missing_instance_profile_message(member: &str) -> String {
     invalid_parameter_value_message(
@@ -58,10 +56,10 @@ pub fn missing_instance_profile_message(member: &str) -> String {
 
 /// The sentence this service states for a parameter whose value names a resource the account
 /// has to already hold: the member the value arrived in, then the requirement it had to
-/// satisfy.
+/// satisfy, in this service's one parameter-value sentence.
 #[must_use]
 pub fn invalid_parameter_value_message(member: &str, requirement: &str) -> String {
-    format!("{INVALID_PARAMETER_VALUE_OPENING}{member}: {requirement}")
+    ::service_common::validation_message::parameter_value_mismatch(member, requirement)
 }
 
 /// What a lookup of the instance profile a request named established.

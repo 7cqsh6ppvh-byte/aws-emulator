@@ -9,9 +9,8 @@
 //! about the resource and nothing of the request, whatever family the ARN names; the input
 //! member that carried the reference is reported in `invalidParameter`, which is the member
 //! the model declares for naming it. One condition, one sentence, with the attribution where
-//! the model puts it. The REPLICATOR surface states that same sentence behind the
-//! `Invalid parameter <member>: ` framing every refusal of its own operations carries
-//! (RECORDED), which names the member and still carries no part of the request.
+//! the model puts it — the REPLICATOR surface included (RECORDED), so no family introduces
+//! that sentence with a framing of its own.
 //!
 //! The rows span what the rule generalises over: the resource family the ARN names
 //! (cluster, replicator), the operation that resolves it (both cluster readers, both
@@ -29,14 +28,10 @@ use crate::kafka_harness::{pct, Emulator, Reply, ACCOUNT, REGION};
 /// agree with a constant that is wrong.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
-/// The whole message a call that resolved nothing for `member` answers: the sentence alone
-/// for every family but the REPLICATOR, whose own surface introduces it with the member at
-/// fault.
-fn expected_message(member: &str) -> String {
-    match member {
-        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-        _ => RESOURCE_NOT_FOUND.to_string(),
-    }
+/// The whole message a call that resolved nothing answers: the sentence alone, for every
+/// family — the member at fault travels in `invalidParameter` instead.
+fn expected_message() -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The wire name of the member a CLUSTER call carries its target's ARN in.
@@ -132,11 +127,10 @@ fn rows() -> Vec<Row> {
     rows
 }
 
-/// Assert `reply` is the 404 the rule calls for: the one sentence as the whole message —
-/// behind the replicator surface's own member framing where that surface answers it — the
+/// Assert `reply` is the 404 the rule calls for: the one sentence as the whole message, the
 /// member at fault in `invalidParameter`, and nothing of the request in the text.
 fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = expected_message(member);
+    let expected = expected_message();
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),

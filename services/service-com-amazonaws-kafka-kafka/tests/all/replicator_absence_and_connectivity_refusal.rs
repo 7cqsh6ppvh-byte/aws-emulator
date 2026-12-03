@@ -8,10 +8,8 @@
 //! of this service: HTTP 404 `NotFoundException` whose `message` is the service's
 //! single fixed sentence about the resource, with the input member that carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
-//! attribution, and nothing of the request's own value in the text. The REPLICATOR surface
-//! states that same sentence behind the `Invalid parameter <member>: ` framing it introduces
-//! every parameter at fault with (RECORDED), so the member is named twice there and the
-//! sentence itself is the service's one sentence either way.
+//! attribution, and nothing of the request's own value in the text — the REPLICATOR surface
+//! included (RECORDED), so no family introduces that sentence with a framing of its own.
 //!
 //! RULE 2 — a call that CONFIGURES a cluster's multi-VPC private connectivity surface is
 //! granted by the CALLER's own identity-based documents — it is not one of the actions a
@@ -78,20 +76,16 @@ fn cluster_arn(name: &str, identifier: &str) -> String {
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "0a1b2c3d-4e5f-4a7b-8c9d-0e1f2a3b4c5d-1";
 
-/// The whole message a refusal that resolved nothing for `member` carries: the one fixed
-/// sentence, behind the replicator surface's own member framing where that surface answers
-/// it.
-fn absence_message(member: &str) -> String {
-    match member {
-        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {NOT_FOUND_SENTENCE}"),
-        _ => NOT_FOUND_SENTENCE.to_string(),
-    }
+/// The whole message a refusal that resolved nothing carries: the one fixed sentence alone,
+/// on every surface of this service — the member at fault travels in `invalidParameter`.
+fn absence_message() -> String {
+    NOT_FOUND_SENTENCE.to_string()
 }
 
 /// Assert `reply` reported an absence in the one answer rule 1 calls for, naming `member`
 /// at fault and nothing of `reference` in its text.
 fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = absence_message(member);
+    let expected = absence_message();
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),

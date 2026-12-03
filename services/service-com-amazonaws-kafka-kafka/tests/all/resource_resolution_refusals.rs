@@ -48,19 +48,12 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 /// sentence, which is why every row below asserts it EQUAL rather than contained.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
-/// The wire name of the member every replicator operation carries its target's ARN in.
-const REPLICATOR_ARN_MEMBER: &str = "replicatorArn";
-
-/// The WHOLE message a refusal that resolved nothing for `member` carries: the service's one
-/// fixed sentence about the resource — behind the `Invalid parameter <member>: ` framing the
-/// REPLICATOR surface introduces every parameter at fault with (RECORDED), and alone for
-/// every other resource family of this service, whose refusals report the member in
-/// `invalidParameter` only. Stated here rather than read from the code under test.
-fn not_found_message(member: &str) -> String {
-    match member {
-        REPLICATOR_ARN_MEMBER => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-        _ => RESOURCE_NOT_FOUND.to_string(),
-    }
+/// The WHOLE message a refusal that resolved nothing carries: the service's one fixed
+/// sentence about the resource, alone, on every resource family of this service (RECORDED) —
+/// the member at fault is reported in `invalidParameter` only. Stated here rather than read
+/// from the code under test.
+fn not_found_message() -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -110,7 +103,7 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
     );
     assert_eq!(
         reply.error_message(),
-        not_found_message(member),
+        not_found_message(),
         "case {case}: expected the service's not-found sentence for {member}, got {:?}",
         reply.error_message()
     );
@@ -320,7 +313,7 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
 
     // The one fixed sentence the replicator APIs answer for every reference they
     // resolve nothing for, with no part of the ARN in it.
-    let released_message = not_found_message(REPLICATOR_ARN_MEMBER);
+    let released_message = not_found_message();
 
     // The rows differ along which operation addresses the released replicator —
     // its reader, its delete and the replication update, which is every operation

@@ -3169,9 +3169,9 @@ pub const NO_SUCH_RESPONSE_HEADERS_POLICY_MESSAGE: &str =
 /// (`smithy_query(query="operation",operation="GetOriginAccessControlConfig")`), so no route
 /// refuses a value for breaking a modelled constraint, and the identifiers of this kind come
 /// from the namespace it shares with the distributions, the streaming distributions and the
-/// origin access identities — so nothing in the way a value is written says whether a control
-/// could answer to it, and every id the account holds no control under is the control reported
-/// ABSENT whatever its width, alphabet or namespace letter.
+/// origin access identities — so within the alphabet an entity identifier is written in,
+/// neither the namespace letter nor the width of a body says whether a control could answer to
+/// it, and every such id the account holds no control under is the control reported ABSENT.
 ///
 /// The sentence is a property of the store rather than of the request, so nothing from
 /// the request belongs in the text.

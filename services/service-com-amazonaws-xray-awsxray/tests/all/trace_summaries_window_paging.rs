@@ -124,8 +124,10 @@ struct WindowCase {
     label: &'static str,
     start: f64,
     end: f64,
-    /// `ApproximateTime` the rule requires: the START of the first page's own
-    /// step — which is the requested `StartTime` for a window served in one page.
+    /// `ApproximateTime` the rule requires: the start of the hour-long bucket of
+    /// the absolute grid the first page's results come from, clipped forward to
+    /// the requested `StartTime` for a window lying inside one bucket
+    /// ([`super::trace_summaries_reported_instant::reported_instant`]).
     reported: f64,
     /// Whether the window reaches into a step before the one it ends in.
     earlier_step: bool,
@@ -165,7 +167,7 @@ fn window_cases() -> Vec<WindowCase> {
             label: "minutes wide, straddling the top of an hour",
             start: ALIGNED + HOUR - 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: ALIGNED + HOUR - 600.0,
+            reported: ALIGNED + HOUR,
             earlier_step: false,
         },
         WindowCase {
@@ -179,14 +181,14 @@ fn window_cases() -> Vec<WindowCase> {
             label: "exactly one step, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + HOUR + 600.0,
-            reported: ALIGNED + 600.0,
+            reported: ALIGNED + HOUR,
             earlier_step: false,
         },
         WindowCase {
             label: "one second longer than a step",
             start: ALIGNED,
             end: ALIGNED + HOUR + 1.0,
-            reported: ALIGNED + 1.0,
+            reported: ALIGNED + HOUR,
             earlier_step: true,
         },
         WindowCase {
@@ -200,7 +202,7 @@ fn window_cases() -> Vec<WindowCase> {
             label: "several steps, off the grid",
             start: ALIGNED + 600.0,
             end: ALIGNED + 3.0 * HOUR + 600.0,
-            reported: ALIGNED + 2.0 * HOUR + 600.0,
+            reported: ALIGNED + 3.0 * HOUR,
             earlier_step: true,
         },
         WindowCase {
@@ -229,9 +231,14 @@ async fn the_first_page_serves_the_windows_last_step() {
         let at = approximate_time(&answered);
         assert!(
             at.is_some_and(|at| close(at, case.reported)),
-            "case {label:?}: expected ApproximateTime {} (the start of the first page's step), \
-             got {at:?}",
+            "case {label:?}: expected ApproximateTime {} (the bucket the first page's results \
+             come from), got {at:?}",
             case.reported
+        );
+        assert!(
+            at.is_some_and(|at| close(at, reported_instant(case.start, case.end, 0))),
+            "case {label:?}: expected the rule's own label {}, got {at:?}",
+            reported_instant(case.start, case.end, 0)
         );
         // Every bound in this table is a whole second, so the instant derived
         // from it is one too.
@@ -277,12 +284,17 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
     .await;
     let (start, end) = (ALIGNED + 1_800.0, ALIGNED + 1_800.0 + 3.0 * HOUR);
 
-    // The pages, newest step first: each step's own start, which is also the
-    // label the step's answer carries, and the trace that step holds.
+    // The pages, newest step first: each step's own start, the bucket of the
+    // absolute grid the step's answer is labelled by, and the trace that step
+    // holds.
     let expected: Vec<(f64, f64, Vec<String>)> = vec![
-        (end - HOUR, end - HOUR, vec![stored[2].clone()]),
-        (end - 2.0 * HOUR, end - 2.0 * HOUR, vec![stored[1].clone()]),
-        (end - 3.0 * HOUR, end - 3.0 * HOUR, vec![stored[0].clone()]),
+        (end - HOUR, ALIGNED + 3.0 * HOUR, vec![stored[2].clone()]),
+        (
+            end - 2.0 * HOUR,
+            ALIGNED + 2.0 * HOUR,
+            vec![stored[1].clone()],
+        ),
+        (end - 3.0 * HOUR, ALIGNED + HOUR, vec![stored[0].clone()]),
     ];
 
     let mut token: Option<String> = None;
@@ -295,8 +307,8 @@ async fn the_pages_walk_the_window_one_step_at_a_time_newest_first() {
         );
         assert!(
             approximate_time(&answered).is_some_and(|at| close(at, *reports)),
-            "page {page}: expected ApproximateTime {reports} (the start of that step), got \
-             {answered:?}"
+            "page {page}: expected ApproximateTime {reports} (the bucket this page's results come \
+             from), got {answered:?}"
         );
         assert_eq!(
             &reported(&answered),
@@ -701,11 +713,11 @@ async fn a_just_accepted_trace_is_on_the_first_page_of_a_minutes_wide_window() {
         "the complete answer to a window shorter than one step carries no token, got \
          {answered:?}"
     );
-    let expected = reported_instant(start, end);
+    let expected = reported_instant(start, end, 0);
     assert!(
         approximate_time(&answered).is_some_and(|at| close(at, expected)),
-        "the only page of that window is labelled {expected} — the requested StartTime, which is \
-         where its one step begins — got {answered:?}"
+        "the only page of that window is labelled {expected} — the bucket its results come from, \
+         clipped to the requested StartTime — got {answered:?}"
     );
 }
 
@@ -855,11 +867,11 @@ async fn a_translated_short_window_answers_identically_whatever_the_grid() {
              token, got {answered:?}"
         );
         let at = approximate_time(&answered);
-        let expected = reported_instant(start, end);
+        let expected = reported_instant(start, end, 0);
         assert!(
             at.is_some_and(|at| close(at, expected)),
-            "case {label:?}: expected ApproximateTime {expected} (the window's own start, where \
-             its one step begins), got {at:?}"
+            "case {label:?}: expected ApproximateTime {expected} (the bucket its results come \
+             from), got {at:?}"
         );
     }
 }
@@ -896,12 +908,12 @@ async fn a_translated_multi_step_window_pages_identically_whatever_the_grid() {
             let step_start = end - HOUR * (index as f64 + 1.0);
             #[allow(clippy::cast_precision_loss)]
             let step_end = end - HOUR * index as f64;
-            let expected = reported_instant(step_start, step_end);
+            let expected = reported_instant(start, end, index);
             let at = approximate_time(page);
             assert!(
                 at.is_some_and(|at| close(at, expected)),
-                "case {label:?}: page {index} must be labelled {expected}, where its step \
-                 [{step_start}, {step_end}) begins, got {at:?}"
+                "case {label:?}: page {index} must be labelled {expected}, the bucket the step \
+                 [{step_start}, {step_end}) reports from, got {at:?}"
             );
             assert_eq!(
                 reported(page),
@@ -960,11 +972,11 @@ async fn a_short_window_pages_on_its_results_rather_than_on_an_hour_boundary() {
         );
         for (index, page) in pages.iter().enumerate() {
             let at = approximate_time(page);
-            let expected = reported_instant(start, end);
+            let expected = reported_instant(start, end, 0);
             assert!(
                 at.is_some_and(|at| close(at, expected)),
-                "case {label:?}: page {index} must carry the one label {expected} of the step it \
-                 was cut from, got {at:?}"
+                "case {label:?}: page {index} must carry the one label {expected} of the stretch \
+                 it was cut from, got {at:?}"
             );
             assert_eq!(
                 next_token(page).is_some(),
@@ -1137,11 +1149,11 @@ async fn a_filtered_short_window_answers_its_matches_identically() {
                 "case {case:?}: the window holds {held} traces however the query narrows, got \
                  {answered:?}"
             );
-            let expected = reported_instant(start, end);
+            let expected = reported_instant(start, end, 0);
             assert!(
                 approximate_time(&answered).is_some_and(|at| close(at, expected)),
-                "case {case:?}: expected ApproximateTime {expected} (the window's own start, \
-                 where its one step begins), got {answered:?}"
+                "case {case:?}: expected ApproximateTime {expected} (the bucket its results come \
+                 from), got {answered:?}"
             );
 
             // The answer is a function of the window asked about and of what the

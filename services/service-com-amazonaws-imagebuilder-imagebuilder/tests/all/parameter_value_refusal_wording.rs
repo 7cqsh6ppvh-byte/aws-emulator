@@ -15,11 +15,9 @@
 //! constraint, a parse of the document it carries, or the opaqueness of a token this service
 //! issues is what established the value is not admitted. The sentence is ONE sentence — `The
 //! value supplied for parameter '<member>' is not valid. <requirement>` — for every class the
-//! recordings show it for, which is a modelled constraint, a parse and a page token this
-//! service did not issue. One class does NOT take it: a parameter naming an instance profile
-//! the account has to already hold is refused in AWS's own wording for that class
-//! (`Invalid parameter value for <member>: …`), which `tests/all/absent_instance_profile_refusal.rs`
-//! asserts. The
+//! recordings show it for, which is a modelled constraint, a parse, a page token this
+//! service did not issue, and a parameter naming an instance profile the account has to
+//! already hold (`tests/all/absent_instance_profile_refusal.rs`). The
 //! refusal names the request it answers in the body's `requestId`, and nothing of the store
 //! changes.
 //!

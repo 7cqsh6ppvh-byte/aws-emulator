@@ -462,11 +462,13 @@ async fn an_id_no_control_holds_is_refused() {
     let (id, etag) = create(&router, &rows[0]).await;
 
     // Ids no control holds: one of the shape this service mints, one of another entity
-    // family's shape, and one that is no entity id at all. What the RECORDS say is what decides
-    // the sentence — `Id` carries no `@pattern` and no `@length`, and none of these values names
-    // a record of any kind, so each of them is resolved against the store and reported as the
-    // control that is absent. The identifier the route reports it cannot read is owed to a value
-    // that names another kind's record (`crate::origin_access_control_identifier_readability`).
+    // family's shape, and one that is no entity id at all. The ALPHABET decides the sentence
+    // first — `Id` carries no `@pattern` and no `@length`, so a value written in the characters
+    // CloudFront writes an identifier in is resolved against the store and reported as the
+    // control that is ABSENT, while one written outside that alphabet was never an identifier of
+    // this service and earns the identifier the route reports it cannot READ, the sentence a
+    // value naming another kind's record also earns
+    // (`crate::origin_access_control_identifier_readability`).
     for (case, missing, expected) in [
         (
             "minted-shape",
@@ -476,13 +478,9 @@ async fn an_id_no_control_holds_is_refused() {
         (
             "another-family",
             "cg_1A2B3C4D5E6F7",
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
-        (
-            "not-an-id",
-            "no-such-control",
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
-        ),
+        ("not-an-id", "no-such-control", UNREADABLE_IDENTIFIER_MESSAGE),
     ] {
         for (version_case, if_match) in [("no-if-match", None), ("current-of-another", Some(&etag))]
         {
@@ -508,9 +506,14 @@ async fn an_id_no_control_holds_is_refused() {
                 "case {case}/{version_case}: expected {expected:?}, got {message:?}"
             );
             assert_ne!(
-                message, UNREADABLE_IDENTIFIER_MESSAGE,
-                "case {case}/{version_case}: the route reported an identifier it cannot read \
-                 for a value that names no record of any kind, got {message:?}"
+                message,
+                if expected == UNREADABLE_IDENTIFIER_MESSAGE {
+                    NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE
+                } else {
+                    UNREADABLE_IDENTIFIER_MESSAGE
+                },
+                "case {case}/{version_case}: the route stated the other of the two conditions \
+                 this code carries, got {message:?}"
             );
             assert!(
                 !message.contains(missing),

@@ -643,9 +643,9 @@ impl<O> StatedPerOperation<O> {
 /// (`service_common::unapplied_patterns`, which reads which members carry one off this
 /// operation's own input schema) and stated together with what the walk itself found, in the
 /// order this service's validator aggregates one request's clauses in: the members as the
-/// input shape declares them, and the clauses about ONE member with that member's EXPRESSION
-/// requirement before the bounds on it
-/// (`service_common::unapplied_patterns::stated_together`).
+/// input shape declares them, and the clauses about ONE member in the order that validator
+/// EVALUATES them — the bound on the value before the expression it has to match
+/// (`service_common::unapplied_patterns::stated_together_keeping_clause_order`).
 fn stated_refusal<O: Operation>(
     protocol: &dyn ServerHttpProtocol,
     req: &RtRequest,
@@ -665,7 +665,7 @@ fn stated_refusal<O: Operation>(
             // only what an input schema names (see [`crate::state::arn_member_form`]).
             |pattern| pattern == crate::state::ARN_OR_EMPTY_PATTERN,
         );
-    let violations = service_common::unapplied_patterns::stated_together(
+    let violations = service_common::unapplied_patterns::stated_together_keeping_clause_order(
         O::INPUT_SCHEMA,
         walked,
         unapplied,
@@ -690,9 +690,10 @@ fn stated_refusal<O: Operation>(
 /// envelope would quote back a token the caller cannot compose and the form a minted one
 /// has, neither of which AWS discloses.
 ///
-/// The ORDER the clauses about ONE member are stated in is this service's too: its
-/// EXPRESSION requirement before the bounds on it, which is what its recordings show for a
-/// value outside both.
+/// The ORDER the clauses about ONE member are stated in is the order this service's validator
+/// EVALUATES them — the BOUND on the value (`@length`, `@range`) before the expression it has
+/// to match — which is what its recordings show for a value outside both, so nothing reorders
+/// the clauses the collecting walk already placed.
 ///
 /// A constraint one of a COLLECTION's elements broke is stated at the COLLECTION member,
 /// over the whole set of requirements an element of it has ([`validation`]) and quoting what
@@ -715,14 +716,13 @@ fn stated_violations(
     if let Some(opaque) = opaque_members::opaque_refusal(violations) {
         return Some(opaque);
     }
-    // The clauses about ONE member are stated with that member's EXPRESSION requirement
-    // first and the bounds on it after — the order this service's recordings show for a
-    // value outside both — whichever collecting walk found each of them
-    // (`service_common::validation_message::in_pattern_first_order`). The MEMBERS keep the
-    // order they were collected in, so only the clauses about one member move.
-    let ordered = service_common::validation_message::in_pattern_first_order(violations);
-    let restated: Vec<Violation> = ordered
-        .into_iter()
+    // The clauses are stated in the order they were collected: the members as the walk
+    // reached them, and the clauses about ONE member in the order this service's validator
+    // evaluates them — the BOUND on the value before the expression it has to match, which
+    // is the order the collecting walk reports and the order this service's recordings show
+    // for a value outside both. Nothing is reordered here.
+    let restated: Vec<Violation> = violations
+        .iter()
         .enumerate()
         .map(|(position, violation)| {
             let stated = match &violation.kind {
@@ -1088,24 +1088,33 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // front of this plane — the refusal of a request whose browser-set headers say a
         // browser sent it from another site, and the signature verification of every mounting
         // that declares a scheme — so nothing this service serves steps around them.
+        //
+        // A request that addresses a CONFIGURED url is answered HERE and nowhere else: the
+        // mounting is chosen from the stored `AuthType` and the request's own credential, and
+        // the readings below never reach the block after this one, which is the mounting that
+        // declares NO scheme. A pair no mounting claims — unreachable while the three
+        // readings stay exhaustive over (`AuthType`, credential) — therefore fails CLOSED, on
+        // the mounting that declares the restricted scheme, whose signature the emulator
+        // verifies and whose caller the plane holds to the function's own policy.
         if let Some(target) = self.function_urls_anonymous.target(req) {
             let credential = crate::state::invoke_authorization::presented_credential(
                 req.headers().get(http::header::AUTHORIZATION.as_str()),
             );
-            for mounting in [
+            let serving = [
                 &self.function_urls_aws_iam,
                 &self.function_urls_signed_public,
                 &self.function_urls_anonymous,
-            ] {
-                if mounting.serves(&target.auth_type, credential.as_deref()) {
-                    return Some(mounting as &dyn ErasedOperation);
-                }
-            }
+            ]
+            .into_iter()
+            .find(|mounting| mounting.serves(&target.auth_type, credential.as_deref()))
+            .unwrap_or(&self.function_urls_aws_iam);
+            return Some(serving as &dyn ErasedOperation);
         }
         // An address of that plane no configuration sits behind is served by it too, by the
         // mounting that admits every caller: with no stored `AuthType` there is no
         // restriction to enforce, and the plane answers the one thing there is to say about
-        // such an address (see [`function_url`]).
+        // such an address (see [`function_url`]). Reached only for an address `target` above
+        // resolved NOTHING for, so no configured url is ever served by it.
         if self.function_urls_anonymous.addressed(req) {
             return Some(&self.function_urls_anonymous as &dyn ErasedOperation);
         }

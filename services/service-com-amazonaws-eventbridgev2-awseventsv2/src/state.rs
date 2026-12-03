@@ -183,23 +183,38 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// `@length` starts at one — so the member omitted and the member stated empty are
 /// the same request to this reading: neither call is idempotent on anything.
 ///
-/// It decides REPLAY and nothing else. Whether a request that states no value in
-/// the member is SERVED is decided at this service's front door: the member is
-/// `@idempotencyToken` and not `@required`, which is why a code-generated client
-/// fills it in — and the service REQUIRES the parameter the call is idempotent on,
-/// so a request carrying no value in the member, omitted or stated empty alike, is a
-/// parameter that is missing, refused before any handler runs in the one wording of
-/// that refusal ([`idempotency_token_required`], raised by
-/// [`crate::service::validation`]). A handler therefore sees a token the member can
-/// carry, and this reading is what matches it against the record.
+/// It decides REPLAY and nothing else. Whether a request is SERVED at all is decided
+/// at this service's front door: the member is `@idempotencyToken` and not
+/// `@required`, which is why a code-generated client fills it in, so a request that
+/// OMITS it states no idempotency and is a legal non-idempotent call — while a
+/// request that STATES the member with no value in it ([`states_no_token`]) states a
+/// parameter that is MISSING and is refused before any handler runs, in the one
+/// wording of that refusal ([`idempotency_token_required`], raised by
+/// [`crate::service::validation`]). A handler therefore sees either no member at all
+/// or a token the member can carry, and this reading is what matches the second
+/// against the record.
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())
 }
 
+/// Whether a value STATED in the idempotency-token member states no token at all:
+/// a value of zero length, which is no value the member could carry.
+///
+/// The member's own constraints are what say so
+/// (`smithy_query(query="shape",shape="CreateEventBusRequest")`: `@length` 1..64
+/// over `@pattern` `^[\u{21}-\u{7e}]+$`), so a member stated empty states the
+/// parameter with nothing in it, which is the parameter being MISSING. A value
+/// that does carry characters is a value that is not valid where the member's
+/// constraints exclude it, and is stated in the constraint envelope every other
+/// bad value is stated in.
+#[must_use]
+pub fn states_no_token(stated: &str) -> bool {
+    stated.is_empty()
+}
+
 /// The `InvalidInputException` a call that takes an idempotency token answers
-/// when the request carries no value in that member ([`idempotency_token_of`]) —
-/// omitting it, or stating it with a value the member cannot carry.
+/// when the request STATES that member with no value in it ([`states_no_token`]).
 ///
 /// Such a parameter is MISSING rather than carrying a value that is not valid, so
 /// the refusal is the missing-parameter wording of that error class: fixed text

@@ -246,15 +246,15 @@ impl RefusedName {
     }
 
     /// A row outside BOTH the member's `@length` maximum and its `@pattern`, whose clauses
-    /// this service states grammar first and bound second — the expression is the shape the
-    /// value has to have, and every other requirement is a bound on it.
+    /// this service states bound first and grammar second — the order its validator evaluates
+    /// the two requirements in.
     fn pattern_and_too_long(case: &'static str, name: impl Into<String>) -> Self {
         Self {
             case,
             name: name.into(),
             requirements: vec![
-                format!("Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"),
                 format!("Member must have length less than or equal to {ALIAS_MAX_LEN}"),
+                format!("Member must satisfy regular expression pattern: {ALIAS_EXPRESSION}"),
             ],
         }
     }
@@ -290,8 +290,8 @@ impl RefusedName {
 /// Every row, spanning the class: all-digit names of several lengths and digits (the
 /// lookahead the pattern opens with), a character outside the admitted
 /// `[a-zA-Z0-9-_]` class, a name one past the `@length` maximum whose clause states that
-/// bound instead, and one outside BOTH requirements, whose clauses are stated grammar first
-/// and bound second.
+/// bound instead, and one outside BOTH requirements, whose clauses are stated bound first
+/// and grammar second.
 fn refused_names() -> Vec<RefusedName> {
     vec![
         RefusedName::pattern("a single digit", "0"),

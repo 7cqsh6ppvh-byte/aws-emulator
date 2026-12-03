@@ -22,6 +22,11 @@
 //! addressings reaches the endpoint (the published host, the local-endpoint path, the
 //! path-style first segment), the `AuthType` the URL enforces, and whether the request
 //! addresses a function URL at all.
+//!
+//! The last test is the same rule read from the ROUTING side: a request to a configured url
+//! is served by the mounting its stored `AuthType` and its own credential name, so an
+//! `AWS_IAM` url is never served by the mounting that declares no auth scheme, whose callers
+//! the emulator authenticates nobody of.
 
 use std::sync::Arc;
 
@@ -325,6 +330,83 @@ async fn an_unadmitted_caller_of_a_function_url_reads_lambdas_own_forbidden() {
             answer.header(ERROR_TYPE_HEADER)
         );
     }
+}
+
+/// RULE: a request addressing a CONFIGURED function URL is served by the mounting the stored
+/// `AuthType` and the request's own credential name — never by the mounting that declares no
+/// auth scheme, which serves only an address no configuration sits behind. So an `AWS_IAM`
+/// url reached with no `Authorization` header at all is held to a signature the emulator
+/// verifies, is answered Lambda's own front-door refusal and runs the function for nobody,
+/// while the SAME unsigned request to a `NONE` url granted to the public is served by it.
+///
+/// The two rows are the contrast the rule rests on: identical requests, differing only in the
+/// `AuthType` the addressed url stores.
+#[tokio::test]
+async fn an_aws_iam_url_is_never_served_by_the_mounting_that_declares_no_scheme() {
+    let engine = Arc::new(engine::InMemoryEngine::new());
+    let router = router_on(&engine);
+    given_function(&router, "url-mounting", &handler()).await;
+    let restricted =
+        given_configured_url(&router, "url-mounting", None, "AWS_IAM", &Value::Null).await;
+    given_function(&router, "url-mounting-public", &handler()).await;
+    let public =
+        given_configured_url(&router, "url-mounting-public", None, "NONE", &Value::Null).await;
+    crate::function_url_data_plane::grant_public_access(&router, "url-mounting-public", None)
+        .await;
+
+    // From here on the SAME emulator verifies request signatures, as it does when it is
+    // started with request authentication on: a mounting that declares a scheme refuses a
+    // caller it cannot authenticate, and one that declares none cannot.
+    let mut authenticating = router_on(&engine);
+    authenticating.set_request_authentication(true);
+
+    let case = "an AWS_IAM url reached with no credential at all";
+    let refused = send(
+        &authenticating,
+        "GET",
+        &restricted.host,
+        "/probe",
+        &[],
+        &[],
+    )
+    .await;
+    assert_eq!(
+        refused.status,
+        403,
+        "case {case:?}: expected HTTP 403, got {}",
+        refused.summary()
+    );
+    assert_eq!(
+        refused.text(),
+        FORBIDDEN_BODY,
+        "case {case:?}: expected the body {FORBIDDEN_BODY}, got {}",
+        refused.summary()
+    );
+    assert_eq!(
+        refused.header(ERROR_TYPE_HEADER).as_deref(),
+        Some(ACCESS_DENIED),
+        "case {case:?}: expected the class {ACCESS_DENIED:?} in {ERROR_TYPE_HEADER}, got {:?}",
+        refused.header(ERROR_TYPE_HEADER)
+    );
+    assert!(
+        !refused.text().contains("served"),
+        "case {case:?}: the function must run for nobody the endpoint does not admit, got {}",
+        refused.summary()
+    );
+
+    let case = "a NONE url granted to the public, reached the same way";
+    let served = send(&authenticating, "GET", &public.host, "/probe", &[], &[]).await;
+    assert_eq!(
+        served.status,
+        200,
+        "case {case:?}: expected the handler's answer, got {}",
+        served.summary()
+    );
+    assert!(
+        served.text().contains("served"),
+        "case {case:?}: expected the function's own answer, got {}",
+        served.summary()
+    );
 }
 
 /// RULE: the restating is of the function-URL request space alone. A `NONE` endpoint granted

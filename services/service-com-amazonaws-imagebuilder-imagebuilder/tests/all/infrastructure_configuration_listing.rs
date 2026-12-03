@@ -350,13 +350,12 @@ async fn an_instance_profile_the_account_does_not_hold_is_refused_as_that_parame
     let router = emulator_with_iam();
     stage_iam(&router).await;
 
-    // The sentence this service states the refusal of an absent instance profile in: AWS's
-    // own wording for a parameter whose value names an instance profile the account has to
-    // already hold, naming the member the value arrived in, then why that value is not one
-    // the service admits.
-    let expected_refusal = "Invalid parameter value for instanceProfileName: The provided \
-                            instance profile does not exist. Please specify a different \
-                            instance profile and try again.";
+    // The sentence this service states the refusal of an absent instance profile in: its ONE
+    // parameter-value sentence, naming the member the value arrived in, then why that value
+    // is not one the service admits.
+    let expected_refusal = "The value supplied for parameter 'instanceProfileName' is not \
+                            valid. The provided instance profile does not exist. Please \
+                            specify a different instance profile and try again.";
 
     for (row, case) in profile_cases().into_iter().enumerate() {
         let token = format!("iptok-{row}");

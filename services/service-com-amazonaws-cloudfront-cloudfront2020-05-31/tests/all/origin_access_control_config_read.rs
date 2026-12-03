@@ -298,11 +298,12 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
 
     // Rows: the retired id, the stored id with its last character changed, the stored id in
     // lower case, a token shaped like no id this service mints, and the control's name
-    // rather than its id. What the RECORDS say is what decides the sentence, and none of these
-    // values names a record of any kind: each is resolved against the store and reported as the
-    // control that is absent, whatever alphabet it is written in. The identifier the route
-    // reports it cannot read is owed to a value that names another kind's record, which
-    // `crate::origin_access_control_identifier_readability` owns.
+    // rather than its id. The ALPHABET the value is written in decides the sentence first and
+    // the RECORDS decide the rest: a value of the characters CloudFront writes an identifier in
+    // that names no record is the control reported ABSENT, while a value written outside that
+    // alphabet was never an identifier of this service and earns the identifier the route
+    // reports it cannot READ — the sentence a value naming another kind's record also earns,
+    // which `crate::origin_access_control_identifier_readability` owns.
     let mut flipped: Vec<char> = id.chars().collect();
     let last = flipped.len() - 1;
     flipped[last] = if flipped[last] == 'A' { 'B' } else { 'A' };
@@ -320,17 +321,17 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
         (
             "the stored id in lower case",
             id.to_lowercase(),
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
         (
             "a token that is no control id",
             "not-a-control-id".to_string(),
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
         (
             "a control name rather than an id",
             present_name.to_string(),
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
     ];
 
@@ -355,9 +356,13 @@ async fn the_config_read_refuses_an_id_no_control_holds() {
         );
         assert_ne!(
             answer.root().find_text("Message"),
-            Some(UNREADABLE_IDENTIFIER_MESSAGE),
-            "case {case}: the read reported an identifier it cannot read for a value that names \
-             no record of any kind, got {}",
+            Some(if expected == UNREADABLE_IDENTIFIER_MESSAGE {
+                NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE
+            } else {
+                UNREADABLE_IDENTIFIER_MESSAGE
+            }),
+            "case {case}: the read stated the other of the two conditions this code carries, got \
+             {}",
             answer.raw
         );
     }

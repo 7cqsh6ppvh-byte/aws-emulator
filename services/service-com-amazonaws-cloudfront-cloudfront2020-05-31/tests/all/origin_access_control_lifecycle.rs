@@ -71,7 +71,10 @@ use crate::response_headers_policy_lifecycle::escape;
 
 /// The sentence this surface answers an id it holds no control under, spelled out here rather
 /// than read from the crate, so a reworded refusal fails this suite.
+/// The sentence an id the account holds no control under earns, and the one a value that was
+/// never an identifier of this service earns — both under `NoSuchOriginAccessControl`'s own 404.
 const NO_SUCH_CONTROL_MESSAGE: &str = "The specified origin access control does not exist.";
+const UNREADABLE_IDENTIFIER_MESSAGE: &str = "Id format is invalid";
 
 // ---------------------------------------------------------------------------
 // Calling the origin access control surface
@@ -495,14 +498,17 @@ async fn create_persists_the_configuration_every_read_then_reports() {
     }
 
     // An id no control holds is answered under ONE code and its 404, and the sentence it
-    // carries follows what the RECORDS say rather than the way the value is written: `Id` is a
+    // carries follows the ALPHABET the value is written in and then what the RECORDS say: `Id`
+    // is a
     // plain `string` `@httpLabel` with no `@pattern` and no `@length`, and this kind's
-    // identifiers come from a namespace it shares, so every value the account holds no record
-    // under — of the alphabet an entity identifier is minted in, under an unminted namespace
-    // letter, a single digit, a lower-cased id, a bare word or a UUID — is resolved against the
-    // store and reported as the control that is ABSENT. The identifier the route reports it
-    // cannot READ is owed to a value that names another kind's record, which
-    // `crate::origin_access_control_identifier_readability` owns.
+    // identifiers come from a namespace it shares, so every value of the alphabet an entity
+    // identifier is minted in that the account holds no record under — at the issued width,
+    // under an unminted namespace letter, or a single digit — is resolved against the
+    // store and reported as the control that is ABSENT, while a value written outside that
+    // alphabet — a lower-cased id, a bare word, a UUID — was never an identifier of this
+    // service and earns the identifier the route reports it cannot READ, the sentence a value
+    // naming another kind's record also earns
+    // (`crate::origin_access_control_identifier_readability`).
     let control_id = created
         .first()
         .map(|(_, id)| id.clone())
@@ -510,13 +516,13 @@ async fn create_persists_the_configuration_every_read_then_reports() {
     let lower_cased = control_id.to_lowercase();
     for (id, expected) in [
         ("E1AAAAAAAAAAAA", NO_SUCH_CONTROL_MESSAGE),
-        ("not-an-id", NO_SUCH_CONTROL_MESSAGE),
+        ("not-an-id", UNREADABLE_IDENTIFIER_MESSAGE),
         ("0", NO_SUCH_CONTROL_MESSAGE),
-        (lower_cased.as_str(), NO_SUCH_CONTROL_MESSAGE),
+        (lower_cased.as_str(), UNREADABLE_IDENTIFIER_MESSAGE),
         ("W1AAAAAAAAAAAA", NO_SUCH_CONTROL_MESSAGE),
         (
             "00000000-0000-0000-0000-000000000000",
-            NO_SUCH_CONTROL_MESSAGE,
+            UNREADABLE_IDENTIFIER_MESSAGE,
         ),
     ] {
         let missing = get_control(&router, id).await;

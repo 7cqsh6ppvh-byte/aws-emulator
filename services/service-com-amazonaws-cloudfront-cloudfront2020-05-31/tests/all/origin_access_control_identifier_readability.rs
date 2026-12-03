@@ -8,14 +8,16 @@
 //! operation="GetOriginAccessControl")` reports `Id` as a required `@httpLabel` on a plain
 //! `string`, with no `@pattern` and no `@length`, and `errors: [AccessDenied,
 //! NoSuchOriginAccessControl]`) answers that one code for every `Id` it cannot resolve, so the
-//! MESSAGE is what tells two conditions apart. What decides it is what the RECORDS say and
-//! nothing about the way the value is written: the identifiers of this kind come from the
-//! namespace it shares with the distributions, the streaming distributions and the origin
-//! access identities, so neither the letter a value opens with, nor the width of its body, nor
-//! the alphabet it is spelled in says which kind issued it. An `Id` this account really holds a
-//! record of ANOTHER kind under NAMES that record, so no control could ever answer to it and
-//! the route reports the identifier it cannot READ ("Id format is invalid"); every other `Id`
-//! the account holds no control under is the control reported ABSENT: "The specified origin
+//! MESSAGE is what tells two conditions apart. TWO things decide it, both about what could ever
+//! have named a control: the ALPHABET the value is written in, read before the store, and then
+//! what the RECORDS say. A value written outside the characters CloudFront writes an entity
+//! identifier in was never an identifier of this service, and an `Id` this account really holds
+//! a record of ANOTHER kind under NAMES that record — the identifiers of this kind come from the
+//! namespace it shares with the distributions, the streaming distributions and the origin access
+//! identities, so within the alphabet neither the letter a value opens with nor the width of its
+//! body says which kind issued it. Either way no control could answer to the value and the route
+//! reports the identifier it cannot READ ("Id format is invalid"); every other `Id` the account
+//! holds no control under is the control reported ABSENT: "The specified origin
 //! access control does not exist." Both sentences are fixed text: each echoes nothing of the
 //! value submitted.
 //!
@@ -23,11 +25,12 @@
 //! identifiers of three other kinds this account holds: two of the identifier form a
 //! distribution, a streaming distribution, an origin access identity and an origin access
 //! control share (a distribution's and an origin access identity's), and one of a kind drawn
-//! from another namespace letter (a public key's). On the absent side, values that name no
+//! from another namespace letter (a public key's), beside five values written in no alphabet
+//! CloudFront mints an identifier in (a minted identifier in lower case, a UUID, a bare word, a
+//! caller reference, a domain name). On the absent side, values of that alphabet that name no
 //! record at all: bodies wider and narrower than the one this service issues, an unminted
-//! namespace letter, a body of digits alone, five values written in no alphabet CloudFront
-//! mints an identifier in (a minted identifier in lower case, a UUID, a bare word, a caller
-//! reference, a domain name), the control's own identifier with a character changed, an
+//! namespace letter, a body of digits alone, the control's own identifier with a character
+//! changed, an
 //! identifier of the shared form that was never minted, and an identifier this account really
 //! issued for a control a delete retired. Every row is driven through all four operations, and
 //! the live resources are read back afterwards to show the refusals touched nothing.
@@ -285,9 +288,10 @@ fn no_resource_answers_to(live: &Live) -> Vec<(String, String)> {
     ]
 }
 
-/// The values that are written in no identifier alphabet CloudFront issues one in. No record of
-/// any kind answers to one, so each is the control reported ABSENT: the way a value is written
-/// decides nothing on these routes. The rows vary HOW the alphabet is broken.
+/// The values that are written in no identifier alphabet CloudFront issues one in. Such a value
+/// was never an identifier of this service at all, so no record of any kind could answer to it
+/// and each is the identifier the route reports it cannot READ. The rows vary HOW the alphabet
+/// is broken.
 fn outside_the_identifier_alphabet(live: &Live) -> Vec<(String, String)> {
     vec![
         (
@@ -371,12 +375,13 @@ async fn a_minted_form_that_names_no_record_is_the_absent_control() {
     );
 }
 
-/// RULE: a value written in no alphabet CloudFront mints an identifier in names no record of
-/// any kind either, so these routes read nothing of its form and report the control that is
-/// ABSENT — never the identifier they cannot read, which is owed to a value that names another
-/// kind's record.
+/// RULE: a value written in no alphabet CloudFront mints an identifier in was never an
+/// identifier of this service, so these routes read that alphabet before the store and report
+/// the identifier they cannot READ for it — the same sentence a value naming another kind's
+/// record earns, and never the absent-control sentence, which is owed to a value of the
+/// alphabet that names no control.
 #[tokio::test]
-async fn a_value_this_service_issues_no_identifier_in_is_the_absent_control() {
+async fn a_value_this_service_issues_no_identifier_in_is_the_unreadable_identifier() {
     let router = emulator();
     let live = live(&router).await;
 
@@ -388,7 +393,7 @@ async fn a_value_this_service_issues_no_identifier_in_is_the_absent_control() {
             assert_refusal(
                 &answer,
                 &format!("{op:?} with {case} ({id:?})"),
-                NO_SUCH_CONTROL,
+                UNREADABLE_IDENTIFIER,
             );
         }
     }

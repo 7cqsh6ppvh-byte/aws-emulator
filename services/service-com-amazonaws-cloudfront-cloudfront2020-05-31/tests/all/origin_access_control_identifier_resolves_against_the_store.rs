@@ -7,21 +7,25 @@
 //! (`smithy_query(query="operation",operation="GetOriginAccessControlConfig,GetOriginAccessControl,UpdateOriginAccessControl,DeleteOriginAccessControl")`
 //! reports `Id` as a required `@httpLabel` on a plain `string` — no `@pattern`, no `@length` —
 //! and `NoSuchOriginAccessControl` (HTTP 404) as the only error covering an `Id` it cannot
-//! resolve) reads NO form of the submitted value: it resolves it against the STORE, so every
-//! `Id` the account holds no control under is the control reported ABSENT, "The specified origin
-//! access control does not exist.", whatever alphabet, width, namespace letter or separators it
-//! is written with. The identifier the route reports it cannot READ, "Id format is invalid", is
-//! owed to one condition only: the `Id` NAMES a record this account really holds of ANOTHER kind
-//! of the same mint, so no control could ever answer to it. Both sentences are fixed text in
+//! resolve) reads the ALPHABET of the submitted value before it resolves it against the STORE.
+//! A value written in the characters CloudFront writes an entity identifier in could have been
+//! issued, so one the account holds no control under is the control reported ABSENT, "The
+//! specified origin
+//! access control does not exist.", whatever width, namespace letter or body it carries. The
+//! identifier the route reports it cannot READ, "Id format is invalid", is
+//! owed to the two conditions under which no control could EVER answer to the value: it is
+//! written outside that alphabet, or it NAMES a record this account really holds of ANOTHER kind
+//! of the same mint. Both sentences are fixed text in
 //! full — nothing of the request or of the store is interpolated into either.
 //!
-//! The rows span what the rule generalises over. The absent side varies the FORM of a value no
-//! record of any kind answers to: a hyphenated lower-case token of the shape a caller invents,
-//! an identifier of the shared mint at the width this service issues one at that was never
-//! minted, one far wider and one a single character, a minted identifier in lower case and in
-//! mixed case, a UUID, an underscored token, a bare word, a domain name, a control's own name
-//! and the identifier of a control a delete retired. The unreadable side varies WHICH other kind
-//! really holds the record the value names: a distribution and an origin access identity, two
+//! The rows span what the rule generalises over. The absent side varies the FORM of a value of
+//! the alphabet that no record answers to: an identifier of the shared mint at the width this
+//! service issues one at that was never
+//! minted, one far wider and one a single character, and the identifier of a control a delete
+//! retired. The unreadable side varies both conditions: a hyphenated lower-case token of the
+//! shape a caller invents, a minted identifier in lower case and in mixed case, a UUID, an
+//! underscored token, a bare word, a domain name and a control's own name, beside the
+//! really-held records — a distribution and an origin access identity, two
 //! kinds of the namespace an origin access control shares, and a public key, a kind minted under
 //! a namespace letter of its own.
 //!
@@ -241,7 +245,8 @@ async fn held(router: &MultiServiceRouter) -> Held {
 }
 
 /// The values no record of any kind answers to, each a (case, id) pair — the rows vary the FORM
-/// a value that names nothing can take, which the rule says decides nothing.
+/// a value that names nothing can take, inside the identifier alphabet and outside it, which is
+/// what the rule tells the two sentences apart by ([`expected_for`]).
 fn names_no_record(held: &Held) -> Vec<(String, String)> {
     let minted = &held.control_id;
     let body = &minted[1..];
@@ -309,6 +314,27 @@ fn names_another_kinds_record(held: &Held) -> Vec<(String, String)> {
             held.public_key_id.clone(),
         ),
     ]
+}
+
+/// Whether `value` is written in the characters CloudFront writes an entity identifier in:
+/// decimal digits and uppercase ASCII letters, and nothing else.
+fn in_the_identifier_alphabet(value: &str) -> bool {
+    !value.is_empty()
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase())
+}
+
+/// The sentence the rule owes an `Id` the account holds no control under: the control reported
+/// ABSENT for a value written in the identifier alphabet, which could have been issued, and the
+/// identifier the route cannot READ for one written outside it, which never was an identifier of
+/// this service at all.
+fn expected_for(id: &str) -> &'static str {
+    if in_the_identifier_alphabet(id) {
+        NO_SUCH_CONTROL
+    } else {
+        UNREADABLE_IDENTIFIER
+    }
 }
 
 /// `value` with every other character lower-cased — an alphabet no identifier of this mint is
@@ -385,11 +411,12 @@ async fn assert_live_control_reads_back(router: &MultiServiceRouter, held: &Held
     held.control.assert_matches(served, context, &read.raw);
 }
 
-/// RULE: every `Id` the account holds no record under is the control reported ABSENT on
-/// `GetOriginAccessControlConfig`, whatever form the value is written in — a value that names
-/// nothing is never reported as an identifier the route cannot read.
+/// RULE: an `Id` the account holds no record under is told apart by the ALPHABET it is written
+/// in on `GetOriginAccessControlConfig` — a value of the identifier alphabet is the control
+/// reported ABSENT whatever its width or namespace letter, and a value written outside that
+/// alphabet is the identifier the route reports it cannot READ.
 #[tokio::test]
-async fn an_identifier_that_names_no_record_is_the_absent_control() {
+async fn an_identifier_that_names_no_record_is_told_apart_by_its_alphabet() {
     let router = emulator();
     let held = held(&router).await;
 
@@ -399,7 +426,7 @@ async fn an_identifier_that_names_no_record_is_the_absent_control() {
             &answer,
             &format!("GetOriginAccessControlConfig with {case} ({id:?})"),
             &id,
-            NO_SUCH_CONTROL,
+            expected_for(&id),
         );
     }
 
@@ -438,8 +465,8 @@ async fn every_route_addressed_by_the_identifier_states_the_same_two_conditions(
     for route in ROUTES {
         for (case, id, expected) in [
             (
-                "an identifier that names no record",
-                "nonexistent-origin-access-control".to_string(),
+                "an identifier of the mint's alphabet that names no record",
+                "E00000000000Z".to_string(),
                 NO_SUCH_CONTROL,
             ),
             (
@@ -473,8 +500,8 @@ async fn reporting_an_unresolved_identifier_leaves_the_next_caller_the_same_answ
 
     for (case, id, expected) in [
         (
-            "an identifier that names no record",
-            "nonexistent-origin-access-control".to_string(),
+            "an identifier of the mint's alphabet that names no record",
+            "E00000000000Z".to_string(),
             NO_SUCH_CONTROL,
         ),
         (

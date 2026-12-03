@@ -92,20 +92,16 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
     format!("arn:aws:kafka:{region}:{account}:{resource_type}/{name}/{identifier}")
 }
 
-/// The whole message a call that resolved nothing for `member` answers: the one fixed
-/// sentence, behind the member framing on the replicator surface and alone everywhere
-/// else.
-fn absence_message(member: &str) -> String {
-    match member {
-        "replicatorArn" => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
-        _ => RESOURCE_NOT_FOUND.to_string(),
-    }
+/// The whole message a call that resolved nothing answers: the one fixed sentence alone, on
+/// every surface of this service — the member at fault travels in `invalidParameter`.
+fn absence_message() -> String {
+    RESOURCE_NOT_FOUND.to_string()
 }
 
 /// Assert `reply` reported an absence: the fixed sentence for `member` as the WHOLE
 /// message, `member` named in `invalidParameter`, and nothing of `reference` in the text.
 fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = absence_message(member);
+    let expected = absence_message();
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),

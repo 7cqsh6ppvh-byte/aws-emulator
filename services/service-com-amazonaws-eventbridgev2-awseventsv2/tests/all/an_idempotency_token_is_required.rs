@@ -4,10 +4,11 @@
 //! carries no value in that member — read where a client reads it: off the `rpcv2Cbor` wire.
 //!
 //! The rule under test: **`ClientToken` is `@idempotencyToken` and not `@required`, which is
-//! why a code-generated client fills it in — and the parameter the call is idempotent ON is one
-//! this service requires: a request that carries no value in the member, OMITTING it or
-//! STATING it with a value of zero length (which is no value the member could carry), states
-//! no value for that parameter, so the call is refused `400` `InvalidInputException` whose
+//! why a code-generated client fills it in — so a request that OMITS the member states no
+//! idempotency at all and is a legal non-idempotent call, served like any other, while a
+//! request that STATES the member with a value of ZERO LENGTH (which is no value the member
+//! could carry, its `@length` starting at one) states that parameter with nothing in it: the
+//! call is refused `400` `InvalidInputException` whose
 //! whole `Message` is `ClientToken is required`, decided from the REQUEST alone and so
 //! answered before the resource the request names is resolved, and the call writes nothing.**
 //!
@@ -26,11 +27,12 @@
 //! * every operation that takes the token — the creates of a bus, of an EventSource and of a
 //!   subscriber, and the rotation of a webhook credential — so the rule is keyed to no one
 //!   operation and to creates alone;
-//! * both readings of "no value": the member stated empty and the member omitted;
 //! * whether the resource the request names is there or not: either way the refusal is for
 //!   the TOKEN, which is what says it is decided before the resource is resolved;
 //! * the complement — the same request stating a usable token is served and the resource it
 //!   minted is read back through that resource's own Describe;
+//! * the other complement — the same request OMITTING the member is served too, and the
+//!   resource it minted read back the same way;
 //! * and the operations that take no token at all, served without one, so nothing of this
 //!   service's surface asks for a member it never takes.
 //!
@@ -77,14 +79,13 @@ const INVALID_INPUT_STATUS: u16 = 400;
 /// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
 const WHOLE_PAGE: i32 = 50;
 
-/// The two ways a request states no value in the member: stating it with a value of zero
+/// The one way a request states no value in the member: stating it with a value of zero
 /// length — `ClientToken`'s own `@length` starts at one, so that is no token the member could
-/// carry — and omitting the member altogether.
+/// carry. OMITTING the member is NOT one of them: the member is not `@required`, so a request
+/// that leaves it out asks for a non-idempotent call and is served
+/// ([`every_call_omitting_the_member_is_served`]).
 /// Source: `smithy_query(query="shape", shape="ClientToken")`.
-const STATES_NO_VALUE: [(&str, Option<&str>); 2] = [
-    ("stating the member empty", Some("")),
-    ("omitting the member", None),
-];
+const STATES_NO_VALUE: [(&str, Option<&str>); 1] = [("stating the member empty", Some(""))];
 
 /// Assert `status` and the body are the refusal of a request that states no value in the
 /// member.
@@ -451,6 +452,173 @@ async fn a_rotation_refuses_a_request_that_states_no_token() {
             "case {case:?}: a served rotation must replace the credential that was there"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// The other half of the rule: the member OMITTED
+// ---------------------------------------------------------------------------
+
+/// The member is `@idempotencyToken` and not `@required`, so a request that OMITS it asks for
+/// a non-idempotent call and is SERVED — by every call that takes the member, whether it
+/// mints a resource or rotates a credential — and what it minted is read back through that
+/// resource's own Describe. A create that omits the member and names a bus that is not there
+/// is answered about the BUS, which is what says nothing refuses the absent member ahead of
+/// the resource.
+#[tokio::test]
+async fn every_call_omitting_the_member_is_served() {
+    let wire = Wire::new();
+    let bus = wire
+        .active_bus("the bus the creates address", "tokenless-served-bus")
+        .await;
+
+    let case = "a bus create omitting the member";
+    let created = wire
+        .ok::<CreateEventBus<InMemoryEngine>>(case, &create_bus("tokenless-served", None))
+        .await;
+    let minted = created
+        .event_bus_arn
+        .clone()
+        .unwrap_or_else(|| panic!("case {case:?}: expected a minted EventBusArn, got {created:?}"));
+    let read = wire
+        .ok::<DescribeEventBus<InMemoryEngine>>(
+            case,
+            &DescribeEventBusInput {
+                event_bus_arn: minted,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.name.as_deref(),
+        Some("tokenless-served"),
+        "case {case:?}: the stored bus must carry the name the create asked for, got {:?}",
+        read.name
+    );
+
+    let case = "an event-source create omitting the member";
+    let created = wire
+        .ok::<CreateEventSource<InMemoryEngine>>(
+            case,
+            &create_source("tokenless-served-source", &bus, None),
+        )
+        .await;
+    let source_arn = created.event_source_arn.clone().unwrap_or_else(|| {
+        panic!("case {case:?}: expected a minted EventSourceArn, got {created:?}")
+    });
+    let read = wire
+        .ok::<DescribeEventSource<InMemoryEngine>>(
+            case,
+            &DescribeEventSourceInput {
+                event_source_arn: source_arn,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.event_bus_arn.as_deref(),
+        Some(bus.as_str()),
+        "case {case:?}: the stored source must sit on the bus the create named, got {:?}",
+        read.event_bus_arn
+    );
+
+    let case = "a subscriber create omitting the member";
+    let created = wire
+        .ok::<CreateSubscriber<InMemoryEngine>>(
+            case,
+            &create_subscriber("tokenless-served-subscriber", &bus, None),
+        )
+        .await;
+    let subscriber_arn = created.subscriber_arn.clone().unwrap_or_else(|| {
+        panic!("case {case:?}: expected a minted SubscriberArn, got {created:?}")
+    });
+    let read = wire
+        .ok::<DescribeSubscriber<InMemoryEngine>>(
+            case,
+            &DescribeSubscriberInput {
+                subscriber_arn,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.event_bus_arn.as_deref(),
+        Some(bus.as_str()),
+        "case {case:?}: the stored subscriber must sit on the bus the create named, got {:?}",
+        read.event_bus_arn
+    );
+
+    // And a create that omits the member and names a bus this service holds nothing for is
+    // answered about that bus: the absent member refuses nothing ahead of the lookup.
+    let absent = unminted_arn(REGION, "no-such-bus", "zzzzzzzzzzzzzzzzzzzzzzzzz");
+    for (case, operation, body) in [
+        (
+            "an event-source create omitting the member, on a bus that does not exist",
+            CreateEventSource::<InMemoryEngine>::NAME,
+            encoded::<CreateEventSource<InMemoryEngine>>(&create_source(
+                "tokenless-orphan-served-source",
+                &absent,
+                None,
+            )),
+        ),
+        (
+            "a subscriber create omitting the member, on a bus that does not exist",
+            CreateSubscriber::<InMemoryEngine>::NAME,
+            encoded::<CreateSubscriber<InMemoryEngine>>(&create_subscriber(
+                "tokenless-orphan-served-subscriber",
+                &absent,
+                None,
+            )),
+        ),
+    ] {
+        let (status, body) = wire.send(operation, body).await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected the bus the request names to decide it, got {status} with \
+             {:?}",
+            rendered(&body)
+        );
+        let (code, message) = refusal(case, &body);
+        assert_eq!(
+            code, RESOURCE_NOT_FOUND_EXCEPTION,
+            "case {case:?}: expected {RESOURCE_NOT_FOUND_EXCEPTION}, got {code:?} with \
+             {message:?}"
+        );
+    }
+}
+
+/// The same half of the rule on the one call that takes the token and mints no resource: a
+/// rotation that OMITS the member is served and does rotate the credential it addresses.
+#[tokio::test]
+async fn a_rotation_omitting_the_member_is_served() {
+    let wire = Webhooks::new();
+    let case = "the webhook EventSource the rotation addresses";
+    let (source_arn, secret_arn) = wire
+        .webhook_source(
+            case,
+            "tokenless-rotation-webhook",
+            webhook(static_token(Some("the-first-token"))),
+        )
+        .await;
+    let before = wire.credential(case, &secret_arn).await;
+
+    let case = "a rotation omitting the member";
+    let rotated = wire
+        .ok::<RotateWebhookCredentials<InMemoryEngine>>(
+            case,
+            &RotateWebhookCredentialsInput {
+                event_source_arn: source_arn,
+                credential: None,
+                client_token: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        rotated.secret_arn, secret_arn,
+        "case {case:?}: a rotation leaves the SecretArn unchanged, got {:?}",
+        rotated.secret_arn
+    );
+    assert_ne!(
+        wire.credential(case, &secret_arn).await,
+        before,
+        "case {case:?}: a served rotation must replace the credential that was there"
+    );
 }
 
 // ---------------------------------------------------------------------------

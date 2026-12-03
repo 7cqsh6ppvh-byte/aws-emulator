@@ -54,6 +54,10 @@ use crate::origin_access_control_lifecycle::{
 /// constant cannot make the assertion below pass.
 const ALREADY_EXISTS_MESSAGE: &str = "An origin access control with the same name already exists.";
 
+/// The sentence a route addressed by an origin access control `Id` states for a value that was
+/// never an identifier of this service at all, written out here for the same reason.
+const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
+
 // ---------------------------------------------------------------------------
 // Calling the surface under test
 // ---------------------------------------------------------------------------
@@ -474,27 +478,20 @@ async fn an_id_no_control_holds_is_refused() {
     let (id, etag) = create(&router, &rows[0]).await;
 
     // Ids no control holds: one of the shape this service mints, one of another entity
-    // family's shape, and one that is no entity id at all. What the RECORDS say is what decides
-    // the sentence — `Id` carries no `@pattern` and no `@length`, and none of these values names
-    // a record of any kind, so each of them is resolved against the store and reported as the
-    // control that is absent. The identifier the route reports it cannot read is owed to a value
-    // that names another kind's record (`crate::origin_access_control_identifier_readability`).
+    // family's shape, and one that is no entity id at all. The ALPHABET decides the sentence
+    // first — `Id` carries no `@pattern` and no `@length`, so a value written in the characters
+    // CloudFront writes an identifier in is resolved against the store and reported as the
+    // control that is ABSENT, while one written outside that alphabet was never an identifier of
+    // this service and earns the identifier the route reports it cannot READ
+    // (`crate::origin_access_control_identifier_readability`).
     for (case, missing, expected) in [
         (
             "minted-shape",
             "E1A2B3C4D5E6F7",
             NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
         ),
-        (
-            "another-family",
-            "cg_1A2B3C4D5E6F7",
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
-        ),
-        (
-            "not-an-id",
-            "no-such-control",
-            NO_SUCH_ORIGIN_ACCESS_CONTROL_MESSAGE,
-        ),
+        ("another-family", "cg_1A2B3C4D5E6F7", UNREADABLE_IDENTIFIER),
+        ("not-an-id", "no-such-control", UNREADABLE_IDENTIFIER),
     ] {
         for (version_case, if_match) in [
             ("no-if-match", None),

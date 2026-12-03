@@ -16,9 +16,9 @@
 //! continues with the requirement that value had to satisfy. So a client that splits the
 //! quoted member out of a refusal it has never seen before recovers the parameter that was
 //! rejected — whatever established the value is not one the service admits, whichever
-//! operation carried it, and whichever member it rode in. (The one class worded in AWS's own
-//! template instead — a parameter naming an instance profile the account has to already hold
-//! — is asserted in `tests/all/absent_instance_profile_refusal.rs`.)
+//! operation carried it, and whichever member it rode in — the refusal of a parameter naming
+//! an instance profile the account has to already hold included
+//! (`tests/all/absent_instance_profile_refusal.rs`).
 //!
 //! The rows span exactly that: a reading of a workflow document the request carried, a
 //! modelled `@pattern` (on a create and on an update), a parse of a policy document, and an

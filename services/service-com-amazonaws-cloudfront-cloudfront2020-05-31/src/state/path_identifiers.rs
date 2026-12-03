@@ -41,16 +41,18 @@
 //!   and carries every such value through to the store
 //!   ([`anycast_ip_list_id_is_resolvable`]), because the recorded answers of its routes report
 //!   an identifier of either form that no stored list carries as the list that is ABSENT;
-//! * the ORIGIN ACCESS CONTROL reads NO form of the value at all and lets the STORE decide
-//!   both answers
+//! * the ORIGIN ACCESS CONTROL reads the ALPHABET, and then whether the value NAMES a record
+//!   of another kind
 //!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_origin_access_control_id`]):
-//!   its identifiers come from the namespace its kind SHARES with the distributions, the
-//!   streaming distributions and the origin access identities, so neither the letter a value
-//!   opens with, nor the width of its body, nor the alphabet it is written in says which kind
-//!   issued it — only the records say. Every value the account holds no control under is the
-//!   control reported ABSENT, and the identifier the route reports it cannot READ is the value
-//!   this account really holds a record of ANOTHER kind of the same mint under, which therefore
-//!   names that record and could never have named a control.
+//!   a value written outside the alphabet an entity identifier is written in
+//!   ([`super::is_entity_id_form`]) was never an identifier of this service, so it is the
+//!   identifier the route reports it cannot READ, the way the distribution's own routes report
+//!   one. Its identifiers come from the namespace its kind SHARES with the distributions, the
+//!   streaming distributions and the origin access identities, so within that alphabet neither
+//!   the letter a value opens with nor the width of its body says which kind issued it — only
+//!   the records do: a value this account really holds a record of ANOTHER kind of the same
+//!   mint under NAMES that record and could never have named a control, and every other value
+//!   of the alphabet the account holds no control under is the control reported ABSENT.
 //!
 //! The same split, for the kinds whose identifier form IS decided by the value alone, is made
 //! by the free functions beside the refusals they answer with:
@@ -121,22 +123,29 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// MESSAGE is what tells them apart.
     ///
     /// `Id` is a plain `string` `@httpLabel` the model constrains no further — no `@pattern`,
-    /// no `@length` — and the identifiers of this kind come from the namespace it SHARES with
-    /// the distributions, the streaming distributions and the origin access identities, so
-    /// nothing in the way a value is WRITTEN says whether a control could answer to it: not the
-    /// namespace letter it opens with, not the width of its body, not the alphabet or the
-    /// separators it is spelled with, since the widths and alphabets this service mints in are
-    /// one form CloudFront writes an identifier in rather than the only one. These routes
-    /// therefore refuse no form at all and let the RECORDS decide:
+    /// no `@length` — so the route refuses no value for breaking a modelled constraint, and
+    /// the two things it reads are the ones that say a control could NEVER have answered to
+    /// the value:
     ///
-    /// * a value this account really holds a record of ANOTHER kind of the same mint under
-    ///   ([`Self::names_another_kinds_minted_record`]) NAMES that record, so no control could
-    ///   ever answer to it and the route reports the identifier it cannot READ
+    /// * the ALPHABET the value is written in, read BEFORE the store is consulted, exactly as
+    ///   the distribution's own routes read it ([`super::unresolved_distribution_id`]): a value
+    ///   written in the characters CloudFront writes an entity identifier in
+    ///   ([`is_entity_id_form`]) is an identifier of that mint and is carried through to the
+    ///   store, while a value written OUTSIDE it — in lower case, around a separator, as a
+    ///   UUID, as a word or as a domain name — was never an identifier of this service at all
+    ///   and is the identifier the route reports it cannot READ
     ///   ([`id_format_invalid_message`]);
-    /// * EVERY other value the store holds no control under is the control reported ABSENT
-    ///   ([`no_such_origin_access_control`]) — whatever width, alphabet, namespace letter or
-    ///   separator it carries, because WHICH identifier was ever issued, and for which kind, is
-    ///   a property of the store alone.
+    /// * whether this account really holds a record of ANOTHER kind of the same mint under it
+    ///   ([`Self::names_another_kinds_minted_record`]), which NAMES that record — the one
+    ///   thing the store adds, because this kind's identifiers come from the namespace it
+    ///   SHARES with the distributions, the streaming distributions and the origin access
+    ///   identities, so the namespace letter alone cannot say which kind issued the value.
+    ///
+    /// EVERY other value the store holds no control under is the control reported ABSENT
+    /// ([`no_such_origin_access_control`]) — whatever width or namespace letter it carries
+    /// within that alphabet, because the widths this service mints at are one form CloudFront
+    /// writes an identifier in rather than the only one, and WHICH identifier of the alphabet
+    /// was ever issued is a property of the store.
     ///
     /// Only an identifier that ADDRESSES the operation is judged this way: a control id borne by
     /// a submitted distribution configuration (`Origin$OriginAccessControlId`) addresses nothing
@@ -145,7 +154,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///
     /// Reporting either condition reads the store and writes nothing.
     pub fn unresolved_origin_access_control_id(&self, id: &str) -> NoSuchOriginAccessControl {
-        if self.names_another_kinds_minted_record(id) {
+        if !is_entity_id_form(id) || self.names_another_kinds_minted_record(id) {
             return NoSuchOriginAccessControl {
                 message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
             };
