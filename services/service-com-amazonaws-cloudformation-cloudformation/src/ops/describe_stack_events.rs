@@ -219,11 +219,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let stack_id = stack.stack_id.clone();
         // "Returns all stack related events for a specified stack in reverse chronological
         // order": the stack's own status events and the per-resource events of each
-        // operation are ONE stream, newest first. The store appends in order, so reading it
-        // backwards is that order — and the sort by `Timestamp` is what keeps it so when an
-        // operation whose resources took longer than its own status transition recorded its
-        // resource events after that transition had already fallen due. A stable sort, so
-        // events sharing an instant keep the reverse-append order.
+        // operation are ONE stream, newest first. `StackEvent$Timestamp` is "Time the status
+        // was updated", so the order is the order of those instants — and the records of ONE
+        // instant are reported in the order the stack made them, which is the order the log
+        // holds them in: two resources of one level of a deployment's walk are scheduled,
+        // and finish, together, so their records report one instant and nothing but the
+        // order they were made in tells a client which the operation reached first. A STABLE
+        // sort over the log read FORWARDS is exactly that: newest instant first, and one
+        // instant's records in the order they happened.
         //
         // An event reporting a PRE-DEPLOYMENT VALIDATION RESULT is not one of them: nothing
         // was done to the resource, so it reports no `ResourceStatus` at all, and what it
@@ -233,7 +236,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut newest_first: Vec<&StoredEvent> = stack
             .events
             .iter()
-            .rev()
             .filter(|event| !event.resource_status.is_empty())
             .collect();
         newest_first.sort_by_key(|event| ::std::cmp::Reverse(event.timestamp));

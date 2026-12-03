@@ -1216,12 +1216,18 @@ fn resource_cases() -> Vec<ResourceCase> {
             token: Some("probe-token-1"),
         },
         ResourceCase {
-            case: "three resources of three types, one of them without properties",
+            case: "three resources of three types, one of them declaring no properties",
             stack_name: "events-three",
             template: r#"{"Resources":{"Alpha":{"Type":"AWS::SSM::Parameter","Properties":{"Type":"String","Value":"a"}},"Beta":{"Type":"AWS::CloudFormation::WaitConditionHandle"},"Gamma":{"Type":"AWS::SNS::Topic","Properties":{"DisplayName":"g","FifoTopic":false}}}}"#,
             resources: &[
                 ("Alpha", "AWS::SSM::Parameter", Some(r#"{"Type":"String","Value":"a"}"#)),
-                ("Beta", "AWS::CloudFormation::WaitConditionHandle", None),
+                (
+                    "Beta",
+                    "AWS::CloudFormation::WaitConditionHandle",
+                    // A declaration with no `Properties` block created the resource with
+                    // the EMPTY properties document, which is what its events report.
+                    Some("{}"),
+                ),
                 (
                     "Gamma",
                     "AWS::SNS::Topic",

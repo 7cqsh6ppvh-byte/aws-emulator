@@ -741,8 +741,8 @@ async fn an_executed_change_set_reports_the_documented_phases_of_the_update() {
     )
     .await;
     assert_eq!(code, 200, "the events must be readable, got {code} {body}");
-    // The events of THIS operation, oldest first: every event a stack operation causes
-    // carries the token the call supplied.
+    // The events of THIS operation, read in the order the response lists them — newest
+    // first: every event a stack operation causes carries the token the call supplied.
     let events: Vec<(String, String, String)> = xml_blocks(&body, "member")
         .iter()
         .filter(|event| xml_text(event, "ClientRequestToken").as_deref() == Some(TOKEN))
@@ -753,22 +753,25 @@ async fn an_executed_change_set_reports_the_documented_phases_of_the_update() {
                 xml_text(event, "ResourceStatusReason").unwrap_or_default(),
             )
         })
-        .rev()
         .collect();
     let sequence: Vec<(&str, &str)> = events
         .iter()
         .map(|(logical_id, status, _)| (logical_id.as_str(), status.as_str()))
         .collect();
+    // The phases of the update, newest first — and the two resources the operation walked
+    // have no dependency between them, so the walk schedules and finishes them TOGETHER:
+    // their records report one instant, which the reverse-chronological read reports in the
+    // order the walk made them (`One` before `Two`).
     let expected: Vec<(&str, &str)> = vec![
-        (stack, "UPDATE_IN_PROGRESS"),
-        ("One", "CREATE_IN_PROGRESS"),
-        ("Two", "CREATE_IN_PROGRESS"),
-        ("One", "CREATE_IN_PROGRESS"),
-        ("Two", "CREATE_IN_PROGRESS"),
+        (stack, "UPDATE_COMPLETE"),
+        (stack, "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS"),
         ("One", "CREATE_COMPLETE"),
         ("Two", "CREATE_COMPLETE"),
-        (stack, "UPDATE_COMPLETE_CLEANUP_IN_PROGRESS"),
-        (stack, "UPDATE_COMPLETE"),
+        ("One", "CREATE_IN_PROGRESS"),
+        ("Two", "CREATE_IN_PROGRESS"),
+        ("One", "CREATE_IN_PROGRESS"),
+        ("Two", "CREATE_IN_PROGRESS"),
+        (stack, "UPDATE_IN_PROGRESS"),
     ];
     assert_eq!(
         sequence, expected,

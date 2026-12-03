@@ -1758,14 +1758,14 @@ pub struct StoredResource {
 impl StoredResource {
     /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
     /// resource" — the properties this resource was provisioned with, as the JSON document
-    /// its events report, and `None` for a resource whose template declared none (there is
-    /// no blob to report rather than an empty one).
+    /// its events report, and the EMPTY document for a resource whose template block
+    /// declared none (it was created with no properties, which is what the event says).
     ///
-    /// Serialised by [`template::properties_blob`], which writes the members in KEY order:
-    /// `serde_json`'s own map order depends on a feature any crate in the build may enable,
-    /// and an event's text must not depend on how the workspace was compiled.
+    /// Serialised by [`template::event_properties_blob`], which writes the members in KEY
+    /// order: `serde_json`'s own map order depends on a feature any crate in the build may
+    /// enable, and an event's text must not depend on how the workspace was compiled.
     pub fn properties_blob(&self) -> Option<String> {
-        template::properties_blob(&self.properties)
+        template::event_properties_blob(&self.properties)
     }
 
     /// Take the values the service that owns this resource publishes for it NOW THAT IT IS UP

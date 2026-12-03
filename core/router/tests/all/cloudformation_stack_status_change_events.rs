@@ -361,12 +361,19 @@ struct RecordedEvent {
     logical_resource_id: String,
     status: String,
     status_reason: String,
+    /// `StackEvent$Timestamp`: "Time the status was updated", which is what says whether two
+    /// records happened one after the other or at ONE instant.
+    timestamp: String,
 }
 
-/// Every event `DescribeStackEvents` reports for `stack`, oldest first.
+/// Every event `DescribeStackEvents` reports for `stack`, in the order the changes HAPPENED —
+/// which is the order they were published in.
 ///
-/// `DescribeStackEvents` answers newest first, so the list is reversed into the order the
-/// changes happened — which is the order they were published in.
+/// `DescribeStackEvents` answers in reverse chronological order, and the records of resources
+/// a deployment's walk acted on TOGETHER carry ONE instant and are listed in the order the
+/// walk made them. So the order the changes happened is that answer's GROUPS of one instant
+/// taken from the oldest, each group's own order kept — not the whole list reversed, which
+/// would read one instant's records backwards.
 async fn recorded_events(
     router: &MultiServiceRouter,
     case: &str,
@@ -374,7 +381,7 @@ async fn recorded_events(
 ) -> Vec<RecordedEvent> {
     let body =
         cloudformation(router, case, "DescribeStackEvents", &[member("StackName", stack)]).await;
-    let mut recorded: Vec<RecordedEvent> = members_of(&body)
+    let newest_first: Vec<RecordedEvent> = members_of(&body)
         .into_iter()
         .map(|entry| RecordedEvent {
             resource_type: elements(entry, "ResourceType").into_iter().next().unwrap_or_default(),
@@ -387,12 +394,23 @@ async fn recorded_events(
                 .into_iter()
                 .next()
                 .unwrap_or_default(),
+            timestamp: elements(entry, "Timestamp").into_iter().next().unwrap_or_default(),
         })
         // A pre-deployment validation failure is a statement about a resource NOTHING was
         // done to, so it carries no status and is no status change.
         .filter(|event| !event.status.is_empty())
         .collect();
-    recorded.reverse();
+    let mut recorded: Vec<RecordedEvent> = Vec::with_capacity(newest_first.len());
+    let mut group_ends_at = newest_first.len();
+    while group_ends_at > 0 {
+        let instant = newest_first[group_ends_at - 1].timestamp.clone();
+        let mut group_starts_at = group_ends_at;
+        while group_starts_at > 0 && newest_first[group_starts_at - 1].timestamp == instant {
+            group_starts_at -= 1;
+        }
+        recorded.extend(newest_first[group_starts_at..group_ends_at].iter().cloned());
+        group_ends_at = group_starts_at;
+    }
     recorded
 }
 

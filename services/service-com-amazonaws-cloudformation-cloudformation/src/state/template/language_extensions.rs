@@ -142,6 +142,27 @@ pub fn properties_blob(properties: &Value) -> Option<String> {
     ::serde_json::to_string(&in_key_order(properties.clone())).ok()
 }
 
+/// The EMPTY properties document, which is what a resource whose template block declares no
+/// `Properties` at all was created with.
+pub const NO_PROPERTIES: &str = "{}";
+
+/// One resource's `Properties` as the document an EVENT about that resource reports
+/// ([`properties_blob`]), where a declaration carrying NO properties reports the empty
+/// document.
+///
+/// `StackEvent$ResourceProperties` is the "BLOB of the properties used to create the
+/// resource", and a resource the template declares with no `Properties` block was created
+/// with the empty document — so that is what its events report, rather than leaving the
+/// member out as though nothing were known about what the resource was created with. Every
+/// event of such a resource therefore carries [`NO_PROPERTIES`], which is what a client
+/// diffing a resource's declared properties across a stack's event stream reads.
+pub fn event_properties_blob(properties: &Value) -> Option<String> {
+    match properties.is_null() {
+        true => Some(NO_PROPERTIES.to_string()),
+        false => properties_blob(properties),
+    }
+}
+
 /// Apply the language-extensions directives in `node`, spending `budget` on what the loops
 /// copy and refusing below `depth`.
 ///

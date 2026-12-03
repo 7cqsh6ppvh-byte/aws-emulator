@@ -1296,7 +1296,7 @@ impl ResourceTransition {
     /// was asked for. The revert of such a change reports the configuration IT applies, which
     /// is the one in force, so nothing there goes through here.
     fn applying(mut self, properties: &::serde_json::Value) -> Self {
-        self.resource_properties = super::template::properties_blob(properties);
+        self.resource_properties = super::template::event_properties_blob(properties);
         self
     }
 }

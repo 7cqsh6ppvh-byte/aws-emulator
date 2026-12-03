@@ -93,17 +93,28 @@ use crate::state::{StoredEvent, StoredOperation, StoredStack};
 const QUERY_CRITERIA_REQUIRED: &str =
     "One of ChangeSetName, OperationId or StackName must be specified.";
 
-/// The `EventType` values this service reports (from the model's `EventType` enum).
+/// The `EventType` values this service reports.
 ///
-/// All five: the stack's own status changes, the per-resource progress of an
-/// operation's walk, a resource transition the service that owns the resource refused, a
-/// PRE-DEPLOYMENT validation the operation's plan did not pass ("Failures from
-/// CloudFormation Early Validations", `crate::state::early_validation`), and
-/// `HOOK_INVOCATION_ERROR` ("Failures from CloudFormation Hook") — the invocation of a Hook
-/// that did not pass its target ([`crate::state::provisioning::hooks`]).
+/// `PROGRESS` is the value the service puts on the wire for every record an operation makes
+/// WHILE IT RUNS — the stack's own transitions into and through its `*_IN_PROGRESS` statuses
+/// and the records of every resource the operation walks — which is RECORDED behaviour: the
+/// model's `EventType` enum does not list it (it declares `STACK_EVENT`, `PROGRESS_EVENT`,
+/// `VALIDATION_ERROR`, `PROVISIONING_ERROR`, `HOOK_INVOCATION_ERROR`), and the value a client
+/// reads off such an event is `PROGRESS`. `STACK_EVENT` is what the record that reports the
+/// stack's own status SETTLING carries ([`is_settled_stack_event`]): the status the operation
+/// left the stack in is the stack's own status change rather than an update about its
+/// progress.
+///
+/// The three error values are the kinds of failure the operation's documentation names: a
+/// resource transition the service that owns the resource refused ("Provisioning errors -
+/// Resource creation and update failures"), a PRE-DEPLOYMENT validation the operation's plan
+/// did not pass ("Validation errors - Failures from CloudFormation Early Validations",
+/// `crate::state::early_validation`), and the invocation of a Hook that did not pass its
+/// target ("Hook invocation errors - Failures from CloudFormation Hook",
+/// [`crate::state::provisioning::hooks`]).
 mod event_type {
     pub const STACK_EVENT: &str = "STACK_EVENT";
-    pub const PROGRESS_EVENT: &str = "PROGRESS_EVENT";
+    pub const PROGRESS: &str = "PROGRESS";
     pub const PROVISIONING_ERROR: &str = "PROVISIONING_ERROR";
     pub const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
     pub const HOOK_INVOCATION_ERROR: &str = "HOOK_INVOCATION_ERROR";
@@ -150,6 +161,18 @@ fn reports_a_failed_hook(stored: &StoredEvent) -> bool {
     })
 }
 
+/// Whether this event reports the stack's own status SETTLING: the status an operation left
+/// the stack in, as against the `*_IN_PROGRESS` one it moved the stack to while it ran.
+///
+/// That record is the stack's own status change; every other record an operation makes
+/// reports how far that operation had got.
+fn is_settled_stack_event(stored: &StoredEvent) -> bool {
+    is_stack_event(stored)
+        && !stored
+            .resource_status
+            .ends_with(crate::state::IN_PROGRESS_SUFFIX)
+}
+
 /// The `EventType` one recorded event carries.
 fn event_type_of(stored: &StoredEvent) -> &'static str {
     if stored.validation.is_some() {
@@ -159,16 +182,17 @@ fn event_type_of(stored: &StoredEvent) -> &'static str {
         // "Hook invocation errors - Failures from CloudFormation Hook": an invocation that
         // did not pass its target.
         event_type::HOOK_INVOCATION_ERROR
-    } else if is_stack_event(stored) {
-        // The stack's own status changes: the operation opening, and how it ended.
+    } else if is_settled_stack_event(stored) {
+        // The status the operation left the stack in: the stack's own status change.
         event_type::STACK_EVENT
-    } else if is_failed_event(stored) {
+    } else if is_failed_event(stored) && !is_stack_event(stored) {
         // "Provisioning errors - Resource creation and update failures": a resource
         // transition the service that owns the resource refused.
         event_type::PROVISIONING_ERROR
     } else {
-        // "Progress events - Status updates during stack operation execution."
-        event_type::PROGRESS_EVENT
+        // "Progress events - Status updates during stack operation execution": every
+        // record an operation makes while it runs, the stack's own among them.
+        event_type::PROGRESS
     }
 }
 
@@ -445,7 +469,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut selected: Vec<&StoredEvent> = stack
             .events
             .iter()
-            .rev()
             .filter(|stored| {
                 // Every event one operation caused carries that operation's id, so the
                 // `OperationId` criterion is read off the event itself.
@@ -470,16 +493,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|stored| !failed_only || is_failed_event(stored))
             .collect();
         // "Groups events by operation ID": the events of one operation are reported
-        // together, newest first — the most recent operation first and, inside it, the most
-        // recent event, which is the order a client watching a deployment reads and the one
-        // `DescribeStackEvents` reports a stack's log in. Sorting by the operation's own
-        // start and then by the event's instant is what keeps the grouping when an
-        // operation whose resources took longer than its own status transition recorded a
-        // resource event after that transition had already fallen due. A stable sort over
-        // the log read backwards, so events sharing an instant keep the reverse-append
-        // order.
+        // together, the most recent operation first. Inside one operation the STACK's own
+        // records come first — the operation opening and how it ended, which are the
+        // boundaries of the operation a client is following — and then the records of the
+        // resources it acted on, each group newest first. Sorting by the operation's own
+        // start keeps the grouping when an operation whose resources took longer than its
+        // own status transition recorded a resource event after that transition had already
+        // fallen due. A STABLE sort over the log read FORWARDS, so the records of ONE
+        // instant — the resources of one level of the walk, which are scheduled and finish
+        // together — are reported in the order the walk made them.
         selected.sort_by_key(|stored| {
-            ::std::cmp::Reverse((operation_started_at(stack, stored), stored.timestamp))
+            ::std::cmp::Reverse((
+                operation_started_at(stack, stored),
+                is_stack_event(stored),
+                stored.timestamp,
+            ))
         });
         let operation_events: Vec<OperationEvent> = selected
             .into_iter()

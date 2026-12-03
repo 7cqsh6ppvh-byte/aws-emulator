@@ -48,36 +48,39 @@ impl StoredStack {
         operation_id: Option<String>,
         client_request_token: Option<String>,
     ) {
-        self.push_event(StoredEvent {
-            event_id: new_identifier(&self.stack_id),
-            stack_id: self.stack_id.clone(),
-            stack_name: self.stack_name.clone(),
-            operation_id,
-            logical_resource_id: logical_resource_id.to_string(),
-            // The Hook ran before the resource was provisioned, so there is no instance to
-            // name: the member is reported, and what it reports is that nothing has been
-            // created under it.
-            physical_resource_id: Some(String::new()),
-            resource_type: resource_type.to_string(),
-            timestamp: at,
-            resource_status: resource_status.to_string(),
-            // The reason an event of an invocation carries is the HOOK's
-            // ([`provisioning::hooks::HookInvocation::status_reason`]): what the resource's
-            // own action reports is on the resource's own transitions.
-            resource_status_reason: None,
-            detailed_status: None,
-            resource_properties,
-            client_request_token,
-            hook: Some(invocation),
-            // An invocation, not a pre-deployment validation result
-            // ([`Self::record_validation_failure`]).
-            validation: None,
-            failed_validation: false,
-            // Filled by [`Self::push_event`], from the topics the stack carries now.
-            owed_notification: None,
-            // ...and nothing is owed the account's default EventBridge bus: this event
-            // reports no status change ([`crate::state::stack_status_events::owed_by`]).
-            owed_bus_event: false,
-        });
+        self.push_event(
+            StoredEvent {
+                event_id: new_identifier(&self.stack_id),
+                stack_id: self.stack_id.clone(),
+                stack_name: self.stack_name.clone(),
+                operation_id,
+                logical_resource_id: logical_resource_id.to_string(),
+                // The Hook ran before the resource was provisioned, so there is no instance
+                // to name: the member is reported, and what it reports is that nothing has
+                // been created under it.
+                physical_resource_id: Some(String::new()),
+                resource_type: resource_type.to_string(),
+                timestamp: at,
+                resource_status: resource_status.to_string(),
+                // The reason an event of an invocation carries is the HOOK's
+                // ([`provisioning::hooks::HookInvocation::status_reason`]): what the
+                // resource's own action reports is on the resource's own transitions.
+                resource_status_reason: None,
+                detailed_status: None,
+                resource_properties,
+                client_request_token,
+                hook: Some(invocation),
+                // An invocation, not a pre-deployment validation result
+                // ([`Self::record_validation_failure`]).
+                validation: None,
+                failed_validation: false,
+                // Filled by [`Self::push_event`], from the topics the stack carries now.
+                owed_notification: None,
+                // ...and nothing is owed the account's default EventBridge bus: this event
+                // reports no status change ([`crate::state::stack_status_events::owed_by`]).
+                owed_bus_event: false,
+            },
+            RecordedAt::After(at),
+        );
     }
 }

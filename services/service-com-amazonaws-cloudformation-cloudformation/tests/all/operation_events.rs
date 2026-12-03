@@ -12,11 +12,13 @@
 //!   `OperationType` / `OperationStatus` / `StartTime` / `EndTime` of THAT operation — one
 //!   record per operation, so every event of one operation agrees about it;
 //! * an event's `Timestamp` falls inside its operation's span;
-//! * the operations come back newest first, each one's events together, and so do the
-//!   events inside one operation;
-//! * `EventType` says what kind of event it is: the stack's own status changes are
-//!   `STACK_EVENT`, a resource's progress is a `PROGRESS_EVENT`, and a resource transition
-//!   an owning service refused is a `PROVISIONING_ERROR`;
+//! * the operations come back newest first, each one's events together, and inside one
+//!   operation the STACK's own records come first — newest first — and then the records of
+//!   the resources that operation walked, newest first;
+//! * `EventType` says what kind of event it is: the record that reports the stack's own
+//!   status SETTLING is a `STACK_EVENT`, every other record an operation makes while it runs
+//!   is a `PROGRESS` record, and a resource transition an owning service refused is a
+//!   `PROVISIONING_ERROR`;
 //! * `StackName`, `OperationId`, `ChangeSetName` and `Filters.FailedEvents` each select a
 //!   subset of that same log, and a request that states no criteria at all is refused.
 //!
@@ -111,6 +113,7 @@ struct Event {
     operation_status: String,
     event_type: String,
     logical_id: String,
+    resource_type: String,
     resource_status: String,
     timestamp: String,
     start_time: String,
@@ -156,6 +159,7 @@ fn parsed_events(case: &str, body: &str) -> Vec<Event> {
                 panic!("case {case:?}: every event carries an EventType, got {entry}")
             }),
             logical_id: element(entry, "LogicalResourceId").unwrap_or_default(),
+            resource_type: element(entry, "ResourceType").unwrap_or_default(),
             resource_status: element(entry, "ResourceStatus").unwrap_or_default(),
             timestamp: element(entry, "Timestamp").unwrap_or_else(|| {
                 panic!("case {case:?}: every event carries a Timestamp, got {entry}")
@@ -273,22 +277,49 @@ fn assert_events_belong_to_their_operation(case: &str, events: &[Event], stack_i
     }
 }
 
-/// Hold a page to the ORDER the rule states: newest first, with each operation's events
-/// contiguous.
+/// Hold a page to the ORDER the rule states: each operation's events contiguous, and inside
+/// one operation the stack's own records first — newest first — and then the records of the
+/// resources it walked, newest first.
 fn assert_newest_first_and_grouped(case: &str, events: &[Event]) {
-    let mut previous: Option<i128> = None;
-    for event in events {
-        let at = micros(case, "Timestamp", &event.timestamp);
-        if let Some(previous) = previous {
-            assert!(
-                at <= previous,
-                "case {case:?}: the events come back newest first, got {at} after \
-                 {previous} in {events:?}"
-            );
-        }
-        previous = Some(at);
-    }
     let runs = operation_runs(events);
+    for operation_id in &runs {
+        let of_operation: Vec<&Event> = events
+            .iter()
+            .filter(|event| &event.operation_id == operation_id)
+            .collect();
+        // The stack's own records come first: no record about the stack follows one about a
+        // resource of it.
+        let resources_from = of_operation
+            .iter()
+            .position(|event| !is_stack_record(event))
+            .unwrap_or(of_operation.len());
+        assert!(
+            of_operation
+                .iter()
+                .skip(resources_from)
+                .all(|event| !is_stack_record(event)),
+            "case {case:?}: the stack's own records of one operation come before the records \
+             of the resources it walked, got {of_operation:?}"
+        );
+        // ...and each of the two groups is newest first.
+        for group in [
+            &of_operation[..resources_from],
+            &of_operation[resources_from..],
+        ] {
+            let mut previous: Option<i128> = None;
+            for event in group {
+                let at = micros(case, "Timestamp", &event.timestamp);
+                if let Some(previous) = previous {
+                    assert!(
+                        at <= previous,
+                        "case {case:?}: the events come back newest first, got {at} after \
+                         {previous} in {events:?}"
+                    );
+                }
+                previous = Some(at);
+            }
+        }
+    }
     let mut distinct = runs.clone();
     distinct.sort();
     distinct.dedup();
@@ -299,6 +330,15 @@ fn assert_newest_first_and_grouped(case: &str, events: &[Event]) {
          may appear in two runs, got {runs:?}"
     );
 }
+
+/// Whether one reported event is the STACK's own record rather than one about a resource of
+/// it, read off the `ResourceType` the record carries.
+fn is_stack_record(event: &Event) -> bool {
+    event.resource_type == STACK_RESOURCE_TYPE
+}
+
+/// The `ResourceType` CloudFormation reports a stack's own events under.
+const STACK_RESOURCE_TYPE: &str = "AWS::CloudFormation::Stack";
 
 /// One row of the lifecycle table: the steps a stack is driven through and the operations
 /// its events must then report, newest first.
@@ -442,8 +482,9 @@ async fn every_event_reports_the_operation_that_caused_it_newest_operation_first
                 "case {case:?}: an operation that concluded reports an EndTime, got {event:?}"
             );
         }
-        // The stack's own status changes are STACK_EVENTs and its resources' are progress
-        // events: one log, two kinds of record.
+        // The record that reports the stack's own status SETTLING is the stack's own status
+        // change; every other record an operation makes while it runs is a progress record:
+        // one log, two kinds of record.
         let stack_events: Vec<&Event> = events
             .iter()
             .filter(|event| event.logical_id == row.stack)
@@ -453,16 +494,22 @@ async fn every_event_reports_the_operation_that_caused_it_newest_operation_first
             "case {case:?}: the stack's own events are reported too, got {events:?}"
         );
         for event in stack_events {
+            let expected = match event.resource_status.ends_with("_IN_PROGRESS") {
+                true => "PROGRESS",
+                false => "STACK_EVENT",
+            };
             assert_eq!(
-                event.event_type, "STACK_EVENT",
-                "case {case:?}: the stack's own status change is a STACK_EVENT, got {event:?}"
+                event.event_type, expected,
+                "case {case:?}: expected the stack's {} record to be a {expected}, got \
+                 {event:?}",
+                event.resource_status
             );
         }
         for event in events.iter().filter(|event| event.logical_id != row.stack) {
             assert_eq!(
-                event.event_type, "PROGRESS_EVENT",
+                event.event_type, "PROGRESS",
                 "case {case:?}: a resource transition that went through is a \
-                 PROGRESS_EVENT, got {event:?}"
+                 PROGRESS record, got {event:?}"
             );
         }
         // It is the SAME persisted log `DescribeStackEvents` reports, read a different way.

@@ -16,8 +16,9 @@
 //!    AGGREGATE naming every resource the operation could not create, and `ROLLBACK_COMPLETE`
 //!    with no reason at all. A resource whose own transition the failure cancelled is one of
 //!    the resources that aggregate names, and its own event says the transition was cancelled.
-//! 3. **`StackEvent$Timestamp` strictly increases across the log**: `DescribeStackEvents` is
-//!    the only ordering a client reconstructing a rollback has, so a resource's failure is
+//! 3. **`StackEvent$Timestamp` never goes backwards across the log, and two records carry one
+//!    instant only where the walk acted on their resources together**: `DescribeStackEvents`
+//!    is the only ordering a client reconstructing a rollback has, so a resource's failure is
 //!    strictly earlier than the stack-level rollback that failure causes.
 //! 4. **The clause CloudFormation appends when it rolls a create back goes AFTER the
 //!    failure's own sentence, which is reproduced verbatim** — so a `Rules` assertion's
@@ -675,7 +676,7 @@ fn instant_key(timestamp: &str) -> String {
 }
 
 #[tokio::test]
-async fn every_stack_event_is_strictly_later_than_the_one_before_it() {
+async fn no_stack_event_is_older_than_the_one_before_it() {
     let case = "a create that failed at one wait and cancelled another";
     let router = build_router();
     let stack_name = "rollback-event-order";
@@ -704,17 +705,32 @@ async fn every_stack_event_is_strictly_later_than_the_one_before_it() {
         "case {case:?}: expected a rolled-back create to record more than three events, got \
          {events:?}"
     );
+    // `StackEvent$Timestamp` is "Time the status was updated", and the log is that order: no
+    // record is OLDER than the one before it. Two records carry ONE instant only where the
+    // deployment's walk acted on their resources TOGETHER — one level of the dependency
+    // graph, scheduled and finished at one instant — which is never twice about the same
+    // resource, and never two records one action made one after the other.
     for pair in events.windows(2) {
         let (earlier, later) = (&pair[0], &pair[1]);
         assert!(
-            instant_key(&earlier.timestamp) < instant_key(&later.timestamp),
-            "case {case:?}: expected {} {} at {:?} to be strictly earlier than {} {} at {:?}",
+            instant_key(&earlier.timestamp) <= instant_key(&later.timestamp),
+            "case {case:?}: expected {} {} at {:?} to be no later than {} {} at {:?}",
             earlier.logical_id,
             earlier.status,
             earlier.timestamp,
             later.logical_id,
             later.status,
             later.timestamp
+        );
+        assert!(
+            instant_key(&earlier.timestamp) < instant_key(&later.timestamp)
+                || earlier.logical_id != later.logical_id,
+            "case {case:?}: expected {}'s {} and {} to carry an instant each, got both at \
+             {:?}",
+            earlier.logical_id,
+            earlier.status,
+            later.status,
+            earlier.timestamp
         );
     }
 
