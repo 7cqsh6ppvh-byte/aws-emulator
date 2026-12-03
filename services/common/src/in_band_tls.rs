@@ -26,9 +26,15 @@
 //! client's hello before the core runs the handshake, and which names an address covers is
 //! the address's own business: an address served under a certificate for every name it is
 //! dialled by uses [`negotiated_scheme`], which is this same reading admitting all of them.
+//!
+//! An address that holds a certificate for the name a client dials it by answers the
+//! handshake ITSELF rather than lending it to the core's one process certificate
+//! ([`negotiated_presenting`]) — the same sniff and the same replay, with that service's own
+//! TLS server on the other side of them.
 
 use ::std::pin::Pin;
 use ::std::task::{Context, Poll};
+use ::std::time::Duration;
 
 use ::emulator_server::{ListenerConn, TlsUpgrader};
 use ::tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt as _, ReadBuf};
@@ -104,6 +110,219 @@ pub async fn negotiated_scheme(
     negotiated_scheme_for_covered_names(conn, upgrader, |_asked_for| true).await
 }
 
+/// [`negotiated`] for an address whose OWN TLS server answers the handshake: a service that
+/// holds a certificate for the name a client dials it by presents it itself, instead of
+/// lending the handshake to the core's one process certificate.
+///
+/// The reading is the same one — the first byte says what the client opened with, and every
+/// byte read while deciding is replayed, so the sniff and the replay stay written once.
+/// WHICH certificate is presented is the server configuration's own business: its certificate
+/// resolver is handed the name the hello asks for, so a name is read by the library running
+/// the handshake rather than off the record here.
+///
+/// `presented` is that configuration, and `None` an address with none prepared — a client
+/// that dialled TLS is then dropped rather than answered in the clear.
+///
+/// `None` for a client that sent nothing, for a read that failed, for a handshake that did
+/// not complete and for one that did not complete in time: in each case there is nothing to
+/// serve on the connection.
+pub async fn negotiated_presenting(
+    mut conn: ListenerConn,
+    presented: Option<::std::sync::Arc<::rustls::ServerConfig>>,
+) -> Option<ListenerConn> {
+    let mut within = ReadingDeadline::started(READING_DEADLINE);
+    let mut first = [0u8; 1];
+    match within.step(conn.read(&mut first)).await {
+        Some(Ok(1)) => {}
+        _ => return None,
+    }
+    let prefixed: ListenerConn = Box::new(Prefixed::new(first.to_vec(), conn));
+    if first[0] != TLS_RECORD_FIRST_BYTE {
+        return Some(prefixed);
+    }
+    let acceptor = ::tokio_rustls::TlsAcceptor::from(presented?);
+    match within.step(acceptor.accept(prefixed)).await {
+        Some(Ok(stream)) => Some(Box::new(stream) as ListenerConn),
+        Some(Err(error)) => {
+            ::tracing::debug!(
+                %error,
+                "a TLS handshake an address of this emulator answers itself was not completed"
+            );
+            None
+        }
+        None => None,
+    }
+}
+
+/// How long the whole in-band reading of ONE connection may take: the first byte it opens
+/// with, the hello that byte began, and the handshake that hello runs.
+///
+/// A client that opens a connection and then says nothing — or drips one byte at a time —
+/// holds nothing of such an address open for longer than this: the reading ends and the
+/// connection is dropped, which is what a client that sent nothing gets anyway. Far above
+/// what a hello and a handshake take, in process or over a link, so nothing a real client
+/// does reaches it.
+const READING_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The name the one thread keeping those deadlines runs under, so it is identifiable in a
+/// thread dump.
+const KEEPER_THREAD_NAME: &str = "in-band-tls-deadline";
+
+/// The deadline one connection's reading runs under.
+///
+/// A reading OWNS no thread and no task: what it holds is one end of a channel the keeper of
+/// this process sends on when the deadline passes ([`DeadlineKeeper`]), and each step of the
+/// reading is raced against it ([`Self::step`]). So the cost of a connection in this stage is
+/// the connection, and a peer that opens many of them cannot take a thread per connection or
+/// turn the deadline off by taking them all.
+struct ReadingDeadline {
+    /// Ready once the deadline has passed, and dropped — which is what tells the keeper this
+    /// reading is over — when the reading ends.
+    passed: ::tokio::sync::oneshot::Receiver<()>,
+}
+
+impl ReadingDeadline {
+    /// The deadline, starting now and passing `within` from here.
+    fn started(within: Duration) -> Self {
+        Self {
+            passed: keeper().watching(within),
+        }
+    }
+
+    /// What `step` answered, and `None` when the deadline passed before it was ready — which
+    /// is a connection there is nothing to serve on.
+    async fn step<Answered>(
+        &mut self,
+        step: impl ::std::future::Future<Output = Answered>,
+    ) -> Option<Answered> {
+        ::tokio::select! {
+            answered = step => Some(answered),
+            _ = &mut self.passed => None,
+        }
+    }
+}
+
+/// The ONE keeper of those deadlines in this process: it holds the instant each reading in
+/// flight falls due at, and ends the ones whose instant has passed.
+///
+/// A thread of its own, rather than a timer or a wait per reading, for two reasons. A TIMER is
+/// a runtime FEATURE: this reading is mounted under runtimes built for many different jobs —
+/// the emulator's own request-serving one, and the plain ones a plane served in process and
+/// this tree's own tests run on, several over the life of one process — and a wait that needs
+/// a driver those runtimes need not have is a wait that panics instead of bounding anything.
+/// And ONE thread for the process is what makes the bound hold under load: nothing here grows
+/// with the number of connections, so a peer that opens many cannot starve the pool the rest
+/// of this process shares and so cannot turn the deadline off.
+///
+/// It sleeps until the EARLIEST instant it holds, or until a reading registers, and holds
+/// nothing at all while no connection is in that stage: an idle process has one sleeping
+/// thread and no wakeups. A reading that finishes first drops its end of the channel, which
+/// the keeper reads as a reading it no longer has to end.
+#[derive(Default)]
+struct DeadlineKeeper {
+    /// The readings in flight, each with the instant it falls due at.
+    watching: ::std::sync::Mutex<Vec<WatchedReading>>,
+    /// Stirred when a reading registers, so the keeper does not sleep past a deadline nearer
+    /// than the one it went to sleep on.
+    stirred: ::std::sync::Condvar,
+}
+
+/// One reading the keeper is watching: when it falls due, and how its end is signalled.
+struct WatchedReading {
+    /// The instant this reading's deadline passes.
+    due: ::std::time::Instant,
+    /// The end the deadline is signalled on, taken when it is signalled.
+    ended: Option<::tokio::sync::oneshot::Sender<()>>,
+}
+
+/// The keeper of this process, started on first use.
+///
+/// A process that cannot start the thread keeps no deadlines — the readings then run as they
+/// did before there was one, rather than not running at all — which is worth the one line it
+/// is reported in.
+fn keeper() -> &'static ::std::sync::Arc<DeadlineKeeper> {
+    static HELD: ::std::sync::OnceLock<::std::sync::Arc<DeadlineKeeper>> =
+        ::std::sync::OnceLock::new();
+    HELD.get_or_init(|| {
+        let keeper = ::std::sync::Arc::new(DeadlineKeeper::default());
+        let kept = ::std::sync::Arc::clone(&keeper);
+        if let Err(error) = ::std::thread::Builder::new()
+            .name(KEEPER_THREAD_NAME.to_string())
+            .spawn(move || kept.keep())
+        {
+            ::tracing::debug!(
+                %error,
+                "the in-band reading of a connection runs without a deadline: this process \
+                 could not start the thread that keeps them"
+            );
+        }
+        keeper
+    })
+}
+
+impl DeadlineKeeper {
+    /// Watch one reading, due `within` from now, and answer the end its deadline is signalled
+    /// on.
+    fn watching(&self, within: Duration) -> ::tokio::sync::oneshot::Receiver<()> {
+        let (ended, passes) = ::tokio::sync::oneshot::channel();
+        let due = ::std::time::Instant::now() + within;
+        self.locked().push(WatchedReading {
+            due,
+            ended: Some(ended),
+        });
+        self.stirred.notify_one();
+        passes
+    }
+
+    /// End the readings whose deadline has passed, forever: the one loop this keeper's thread
+    /// runs.
+    fn keep(&self) {
+        let mut watching = self.locked();
+        loop {
+            let now = ::std::time::Instant::now();
+            for reading in watching.iter_mut() {
+                if reading.due <= now {
+                    if let Some(ended) = reading.ended.take() {
+                        // The other end is gone for a reading that finished first, and then
+                        // there is nothing to end: either way the reading is no longer
+                        // watched.
+                        let _ = ended.send(());
+                    }
+                }
+            }
+            // What is still watched: a reading that has neither been ended nor finished.
+            watching.retain(|reading| {
+                reading
+                    .ended
+                    .as_ref()
+                    .is_some_and(|ended| !ended.is_closed())
+            });
+            let next = watching.iter().map(|reading| reading.due).min();
+            watching = match next {
+                // Sleep until the earliest deadline, or until a nearer one registers.
+                Some(due) => self
+                    .stirred
+                    .wait_timeout(watching, due.saturating_duration_since(::std::time::Instant::now()))
+                    .map(|(watching, _timed_out)| watching)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner().0),
+                // Nothing is in flight: sleep until something is, with no wakeups at all.
+                None => self
+                    .stirred
+                    .wait(watching)
+                    .unwrap_or_else(::std::sync::PoisonError::into_inner),
+            };
+        }
+    }
+
+    /// The readings in flight, under the lock that is never held while anything else is
+    /// taken.
+    fn locked(&self) -> ::std::sync::MutexGuard<'_, Vec<WatchedReading>> {
+        self.watching
+            .lock()
+            .unwrap_or_else(::std::sync::PoisonError::into_inner)
+    }
+}
+
 /// [`negotiated_scheme`] for an address that completes a handshake only for the server names
 /// it presents a certificate for.
 ///
@@ -115,7 +334,8 @@ pub async fn negotiated_scheme(
 /// none is checked.
 ///
 /// `None` for a client that sent nothing, for a read that failed, for a hello this reading
-/// could not read, for a handshake it refused, and for one the core could not complete: in
+/// could not read, for a handshake it refused, for one the core could not complete, and for a
+/// client that did not get through the reading within its deadline ([`ReadingDeadline`]): in
 /// each case there is nothing to serve on the connection.
 pub async fn negotiated_scheme_for_covered_names<Covers>(
     mut conn: ListenerConn,
@@ -125,9 +345,12 @@ pub async fn negotiated_scheme_for_covered_names<Covers>(
 where
     Covers: FnOnce(Option<&str>) -> bool,
 {
+    // ONE deadline for the whole reading, so a client that sends its hello one byte at a time
+    // cannot extend it per chunk.
+    let mut within = ReadingDeadline::started(READING_DEADLINE);
     let mut first = [0u8; 1];
-    match conn.read(&mut first).await {
-        Ok(1) => {}
+    match within.step(conn.read(&mut first)).await {
+        Some(Ok(1)) => {}
         _ => return None,
     }
     let mut buffered = first.to_vec();
@@ -153,13 +376,21 @@ where
             return None;
         }
         let mut chunk = [0u8; HELLO_READ_CHUNK];
-        match conn.read(&mut chunk).await {
-            Ok(0) | Err(_) => return None,
-            Ok(read) => buffered.extend_from_slice(&chunk[..read]),
+        match within.step(conn.read(&mut chunk)).await {
+            Some(Ok(0)) | Some(Err(_)) | None => return None,
+            Some(Ok(read)) => buffered.extend_from_slice(&chunk[..read]),
         }
     };
     if !covers(server_name.as_deref()) {
-        refuse_the_handshake(&mut conn, &buffered).await;
+        // The name a hello asks for that an address holds no certificate for is the one
+        // outcome of this reading a client cannot tell from a network failure, so it is
+        // recorded beside the ones below.
+        ::tracing::debug!(
+            name = server_name.as_deref().unwrap_or(""),
+            "a TLS handshake was refused: this address holds no certificate for the name the \
+             client asked for"
+        );
+        refuse_the_handshake(&mut conn, &buffered, &mut within).await;
         return None;
     }
     let upgrader = upgrader?;
@@ -167,12 +398,13 @@ where
     // the client sent it. ALPN `None`: a client of such a plane offers `http/1.1` or nothing,
     // and what follows is HTTP/1.1 either way.
     let prefixed: ListenerConn = Box::new(Prefixed::new(buffered, conn));
-    match upgrader.accept(prefixed, None).await {
-        Ok((upgraded, _negotiated)) => Some((upgraded, true)),
-        Err(error) => {
+    match within.step(upgrader.accept(prefixed, None)).await {
+        Some(Ok((upgraded, _negotiated))) => Some((upgraded, true)),
+        Some(Err(error)) => {
             ::tracing::debug!(%error, "a TLS handshake on a data-plane listener was not completed");
             None
         }
+        None => None,
     }
 }
 
@@ -231,8 +463,13 @@ fn asked_for(acceptor: &mut ::rustls::server::Acceptor, unread: &mut &[u8]) -> A
 /// The alert is framed at the record-layer version the client opened with (the second and
 /// third byte of its first record), so the refusal is framed as that client frames its own
 /// records. The connection is then shut down, which is what makes a client see a failed
-/// handshake rather than a served session.
-async fn refuse_the_handshake(conn: &mut ListenerConn, hello: &[u8]) {
+/// handshake rather than a served session — and the refusal runs under the reading's own
+/// deadline, so a peer that stops reading cannot hold the refusal open either.
+async fn refuse_the_handshake(
+    conn: &mut ListenerConn,
+    hello: &[u8],
+    within: &mut ReadingDeadline,
+) {
     let (major, minor) = match hello {
         [_content_type, major, minor, ..] => (*major, *minor),
         _ => LEGACY_RECORD_VERSION,
@@ -248,9 +485,13 @@ async fn refuse_the_handshake(conn: &mut ListenerConn, hello: &[u8]) {
         FATAL,
         HANDSHAKE_FAILURE,
     ];
-    let _ = conn.write_all(&alert).await;
-    let _ = conn.flush().await;
-    let _ = conn.shutdown().await;
+    if within.step(conn.write_all(&alert)).await.is_none() {
+        return;
+    }
+    if within.step(conn.flush()).await.is_none() {
+        return;
+    }
+    let _ = within.step(conn.shutdown()).await;
 }
 
 /// A connection whose first bytes have already been read: they are served from the prefix
@@ -319,6 +560,31 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_step_the_deadline_passes_before_is_not_served() {
+        // RULE: a step of this reading is raced against the reading's own deadline — a step
+        // that is ready is served, and one the deadline passes before is not, which is how a
+        // client that opens a connection and then says nothing stops holding it open.
+        //
+        // The deadline is the limit this case tests, so it is the one short value here;
+        // nothing else in the case waits at all.
+        const UNDER_TEST: Duration = Duration::from_millis(200);
+        let mut within = ReadingDeadline::started(UNDER_TEST);
+        assert_eq!(
+            within.step(async { 7u8 }).await,
+            Some(7),
+            "case a step that is already ready: expected it to be served"
+        );
+        // A read of a stream NOTHING is written to: the other end is held open, so the read
+        // stays pending and the deadline is what ends it.
+        let (mut held, _other_end) = ::tokio::io::duplex(8);
+        let mut byte = [0u8; 1];
+        assert!(
+            within.step(held.read(&mut byte)).await.is_none(),
+            "case a read nothing answers: expected the deadline to end the reading"
+        );
+    }
 
     #[tokio::test]
     async fn a_prefixed_stream_serves_the_bytes_already_read_before_the_socket() {

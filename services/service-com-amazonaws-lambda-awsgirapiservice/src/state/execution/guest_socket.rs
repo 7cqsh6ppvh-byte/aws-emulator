@@ -227,6 +227,12 @@ struct Connection {
     /// ([`Connection::drop`]), so no task of a closed connection, or of an invocation that has
     /// ended, is left running.
     answering: Option<::tokio::task::JoinHandle<()>>,
+    /// Whether the other end is this emulator's own API ENDPOINT
+    /// ([`super::guest_service_endpoint`]), which presents a certificate for the server name a
+    /// client asks for — so a session on this connection is verified under the name the guest
+    /// named rather than under this machine's own
+    /// ([`Connection::verified_name`]).
+    api: bool,
 }
 
 /// Dropping a connection ends BOTH halves of it: the client end goes, which is what a plane's
@@ -337,19 +343,27 @@ impl Connection {
     ///
     /// The handshake is real: the plane's own end runs the SERVER side of it — the core's, for
     /// a listener the core terminates TLS on — so a certificate that does not verify or a
-    /// client the server refuses fails HERE. The certificate is verified against the one this
-    /// emulator's core presents on every listener it opens ([`client_config`]), under a name it
-    /// was issued for ([`VERIFIED_NAME`]).
-    fn negotiate(&mut self, runtime: &Handle, waiting: Duration) -> Result<Value, Failure> {
+    /// client the server refuses fails HERE. The certificate is verified against the trust
+    /// anchors of this environment ([`client_config`]), under the name the session is verified
+    /// for ([`Self::verified_name`]).
+    fn negotiate(
+        &mut self,
+        runtime: &Handle,
+        waiting: Duration,
+        asked_for: Option<&str>,
+    ) -> Result<Value, Failure> {
         if self.secured {
             return Err(Failure::tls(
                 "a TLS session is already negotiated on this connection".to_string(),
             ));
         }
-        let wire = self.wire.take().ok_or_else(Failure::gone)?;
+        // Both fallible readings FIRST, so a call that cannot be made leaves the connection
+        // as it was: taking the wire out of it is what ends it.
         let config = client_config()?;
-        let name = ::rustls::pki_types::ServerName::try_from(VERIFIED_NAME)
+        let name = self
+            .verified_name(asked_for)
             .map_err(|error| Failure::tls(error.to_string()))?;
+        let wire = self.wire.take().ok_or_else(Failure::gone)?;
         let connector = ::tokio_rustls::TlsConnector::from(config);
         let negotiated = runtime.block_on(async {
             match ::tokio::time::timeout(waiting, connector.connect(name, wire)).await {
@@ -362,6 +376,35 @@ impl Connection {
         self.wire = Some(Box::new(negotiated));
         self.secured = true;
         Ok(session)
+    }
+
+    /// The name this connection's session is verified under.
+    ///
+    /// The API ENDPOINT of this emulator is dialled by a service's own endpoint host and
+    /// presents a certificate issued for the name the client asks for
+    /// ([`super::guest_endpoint_identity`]), so a session with it is verified under the name
+    /// the client named — which is what makes the check a client repeats on the certificate
+    /// itself come out the same way.
+    ///
+    /// Every other plane is a listener the CORE terminates TLS on, presenting the one
+    /// certificate it mints for this machine's own names, so a session with one is verified
+    /// under a name that certificate was issued for ([`VERIFIED_NAME`]) — a name AWS would
+    /// resolve to a data plane names no plane of this emulator. A name the guest asked for
+    /// that is no name at all is verified under that same one, so an odd name is a session
+    /// whose certificate does not cover it rather than a handshake that cannot be run.
+    fn verified_name(
+        &self,
+        asked_for: Option<&str>,
+    ) -> Result<::rustls::pki_types::ServerName<'static>, ::rustls::pki_types::InvalidDnsNameError>
+    {
+        let named = asked_for
+            .map(str::trim)
+            .filter(|name| self.api && !name.is_empty())
+            .and_then(|name| ::rustls::pki_types::ServerName::try_from(name.to_string()).ok());
+        match named {
+            Some(name) => Ok(name),
+            None => ::rustls::pki_types::ServerName::try_from(VERIFIED_NAME),
+        }
     }
 
     /// Close the TLS session and leave the connection in the clear, as `SSLSocket.unwrap`
@@ -723,7 +766,7 @@ impl Sockets {
                 let (address, port) = source.as_ref()?;
                 Some(::std::net::SocketAddr::new(address.parse().ok()?, *port))
             });
-        let (authority, wire, answering) = match dialed {
+        let (authority, wire, answering, api) = match dialed {
             Some(Dialed { authority, plane, .. }) => {
                 let wire = runtime.block_on(async {
                     match ::tokio::time::timeout(waiting, plane.dial(from)).await {
@@ -732,12 +775,12 @@ impl Sockets {
                         Err(_elapsed) => Err(Failure::timed_out()),
                     }
                 })?;
-                (authority, wire, None)
+                (authority, wire, None, false)
             }
             None => match dns_connection(reach, &host, port, runtime) {
                 Some(answered) => {
                     let (authority, wire, answering) = answered?;
-                    (authority, wire, Some(answering))
+                    (authority, wire, Some(answering), false)
                 }
                 // The API ENDPOINT of this emulator is the last address a connection can be
                 // opened to: a service's own endpoint host, or the address one resolves to, on
@@ -760,7 +803,7 @@ impl Sockets {
                                 Err(_elapsed) => Err(Failure::timed_out()),
                             }
                         })?;
-                        (format!("{host}:{port}"), wire, None)
+                        (format!("{host}:{port}"), wire, None, true)
                     }
                     None => return Err(nothing_answers(reach, &host)),
                 },
@@ -778,6 +821,7 @@ impl Sockets {
                 standing: Vec::new(),
                 ended: false,
                 answering,
+                api,
             },
         );
         let (peer_host, peer_port) = peer_of(&authority, &host, port);
@@ -1103,6 +1147,10 @@ impl Sockets {
     }
 
     /// Negotiate a TLS session on one connection.
+    ///
+    /// `serverHostname` is the name the guest asked for in the handshake, which is the name
+    /// the session is verified under where the peer presents a certificate for the name a
+    /// client asks for ([`Connection::verified_name`]).
     fn secured(
         &self,
         runtime: &Handle,
@@ -1111,11 +1159,15 @@ impl Sockets {
     ) -> Result<Value, Failure> {
         let handle = handle_of(asked)?;
         let waiting = clamped(asked, within);
+        let asked_for = asked
+            .get("serverHostname")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let mut held = self.locked();
         held.connections
             .get_mut(&handle)
             .ok_or_else(Failure::not_connected)?
-            .negotiate(runtime, waiting)
+            .negotiate(runtime, waiting, asked_for.as_deref())
     }
 
     /// Close the TLS session on one connection.
@@ -1373,23 +1425,28 @@ fn waited(asked: &Value, within: Duration) -> Duration {
     }
 }
 
-/// The name a session this seam negotiates is verified under.
+/// The name a session with a plane of this emulator is verified under.
 ///
 /// The certificate this emulator's core presents on every listener it opens is issued for this
 /// machine's own names (`emulator_server::TlsCertificateAuthority`), and the plane at the other
-/// end of the connection is served in THIS process — so the name verified is the one of those
-/// names every such plane answers under. The `server_hostname` a guest names is reported back
-/// to it beside the session and decides nothing here, because a name AWS would resolve to a
-/// data plane names no plane of this emulator.
+/// end of such a connection is served in THIS process — so the name verified is the one of
+/// those names every such plane answers under, and the `server_hostname` a guest names decides
+/// nothing for it, because a name AWS would resolve to a data plane names no plane of this
+/// emulator. The API ENDPOINT is the one address that IS dialled by a name of AWS's own
+/// naming, and it presents a certificate for that name
+/// ([`Connection::verified_name`]).
 const VERIFIED_NAME: &str = "localhost";
 
 /// The client configuration every session this seam negotiates is built from, made once for
 /// this process.
 ///
-/// It trusts exactly ONE certificate: the one this emulator's core presents on every listener
-/// it opens (`emulator_server::TlsCertificateAuthority`). So a session is negotiated with a
-/// listener of this emulator and with nothing else, and the verification a client performs
-/// against a certificate authority really is performed.
+/// It trusts exactly TWO certificate authorities, both of this process: the one this
+/// emulator's core presents on every listener it opens
+/// (`emulator_server::TlsCertificateAuthority`), and the one that certifies the endpoint names
+/// this emulator's API answers under inside the execution environment
+/// ([`super::guest_endpoint_identity`]). So a session is negotiated with a plane of this
+/// emulator and with nothing else, and the verification a client performs against a
+/// certificate authority really is performed.
 fn client_config() -> Result<::std::sync::Arc<::rustls::ClientConfig>, Failure> {
     static HELD: OnceLock<Result<::std::sync::Arc<::rustls::ClientConfig>, String>> =
         OnceLock::new();
@@ -1403,6 +1460,9 @@ fn client_config() -> Result<::std::sync::Arc<::rustls::ClientConfig>, Failure> 
                     .clone(),
             )
             .map_err(|error| error.to_string())?;
+        if let Some(endpoints) = super::guest_endpoint_identity::trust_anchor() {
+            roots.add(endpoints).map_err(|error| error.to_string())?;
+        }
         let config = ::rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|error| error.to_string())?
@@ -1415,18 +1475,24 @@ fn client_config() -> Result<::std::sync::Arc<::rustls::ClientConfig>, Failure> 
 }
 
 /// What one negotiated session reports, read off the session itself: the protocol version,
-/// the cipher suite, the protocol ALPN selected, and the certificate the peer presented.
+/// the cipher suite, the protocol ALPN selected, and the certificate the peer presented — both
+/// as the bytes the handshake received and in the FIELDS a program reads off it
+/// ([`super::guest_peer_certificate`]), which is what a client that verifies the host it
+/// dialled matches the name against.
 fn negotiated_session(session: &::rustls::ClientConnection) -> Value {
     let protocol = session.protocol_version().map(protocol_name);
     let suite = session
         .negotiated_cipher_suite()
         .and_then(|suite| suite.suite().as_str());
-    let certificate = session
+    let presented = session
         .peer_certificates()
-        .and_then(<[::rustls::pki_types::CertificateDer<'_>]>::first)
-        .map(|certificate| {
+        .and_then(<[::rustls::pki_types::CertificateDer<'_>]>::first);
+    let certificate =
+        presented.map(|certificate| {
             ::base64::engine::general_purpose::STANDARD.encode(certificate.as_ref())
         });
+    let fields = presented
+        .and_then(|certificate| super::guest_peer_certificate::fields_of(certificate.as_ref()));
     let alpn = session
         .alpn_protocol()
         .map(|protocol| String::from_utf8_lossy(protocol).to_string());
@@ -1436,6 +1502,7 @@ fn negotiated_session(session: &::rustls::ClientConnection) -> Value {
         "bits": suite.map(secret_bits),
         "alpn": alpn,
         "certificate": certificate,
+        "certificateFields": fields,
     })
 }
 
@@ -1799,11 +1866,16 @@ def _stream_shutdown(sock, how):
 
 
 def _stream_tls(sock, server_hostname):
-    """Negotiate a TLS session on the connection, and answer what it negotiated."""
+    """Negotiate a TLS session on the connection, and answer what it negotiated.
+
+    `server_hostname` is the name asked for in the handshake, which is the name the peer
+    presents a certificate for and the name the session is verified under.
+    """
     return _stream_asked(
         "tls",
         {
             "handle": _stream_handle(sock),
+            "serverHostname": server_hostname,
             "timeout": _stream_seconds(sock._timeout),
         },
     )

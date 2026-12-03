@@ -161,7 +161,7 @@ uuid = { version = "1", features = ["v4"] }
 # workspace's own feature set), and the clock its own cases wait on.
 # `iot_mqtt_broker`: `sync` carries the per-connection channel the broker hands a live
 # client's session its deliveries over, and the notification that closes one.
-tokio = { workspace = true, features = ["io-util", "rt", "sync", "time"] }
+tokio = { workspace = true, features = ["io-util", "macros", "rt", "sync", "time"] }
 # `iot_mqtt_broker`: the MQTT packet codec the broker reads a client's CONNECT,
 # SUBSCRIBE and PUBLISH with and writes its own CONNACK, SUBACK, PUBLISH and PINGRESP
 # with — the maintained serializer of the protocol, so the wire a stock MQTT client
@@ -320,6 +320,10 @@ base64 = "0.22"
 # implementation this workspace already terminates every handshake with, at the workspace's
 # own version, so no second one arrives with this declaration.
 rustls = { workspace = true }
+# ... and the server side of a handshake an address of a service answers ITSELF, under a
+# certificate it holds for the name a client dialled it by (`in_band_tls`): the same TLS
+# implementation over the stream the connection is.
+tokio-rustls = "0.26"
 # ... and the reader that turns the PEM material a certificate was imported as into the DER
 # that handshake sends: the maintained PEM reader this tree already reads certificate
 # material with, rather than a hand-written framing reader.

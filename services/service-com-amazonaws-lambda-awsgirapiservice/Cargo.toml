@@ -460,6 +460,16 @@ aws-credential-types = "1"
 # connection is.
 rustls = { workspace = true }
 tokio-rustls = "0.26"
+# The certificate the API endpoint of this emulator presents to a client library the
+# deployment package ships (`state::execution::guest_endpoint_identity`): such a client
+# verifies the endpoint host it dialled against the certificate it is answered with, so one
+# has to be issued for that name. `rcgen` is the generator this tree already mints
+# certificates with.
+rcgen = "0.13"
+# ... and the parser that reads a certificate a handshake received into the fields a program
+# of the runtime reads off it (`state::execution::guest_peer_certificate`) — the same X.509
+# parser this tree already parses certificates with.
+x509-cert = "0.2"
 # The platform's own values for the names a complete POSIX module carries as plain data —
 # the `open` flags the standard library reads off `os` while being imported
 # (`state::execution::host_posix`) — taken from the C headers rather than written out here.

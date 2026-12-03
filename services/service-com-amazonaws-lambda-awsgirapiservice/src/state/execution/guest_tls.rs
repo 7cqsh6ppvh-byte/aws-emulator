@@ -28,7 +28,8 @@
 //!   connection the host opened to a data-plane listener of this emulator
 //!   ([`super::guest_socket`]), and wrapping such a socket runs the client side of a real
 //!   handshake on it — so the version, the cipher suite and the peer's certificate a caller
-//!   reads back are the ones that handshake negotiated, and reading and writing through the
+//!   reads back are the ones that handshake negotiated, the certificate's own fields among
+//!   them ([`super::guest_peer_certificate`]), and reading and writing through the
 //!   session carry encrypted bytes. A socket with NO connection has nothing to hand shake
 //!   over, so every call that would need one raises this module's own `SSLError`, and a
 //!   certificate file of the HOST raises the one file refusal this runtime has
@@ -307,6 +308,25 @@ def PEM_cert_to_DER_cert(pem_cert_string):
         raise ValueError("Invalid PEM encoding; must end with %s" % (PEM_FOOTER,))
     body = pem_cert_string[len(PEM_HEADER) : -len(PEM_FOOTER)]
     return base64.decodebytes(body.encode("ascii", "strict"))
+
+
+def _certificate_fields(read):
+    """The fields of the peer's certificate, as the standard library reports them.
+
+    The reading is the session's own; what is done here is the FORM: every sequence in it is
+    a tuple, which is what a caller that uses a name or a pair out of the certificate as a
+    mapping key needs. A session carrying no reading answers the empty mapping.
+    """
+    if not read:
+        return {}
+    return dict((name, _tupled(value)) for name, value in read.items())
+
+
+def _tupled(value):
+    """One field of a certificate, with every sequence inside it as a tuple."""
+    if isinstance(value, (list, tuple)):
+        return tuple(_tupled(one) for one in value)
+    return value
 
 
 def cert_time_to_seconds(cert_time):
@@ -839,16 +859,20 @@ class SSLSocket(object):
         """The certificate the peer presented in the handshake.
 
         `binary_form` answers the certificate's own bytes, as the handshake received them.
-        The parsed form is a reading of a certificate's fields, which this runtime does not
-        perform, so it answers the empty mapping the standard library answers for a peer
-        certificate it did not validate itself.
+        The parsed form is the certificate's own FIELDS, read off the certificate the
+        handshake received: its subject and issuer names, its version, its serial number,
+        its validity window and the alternative names it covers — which is what a client
+        that checks the host it dialled matches that host against. A context that validates
+        no certificate at all answers the empty mapping the standard library answers then.
         """
         if self._negotiated_session is None:
             raise ValueError("handshake not done yet")
         held = self._negotiated_session.get("certificate")
-        if not binary_form:
+        if binary_form:
+            return base64.b64decode(held) if held else None
+        if self.context.verify_mode == CERT_NONE:
             return {}
-        return base64.b64decode(held) if held else None
+        return _certificate_fields(self._negotiated_session.get("certificateFields"))
 
     def get_channel_binding(self, cb_type="tls-unique"):
         raise ValueError(

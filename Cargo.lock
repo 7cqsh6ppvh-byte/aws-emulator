@@ -18016,6 +18016,7 @@ dependencies = [
  "python-guest-substrate",
  "quick-xml",
  "rand 0.9.5",
+ "rcgen",
  "regex",
  "rquickjs",
  "rusqlite",
@@ -18085,6 +18086,7 @@ dependencies = [
  "tracing",
  "uuid",
  "wasmi",
+ "x509-cert",
  "zip",
 ]
 
@@ -24456,6 +24458,7 @@ dependencies = [
  "sqlparser",
  "ssh-key 0.6.7",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "url",
  "uuid",

@@ -166,6 +166,14 @@ pub mod guest_socket;
 /// library opens there.
 pub mod guest_service_endpoint;
 
+/// The TLS identity that endpoint answers a handshake with: a certificate for the name the
+/// client asked for, and the authority a client of this environment verifies it against.
+pub mod guest_endpoint_identity;
+
+/// The certificate a peer presented in a handshake, read into the fields a program of this
+/// runtime reads off a negotiated session.
+pub mod guest_peer_certificate;
+
 /// The waiting interface of that same standard library — the `select` module a handler, or a
 /// client library it vendors, imports beside the socket interface.
 pub mod guest_select;

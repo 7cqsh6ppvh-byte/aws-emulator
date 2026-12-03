@@ -250,7 +250,7 @@ async fn serve_connection(
 ) {
     serve(
         conn,
-        upgrader,
+        super::in_process_http_plane::Negotiation::ByTheCore(upgrader),
         "a function URL address",
         move |parts, body| {
             let url_id = url_id.clone();

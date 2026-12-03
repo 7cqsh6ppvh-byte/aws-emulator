@@ -8,13 +8,15 @@
 //! endpoint of a service of this emulator as the execution environment serves it
 //! ([`super::execution::guest_service_endpoint`], which a client library a deployment package
 //! ships dials). Both answer the SAME way — the encryption is negotiated in band so one
-//! address serves the `http://` and the `https://` a client may dial
-//! ([`::service_common::in_band_tls`], so no key or certificate is touched here), HTTP/1.1 is
+//! address serves the `http://` and the `https://` a client may dial, HTTP/1.1 is
 //! spoken on the decrypted stream until the client closes it, and every request's whole
 //! response future is driven with panic containment — and both bound a request the same way,
 //! by the core's own ceilings for its HTTP listeners: one permit per request in flight, taken
 //! before a byte of a body is read, a ceiling on how much of a body is read at all, and a
 //! deadline on the whole answer.
+//!
+//! What the two do NOT share is WHOSE TLS server answers a handshake and under which
+//! certificate ([`Negotiation`]), because the two addresses are dialled by different names.
 //!
 //! So that scaffolding is stated and APPLIED once, here, and each address supplies only what it
 //! answers a request with ([`serve`], which hands it the request's fields and the body it
@@ -31,6 +33,47 @@ use ::bytes::Bytes;
 use ::emulator_server::{listener_caps, ListenerConn, RequestFacts, TlsUpgrader};
 use ::http_body_util::{BodyExt as _, Limited};
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// WHOSE TLS server answers a handshake opened on one of this service's addresses, and under
+/// WHICH certificate — the one thing the two addresses do not share.
+///
+/// An address a client of this emulator reaches by the `host:port` the CORE published for it
+/// is answered by the core's own TLS server, which presents the one certificate every listener
+/// of this process presents ([`Self::ByTheCore`]). The API endpoint inside the execution
+/// environment is reached by a service's own endpoint HOST instead — a client library the
+/// deployment package ships resolves that host and then verifies it against the certificate it
+/// is answered with — so that address presents a certificate issued for the name the client
+/// asked for ([`Self::ForTheNameAsked`]).
+///
+/// Either way the encryption is negotiated IN BAND by the tree's one reading of such a
+/// connection ([`::service_common::in_band_tls`]): the connection's first byte says whether
+/// the client opened with a handshake or with a request in the clear, so one address serves
+/// both schemes.
+pub(crate) enum Negotiation {
+    /// The core's own TLS server, as the listener's owner obtained it; `None` where this
+    /// process could prepare none.
+    ByTheCore(Option<TlsUpgrader>),
+    /// A TLS server of this service presenting a certificate for the server name the client
+    /// asked for ([`super::execution::guest_endpoint_identity`]); `None` where this process
+    /// could prepare none.
+    ForTheNameAsked(Option<Arc<::rustls::ServerConfig>>),
+}
+
+impl Negotiation {
+    /// The connection with its encryption negotiated, and `None` when there is nothing to
+    /// serve on it: a client that sent nothing, a read that failed, and a handshake that did
+    /// not complete.
+    async fn negotiated(self, conn: ListenerConn) -> Option<ListenerConn> {
+        match self {
+            Self::ByTheCore(upgrader) => {
+                ::service_common::in_band_tls::negotiated(conn, upgrader).await
+            }
+            Self::ForTheNameAsked(presented) => {
+                ::service_common::in_band_tls::negotiated_presenting(conn, presented).await
+            }
+        }
+    }
+}
 
 /// How many request BODIES this service reads at once across every address it answers at: the
 /// core's own HTTP in-flight cap, one permit per request, taken before a byte of a body is
@@ -62,16 +105,17 @@ fn body_ceiling() -> usize {
 /// read for it, inside every bound above.
 ///
 /// The encryption is negotiated in band first, so the one address serves both schemes a client
-/// may dial; a connection whose first bytes are a handshake the core cannot complete is one
-/// the address never saw. HTTP/1.1 only, as the emulator's own front door offers and as an SDK
-/// client speaks: every request is fully buffered, so nothing relies on HTTP/2 streaming.
+/// may dial, under the TLS server `negotiation` names; a connection whose first bytes are a
+/// handshake that cannot be completed is one the address never saw. HTTP/1.1 only, as the
+/// emulator's own front door offers and as an SDK client speaks: every request is fully
+/// buffered, so nothing relies on HTTP/2 streaming.
 ///
 /// `answered` names the address in the one diagnostic this module writes — a connection the
 /// client dropped, or a request this emulator could not frame, ends there and takes nothing
 /// else with it.
 pub(crate) async fn serve<Answer, Answered, Body>(
     conn: ListenerConn,
-    upgrader: Option<TlsUpgrader>,
+    negotiation: Negotiation,
     answered: &'static str,
     answer: Answer,
 ) where
@@ -80,7 +124,7 @@ pub(crate) async fn serve<Answer, Answered, Body>(
     Body: ::hyper::body::Body<Data = Bytes> + From<Bytes> + Send + 'static,
     <Body as ::hyper::body::Body>::Error: Into<Box<dyn ::std::error::Error + Send + Sync>>,
 {
-    let Some(conn) = ::service_common::in_band_tls::negotiated(conn, upgrader).await else {
+    let Some(conn) = negotiation.negotiated(conn).await else {
         return;
     };
     let io = ::hyper_util::rt::TokioIo::new(conn);

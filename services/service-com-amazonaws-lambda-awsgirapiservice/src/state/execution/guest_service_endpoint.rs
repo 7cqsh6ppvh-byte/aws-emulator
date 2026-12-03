@@ -22,8 +22,11 @@
 //!   through that register instead;
 //! * a connection opened to that address at the port a scheme implies ([`ENDPOINT_PORTS`]) is
 //!   a pipe whose other end this module SERVES: the encryption is negotiated in band, so one
-//!   address answers the `https://` a client dials and the `http://` it may dial instead
-//!   ([`::service_common::in_band_tls`], so no key or certificate is touched here), and every
+//!   address answers the `https://` a client dials and the `http://` it may dial instead, and
+//!   a client that opened with a handshake is answered under a certificate issued FOR THE NAME
+//!   it asked for ([`super::guest_endpoint_identity`]) — because such a client verifies the
+//!   host it dialled against the certificate it was presented, as a client of AWS does — and
+//!   every
 //!   request read off it is handed to this emulator's own router over the in-process transport
 //!   ([`::smithy_server_runtime::EmbeddedEmulator`]).
 //!
@@ -45,7 +48,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use ::bytes::Bytes;
-use ::emulator_server::{ListenerConn, NativeHandler, TlsUpgrader};
+use ::emulator_server::{ListenerConn, NativeHandler};
 use ::http_body_util::Full;
 use ::service_common::dialable_data_planes::DialablePlane;
 use ::smithy_server_runtime::EmbeddedEmulator;
@@ -148,10 +151,10 @@ fn resolves_here(host: &str) -> bool {
 pub struct ApiEndpoint {
     /// The in-process callback every request read off this address is dispatched through.
     callback: EmbeddedEmulator,
-    /// The core's own TLS server, lent for the handshake a client that dialled `https://`
-    /// opens with. `None` where this process could prepare none, and then the address serves
-    /// the plaintext half alone.
-    upgrader: Option<TlsUpgrader>,
+    /// The TLS server this address answers a handshake with: a certificate for the server
+    /// name the client asked for ([`super::guest_endpoint_identity`]). `None` where this
+    /// process could prepare none, and then the address serves the plaintext half alone.
+    presented: Option<Arc<::rustls::ServerConfig>>,
 }
 
 /// Written by hand rather than derived: the callback and the TLS server carry no `Debug`, and
@@ -160,27 +163,23 @@ impl ::std::fmt::Debug for ApiEndpoint {
     fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
         formatter
             .debug_struct("ApiEndpoint")
-            .field("encrypted", &self.upgrader.is_some())
+            .field("encrypted", &self.presented.is_some())
             .finish_non_exhaustive()
     }
 }
 
 impl ApiEndpoint {
-    /// The endpoint reached through `callback`, with the core's TLS server for the connections
-    /// that open with a handshake.
+    /// The endpoint reached through `callback`, with the TLS server that answers the
+    /// handshakes opened on it.
     ///
-    /// The TLS server is the PROCESS's one — every listener of this emulator presents the one
-    /// certificate the core mints — so it is prepared once and cloned, rather than re-prepared
-    /// for each endpoint this is built for.
+    /// The TLS server is the PROCESS's one — one authority certifies every endpoint name this
+    /// emulator answers under ([`super::guest_endpoint_identity`]) — so it is prepared once
+    /// and cloned, rather than re-prepared for each endpoint this is built for.
     #[must_use]
     pub fn new(callback: EmbeddedEmulator) -> Self {
-        static UPGRADER: ::std::sync::OnceLock<Option<TlsUpgrader>> =
-            ::std::sync::OnceLock::new();
         Self {
             callback,
-            upgrader: UPGRADER
-                .get_or_init(|| ::emulator_server::Listeners::new().tls_upgrader().ok())
-                .clone(),
+            presented: super::guest_endpoint_identity::presented(),
         }
     }
 
@@ -213,7 +212,7 @@ impl NativeHandler for ApiEndpoint {
     fn serve(&self, conn: ListenerConn) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(serve_connection(
             self.callback.clone(),
-            self.upgrader.clone(),
+            self.presented.clone(),
             conn,
         ))
     }
@@ -228,12 +227,12 @@ impl NativeHandler for ApiEndpoint {
 /// below.
 async fn serve_connection(
     callback: EmbeddedEmulator,
-    upgrader: Option<TlsUpgrader>,
+    presented: Option<Arc<::rustls::ServerConfig>>,
     conn: ListenerConn,
 ) {
     http_plane::serve(
         conn,
-        upgrader,
+        http_plane::Negotiation::ForTheNameAsked(presented),
         "this emulator's own API endpoint",
         move |parts, body| {
             let callback = callback.clone();
