@@ -1833,3 +1833,713 @@ async fn each_endpoint_group_kind_is_deleted_only_through_its_own_operation() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Deleting a custom routing listener: the delete itself, and the dependent
+// resource that blocks it.
+// ---------------------------------------------------------------------------
+
+/// `DeleteCustomRoutingListener` for one ARN.
+async fn delete_listener(router: &MultiServiceRouter, listener_arn: &str) -> (u16, Value) {
+    call(
+        router,
+        "DeleteCustomRoutingListener",
+        json!({ "ListenerArn": listener_arn }),
+    )
+    .await
+}
+
+/// `DescribeCustomRoutingAccelerator` for one ARN.
+async fn describe_accelerator(router: &MultiServiceRouter, accelerator_arn: &str) -> (u16, Value) {
+    call(
+        router,
+        "DescribeCustomRoutingAccelerator",
+        json!({ "AcceleratorArn": accelerator_arn }),
+    )
+    .await
+}
+
+/// RULE: a delete removes exactly the custom routing listener its ARN names — from the
+/// store and from its parent accelerator's child list — so every later read of that ARN is
+/// the absent-resource refusal, while its siblings and its parent accelerator are reported
+/// unchanged and the idempotency token the listener held is free again.
+#[tokio::test]
+async fn deleting_a_custom_routing_listener_removes_only_that_listener() {
+    // The rows differ along what the rule generalises over: how many listeners the
+    // accelerator holds, and which one of them the delete names — a collection of one, and
+    // the first, a middle and the last entry of a larger one.
+    let rows: [(&str, usize, usize); 5] = [
+        ("the only listener", 1, 0),
+        ("the first of three", 3, 0),
+        ("the middle of three", 3, 1),
+        ("the last of three", 3, 2),
+        ("one of four", 4, 2),
+    ];
+
+    for (case, held, target) in rows {
+        let router = emulator();
+        let accelerator_arn = custom_routing_accelerator(&router, "lisdel").await;
+        let mut listeners: Vec<String> = Vec::new();
+        for index in 0..held {
+            listeners.push(listener_arn_of(
+                &created_listener(
+                    &router,
+                    &accelerator_arn,
+                    &format!("lisdel-{index}"),
+                    json!([{ "FromPort": 7000 + index, "ToPort": 7000 + index }]),
+                )
+                .await,
+            ));
+        }
+        let deleted = listeners[target].clone();
+
+        let (status, body) = delete_listener(&router, &deleted).await;
+        assert_eq!(
+            (status, &body),
+            (200, &json!({})),
+            "case {case:?}: expected the delete of {deleted} to succeed with an empty \
+             body, got {status} with {body}"
+        );
+
+        // The listener is gone: the read of its ARN, and a second delete of it, both state
+        // the absent-resource refusal naming the ARN the request carried.
+        for (leg, answered) in [
+            ("read", describe_listener(&router, &deleted).await),
+            ("second delete", delete_listener(&router, &deleted).await),
+        ] {
+            let (status, body) = answered;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "ListenerNotFoundException"),
+                "case {case:?} {leg}: expected the deleted listener to be absent, got \
+                 {status} with {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("Listener {deleted} not found."),
+                "case {case:?} {leg}: expected the absent-resource wording for {deleted}, \
+                 got {body}"
+            );
+        }
+
+        // Nothing else moved: every sibling still reports its own ARN and port range, and
+        // the parent accelerator is still there.
+        for (index, sibling) in listeners.iter().enumerate() {
+            if index == target {
+                continue;
+            }
+            let (status, body) = describe_listener(&router, sibling).await;
+            assert_eq!(
+                (
+                    status,
+                    body["Listener"]["ListenerArn"].as_str().unwrap_or_default(),
+                    body["Listener"]["PortRanges"][0]["FromPort"]
+                        .as_i64()
+                        .unwrap_or_default(),
+                ),
+                (200, sibling.as_str(), 7000 + index as i64),
+                "case {case:?}: expected sibling {sibling} to survive the delete, got \
+                 {status} with {body}"
+            );
+        }
+        let (status, body) = describe_accelerator(&router, &accelerator_arn).await;
+        assert_eq!(
+            (
+                status,
+                body["Accelerator"]["AcceleratorArn"]
+                    .as_str()
+                    .unwrap_or_default()
+            ),
+            (200, accelerator_arn.as_str()),
+            "case {case:?}: expected the parent accelerator to survive the delete, got \
+             {status} with {body}"
+        );
+
+        // The token that minted the deleted listener has nothing left to replay, so the
+        // same token mints a second, distinct listener rather than answering the deleted
+        // one.
+        let remade = listener_arn_of(
+            &created_listener(
+                &router,
+                &accelerator_arn,
+                &format!("lisdel-{target}"),
+                json!([{ "FromPort": 8000, "ToPort": 8000 }]),
+            )
+            .await,
+        );
+        assert_ne!(
+            remade, deleted,
+            "case {case:?}: expected the re-create to mint a fresh ARN, got {remade}"
+        );
+        let (status, body) = describe_listener(&router, &remade).await;
+        assert_eq!(
+            (
+                status,
+                body["Listener"]["PortRanges"][0]["FromPort"]
+                    .as_i64()
+                    .unwrap_or_default()
+            ),
+            (200, 8000),
+            "case {case:?}: expected the re-created listener to read back, got {status} \
+             with {body}"
+        );
+    }
+}
+
+/// RULE: a listener counts against its accelerator's per-accelerator quota only while it
+/// exists, so deleting one frees a slot for the next create — the delete removes the
+/// listener from its parent accelerator's child list, not merely from the listener store.
+#[tokio::test]
+async fn deleting_a_custom_routing_listener_frees_a_quota_slot() {
+    // Listeners per accelerator: 10 (AWS Global Accelerator service quotas).
+    const LISTENER_QUOTA: usize = 10;
+
+    let router = emulator();
+    let accelerator_arn = custom_routing_accelerator(&router, "lisslot").await;
+    let mut listeners: Vec<String> = Vec::new();
+    for index in 0..LISTENER_QUOTA {
+        listeners.push(listener_arn_of(
+            &created_listener(
+                &router,
+                &accelerator_arn,
+                &format!("lisslot-{index}"),
+                json!([{ "FromPort": 7000 + index, "ToPort": 7000 + index }]),
+            )
+            .await,
+        ));
+    }
+
+    // The rows differ in WHICH of the held listeners is given up for the slot: the first,
+    // a middle and the last entry of a full collection.
+    for (case, target) in [("the first", 0), ("a middle", 5), ("the last", 9)] {
+        let (status, body) = create_listener(
+            &router,
+            &accelerator_arn,
+            &format!("one-too-many-{target}"),
+            json!([{ "FromPort": 9000, "ToPort": 9000 }]),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (403, "LimitExceededException"),
+            "case {case}: expected the full accelerator to refuse a create, got {status} \
+             with {body}"
+        );
+
+        let given_up = listeners[target].clone();
+        let (status, body) = delete_listener(&router, &given_up).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected the delete of {given_up} to succeed, got {status} \
+             with {body}"
+        );
+
+        let created = listener_arn_of(
+            &created_listener(
+                &router,
+                &accelerator_arn,
+                &format!("after-delete-{target}"),
+                json!([{ "FromPort": 9000 + target as i32, "ToPort": 9000 + target as i32 }]),
+            )
+            .await,
+        );
+        assert_listener_arn(case, &accelerator_arn, &created);
+        listeners[target] = created;
+    }
+}
+
+/// RULE: a resource that still has a dependent resource hanging off it cannot be deleted —
+/// the delete is refused with the modelled dependent-found error, naming the resource the
+/// request asked to delete, and changes nothing; once every dependent is gone the same call
+/// succeeds.
+#[tokio::test]
+async fn a_custom_routing_listener_with_an_endpoint_group_cannot_be_deleted() {
+    // The rows differ in how many dependents hold the listener back, so the refusal is
+    // tested as a property of the dependents EXISTING rather than of there being one.
+    for (case, held) in [("one group", 1), ("two groups", 2), ("three groups", 3)] {
+        let router = emulator();
+        let accelerator_arn = custom_routing_accelerator(&router, "lisdep").await;
+        let listener_arn = listener_arn_of(
+            &created_listener(
+                &router,
+                &accelerator_arn,
+                "lisdep-lis",
+                json!([{ "FromPort": 1024, "ToPort": 65535 }]),
+            )
+            .await,
+        );
+        // One group per Region: "An Amazon Web Services Region can have only one endpoint
+        // group for a specific listener" (`CustomRoutingEndpointGroup` doc).
+        let mut groups: Vec<String> = Vec::new();
+        for (index, region) in REGIONS.iter().enumerate().take(held) {
+            groups.push(endpoint_group_arn_of(
+                &created_endpoint_group(
+                    &router,
+                    &listener_arn,
+                    &format!("lisdep-{index}"),
+                    region,
+                    destinations_over(80..81),
+                )
+                .await,
+            ));
+        }
+
+        // Every dependent still there, then one fewer each time round: while ANY remains
+        // the delete is refused, and it refuses with the same wording however many remain.
+        for remaining in (1..=held).rev() {
+            let (status, body) = delete_listener(&router, &listener_arn).await;
+            assert_eq!(
+                (status, error_code(&body).as_str()),
+                (400, "AssociatedEndpointGroupFoundException"),
+                "case {case} with {remaining} left: expected the delete to be refused, \
+                 got {status} with {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!(
+                    "Cannot delete listener {listener_arn} because an associated endpoint \
+                     group was found."
+                ),
+                "case {case} with {remaining} left: expected the refusal to name the \
+                 listener the request carried, got {body}"
+            );
+
+            // The refusal changed nothing: the listener and every one of its groups still
+            // read back.
+            let (status, body) = describe_listener(&router, &listener_arn).await;
+            assert_eq!(
+                (
+                    status,
+                    body["Listener"]["ListenerArn"].as_str().unwrap_or_default()
+                ),
+                (200, listener_arn.as_str()),
+                "case {case} with {remaining} left: expected the refused delete to leave \
+                 the listener, got {status} with {body}"
+            );
+            for group in groups.iter().take(remaining) {
+                let (status, body) = describe_endpoint_group(&router, group).await;
+                assert_eq!(
+                    (
+                        status,
+                        body["EndpointGroup"]["EndpointGroupArn"]
+                            .as_str()
+                            .unwrap_or_default()
+                    ),
+                    (200, group.as_str()),
+                    "case {case} with {remaining} left: expected the refused delete to \
+                     leave {group}, got {status} with {body}"
+                );
+            }
+
+            let (status, body) = delete_endpoint_group(&router, &groups[remaining - 1]).await;
+            assert_eq!(
+                status,
+                200,
+                "case {case}: expected the dependent {} to be deletable, got {status} \
+                 with {body}",
+                groups[remaining - 1]
+            );
+        }
+
+        // With the last dependent gone the SAME call succeeds, and the listener is absent
+        // afterwards while its parent accelerator still answers its own describe.
+        let (status, body) = delete_listener(&router, &listener_arn).await;
+        assert_eq!(
+            (status, &body),
+            (200, &json!({})),
+            "case {case}: expected the delete to succeed once the groups were gone, got \
+             {status} with {body}"
+        );
+        let (status, body) = describe_listener(&router, &listener_arn).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ListenerNotFoundException"),
+            "case {case}: expected the deleted listener to be absent, got {status} with \
+             {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Listener {listener_arn} not found."),
+            "case {case}: expected the absent-resource wording, got {body}"
+        );
+        let (status, body) = describe_accelerator(&router, &accelerator_arn).await;
+        assert_eq!(
+            (
+                status,
+                body["Accelerator"]["AcceleratorArn"]
+                    .as_str()
+                    .unwrap_or_default()
+            ),
+            (200, accelerator_arn.as_str()),
+            "case {case}: expected the parent accelerator to outlive its listener, got \
+             {status} with {body}"
+        );
+    }
+}
+
+/// RULE: a delete resolves its `ListenerArn` only against listeners of its own family — an
+/// ARN that names a listener of the OTHER family is refused as the family crossing it is
+/// and that listener survives, and an ARN that names no listener at all keeps the
+/// absent-resource wording — which holds for both deletes, each way round.
+#[tokio::test]
+async fn each_listener_kind_is_deleted_only_through_its_own_operation() {
+    let router = emulator();
+    let custom_accelerator = custom_routing_accelerator(&router, "lisdelkinds").await;
+    let custom_listener = listener_arn_of(
+        &created_listener(
+            &router,
+            &custom_accelerator,
+            "delkind-custom",
+            json!([{ "FromPort": 80, "ToPort": 80 }]),
+        )
+        .await,
+    );
+    let standard_accelerator =
+        arn_of(&create_accelerator(&router, "std-lisdelkinds", "std-dl").await);
+    let standard_listener = ok(
+        &router,
+        "CreateListener",
+        json!({
+            "AcceleratorArn": standard_accelerator,
+            "PortRanges": [{ "FromPort": 80, "ToPort": 80 }],
+            "Protocol": "TCP",
+            "IdempotencyToken": "std-dl-lis",
+        }),
+    )
+    .await["Listener"]["ListenerArn"]
+        .as_str()
+        .expect("the create answers a ListenerArn")
+        .to_string();
+    // An ARN of the right shape under a real accelerator of each family, and one under an
+    // accelerator of neither: nothing minted any of them.
+    let unminted_custom = format!("{custom_accelerator}/listener/feedface");
+    let unminted_standard = format!("{standard_accelerator}/listener/d00dd00d");
+    let unminted_anywhere = "arn:aws:globalaccelerator::000000000000:accelerator/\
+         00000000-0000-4000-8000-000000000000/listener/0b0b0b0b"
+        .to_string();
+
+    // (case, the delete called, the ARN it carries, the wording it owes)
+    let cases: Vec<(&str, &str, &str, String)> = vec![
+        (
+            "standard listener via DeleteCustomRoutingListener",
+            "DeleteCustomRoutingListener",
+            &standard_listener,
+            format!(
+                "Only Custom Routing resources are supported by this custom routing API; \
+                 got standard accelerator: {standard_listener}"
+            ),
+        ),
+        (
+            "custom routing listener via DeleteListener",
+            "DeleteListener",
+            &custom_listener,
+            format!(
+                "Custom Routing resources must use the Custom Routing APIs; got custom \
+                 routing resource: {custom_listener}"
+            ),
+        ),
+        (
+            "unminted under a custom routing accelerator",
+            "DeleteCustomRoutingListener",
+            &unminted_custom,
+            format!("Listener {unminted_custom} not found."),
+        ),
+        (
+            "unminted under a standard accelerator",
+            "DeleteCustomRoutingListener",
+            &unminted_standard,
+            format!("Listener {unminted_standard} not found."),
+        ),
+        (
+            "unminted under an accelerator of neither family",
+            "DeleteCustomRoutingListener",
+            &unminted_anywhere,
+            format!("Listener {unminted_anywhere} not found."),
+        ),
+    ];
+    for (case, operation, listener_arn, expected) in cases {
+        let (status, body) = call(&router, operation, json!({ "ListenerArn": listener_arn })).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ListenerNotFoundException"),
+            "case {case}: expected this delete not to serve the ARN, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case}: expected the refusal to name the ARN the request carried, got {body}"
+        );
+    }
+
+    // A refused delete deleted nothing: each listener still reads back through its own
+    // family's describe.
+    let (status, body) = describe_listener(&router, &custom_listener).await;
+    assert_eq!(
+        (
+            status,
+            body["Listener"]["ListenerArn"].as_str().unwrap_or_default()
+        ),
+        (200, custom_listener.as_str()),
+        "case custom survives: expected {custom_listener} to be untouched, got {status} \
+         with {body}"
+    );
+    let read_standard = ok(
+        &router,
+        "DescribeListener",
+        json!({ "ListenerArn": standard_listener }),
+    )
+    .await;
+    assert_eq!(
+        read_standard["Listener"]["ListenerArn"],
+        json!(standard_listener),
+        "case standard survives: expected {standard_listener} to be untouched, got \
+         {read_standard}"
+    );
+
+    // And each delete DOES serve its own family's listener, which is then absent.
+    ok(
+        &router,
+        "DeleteCustomRoutingListener",
+        json!({ "ListenerArn": custom_listener }),
+    )
+    .await;
+    ok(
+        &router,
+        "DeleteListener",
+        json!({ "ListenerArn": standard_listener }),
+    )
+    .await;
+    for (case, operation, listener_arn) in [
+        (
+            "custom deleted",
+            "DescribeCustomRoutingListener",
+            &custom_listener,
+        ),
+        ("standard deleted", "DescribeListener", &standard_listener),
+    ] {
+        let (status, body) = call(&router, operation, json!({ "ListenerArn": listener_arn })).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ListenerNotFoundException"),
+            "case {case}: expected the deleted listener to be absent, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            format!("Listener {listener_arn} not found."),
+            "case {case}: expected the absent-resource wording, got {body}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Listing a custom routing listener's endpoint groups.
+// ---------------------------------------------------------------------------
+
+/// The ARNs a `ListCustomRoutingEndpointGroups` page reports, in the order it reported
+/// them.
+fn listed_group_arns(page: &Value) -> Vec<String> {
+    page["EndpointGroups"]
+        .as_array()
+        .unwrap_or_else(|| panic!("EndpointGroups missing from {page}"))
+        .iter()
+        .map(endpoint_group_arn_of)
+        .collect()
+}
+
+/// `ListCustomRoutingEndpointGroups` with the page bounds a row names.
+async fn list_endpoint_groups(
+    router: &MultiServiceRouter,
+    listener_arn: &str,
+    max_results: Option<i32>,
+    next_token: Option<&str>,
+) -> (u16, Value) {
+    let mut body = json!({ "ListenerArn": listener_arn });
+    if let Some(max_results) = max_results {
+        body["MaxResults"] = json!(max_results);
+    }
+    if let Some(next_token) = next_token {
+        body["NextToken"] = json!(next_token);
+    }
+    call(router, "ListCustomRoutingEndpointGroups", body).await
+}
+
+/// RULE: a listener's endpoint groups are reported from the store — every group it holds,
+/// in the order they were created, one page at a time — so a deleted one is gone, another
+/// listener's groups are not listed with them, and a listener this API family does not
+/// hold is the modelled not-found rather than an empty page.
+#[tokio::test]
+async fn a_custom_routing_listeners_endpoint_groups_are_listed_from_the_store() {
+    let router = emulator();
+    let accelerator_arn = custom_routing_accelerator(&router, "eglist").await;
+    let first = listener_arn_of(
+        &created_listener(
+            &router,
+            &accelerator_arn,
+            "eglist-one",
+            json!([{ "FromPort": 80, "ToPort": 80 }]),
+        )
+        .await,
+    );
+    let second = listener_arn_of(
+        &created_listener(
+            &router,
+            &accelerator_arn,
+            "eglist-two",
+            json!([{ "FromPort": 443, "ToPort": 443 }]),
+        )
+        .await,
+    );
+
+    // Nothing created yet: no group, and no page after this one.
+    let (status, page) = list_endpoint_groups(&router, &first, None, None).await;
+    assert_eq!(
+        (status, &page["EndpointGroups"]),
+        (200, &json!([])),
+        "case empty: a listener with no endpoint group lists none, got {status} with {page}"
+    );
+    assert_eq!(
+        page["NextToken"],
+        Value::Null,
+        "case empty: a single page carries no continuation token, got {page}"
+    );
+
+    // Three groups on the first listener, one on the second: each listener lists its own,
+    // in creation order.
+    let mut groups: Vec<String> = Vec::new();
+    for (index, region) in REGIONS.iter().enumerate().take(3) {
+        groups.push(endpoint_group_arn_of(
+            &created_endpoint_group(
+                &router,
+                &first,
+                &format!("eglist-{index}"),
+                region,
+                destinations_over(80..81),
+            )
+            .await,
+        ));
+    }
+    let sibling = endpoint_group_arn_of(
+        &created_endpoint_group(
+            &router,
+            &second,
+            "eglist-sibling",
+            REGIONS[0],
+            destinations_over(443..444),
+        )
+        .await,
+    );
+
+    let (_, page) = list_endpoint_groups(&router, &first, None, None).await;
+    assert_eq!(
+        listed_group_arns(&page),
+        groups,
+        "case three: expected the groups in creation order, got {page}"
+    );
+    // The page carries each group's own members, not just its ARN.
+    assert_eq!(
+        page["EndpointGroups"][0]["EndpointGroupRegion"],
+        json!(REGIONS[0]),
+        "case three: expected each entry to carry its own Region, got {page}"
+    );
+    let (_, page) = list_endpoint_groups(&router, &second, None, None).await;
+    assert_eq!(
+        listed_group_arns(&page),
+        vec![sibling.clone()],
+        "case sibling: a listener lists only its own groups, got {page}"
+    );
+
+    // A page the caller bounded, resumed by the token it answered: the pages together are
+    // the collection, in order, and the last page carries no token. The rows differ in the
+    // page size, which is what the bound generalises over.
+    for (case, size) in [("one at a time", 1), ("two at a time", 2)] {
+        let mut seen: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let (status, page) =
+                list_endpoint_groups(&router, &first, Some(size), token.as_deref()).await;
+            assert_eq!(
+                status, 200,
+                "case {case}: expected HTTP 200 from the page, got {status} with {page}"
+            );
+            let listed = listed_group_arns(&page);
+            assert!(
+                listed.len() <= size as usize,
+                "case {case}: expected at most {size} entries, got {page}"
+            );
+            seen.extend(listed);
+            match page["NextToken"].as_str() {
+                Some(next) => token = Some(next.to_string()),
+                None => break,
+            }
+        }
+        assert_eq!(
+            seen, groups,
+            "case {case}: expected the pages to be the collection, in order"
+        );
+    }
+
+    // A token this service never issued is the modelled refusal.
+    let (status, body) = list_endpoint_groups(&router, &first, None, Some("not-a-token")).await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidNextTokenException"),
+        "case bad-token: expected the modelled InvalidNextTokenException, got {status} \
+         with {body}"
+    );
+
+    // A delete removes the group from the list.
+    delete_endpoint_group(&router, &groups[1]).await;
+    let (_, page) = list_endpoint_groups(&router, &first, None, None).await;
+    assert_eq!(
+        listed_group_arns(&page),
+        vec![groups[0].clone(), groups[2].clone()],
+        "case deleted: a deleted group is not listed, got {page}"
+    );
+
+    // A listener of the other family is refused as the family crossing it is, and one the
+    // store holds nowhere keeps the absent-resource wording.
+    let standard_accelerator = arn_of(&create_accelerator(&router, "std-eglist", "std-el").await);
+    let standard_listener = ok(
+        &router,
+        "CreateListener",
+        json!({
+            "AcceleratorArn": standard_accelerator,
+            "PortRanges": [{ "FromPort": 80, "ToPort": 80 }],
+            "Protocol": "TCP",
+            "IdempotencyToken": "std-el-lis",
+        }),
+    )
+    .await["Listener"]["ListenerArn"]
+        .as_str()
+        .expect("the create answers a ListenerArn")
+        .to_string();
+    let unminted = format!("{accelerator_arn}/listener/feedface");
+    let cases: Vec<(&str, &str, String)> = vec![
+        (
+            "standard listener",
+            &standard_listener,
+            format!(
+                "Only Custom Routing resources are supported by this custom routing API; \
+                 got standard accelerator: {standard_listener}"
+            ),
+        ),
+        (
+            "unminted listener",
+            &unminted,
+            format!("Listener {unminted} not found."),
+        ),
+    ];
+    for (case, listener_arn, expected) in cases {
+        let (status, body) = list_endpoint_groups(&router, listener_arn, None, None).await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "ListenerNotFoundException"),
+            "case {case}: expected the modelled not-found, got {status} with {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            expected,
+            "case {case}: expected the refusal to name the ARN the request carried, got {body}"
+        );
+    }
+}
