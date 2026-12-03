@@ -142,7 +142,11 @@ impl FilteredListing {
 }
 
 /// One filter, as a request carries it.
-fn filter(name: &str, operator: &str) -> Value {
+///
+/// `pub(crate)` so the suite that derives each listing's operator contract from the
+/// shipped model (`tests/all/filter_operator_model_contract.rs`) sends the SAME filter
+/// body these rows do.
+pub(crate) fn filter(name: &str, operator: &str) -> Value {
     json!({"Name": name, "Value": VALUE, "Operator": operator})
 }
 

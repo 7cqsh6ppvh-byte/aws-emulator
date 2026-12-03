@@ -4294,8 +4294,12 @@ pub const OPERATION_FILTER_NAMES: &[&str] = &[
 /// The `Name` values a `ListOperationEvents` filter may carry, and the only operator it
 /// accepts for them is [`FILTER_OPERATOR_EQUALS`] — both as that operation documents its
 /// `Filters` member (`smithy_query(query="doc", shape="ListOperationEventsInput",
-/// member="Filters")`). Filter names are case-sensitive, as `Filter$Name`'s documentation
-/// states, so they are spelled here exactly as that member spells them. See
+/// member="Filters")`), which states them in so many words: "Valid filter names include
+/// `status`, `resourceID`, and `resourceType`. The valid operator for all three filters
+/// is `Equals`." No other `Filters` member of this service documents either, which is why
+/// this is the one listing narrower than the model's whole `FilterOperator` enum
+/// ([`FilterOperators::Modelled`]). Filter names are case-sensitive, as `Filter$Name`'s
+/// documentation states, so they are spelled here exactly as that member spells them. See
 /// [`OperationEventRecord::filter_attribute`].
 pub const OPERATION_EVENT_FILTER_NAMES: &[&str] = &["status", "resourceID", "resourceType"];
 

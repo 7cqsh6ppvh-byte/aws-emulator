@@ -178,9 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // model declares on `FilterList`, `FilterName` and `FilterValue` — re-stated
         // before any filtering runs so the work this request does is bounded by a check
         // in this crate rather than by request size — then an operator this listing
-        // offers and a `Name` it documents. This operation documents ONE operator for
-        // every filter it takes, so any other is refused rather than silently applied as
-        // a comparison this listing does not offer.
+        // offers and a `Name` it documents. This operation's `Filters` member documents
+        // ONE operator for the three names it lists ("The valid operator for all three
+        // filters is `Equals`"), so any other is refused rather than silently applied as
+        // a comparison this listing does not offer; a listing whose member documents no
+        // operator takes the model's whole enum instead.
         crate::state::validate_filters(
             &filters,
             crate::state::FilterOperators::Only(crate::state::FILTER_OPERATOR_EQUALS),
