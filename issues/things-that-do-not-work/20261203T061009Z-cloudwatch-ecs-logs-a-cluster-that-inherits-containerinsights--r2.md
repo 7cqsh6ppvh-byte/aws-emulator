@@ -1,0 +1,48 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing
+Issue-Key: cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing|_poll_until#50|Timeout|raise AssertionError(f"{description} not met within {timeout_s}s. Last result: {last!r}")
+Issue-Commit: c8d8a2c644c78aaf475a145037951b89bf0d95b6
+
+# cloudwatch__ecs__logs: a cluster that inherits containerInsights=enabled publishes no ECS/ContainerInsights telemetry — no TaskCount datapoint and no performance log group for a RUNNING task, so the account-default inheritance differential reaches no verdict (600 s budget exhausted)
+
+> _Note: this issue was identified against the code base at commit `c8d8a2c644c78aaf475a145037951b89bf0d95b6`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+PutAccountSettingDefault
+
+## Description
+One root cause (Cause 1 of 1). Failing check: cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing.
+
+Related but NOT covering: open issue 20261129T073933Z-cloudwatch-ecs-logs-cloudwatch-listmetrics-reports-a-full-ecs-containerinsights-metric.md reports the opposite-direction defect (ListMetrics ADVERTISING a full ECS/ContainerInsights metric set for a cluster that published nothing) and carries a different check's replay key; open issue 20261125T070016Z-cloudwatch-ecs-logs-listtasks-refuses-a-live-never.md is an ECS control-plane refusal. Neither carries this check's replay key, and the replay marked this check neither OWNED nor ALREADY FILED.
+
+Cause 1 of 1: Container Insights telemetry is never produced for a cluster whose containerInsights resolves to enabled — a Fargate task reported RUNNING yields no ECS/ContainerInsights TaskCount datapoint and no '/aws/ecs/containerinsights/<cluster>/performance' log group — so the check that contrasts an inheriting cluster against an explicitly disabled sibling never gets its positive side and is killed at its budget.
+
+AWS:      recorded behavior only for the telemetry (the Smithy models carry the control-plane shapes — ECS PutAccountSettingDefault/ListAccountSettings/DescribeClusters(include=['SETTINGS'])/UpdateClusterSettings for name 'containerInsights', and CloudWatch GetMetricStatistics/ListMetrics — not the metric catalogue). With containerInsights effective for a cluster, that cluster publishes the ECS/ContainerInsights namespace: TaskCount under the dimension ClusterName=<cluster name>, in Unit 'Count', at a 60 s cadence, with the value being the number of tasks in that state (so exactly 1 while one task runs), and CloudWatch Logs gains the group '/aws/ecs/containerinsights/<cluster>/performance' created on the account's behalf. A cluster whose containerInsights is explicitly 'disabled' publishes NO datapoints, appears in no ListMetrics result for that namespace, and gets no performance log group; enabling it afterwards via UpdateClusterSettings starts publication, which is what proves the setting was the only suppressor. The account default is read at cluster creation only: a cluster created while the default is enabled stays enabled after the default is restored. The requirement is that relation; one run's cluster names, minute and task ids are not.
+Emulator: the check produces no assertion result — the replay detail is 'Error: Check timed out after 600.0s', verdict mismatch. Its awaited effects, in order, are: a TaskCount datapoint with Maximum >= 1.0 for the inheriting cluster (poll of GetMetricStatistics Namespace='ECS/ContainerInsights', MetricName='TaskCount', Dimensions=[ClusterName=<inherit>], Period=60, Statistics=['Maximum','SampleCount'], 600 s at 2 s, re-asserting the control's silence each round); a later TaskCount minute whose Timestamp is at or after the control task reached RUNNING (600 s); the log group '/aws/ecs/containerinsights/<inherit>/performance' via DescribeLogGroups (600 s); and, after UpdateClusterSettings(containerInsights=enabled) on the control and a second task, a TaskCount datapoint for the control (600 s). The run budget expires inside those barriers, so the negative half — the disabled sibling publishing nothing — is also never confirmed against a positive baseline.
+Why:      a client that turns Container Insights on account-wide gets empty ECS/ContainerInsights series and no performance log group, so task/service capacity dashboards, TaskCount-based alarms and ECS autoscaling or paging built on Container Insights never fire, and the cluster-level opt-out cannot be shown to differ from the opt-in. The per-cluster override — the whole point of the account default plus an explicit cluster setting — is unobservable in either direction.
+Fix:      the ECS Container Insights telemetry publisher: the component that, for a cluster whose effective containerInsights is enabled, emits ECS/ContainerInsights datapoints (TaskCount and the rest of the performance set) under ClusterName at a 60 s cadence into CloudWatch and creates the '/aws/ecs/containerinsights/<cluster>/performance' log group, gated on the cluster's setting captured at creation (account default read once at CreateCluster) and re-gated by UpdateClusterSettings. Not the check, and not the ECS control plane's setting read-back, which the check verifies separately and which passed.
+Traces:   cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing.
+
+## Evidence
+Replay of simparity-behavioral-aws-v1 against the emulator built from this checkout: 1213/1317 passed (92.1%); bootstrap_signal false. Under '### cloudwatch__ecs__logs': 2/3 (67%), 1 failed.
+
+  [mismatch] cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing
+    Error: Check timed out after 600.0s
+
+Actual: no assertion result is produced. The check gets through its control-plane legs — DeleteAccountSetting/ListAccountSettings(effectiveSettings=True) resolving exactly one containerInsights value, PutAccountSettingDefault(name='containerInsights', value='enabled') echoed back, CreateCluster with NO settings reading back containerInsights='enabled' from DescribeClusters(include=['SETTINGS']), a sibling created with settings=[{containerInsights: disabled}] reading back 'disabled', the default restored with the inheriting cluster still 'enabled' and a later bare cluster inheriting the restored value, then RunTask on both clusters and both tasks observed RUNNING — and then blocks in its telemetry polls. No ECS/ContainerInsights TaskCount datapoint for Dimensions ClusterName=<inheriting cluster> ever appears and no '/aws/ecs/containerinsights/<inheriting cluster>/performance' log group is ever listed, and the 600 s budget ends the check.
+
+Expected (AWS): within 600 s of its task being RUNNING, the inheriting cluster has a TaskCount datapoint with Maximum == 1.0 and Unit == 'Count'; the same namespace has a later TaskCount minute stamped at/after the control task became RUNNING; DescribeLogGroups lists '/aws/ecs/containerinsights/<inheriting cluster>/performance'; and at every one of those moments the explicitly disabled sibling has NO TaskCount datapoints, NO ECS/ContainerInsights entries from ListMetrics under ClusterName=<control>, and NO performance log group — until UpdateClusterSettings(cluster=<control>, settings=[{containerInsights: enabled}]) is applied, after which a second task on it yields a TaskCount datapoint in Unit 'Count'.
+
+This is not a runner fault: no tool is missing, no TLS/DNS failure of the runner is involved, and nothing asserted depends on a real account or a live-only value — the check builds its own VPC, subnets, task definition and clusters and waits only on effects the emulator owns.
+
+## Steps to Reproduce
+1. Clone the repo, boot the emulator built from that checkout, and replay simparity-behavioral-aws-v1.
+2. Remove any principal-level containerInsights setting (DeleteAccountSetting) and read ListAccountSettings(name='containerInsights', effectiveSettings=True) to capture the prior value; PutAccountSettingDefault(name='containerInsights', value='enabled').
+3. CreateCluster with no settings (INHERIT) and CreateCluster with settings=[{'name':'containerInsights','value':'disabled'}] (CONTROL); confirm DescribeClusters(include=['SETTINGS']) reads 'enabled' and 'disabled' respectively, then restore the account default.
+4. RunTask one Fargate task on each cluster (public.ecr.aws/docker/library/busybox:1.36 in the check's own VPC/subnets) and wait until both are RUNNING.
+5. Poll GetMetricStatistics Namespace='ECS/ContainerInsights', MetricName='TaskCount', Dimensions=[{'Name':'ClusterName','Value':<INHERIT>}], Period=60, Statistics=['Maximum','SampleCount'] and DescribeLogGroups(logGroupNamePrefix='/aws/ecs/containerinsights/<INHERIT>/performance').
+6. Observed: no datapoint and no log group ever appear and the check is killed at the 600 s budget with no verdict. Expected: TaskCount Maximum == 1.0 in Unit 'Count' plus the performance log group for INHERIT, with CONTROL silent in datapoints, ListMetrics and log groups throughout.
+7. UpdateClusterSettings(cluster=<CONTROL>, settings=[{'name':'containerInsights','value':'enabled'}]), run a second task there, and expect a TaskCount datapoint for CONTROL in Unit 'Count'.
+8. Re-replay cloudwatch__ecs__logs.obs-ecs-2-account-default-insights-inherited-explicit-disabled-publishes-nothing to confirm the fix.
