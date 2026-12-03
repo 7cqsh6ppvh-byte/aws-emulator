@@ -14,7 +14,9 @@ cargo test  -p service-com-amazonaws-codedeploy-codedeploy-20141006
 service-com-amazonaws-codedeploy-codedeploy-20141006/
 ├── build.rs              # calls emulator_core_build_support::generate(...)
 ├── smithy-model/
-│   └── com-amazonaws-codedeploy-codedeploy-20141006.json      # the Smithy model — drives routing + wire shapes
+│   ├── com-amazonaws-codedeploy-codedeploy-20141006.json      # the Smithy model — drives routing + wire shapes
+│   ├── local-additions.json  # overlay model for the two members AWS answers with that the snapshot lacks
+│   └── LOCAL-ADDITIONS.md    # what the overlay adds and why
 ├── OPERATIONS.md         # every operation's contract, re-rendered from the model
 ├── tests/
 │   └── state_roundtrip.rs  # compiled example of the state API

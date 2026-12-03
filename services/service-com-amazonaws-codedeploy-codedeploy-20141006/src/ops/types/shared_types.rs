@@ -158,34 +158,11 @@ pub struct ApplicationInfo {
     pub compute_platform: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#DeploymentGroupInfo")]
-#[derive(Debug, Clone, Default)]
-pub struct DeploymentGroupInfo {
-    pub application_name: Option<String>,
-    pub deployment_group_id: Option<String>,
-    pub deployment_group_name: Option<String>,
-    pub deployment_config_name: Option<String>,
-    pub ec2_tag_filters: Option<Vec<EC2TagFilter>>,
-    pub on_premises_instance_tag_filters: Option<Vec<TagFilter>>,
-    pub auto_scaling_groups: Option<Vec<AutoScalingGroup>>,
-    pub service_role_arn: Option<String>,
-    pub target_revision: Option<RevisionLocation>,
-    pub trigger_configurations: Option<Vec<TriggerConfig>>,
-    pub alarm_configuration: Option<AlarmConfiguration>,
-    pub auto_rollback_configuration: Option<AutoRollbackConfiguration>,
-    pub deployment_style: Option<DeploymentStyle>,
-    pub outdated_instances_strategy: Option<String>,
-    pub blue_green_deployment_configuration: Option<BlueGreenDeploymentConfiguration>,
-    pub load_balancer_info: Option<LoadBalancerInfo>,
-    pub last_successful_deployment: Option<LastDeploymentInfo>,
-    pub last_attempted_deployment: Option<LastDeploymentInfo>,
-    pub ec2_tag_set: Option<EC2TagSet>,
-    pub on_premises_tag_set: Option<OnPremisesTagSet>,
-    pub compute_platform: Option<String>,
-    pub ecs_services: Option<Vec<ECSService>>,
-    pub ec2_deployment_options: Option<EC2DeploymentOptions>,
-    pub termination_hook_enabled: bool,
-}
+// `DeploymentGroupInfo` and the `ManagedHookConfig` it carries are declared in
+// `deployment_group_info_types.rs` from the overlay model
+// `smithy-model/local-additions.json`: AWS reports two members on that shape
+// that the published snapshot this module is rendered from does not declare, and
+// the snapshot is kept exactly as shipped. See `smithy-model/LOCAL-ADDITIONS.md`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.codedeploy#EC2TagFilter")]
 #[derive(Debug, Clone, Default)]

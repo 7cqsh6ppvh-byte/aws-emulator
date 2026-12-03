@@ -152,6 +152,11 @@ pub mod tag_set;
 /// place that default is chosen.
 pub mod deployment_group_default_config;
 
+/// The bake time a deployment group's deployments hold for and the managed hooks
+/// they run under: the two members of a group's description the SERVICE supplies
+/// and no request names.
+pub mod bake_and_managed_hook;
+
 use crate::ops::types::{
     AlarmConfiguration, AutoRollbackConfiguration, BlueGreenDeploymentConfiguration,
     DeploymentStyle, EC2DeploymentOptions, EC2TagFilter, EC2TagSet, ECSService, LoadBalancerInfo,
@@ -4392,7 +4397,9 @@ fn deployment_error_information(
 /// deployment index — the newest deployment of this group, and the newest one
 /// that succeeded — rather than kept as a second copy that could disagree with
 /// it. `targetRevision` is the revision of that last attempt, which is what
-/// CodeDeploy reports as the group's target.
+/// CodeDeploy reports as the group's target. `bakeTime` and `managedHookConfig`
+/// are the members the SERVICE supplies rather than the request (see
+/// [`bake_and_managed_hook`]), reported for every group.
 pub fn deployment_group_info(
     state: &ComAmazonawsCodedeployCodedeploy20141006State,
     group: &DeploymentGroup,
@@ -4465,6 +4472,11 @@ pub fn deployment_group_info(
         ecs_services: non_empty(&group.ecs_services),
         ec2_deployment_options: group.ec2_deployment_options.clone(),
         termination_hook_enabled: group.termination_hook_enabled,
+        // Both members are reported for EVERY group, as the values a group with
+        // neither a bake time nor a managed-hook role has; see
+        // [`bake_and_managed_hook`].
+        bake_time: bake_and_managed_hook::NO_BAKE_TIME,
+        managed_hook_config: Some(bake_and_managed_hook::managed_hook_config()),
     }
 }
 

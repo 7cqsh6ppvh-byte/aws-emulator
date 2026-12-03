@@ -1,0 +1,182 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.codedeploy#DeploymentGroupInfo": {
+      "type": "structure",
+      "members": {
+        "applicationName": { "target": "com.amazonaws.codedeploy#ApplicationName" },
+        "deploymentGroupId": { "target": "com.amazonaws.codedeploy#DeploymentGroupId" },
+        "deploymentGroupName": { "target": "com.amazonaws.codedeploy#DeploymentGroupName" },
+        "deploymentConfigName": { "target": "com.amazonaws.codedeploy#DeploymentConfigName" },
+        "ec2TagFilters": { "target": "com.amazonaws.codedeploy#EC2TagFilterList" },
+        "onPremisesInstanceTagFilters": { "target": "com.amazonaws.codedeploy#TagFilterList" },
+        "autoScalingGroups": { "target": "com.amazonaws.codedeploy#AutoScalingGroupList" },
+        "serviceRoleArn": { "target": "com.amazonaws.codedeploy#Role" },
+        "targetRevision": { "target": "com.amazonaws.codedeploy#RevisionLocation" },
+        "triggerConfigurations": { "target": "com.amazonaws.codedeploy#TriggerConfigList" },
+        "alarmConfiguration": { "target": "com.amazonaws.codedeploy#AlarmConfiguration" },
+        "autoRollbackConfiguration": { "target": "com.amazonaws.codedeploy#AutoRollbackConfiguration" },
+        "deploymentStyle": { "target": "com.amazonaws.codedeploy#DeploymentStyle" },
+        "outdatedInstancesStrategy": { "target": "com.amazonaws.codedeploy#OutdatedInstancesStrategy" },
+        "blueGreenDeploymentConfiguration": { "target": "com.amazonaws.codedeploy#BlueGreenDeploymentConfiguration" },
+        "loadBalancerInfo": { "target": "com.amazonaws.codedeploy#LoadBalancerInfo" },
+        "lastSuccessfulDeployment": { "target": "com.amazonaws.codedeploy#LastDeploymentInfo" },
+        "lastAttemptedDeployment": { "target": "com.amazonaws.codedeploy#LastDeploymentInfo" },
+        "ec2TagSet": { "target": "com.amazonaws.codedeploy#EC2TagSet" },
+        "onPremisesTagSet": { "target": "com.amazonaws.codedeploy#OnPremisesTagSet" },
+        "computePlatform": { "target": "com.amazonaws.codedeploy#ComputePlatform" },
+        "ecsServices": { "target": "com.amazonaws.codedeploy#ECSServiceList" },
+        "ec2DeploymentOptions": { "target": "com.amazonaws.codedeploy#EC2DeploymentOptions" },
+        "terminationHookEnabled": {
+          "target": "com.amazonaws.codedeploy#Boolean",
+          "traits": { "smithy.api#default": false }
+        },
+        "bakeTime": {
+          "target": "com.amazonaws.codedeploy#Duration",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "managedHookConfig": { "target": "com.amazonaws.codedeploy#ManagedHookConfig" }
+      }
+    },
+    "com.amazonaws.codedeploy#ManagedHookConfig": {
+      "type": "structure",
+      "members": {
+        "executionRoleArn": { "target": "com.amazonaws.codedeploy#Role" }
+      }
+    },
+    "com.amazonaws.codedeploy#ApplicationName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 100 },
+        "smithy.api#pattern": "^[A-Za-z0-9+=,.@_-]*$"
+      }
+    },
+    "com.amazonaws.codedeploy#DeploymentGroupId": {
+      "type": "string"
+    },
+    "com.amazonaws.codedeploy#DeploymentGroupName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 100 },
+        "smithy.api#pattern": "^[A-Za-z0-9+=,.@_-]*$"
+      }
+    },
+    "com.amazonaws.codedeploy#DeploymentConfigName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 100 },
+        "smithy.api#pattern": "^[A-Za-z0-9+=,.@_-]*$"
+      }
+    },
+    "com.amazonaws.codedeploy#Role": {
+      "type": "string"
+    },
+    "com.amazonaws.codedeploy#Boolean": {
+      "type": "boolean",
+      "traits": {
+        "smithy.api#default": false
+      }
+    },
+    "com.amazonaws.codedeploy#Duration": {
+      "type": "integer",
+      "traits": {
+        "smithy.api#default": 0
+      }
+    },
+    "com.amazonaws.codedeploy#EC2TagFilterList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.codedeploy#EC2TagFilter" }
+    },
+    "com.amazonaws.codedeploy#TagFilterList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.codedeploy#TagFilter" }
+    },
+    "com.amazonaws.codedeploy#AutoScalingGroupList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.codedeploy#AutoScalingGroup" }
+    },
+    "com.amazonaws.codedeploy#TriggerConfigList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.codedeploy#TriggerConfig" }
+    },
+    "com.amazonaws.codedeploy#ECSServiceList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.codedeploy#ECSService" }
+    },
+    "com.amazonaws.codedeploy#OutdatedInstancesStrategy": {
+      "type": "enum",
+      "members": {
+        "Update": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "UPDATE" } },
+        "Ignore": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "IGNORE" } }
+      }
+    },
+    "com.amazonaws.codedeploy#ComputePlatform": {
+      "type": "enum",
+      "members": {
+        "SERVER": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Server" } },
+        "LAMBDA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "Lambda" } },
+        "ECS": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ECS" } }
+      }
+    },
+    "com.amazonaws.codedeploy#EC2TagFilter": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#TagFilter": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#AutoScalingGroup": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#TriggerConfig": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#ECSService": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#RevisionLocation": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#AlarmConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#AutoRollbackConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#DeploymentStyle": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#BlueGreenDeploymentConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#LoadBalancerInfo": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#LastDeploymentInfo": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#EC2TagSet": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#OnPremisesTagSet": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.codedeploy#EC2DeploymentOptions": {
+      "type": "structure",
+      "members": {}
+    }
+  }
+}

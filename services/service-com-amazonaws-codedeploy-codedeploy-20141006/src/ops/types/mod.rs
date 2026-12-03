@@ -33,6 +33,11 @@ pub mod delete_deployment_group_types;
 pub mod delete_git_hub_account_token_types;
 pub mod delete_resources_by_external_id_types;
 pub mod deregister_on_premises_instance_types;
+
+// `DeploymentGroupInfo` is declared from the overlay model
+// `smithy-model/local-additions.json` rather than from the snapshot; see
+// `smithy-model/LOCAL-ADDITIONS.md`.
+pub mod deployment_group_info_types;
 pub mod get_application_revision_types;
 pub mod get_application_types;
 pub mod get_deployment_config_types;
@@ -101,6 +106,8 @@ pub use delete_git_hub_account_token_types::*;
 pub use delete_resources_by_external_id_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use deregister_on_premises_instance_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use deployment_group_info_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_application_revision_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

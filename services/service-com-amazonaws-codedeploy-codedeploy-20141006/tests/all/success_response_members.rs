@@ -295,6 +295,8 @@ async fn a_group_write_reports_an_empty_left_behind_hook_list() {
 /// The catalog is the shape's own member list, from
 /// `smithy_query(query="shape",shape="DeploymentGroupInfo")`.
 const MODELLED_GROUP_MEMBERS: &[&str] = &[
+    "bakeTime",
+    "managedHookConfig",
     "applicationName",
     "deploymentGroupId",
     "deploymentGroupName",
@@ -331,6 +333,11 @@ const ALWAYS_REPORTED_GROUP_MEMBERS: &[&str] = &[
     "deploymentConfigName",
     "serviceRoleArn",
     "computePlatform",
+    // The two members the SERVICE supplies rather than the request, so no group
+    // is described without them; what they report is
+    // `deployment_group_bake_and_managed_hook`'s own subject.
+    "bakeTime",
+    "managedHookConfig",
 ];
 
 /// RULE: a success reports only members the output shape DECLARES — a key no
