@@ -268,6 +268,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now_ms = crate::state::now_epoch_millis();
+        let region = crate::state::request_region(ctx.parts());
+        state.lock().settle(now_ms);
+        // A reporting operation, so the one write is what the CLOCK already made due: the
+        // output objects a run that has COMPLETED leaves at its output location, owed from
+        // the instant that completion fell due whether or not anybody polled. Making it here
+        // is what puts the objects in place before this read reports the run complete. The
+        // store is not held across the call into the service that owns the bucket.
+        crate::state::deliver_run_outputs(&*self.engine, ctx.callback(), &region, &input.id).await;
+
         let mut store = state.lock();
         store.settle(now_ms);
 
@@ -294,9 +303,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             id: Some(run.id.clone()),
             cache_id: run.cache_id.clone(),
             cache_behavior: run.cache_behavior.clone(),
-            // `engineVersion` is the version of the workflow engine the run executed
-            // on. This slice runs no workflow engine, so it reports none rather than a
-            // version nothing ran.
+            // `engineVersion` is the version of the workflow engine the run executed on.
+            // The performance this emulator carries a run out with is its own, not a
+            // release of a published workflow engine, so there is no version a client could
+            // match against one and the member is omitted rather than filled with a
+            // plausible one.
             engine_version: None,
             status: Some(run.status.clone()),
             workflow_id: Some(run.workflow_id.clone()),
@@ -334,9 +345,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             requester_pays_enabled: Some(run.requester_pays_enabled),
 
             log_level: run.log_level.clone(),
-            // `resourceDigests` and `logLocation` describe the container images the run
-            // pulled and the CloudWatch streams it wrote. Nothing executed and nothing
-            // was logged, so neither is reported.
+            // `resourceDigests` reports the digests of the container images the run pulled
+            // and `logLocation` the CloudWatch log streams it wrote. This emulator pulls no
+            // image and creates no log stream — a task's command is performed in this
+            // process — so neither is reported.
             resource_digests: None,
             // `startedBy` is the principal that started the run. The emulator verifies
             // every signature but models no principal resolution for this service, so

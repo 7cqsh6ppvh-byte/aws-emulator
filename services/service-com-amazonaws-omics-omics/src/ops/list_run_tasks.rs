@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRunTasks
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRunTasks`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRunTasks::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Lists the tasks the run named by `id` PERFORMED, from the run's own record. A run the
+//! store does not hold answers `ResourceNotFoundException` (HTTP 404); a run that has not
+//! reached `RUNNING` has started no work and lists nothing; and each task is reported under
+//! the status its run's stage gives it (`crate::state::RunTask::reported_status`). `status`
+//! narrows the page to the tasks holding one `TaskStatus`, and the page is bounded by
+//! `maxResults` with `nextToken` naming the task the next page starts at.
 //!
 //! ## Shape of an operation
 //!
@@ -128,6 +125,22 @@ impl From<ListRunTasksErrorModeled> for ListRunTasksError {
     }
 }
 
+/// A page token naming the task the NEXT page starts at. The codec and the page bound are
+/// [`crate::state::encode_page_token`] / [`crate::state::decode_page_token`] and
+/// [`crate::state::MAX_LIST_PAGE_SIZE`], shared with this crate's other listings; this
+/// wrapper only renders an unreadable token as THIS operation's 400 refusal.
+fn decode_page_token(token: &str) -> Result<u64, ListRunTasksError> {
+    crate::state::decode_page_token(crate::state::RUN_TASK_PAGE_TOKEN_TAG, token).ok_or_else(
+        || {
+            ListRunTasksErrorModeled::ValidationException(ValidationException {
+                message: "startingToken is not a pagination token issued by ListRunTasks"
+                    .to_string(),
+            })
+            .into()
+        },
+    )
+}
+
 /// The `ListRunTasks` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -164,18 +177,114 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRunTasks` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRunTasksErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRunTasks"))
+        // Every branch below records the call through `crate::state::audit`, so one log
+        // reader sees the whole slice's traffic and not only its state changes.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            ListRunTasksErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let page_size = input
+            .max_results
+            .map_or(crate::state::MAX_LIST_PAGE_SIZE, |requested| {
+                requested.clamp(1, crate::state::MAX_LIST_PAGE_SIZE as i32) as usize
+            });
+        let start = match input.starting_token.as_deref().map(decode_page_token) {
+            Some(Err(refusal)) => {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::ValidationRefused,
+                    None,
+                );
+                return Err(refusal);
+            }
+            Some(Ok(start)) => start,
+            None => 0,
+        };
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        let run = store.run(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            ListRunTasksErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::run_not_found_message(&input.id),
+            })
+        })?;
+
+        // The instants a task of this run is reported to have started and stopped: the
+        // instants the run's own `RUNNING` and terminal steps fell due.
+        let (started, stopped) = run.task_span();
+        let mut items = Vec::new();
+        let mut next_token = None;
+        for (key, task) in run.reported_tasks() {
+            if *key < start {
+                continue;
+            }
+            let status = task.reported_status(&run.status);
+            if input
+                .status
+                .as_deref()
+                .is_some_and(|requested| requested != status)
+            {
+                continue;
+            }
+            // The first task that does not fit becomes the next page's start, and only
+            // then is a `nextToken` emitted — the last page carries none.
+            if items.len() == page_size {
+                next_token = Some(crate::state::encode_page_token(
+                    crate::state::RUN_TASK_PAGE_TOKEN_TAG,
+                    *key,
+                ));
+                break;
+            }
+            items.push(TaskListItem {
+                task_id: Some(task.task_id.clone()),
+                status: Some(status),
+                name: Some(task.name.clone()),
+                cpus: task.cpus,
+                // `cacheHit` is "true if HealthOmics found a matching entry in the run
+                // cache for this task". No task here is served from a cache — every one of
+                // them was performed — so the flag is false and no cache location is
+                // reported.
+                cache_hit: Some(false),
+                cache_s3_uri: None,
+                memory: task.memory,
+                creation_time: Some(crate::state::timestamp(run.creation_time_ms)),
+                start_time: started.map(crate::state::timestamp),
+                stop_time: stopped.map(crate::state::timestamp),
+                gpus: task.gpus,
+                // `instanceType` names the compute instance the task ran on. A task here is
+                // performed in this process, on no instance, so none is reported.
+                instance_type: None,
+                uuid: Some(task.uuid.clone()),
+            });
+        }
+
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&input.id),
+        );
+
+        Ok(ListRunTasksOutput {
+            items: Some(items),
+            next_token,
+        })
     }
 }

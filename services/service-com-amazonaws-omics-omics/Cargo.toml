@@ -38,11 +38,69 @@ flate2 = "1"
 # `noodles-fastq`: the FASTQ record reader the ingested file's reads and bases are counted
 # with, so no FASTQ parser is hand-written here.
 noodles-fastq = "0.24"
+# The in-process Amazon S3 client a completed run's outputs are written through (built once
+# in `service-common::s3_client`): only the types that write needs, so no transport, no
+# credentials provider and no retry machinery of this SDK is compiled in. The write is
+# dispatched through this emulator's own operation callback, so it opens no socket, resolves
+# no name and reaches nothing outside this process.
+aws-sdk-s3 = { version = "1", default-features = false }
+# `zip`: a workflow's definition arrives as a ZIP archive (`definitionZip`), so the
+# definition documents a run is carried out from are read out of it with a maintained zip
+# reader, with `deflate` the one compression method enabled and no host path ever extracted
+# to.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# `wdl-ast`: the Workflow Description Language GRAMMAR a run's definition is read with — the
+# tokenizer, parser and typed syntax tree of the language, maintained by the Sprocket project
+# — so no WDL grammar is hand-written here, exactly as this workspace reads caller-supplied
+# SQL with `sqlparser` and caller-supplied shell text with `brush-parser`.
+#
+# CAPABILITY CLASS: a LIBRARY computing over data in process. It builds a syntax tree and
+# evaluates nothing: it resolves no name, opens no file, starts no process and reaches no
+# socket, so it is not an execution substrate and brings none with it. Pinned to the released
+# 0.27 line in the manifest and the lockfile together; no advisory is outstanding against it.
+#
+# What a run PERFORMS over the tree it builds is THIS crate's own evaluation
+# (`crate::state::workflow_execution`), which is bounded in host state the definition cannot
+# reach — a step budget and a wall-clock deadline (`MAX_RUN_STEPS`, `MAX_RUN_TIME`), a cap on
+# how many tasks one run performs and how much output it may store (`MAX_RUN_TASKS`,
+# `MAX_RUN_OUTPUT_BYTES`), and a cap on what one definition archive may carry
+# (`crate::state::workflow_definition`) — and which FAILS CLOSED on every form outside its
+# stated catalog. A task's command is performed by the one shared, bounded, in-process POSIX
+# shell session this workspace performs caller-supplied shell text with
+# (`service_common::posix_shell_session`), under that module's own bounds; nothing here starts
+# a process, pulls a container image or opens a host path.
+#
+# Its own dependency closure is pure Rust (a lexer, a syntax-tree library and a URL parser)
+# and compiles no C; two of its entries (`macropol`, `paste`) are PROC MACROS, so they run on
+# the builder's machine at build time as every proc macro in this workspace does.
+#
+# WHY ONLY THE GRAMMAR HALF, like `service_common::posix_shell_session` takes `brush-parser`
+# and not `brush-core`: the same project ships the EXECUTING half of this language
+# (`wdl-engine`), and it is deliberately not a dependency. What it brings is visible in its
+# own declared dependency set (`cargo info wdl-engine@0.21.1 -v`) without reading a line of
+# it: `crankshaft` (its task-execution backends — a container runtime, a remote task service,
+# or the local one that starts a task's command as a host PROCESS), `tes` (a client for the
+# GA4GH Task Execution Service, i.e. an OUTBOUND connection to a remote scheduler),
+# `cloud-copy` (object-store transfers, likewise outbound), and `tempfile` / `walkdir` /
+# `dirs` / `shellexpand` / `sysinfo` (host PATHS and host inspection, which is how it
+# localises a task's `File` inputs and outputs). Containers, external processes, outbound
+# connections and host paths are precisely the capabilities this emulator has none of and
+# must not acquire (`vendor/engine/src/lib.rs` states that contract), so there is no
+# configuration of that crate this service could be given: its execution is the capability,
+# and the capability is the thing that cannot be had here. What is taken instead is the half
+# that reads the language and runs nothing, and the performance over it is confined and
+# bounded as stated above — a task's command is performed by the workspace's own in-process
+# session, and every form outside the stated catalog fails closed.
+wdl-ast = "0.27"
 
 [dev-dependencies]
 # `automod::dir!`: declares every `tests/all/<suite>.rs` as a module of the single
 # integration-test target, so a new suite needs no declaration of its own.
 automod = { workspace = true }
+# Amazon S3 itself, mounted beside this service in the one suite that asserts where a
+# completed run's outputs LAND: the objects are read back through the service that owns
+# them, so what that suite reads is what a client reads.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 # Percent-encoding for the `@httpLabel` and `@httpQuery` values this crate's tagging
 # suite puts in a request path, so no test hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"

@@ -8,9 +8,12 @@
 //! `requestId` is this operation's `@idempotencyToken`, so a replay answers with the run
 //! the first call started.
 //!
-//! The run's control plane is real; its EXECUTION is not. This emulator runs no WDL,
-//! Nextflow or CWL engine, so the status progression the clock owes the run ends in the
-//! modelled failure status with a reason that says exactly that, never in `COMPLETED`.
+//! Starting the run also CARRIES IT OUT: the workflow's definition is performed in this
+//! process (`crate::state::execute_run`), and what that performance establishes — the
+//! terminal status, the tasks the run performed and the output objects it leaves at its
+//! output location — is stored on the record for the clock to reveal. A run whose work was
+//! carried out in full ends in the modelled `COMPLETED`; one whose work this emulator cannot
+//! carry out ends in the modelled failure status, with a reason naming what was not done.
 //!
 //! ## Shape of an operation
 //!
@@ -347,8 +350,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now_ms = crate::state::now_epoch_millis();
         let uuid = crate::state::fresh_uuid();
 
-        let mut store = state.lock();
-        store.settle(now_ms);
+        // Everything the START does under the store's lock is this one block, and the lock
+        // is released with it: what the run's work needs is carried OUT of it, so that work
+        // (below) holds no lock on this service's state while it runs.
+        let (id, arn, status, tags, networking_mode, run_output_uri, performed) = {
+            let mut store = state.lock();
+            store.settle(now_ms);
 
         // A replayed idempotency token answers with the run the first call started.
         if let Some(key) =
@@ -569,6 +576,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let workflow_id = workflow.id.clone();
         let definition = workflow.definition.clone();
         let digest = workflow.digest.clone();
+        // What the run is CARRIED OUT from: the engine the workflow declared, the document
+        // its archive is entered at, and the content of that archive.
+        let engine = workflow.engine.clone();
+        let main = workflow.main.clone();
+        let definition_content = workflow.definition_content.clone();
         let accelerators = workflow.accelerators.clone();
         // "The run cannot include any parameters that are not defined in the parameter
         // template": the template is the workflow's declared input surface, so a run
@@ -675,6 +687,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::DEFAULT_RUN_OUTPUT_URI_PREFIX_MODE.to_string());
         let run_output_uri =
             crate::state::run_output_uri(&input.output_uri, &id, &output_uri_prefix_mode);
+        // CARRY THE RUN OUT. Starting a run is starting its work, so the work is
+        // performed once, here, and what it establishes is stored on the record: the
+        // terminal status the clock will reveal as the run's last step, the tasks the run
+        // really performed, and the output objects a completed run leaves at its output
+        // location. Nothing is re-performed by a later read, so every reader reports one
+        // run's one outcome.
+        //
+        // It is performed BELOW rather than here: the work is caller-supplied definition
+        // text, so it runs off this async worker and holds no lock on this service's state
+        // while it runs. The parameters it is carried out with are the run's own resolved
+        // document, so the record and the performance cannot disagree about them.
+        let performed_parameters = parameters.clone();
         let run = crate::state::Run {
             id: id.clone(),
             arn: arn.clone(),
@@ -754,12 +778,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .or_else(|| source.and_then(|run| run.session_policy.clone())),
             definition,
             digest,
+            // Replaced by the performance below, before the clock is armed: until then the
+            // run owes no transition, so no reader can reach a status derived from it.
+            execution: crate::state::RunExecution::default(),
             // A run starts in the modelled non-terminal `PENDING` and owes the clock
-            // the rest of its progression; a caller that reads it straight away still
-            // observes `PENDING`. That progression ends in the modelled FAILURE status
-            // (see `crate::state::RUN_STATUS_SEQUENCE`): this emulator records a run
-            // faithfully but executes no workflow engine, so no run here can have
-            // succeeded. Nothing has failed yet at this point, so the reason and the
+            // the rest of its progression ONCE ITS WORK HAS BEEN CARRIED OUT (below); a
+            // caller that reads it straight away still observes `PENDING`. That
+            // progression ends in the terminal status that performance establishes (see
+            // `crate::state::RUN_STATUS_SEQUENCE`): `COMPLETED` for a run whose work this
+            // emulator carried out in full, and the modelled failure status, with a reason
+            // naming what was not carried out, for every other run. The reason and the
             // message are set by the transition that lands on it, not here.
             status: crate::state::RUN_STATUS_SEQUENCE[0].to_string(),
             status_message: None,
@@ -767,7 +795,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             creation_time_ms: now_ms,
             start_time_ms: None,
             stop_time_ms: None,
-            status_due_at_ms: Some(now_ms + crate::state::TRANSITION_DELAY.as_millis() as i64),
+            status_due_at_ms: None,
             // A duplicate inherits the source run's tags only when this request sets
             // none of its own; tags are replaced as a whole, never merged.
             tags: match input.tags.clone() {
@@ -790,6 +818,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::AuditOutcome::RunStarted,
             Some(&id),
         );
+            (
+                id,
+                arn,
+                status,
+                tags,
+                networking_mode,
+                run_output_uri,
+                // What the performance below is carried out from and with.
+                (engine, main, definition_content, performed_parameters),
+            )
+        };
+        let (engine, main, definition_content, performed_parameters) = performed;
+
+        // CARRY THE RUN OUT, on a blocking thread rather than on this async worker: the
+        // performance is bounded in host state the definition cannot reach
+        // (`crate::state::MAX_RUN_STEPS`, `MAX_RUN_TIME`, `MAX_RUN_TASKS`,
+        // `MAX_RUN_OUTPUT_BYTES`), and keeping it off the worker is what leaves this
+        // process responsive to every other request, to a timeout and to a shutdown while
+        // it runs. A thread the runtime could not give out, or a performance that ended by
+        // unwinding, leaves the run with the outcome a record with no performance carries —
+        // the modelled failure status — rather than taking this process or any other
+        // request with it: the thread holds no lock on this service's state, so nothing it
+        // was holding can be left poisoned.
+        let execution = ::tokio::task::spawn_blocking(move || {
+            crate::state::execute_run(
+                engine.as_deref(),
+                &definition_content,
+                main.as_deref(),
+                performed_parameters.as_ref(),
+            )
+        })
+        .await
+        .unwrap_or_default();
+
+        // The run's progression is owed FROM HERE: its work is what the progression ends
+        // in, so the clock is armed once that work has been carried out and never before —
+        // which is why no reader can observe a status derived from a performance that had
+        // not finished. A run a `DeleteRun` has reclaimed in the meantime is gone, and
+        // there is nothing to arm.
+        let settled_at_ms = crate::state::now_epoch_millis();
+        {
+            let mut store = state.lock();
+            if let Some(run) = store.run_mut(&id) {
+                run.execution = execution;
+                run.status_due_at_ms =
+                    Some(settled_at_ms + crate::state::TRANSITION_DELAY.as_millis() as i64);
+            }
+        }
 
         Ok(StartRunOutput {
             arn: Some(arn),

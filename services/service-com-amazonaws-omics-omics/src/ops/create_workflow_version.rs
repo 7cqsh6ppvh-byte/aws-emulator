@@ -281,6 +281,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now_ms = crate::state::now_epoch_millis();
         let digest = crate::state::definition_digest(input.definition_zip.as_deref());
+        // This version's own definition CONTENT, read for the same reason the workflow's is:
+        // a run started from this version is the performance of these documents.
+        let definition_content =
+            crate::state::definition_archive(input.definition_zip.as_deref()).unwrap_or_default();
         let uuid = crate::state::fresh_uuid();
 
         let mut store = state.lock();
@@ -389,6 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             main: input.main,
             definition: input.definition_uri,
             digest,
+            definition_content,
             parameter_template: input
                 .parameter_template
                 .unwrap_or_default()

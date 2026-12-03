@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetRunTask
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetRunTask`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetRunTask::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one task the run named by `id` PERFORMED, from the run's own record. A run the
+//! store does not hold, a run that has started no work yet, and a `taskId` no task of that
+//! run carries all answer `ResourceNotFoundException` (HTTP 404); the task that resolves is
+//! reported under the status its run's stage gives it
+//! (`crate::state::RunTask::reported_status`).
 //!
 //! ## Shape of an operation
 //!
@@ -179,18 +175,90 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetRunTask` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetRunTaskErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetRunTask"))
+        // Every branch below records the call through `crate::state::audit`, so one log
+        // reader sees the whole slice's traffic and not only its state changes.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            GetRunTaskErrorModeled::InternalServerException(InternalServerException {
+                message: "the omics run store is unavailable".to_string(),
+            })
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut store = state.lock();
+        store.settle(now_ms);
+
+        let run = store.run(&input.id).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.id),
+            );
+            GetRunTaskErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: crate::state::run_not_found_message(&input.id),
+            })
+        })?;
+        // A task is named INSIDE the run that performed it — this operation names both ids —
+        // so a task id is resolved against that run's own tasks and one of another run's is
+        // not found here. The comparison is on the CANONICAL id, so it is insensitive to the
+        // spelling of a `^[0-9]+$` id in exactly the way every other lookup of this crate is.
+        let requested = crate::state::numeric_id(&input.task_id);
+        let task = run
+            .reported_tasks()
+            .find(|(key, _)| Some(**key) == requested)
+            .map(|(_, task)| task)
+            .ok_or_else(|| {
+                crate::state::audit(
+                    Self::NAME,
+                    ctx,
+                    crate::state::AuditOutcome::NotFound,
+                    Some(&input.task_id),
+                );
+                GetRunTaskErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: crate::state::run_task_not_found_message(&input.id, &input.task_id),
+                })
+            })?;
+        let (started, stopped) = run.task_span();
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::Reported,
+            Some(&task.task_id),
+        );
+
+        Ok(GetRunTaskOutput {
+            task_id: Some(task.task_id.clone()),
+            status: Some(task.reported_status(&run.status)),
+            name: Some(task.name.clone()),
+            cpus: task.cpus,
+            // No task here is served from a run cache — every one of them was performed — so
+            // the flag is false and no cache location is reported.
+            cache_hit: Some(false),
+            cache_s3_uri: None,
+            memory: task.memory,
+            creation_time: Some(crate::state::timestamp(run.creation_time_ms)),
+            start_time: started.map(crate::state::timestamp),
+            stop_time: stopped.map(crate::state::timestamp),
+            status_message: task.status_message.clone(),
+            // `logStream` is the CloudWatch log stream the task's command wrote to. A task's
+            // command is performed in this process and no log stream is created for it, so
+            // none is reported.
+            log_stream: None,
+            gpus: task.gpus,
+            // `instanceType` names the compute instance the task ran on; a task performed in
+            // this process ran on none.
+            instance_type: None,
+            failure_reason: task.failure_reason.clone(),
+            // `imageDetails` reports the container image the task pulled. Nothing here pulls
+            // one, so there is no image to report.
+            image_details: None,
+            uuid: Some(task.uuid.clone()),
+        })
     }
 }

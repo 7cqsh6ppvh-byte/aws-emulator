@@ -317,7 +317,8 @@ async fn a_cancel_touches_only_the_run_it_names() {
     cancel_accepted(&router, case, &ids[0]).await;
 
     // The cancelled run rests in the cancelled status; the run nobody cancelled walks the
-    // progression to its own end, carrying the reason a run that never executed carries.
+    // progression to the end its own execution established — which, for a workflow this
+    // emulator holds no definition content for, is the modelled failure status.
     let cancelled = await_run_status(&router, &ids[0], CANCELLED).await;
     assert_cancelled_record(case, &cancelled);
 
@@ -327,7 +328,7 @@ async fn a_cancel_touches_only_the_run_it_names() {
         "GetRun",
         &json!({
             "status": FAILED,
-            "failureReason": "No workflow engine is emulated, so the run never executed.",
+            "failureReason": "This emulator holds no definition for the workflow.",
         }),
         &untouched,
     );

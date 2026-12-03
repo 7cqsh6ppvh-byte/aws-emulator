@@ -44,6 +44,31 @@ pub use read_set_ingest::*;
 mod reference_stores;
 pub use reference_stores::*;
 
+/// The definition archive a workflow create carried, kept so a run has something to carry
+/// out.
+mod workflow_definition;
+pub use workflow_definition::*;
+
+/// The values a workflow's performance computes.
+mod workflow_values;
+pub use workflow_values::*;
+
+/// The expressions that performance carries out, over the WDL grammar's syntax tree.
+mod workflow_expressions;
+pub use workflow_expressions::*;
+
+/// The tasks a run performs, and the record its readers serve for each one.
+mod workflow_tasks;
+pub use workflow_tasks::*;
+
+/// How one run is carried out, and what that performance establishes about it.
+mod workflow_execution;
+pub use workflow_execution::*;
+
+/// The write a completed run's outputs owe the object store that holds its output location.
+mod run_outputs;
+pub use run_outputs::*;
+
 /// The ARN service namespace for this service (`arnNamespace`/sigv4 name `omics`).
 pub const ARN_SERVICE: &str = "omics";
 
@@ -194,18 +219,15 @@ pub const DEFAULT_E_TAG_ALGORITHM_FAMILY: &str = "MD5up";
 /// workflow").
 pub const WORKFLOW_TYPE_PRIVATE: &str = "PRIVATE";
 
-/// The `RunStatus` sequence a run walks, from the modelled `RunStatus` enum, in the
-/// order the clock advances it through them. The last entry is terminal: no further
-/// transition is owed once it is reached.
+/// The IN-FLIGHT `RunStatus` sequence a run walks, from the modelled `RunStatus` enum, in
+/// the order the clock advances it through them.
 ///
-/// It ends in `FAILED`, not in `COMPLETED`. This emulator is a control plane: it
-/// records a run faithfully — its workflow, role, parameters, storage, timestamps and
-/// output location — but it runs no WDL, Nextflow or CWL engine and writes no output
-/// object, so no run here can ever have succeeded. Reporting `COMPLETED` would tell a
-/// caller a workflow produced outputs that do not exist, so the progression ends in
-/// the modelled failure status carrying [`RUN_NOT_EXECUTED_FAILURE_REASON`] and
-/// [`RUN_NOT_EXECUTED_STATUS_MESSAGE`], which say exactly why.
-pub const RUN_STATUS_SEQUENCE: &[&str] = &["PENDING", "STARTING", "RUNNING", "FAILED"];
+/// The step after the last of these is TERMINAL and is not a constant: it is what the run's
+/// own execution established ([`RunExecution::terminal_status`]) — the modelled `COMPLETED`
+/// for a run whose work this emulator carried out in full, and the modelled `FAILED`, with
+/// a reason naming what was not carried out, for every other run. So the status a caller
+/// polls to is read off the work, never off a constant.
+pub const RUN_STATUS_SEQUENCE: &[&str] = &["PENDING", "STARTING", "RUNNING"];
 
 /// The `RunStatus` at which a run's `startTime` is stamped: the step at which the real
 /// service considers the run started. From the same modelled `RunStatus` enum, and the
@@ -230,17 +252,12 @@ pub const RUN_STATUS_CANCELLED: &str = "CANCELLED";
 pub const RUN_CANCELLED_STATUS_MESSAGE: &str =
     "The run was cancelled on request, so it stopped before it finished.";
 
-/// `RunStatus$failureReason` for a run no workflow engine executed.
-///
-/// Inside the modelled `RunFailureReason` length (1..64).
-pub const RUN_NOT_EXECUTED_FAILURE_REASON: &str =
-    "No workflow engine is emulated, so the run never executed.";
+/// The `RunStatus` of a run whose work was carried out in full, from the same modelled
+/// enum: the terminal status its execution establishes.
+pub const RUN_STATUS_COMPLETED: &str = "COMPLETED";
 
-/// `RunStatus$statusMessage` for the same run, saying what the emulator did and did not
-/// do.
-pub const RUN_NOT_EXECUTED_STATUS_MESSAGE: &str =
-    "This emulator records runs but executes no WDL, Nextflow or CWL workflow engine, \
-     so the run ended without running and wrote no outputs.";
+/// The `RunStatus` of a run whose work was not, from the same enum.
+pub const RUN_STATUS_FAILED: &str = "FAILED";
 
 /// `RunStatus` values a run can hold once nothing further is owed to it.
 ///
@@ -298,6 +315,13 @@ pub fn run_group_not_found_message(run_group_id: &str) -> String {
 /// `DeleteRun`, and the `StartRun` that duplicates a run).
 pub fn run_not_found_message(run_id: &str) -> String {
     format!("Run {run_id} not found")
+}
+
+/// The same fixed form for a TASK of a run, which `GetRunTask` resolves inside the run that
+/// performed it: the variable parts are the two ids the REQUEST carried, because a task is
+/// named by both and one run's task id reaches nothing through another run.
+pub fn run_task_not_found_message(run_id: &str, task_id: &str) -> String {
+    format!("Task {task_id} of run {run_id} not found")
 }
 
 /// The same fixed form again, for the modelled `RunCacheId` a run cache operation resolves
@@ -707,6 +731,11 @@ pub struct Workflow {
     pub definition: Option<String>,
     /// Content digest of the definition the create supplied.
     pub digest: Option<String>,
+    /// The CONTENT of the definition archive the create supplied: the documents a run of
+    /// this workflow is carried out from ([`execute_run`]). Empty for a workflow created
+    /// from a URI or a repository alone, which this emulator read no archive for — exactly
+    /// as it reports no [`Workflow::digest`] for one.
+    pub definition_content: WorkflowDefinitionArchive,
     pub parameter_template: BTreeMap<String, WorkflowParameter>,
     pub storage_capacity: Option<i32>,
     pub storage_type: Option<String>,
@@ -786,6 +815,10 @@ pub struct WorkflowVersion {
     pub definition: Option<String>,
     /// Content digest of the definition the create supplied.
     pub digest: Option<String>,
+    /// The CONTENT of this version's own definition archive, for the same reason the
+    /// workflow's record keeps one: a run started from this version is carried out from
+    /// these documents.
+    pub definition_content: WorkflowDefinitionArchive,
     pub parameter_template: BTreeMap<String, WorkflowParameter>,
     pub storage_capacity: Option<i32>,
     pub storage_type: Option<String>,
@@ -1366,6 +1399,11 @@ pub struct Run {
     /// The workflow's definition URI and digest, as of the moment the run started.
     pub definition: Option<String>,
     pub digest: Option<String>,
+    /// What performing this run's workflow in this process established: the terminal status
+    /// the clock reveals as the run's last step, the tasks it really performed, and the
+    /// output objects a completed one leaves at [`Run::run_output_uri`]. Settled once, by
+    /// the `StartRun` that started the run.
+    pub execution: RunExecution,
     pub status: String,
     pub status_message: Option<String>,
     pub failure_reason: Option<String>,
@@ -1388,11 +1426,11 @@ impl Run {
     /// is next read and a caller that waits longer sees no later clock.
     pub fn settle(&mut self, now_ms: i64) {
         while let Some(due) = self.status_due_at_ms.filter(|due| *due <= now_ms) {
-            let Some(next) = next_run_status(&self.status) else {
+            let Some(next) = self.next_status() else {
                 self.status_due_at_ms = None;
                 return;
             };
-            self.status = next.to_string();
+            self.status = next;
             if self.status == RUN_STATUS_RUNNING {
                 self.start_time_ms = Some(due);
             }
@@ -1404,15 +1442,61 @@ impl Run {
                     // because anything failed, so it carries no `failureReason`.
                     self.status_message = Some(RUN_CANCELLED_STATUS_MESSAGE.to_string());
                 } else {
-                    // Nothing executed, so the terminal status says so rather than
-                    // claiming an outcome no engine produced.
-                    self.failure_reason = Some(RUN_NOT_EXECUTED_FAILURE_REASON.to_string());
-                    self.status_message = Some(RUN_NOT_EXECUTED_STATUS_MESSAGE.to_string());
+                    // The terminal status is what the run's own EXECUTION established, so
+                    // what is reported about it is that performance's own account.
+                    self.failure_reason = self.execution.failure_reason.clone();
+                    self.status_message = self.execution.status_message.clone();
                 }
             } else {
                 self.status_due_at_ms = Some(due + TRANSITION_DELAY.as_millis() as i64);
             }
         }
+    }
+
+    /// The status the clock owes this run, or `None` when it owes none.
+    ///
+    /// A run winding down after an accepted cancel is owed the cancelled end state; a run
+    /// still walking [`RUN_STATUS_SEQUENCE`] is owed the entry after the one it holds, and
+    /// one at the END of that sequence is owed the terminal status its own execution
+    /// established. A run already in a terminal status is owed nothing. Stated once, so the
+    /// progression, the cancel path and the execution's outcome cannot drift apart.
+    fn next_status(&self) -> Option<String> {
+        if self.status == RUN_STATUS_STOPPING {
+            return Some(RUN_STATUS_CANCELLED.to_string());
+        }
+        let at = RUN_STATUS_SEQUENCE
+            .iter()
+            .position(|candidate| *candidate == self.status)?;
+        match RUN_STATUS_SEQUENCE.get(at + 1) {
+            Some(next) => Some((*next).to_string()),
+            None => Some(self.execution.terminal_status.clone()),
+        }
+    }
+
+    /// The tasks this run reports now.
+    ///
+    /// A run that has not reached `RUNNING` reports NO task: nothing of its work had started
+    /// at that point, so there is no task to name. Once it has, the tasks its performance
+    /// produced are reported, each under the status its run's own stage gives it
+    /// ([`RunTask::reported_status`]) — so a task is reported running while the run is
+    /// running and settled once the run has stopped.
+    ///
+    /// Reporting only: the records come from what `StartRun` performed, and reading them
+    /// changes nothing.
+    pub fn reported_tasks(&self) -> impl Iterator<Item = (&u64, &RunTask)> {
+        let started = self.start_time_ms.is_some();
+        self.execution
+            .tasks
+            .iter()
+            .filter(move |_| started)
+    }
+
+    /// When a task of this run is reported to have started and stopped: the instants the
+    /// run's own `RUNNING` and terminal steps fell due, which is the span its work ran in.
+    /// Each is `None` until that step has fallen due, so a task never reports a stop the run
+    /// itself has not reached.
+    pub fn task_span(&self) -> (Option<i64>, Option<i64>) {
+        (self.start_time_ms, self.stop_time_ms)
     }
 
     /// Whether this run is still winding down after an accepted cancel.
@@ -1441,23 +1525,6 @@ impl Run {
     pub fn tags_output(&self) -> Option<HashMap<String, String>> {
         tags_output(&self.tags)
     }
-}
-
-/// The status the clock owes a run currently in `status`, or `None` when it owes none.
-///
-/// A run winding down after an accepted cancel is owed the cancelled end state; every
-/// other run is owed the entry of [`RUN_STATUS_SEQUENCE`] after the one it holds, and a
-/// run in a terminal status is owed nothing. Stated once, so the progression and the
-/// cancel path cannot drift apart.
-fn next_run_status(status: &str) -> Option<&'static str> {
-    if status == RUN_STATUS_STOPPING {
-        return Some(RUN_STATUS_CANCELLED);
-    }
-    RUN_STATUS_SEQUENCE
-        .iter()
-        .position(|candidate| *candidate == status)
-        .and_then(|at| RUN_STATUS_SEQUENCE.get(at + 1))
-        .copied()
 }
 
 /// One stored run group: every member `GetRunGroup` reports.
@@ -2196,6 +2263,10 @@ pub const RUN_PAGE_TOKEN_TAG: &str = "run_";
 
 /// The same, for `ListWorkflows`.
 pub const WORKFLOW_PAGE_TOKEN_TAG: &str = "wf_";
+
+/// The same, for `ListRunTasks`. A task is keyed by its numeric `TaskId` inside the run that
+/// performed it, so that listing's token names the task the next page resumes at.
+pub const RUN_TASK_PAGE_TOKEN_TAG: &str = "rt_";
 
 /// The same, for `ListRunGroups`.
 pub const RUN_GROUP_PAGE_TOKEN_TAG: &str = "rg_";

@@ -1944,20 +1944,19 @@ async fn a_run_advances_through_its_statuses_on_the_clock() {
     // Then read until the clock has taken it through every step the sequence owes.
     let done = await_run_status(&router, &id, "FAILED").await;
     // The literal the emulator is REQUIRED to report, not whatever the implementation
-    // happens to carry: no workflow engine is emulated, so no run can have succeeded,
-    // and the modelled `RunStatus` value a run that never executed ends in is FAILED —
-    // with the reason and the message saying exactly why.
+    // happens to carry. This workflow was created from a `definitionUri` alone, so this
+    // emulator holds no definition content for it and the run had nothing to carry out —
+    // which is the modelled `FAILED`, with the reason and the message saying exactly why.
     assert_members(
         "clock run",
         "GetRun",
         &json!({
             "status": "FAILED",
-            // The literal text, not the handler's constant: a run that never executed
-            // must SAY so, and the wording is checked here rather than echoed.
-            "failureReason": "No workflow engine is emulated, so the run never executed.",
-            "statusMessage": "This emulator records runs but executes no WDL, Nextflow or CWL \
-                              workflow engine, so the run ended without running and wrote no \
-                              outputs.",
+            // The literal text, not the handler's constant: a run that carried nothing
+            // out must SAY so, and the wording is checked here rather than echoed.
+            "failureReason": "This emulator holds no definition for the workflow.",
+            "statusMessage": "The workflow was created without definition content, so this \
+                              emulator holds no document for the run to carry out.",
         }),
         &done,
     );
@@ -1978,23 +1977,32 @@ async fn a_run_advances_through_its_statuses_on_the_clock() {
         "expected startTime {start_time} at or before stopTime {stop_time}"
     );
 
-    // The timestamps are the instants the steps were DUE, so polling again later
-    // reports exactly the same values.
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let (_, again) = get_run(&router, &id).await;
-    assert_members(
-        "clock run",
-        "GetRun",
-        &json!({
-            "status": "FAILED",
-            "startTime": done.get("startTime").cloned().unwrap_or(Value::Null),
-            "stopTime": done.get("stopTime").cloned().unwrap_or(Value::Null),
-        }),
-        &again,
-    );
+    // The timestamps are the instants the steps were DUE, so every later read reports
+    // exactly the same values. Asserted by re-reading rather than by waiting a span: the
+    // rule is that the values do not move, so what pins it is that no read moves them.
+    let mut again = done.clone();
+    for read in 0..5u32 {
+        let (status, body) = get_run(&router, &id).await;
+        assert_eq!(
+            status, 200,
+            "clock run read {read}: expected 200 from GetRun, got {body:?}"
+        );
+        assert_members(
+            "clock run",
+            "GetRun",
+            &json!({
+                "status": "FAILED",
+                "startTime": done.get("startTime").cloned().unwrap_or(Value::Null),
+                "stopTime": done.get("stopTime").cloned().unwrap_or(Value::Null),
+            }),
+            &body,
+        );
+        again = body;
+    }
 
-    // Nothing ran, so nothing claims to have: no engine version, no log streams, no
-    // image digests, even once the run has reached its terminal status.
+    // Nothing was carried out for this run, so nothing claims to have been: no engine
+    // version, no log streams, no image digests, even once it has reached its terminal
+    // status.
     assert_absent(
         "clock run",
         &["engineVersion", "logLocation", "resourceDigests"],
