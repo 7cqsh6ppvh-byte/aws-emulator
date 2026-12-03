@@ -16,11 +16,13 @@
 //! and security-group count, tag count, region) rather than over one recorded
 //! request.
 
+use std::time::Duration;
+
 use serde_json::{json, Map, Value};
 
 use crate::kafka_harness::{
-    assert_name_already_exists, pct, sleep_past_activation, ClusterRequest, Emulator, Reply,
-    ACCOUNT, REGION,
+    assert_name_already_exists, hold_until, pct, sleep_past_activation, ClusterRequest, Emulator,
+    Owed, Reply, ACCOUNT, HELD_WINDOW, REGION,
 };
 
 /// `CreateClusterV2`'s URI, per the model's `http` binding on the operation.
@@ -797,6 +799,11 @@ async fn a_cluster_name_is_unique_per_region_across_kinds_and_apis() {
 /// RULE: a cluster this create mints is reported `CREATING` until the activation
 /// span the clock owes it has passed and `ACTIVE` after it — for either kind, and
 /// reading it never moves it.
+///
+/// Both halves DECIDE the instant that activation comes due, through the harness's
+/// hold helper, instead of racing the span: the transient half holds it off while
+/// the reads run and the settled half makes it due, so each read reports the same
+/// state however long the calls before it took.
 #[tokio::test]
 async fn a_created_cluster_reports_the_state_the_clock_owes() {
     // Rows: (case, body) — one per cluster kind, since both kinds are minted in a
@@ -824,6 +831,12 @@ async fn a_created_cluster_reports_the_state_the_clock_owes() {
         ));
     }
 
+    // Every row is read in the state its create left it in, whatever the calls in
+    // between take: the activation each cluster is owed is held off until the reads
+    // below are done, so the answer cannot turn on how fast the host runs.
+    for (_, arn) in &minted {
+        hold_until(&emulator, Owed::ClusterActivation(arn), HELD_WINDOW);
+    }
     for (case, arn) in &minted {
         for attempt in 0..3 {
             let reply = describe_v2(&emulator, arn).await;
@@ -836,7 +849,11 @@ async fn a_created_cluster_reports_the_state_the_clock_owes() {
         }
     }
 
-    sleep_past_activation();
+    // And once the instant the clock owes that activation has come due, the next
+    // read materialises it — and every read after it reports the same.
+    for (_, arn) in &minted {
+        hold_until(&emulator, Owed::ClusterActivation(arn), Duration::ZERO);
+    }
     for (case, arn) in &minted {
         for attempt in 0..3 {
             let reply = describe_v2(&emulator, arn).await;
