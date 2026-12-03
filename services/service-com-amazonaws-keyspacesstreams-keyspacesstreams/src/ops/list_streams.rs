@@ -204,9 +204,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .map_err(ListStreamsErrorModeled::AccessDeniedException)?;
 
         // "tableName … Must be used together with keyspaceName." (the `tableName`
-        // input doc) — a table name alone does not identify a table.
+        // input doc) — a table name alone does not identify a table. Every value the
+        // request carries is acceptable here, and what the caller has to change is the
+        // SET of members it sends, so the refusal names the member to add rather than
+        // telling it to correct a value.
         if input.table_name.is_some() && input.keyspace_name.is_none() {
-            return Err(invalid_parameters());
+            return Err(keyspace_name_required());
         }
 
         // The query this page belongs to. A `nextToken` resumes the query it was
@@ -329,10 +332,15 @@ fn filter_changed() -> ListStreamsError {
     )
 }
 
-/// The modelled 400 for a request whose parameter values this operation does not accept.
-fn invalid_parameters() -> ListStreamsError {
+/// The modelled 400 for a request that narrows this enumeration to one table without saying
+/// which keyspace's table it is.
+///
+/// `InvalidFormat` is the `ValidationExceptionType` of a request the caller has to change to
+/// be served: the other three (`TrimmedDataAccess`, `ExpiredIterator`, `ExpiredNextToken`)
+/// each say a lifetime ran out, which is not what happened.
+fn keyspace_name_required() -> ListStreamsError {
     validation(
-        crate::service::refusals::INVALID_PARAMETER_VALUES,
+        crate::service::refusals::KEYSPACE_NAME_REQUIRED_WITH_TABLE_NAME,
         "InvalidFormat",
     )
 }

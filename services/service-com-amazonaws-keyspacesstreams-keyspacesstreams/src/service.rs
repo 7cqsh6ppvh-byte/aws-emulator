@@ -50,6 +50,9 @@
 //! * [`unreadable_values`] — the request-DESERIALIZATION layer `override_operation` runs
 //!   ahead of dispatch: a value the modelled member it is bound to cannot be read from is a
 //!   protocol-level serialization failure, not one of this service's modelled refusals.
+//! * `override_refusal` — a value the framework read and then found outside a modelled
+//!   bound is stated the way AWS's own boundary validator states it, through
+//!   `service_common::validation_message`.
 //! * [`wire_status`] — the HTTP status this service puts a modelled error on the wire at.
 
 /// The per-request IAM decision every operation of this service takes before it reads the
@@ -141,16 +144,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
-        // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // required member, or a value outside a declared bound) to let this service
+        // reword it. Amazon Keyspaces answers such a request as AWS's own boundary
+        // validator does — `400 ValidationException` with the
+        // `N validation error(s) detected: Value '<value>' at '<member>' failed to
+        // satisfy constraint: <requirement>` envelope, and a `@pattern` requirement
+        // quoted WITHOUT the anchors a whole-value pattern wraps it in: the anchors say
+        // the whole value must match, which the sentence already says, so the expression
+        // a caller is shown is the one it has to match. `service_common` states exactly
+        // that envelope, so neither it nor a clause is written here — and Amazon
+        // Keyspaces, the control plane these streams follow, states its own boundary
+        // refusals through the same place
+        // (`services/service-com-amazonaws-keyspaces-keyspacesservice/src/service.rs`),
+        // so the two halves of one family cannot word one refusal differently.
+        service_common::validation_message::aws_validation_refusal(refusal)
     }
 
     fn override_routing_error(

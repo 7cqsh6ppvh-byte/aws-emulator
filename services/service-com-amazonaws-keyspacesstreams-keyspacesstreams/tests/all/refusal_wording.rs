@@ -23,7 +23,16 @@
 //!   Amazon Keyspaces's fixed not-found sentence;
 //! * a parameter value, or a combination of them, the operation does not accept is
 //!   `ValidationException` with Amazon Keyspaces's fixed invalid-parameter sentence, which
-//!   the `errorCode` member classifies.
+//!   the `errorCode` member classifies — EXCEPT a combination Amazon Keyspaces answers with
+//!   a sentence of its own, naming the member that must accompany the one sent: narrowing
+//!   `ListStreams` to a table without saying which keyspace's table it is reads
+//!   "KeyspaceName is required when TableName is specified.", because the remedy is to add
+//!   that member rather than to correct a value;
+//! * a value the framework READ and then found outside a constraint the model declares is
+//!   stated the way AWS's own boundary validator states it — `N validation error(s)
+//!   detected: Value '<value>' at '<member path>' failed to satisfy constraint:
+//!   <requirement>` — whose `@pattern` requirement quotes the model's expression without the
+//!   whole-value anchors.
 //!
 //! Every one of them is answered at this service's one client-fault status, HTTP 400: the
 //! CLASS travels in the body (`__type`, and `ValidationException`'s `errorCode`), never in
@@ -50,6 +59,10 @@ const RESOURCE_NOT_FOUND: &str = "Requested resource not found";
 
 /// Amazon Keyspaces's fixed sentence for a parameter value its stream APIs do not accept.
 const INVALID_PARAMETER_VALUES: &str = "One or more parameter values were invalid";
+
+/// Amazon Keyspaces's sentence for `ListStreams` narrowed to a table with no keyspace. Fixed
+/// text: the two names are the model's member names, and nothing of the request is in it.
+const KEYSPACE_NAME_REQUIRED: &str = "KeyspaceName is required when TableName is specified.";
 
 /// Amazon Keyspaces's fixed sentence for a `shardIterator` it did not issue.
 const INVALID_SHARD_ITERATOR: &str = "Invalid ShardIterator";
@@ -259,6 +272,17 @@ impl Expected {
             code: "ValidationException",
             error_code: Some(error_code),
             message: INVALID_PARAMETER_VALUES,
+        }
+    }
+
+    /// The refusal of an enumeration narrowed to a table without the keyspace whose table
+    /// it is: the sentence names the member to supply.
+    fn keyspace_name_required() -> Self {
+        Self {
+            status: CLIENT_FAULT_STATUS,
+            code: "ValidationException",
+            error_code: Some("InvalidFormat"),
+            message: KEYSPACE_NAME_REQUIRED,
         }
     }
 }
@@ -491,12 +515,6 @@ async fn a_parameter_value_the_operation_does_not_accept_is_the_fixed_invalid_pa
     // (case, operation, request, the ValidationExceptionType the refusal carries)
     let mut cases: Vec<(String, &str, Value, &str)> = vec![
         (
-            "ListStreams with a table name and no keyspace name".to_string(),
-            "ListStreams",
-            json!({ "tableName": "orders" }),
-            "InvalidFormat",
-        ),
-        (
             "GetStream with a shard filter carrying no type".to_string(),
             "GetStream",
             json!({ "streamArn": seeded.stream_arn, "shardFilter": { "shardId": seeded.shard_id } }),
@@ -592,6 +610,235 @@ async fn a_parameter_value_the_operation_does_not_accept_is_the_fixed_invalid_pa
         assert_eq!(
             status, 200,
             "case {case:?}: an acceptable value must be served, got {status} {body}"
+        );
+    }
+}
+
+/// RULE: `ListStreams`'s `tableName` only narrows what `keyspaceName` selects — its own
+/// documentation says it "Must be used together with keyspaceName" — so a request that sends
+/// it with no `keyspaceName` is refused 400 `ValidationException`, `errorCode`
+/// `InvalidFormat`, with Amazon Keyspaces's sentence for that combination, which NAMES the
+/// member to supply instead of saying a value is invalid: the remedy is to add a member, not
+/// to correct one. The sentence is fixed text spelling the model's member names, so it is the
+/// same whichever table name was sent and whatever else the request carried; a request that
+/// sends both members, the keyspace alone, or neither is served.
+#[tokio::test]
+async fn a_table_filter_with_no_keyspace_names_the_member_to_supply() {
+    let (engine, router) = emulator();
+    let seeded = given_stream(&engine, "shop", "orders");
+    given_stream(&engine, "warehouse", "orders");
+
+    // The rows span `TableName` (@length 1..48, pattern ^[a-zA-Z0-9][a-zA-Z0-9_]{0,47}$ —
+    // smithy_query(query="operation", operation="ListStreams")): the shortest and the
+    // longest name the bound admits, a mixed-case name with digits and underscores, and a
+    // name a seeded stream really follows, each sent alone and then with `maxResults` at
+    // each end of its own published range (1..100).
+    let longest = format!("t{}", "9".repeat(47));
+    let mut cases: Vec<(String, Value)> = Vec::new();
+    for table_name in ["7", "orders", "Daily_Rollup_2024", longest.as_str()] {
+        assert!(
+            (1..=48).contains(&table_name.chars().count()),
+            "the row's table name must be inside the modelled length bound, got {table_name:?}"
+        );
+        cases.push((
+            format!("tableName {table_name:?} alone"),
+            json!({ "tableName": table_name }),
+        ));
+        cases.push((
+            format!("tableName {table_name:?} with maxResults at the bottom of its range"),
+            json!({ "tableName": table_name, "maxResults": 1 }),
+        ));
+        cases.push((
+            format!("tableName {table_name:?} with maxResults at the top of its range"),
+            json!({ "tableName": table_name, "maxResults": 100 }),
+        ));
+    }
+
+    for (case, request) in cases {
+        let (status, body) = call(&router, "ListStreams", &request).await;
+        // Nothing of the request may reach the sentence, the table name it carries least of
+        // all: that name is the one value a caller might expect to be quoted back.
+        let mut values = request_values(&seeded, "shop", "orders");
+        values.push(
+            request["tableName"]
+                .as_str()
+                .expect("every row filters on a table name")
+                .to_string(),
+        );
+        assert_refusal(
+            &case,
+            status,
+            &body,
+            Expected::keyspace_name_required(),
+            &values,
+        );
+    }
+
+    // The combination is what is refused, not the filtering: the pair, the keyspace on its
+    // own and no filter at all each enumerate, and each sees only the streams it selects.
+    for (case, request, streams) in [
+        (
+            "both members",
+            json!({ "keyspaceName": "shop", "tableName": "orders" }),
+            1,
+        ),
+        ("the keyspace alone", json!({ "keyspaceName": "shop" }), 1),
+        ("no filter at all", json!({}), 2),
+    ] {
+        let (status, body) = call(&router, "ListStreams", &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: this filtering must be served, got {status} {body}"
+        );
+        assert_eq!(
+            body["streams"].as_array().map(Vec::len),
+            Some(streams),
+            "case {case:?}: expected {streams} stream(s), got {body}"
+        );
+    }
+}
+
+/// AWS's boundary validator opens its message with the number of clauses it found; one
+/// value broke one constraint in every row below.
+const ONE_VALIDATION_ERROR: &str = "1 validation error detected: ";
+
+/// The expression `KeyspaceName` and `TableName` are stated as having to match: the model's
+/// `@pattern` (^[a-zA-Z0-9][a-zA-Z0-9_]{0,47}$ — smithy_query(query="operation",
+/// operation="ListStreams")) with the anchors that say "the whole value" dropped, which is
+/// what the sentence around it already says.
+const NAME_PATTERN_AS_STATED: &str = "[a-zA-Z0-9][a-zA-Z0-9_]{0,47}";
+
+/// RULE: a value the framework READ and then found outside a constraint the model declares
+/// is refused 400 `ValidationException` with AWS's boundary-validator envelope — `N
+/// validation error(s) detected: Value '<value>' at '<member path>' failed to satisfy
+/// constraint: <requirement>` — and a `@pattern` requirement in it quotes the model's
+/// expression WITHOUT the whole-value anchors, whichever member of whichever operation
+/// carried the value.
+#[tokio::test]
+async fn a_value_outside_a_modelled_constraint_is_stated_as_awss_validator_states_it() {
+    let (engine, router) = emulator();
+    let seeded = given_stream(&engine, "shop", "orders");
+
+    // The rows span the constraint classes this service's models declare and the members
+    // they sit on, read from smithy_query(query="operation", operation=…): the
+    // KeyspaceName/TableName `@pattern`, `@length` on a token and on a sequence number, and
+    // `@range` on each operation's own `maxResults` — on both of its ends.
+    // (case, operation, request, the clause the refusal states)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "a keyspace name the pattern does not admit",
+            "ListStreams",
+            json!({ "keyspaceName": "_probe_absent" }),
+            format!(
+                "Value '_probe_absent' at 'keyspaceName' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: {NAME_PATTERN_AS_STATED}"
+            ),
+        ),
+        (
+            "a table name the pattern does not admit",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "tableName": "orders-archive" }),
+            format!(
+                "Value 'orders-archive' at 'tableName' failed to satisfy constraint: \
+                 Member must satisfy regular expression pattern: {NAME_PATTERN_AS_STATED}"
+            ),
+        ),
+        (
+            "maxResults below ListStreams's range",
+            "ListStreams",
+            json!({ "maxResults": 0 }),
+            "Value '0' at 'maxResults' failed to satisfy constraint: Member must have value \
+             greater than or equal to 1"
+                .to_string(),
+        ),
+        (
+            "maxResults above ListStreams's range",
+            "ListStreams",
+            json!({ "maxResults": 101 }),
+            "Value '101' at 'maxResults' failed to satisfy constraint: Member must have value \
+             less than or equal to 100"
+                .to_string(),
+        ),
+        (
+            "a nextToken shorter than its length bound",
+            "ListStreams",
+            json!({ "nextToken": "t".repeat(79) }),
+            format!(
+                "Value '{}' at 'nextToken' failed to satisfy constraint: Member must have \
+                 length greater than or equal to 80",
+                "t".repeat(79)
+            ),
+        ),
+        (
+            "maxResults above GetRecords's own range",
+            "GetRecords",
+            json!({ "shardIterator": seeded.iterator, "maxResults": 1001 }),
+            "Value '1001' at 'maxResults' failed to satisfy constraint: Member must have value \
+             less than or equal to 1000"
+                .to_string(),
+        ),
+        (
+            "a sequence number shorter than its length bound",
+            "GetShardIterator",
+            json!({
+                "streamArn": seeded.stream_arn,
+                "shardId": seeded.shard_id,
+                "shardIteratorType": "AT_SEQUENCE_NUMBER",
+                "sequenceNumber": "1",
+            }),
+            "Value '1' at 'sequenceNumber' failed to satisfy constraint: Member must have \
+             length greater than or equal to 21"
+                .to_string(),
+        ),
+    ];
+
+    for (case, operation, request, clause) in rows {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, CLIENT_FAULT_STATUS,
+            "case {case:?}: expected HTTP {CLIENT_FAULT_STATUS}, got {status} {body}"
+        );
+        assert_eq!(
+            body["__type"], "ValidationException",
+            "case {case:?}: expected ValidationException, got {body}"
+        );
+        let message = body["message"].as_str().unwrap_or_default();
+        assert_eq!(
+            message,
+            format!("{ONE_VALIDATION_ERROR}{clause}"),
+            "case {case:?}: expected AWS's validator envelope, got {body}"
+        );
+        // The anchors a whole-value pattern is written with are not part of the expression
+        // a caller is told to match, so no requirement states one.
+        assert!(
+            !message.contains('^') && !message.contains('$'),
+            "case {case:?}: a stated requirement carries no whole-value anchor, got {message:?}"
+        );
+    }
+
+    // A value every constraint admits is served, so the rule above refuses the value and
+    // not the member.
+    for (case, operation, request) in [
+        (
+            "a keyspace name the pattern admits",
+            "ListStreams",
+            json!({ "keyspaceName": "shop", "maxResults": 100 }),
+        ),
+        (
+            "a sequence number of the modelled length",
+            "GetShardIterator",
+            json!({
+                "streamArn": seeded.stream_arn,
+                "shardId": seeded.shard_id,
+                "shardIteratorType": "AT_SEQUENCE_NUMBER",
+                "sequenceNumber": seeded.starting_sequence_number,
+            }),
+        ),
+    ] {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: a value inside every bound must be served, got {status} {body}"
         );
     }
 }
