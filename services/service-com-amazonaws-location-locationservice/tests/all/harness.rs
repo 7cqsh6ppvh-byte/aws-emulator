@@ -108,6 +108,19 @@ impl Answer {
     }
 }
 
+/// The `NextToken` a served page carries, if any.
+///
+/// Here rather than in one suite because every paginated read of this service names
+/// its cursor member `NextToken`, so each suite that walks a token chain needs the
+/// same extractor.
+pub fn next_token(answer: &Answer) -> Option<String> {
+    answer
+        .json()
+        .get("NextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
+
 /// Send one request to the emulator, signed into the `geo` credential scope so the
 /// router's `can_handle` claims it for this service.
 pub async fn call(

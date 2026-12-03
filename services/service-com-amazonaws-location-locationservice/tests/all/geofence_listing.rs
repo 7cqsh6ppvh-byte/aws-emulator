@@ -19,9 +19,11 @@
 //! The tables span what the rule generalises over: the geometry member a geofence was
 //! stored with (circle, single-ring polygon, polygon with an interior ring,
 //! multipolygon, Geobuf blob), how many properties it carries (0..3, the modelled
-//! bound), the page size the walk is driven with (1, 2, 3 and the default), and the
-//! ways a token can fail to name a page (a client-invented string, and a cursor
-//! another list operation of this service minted).
+//! bound), the page size the walk is driven with (1, 2, 3 and the default), the size
+//! of the stored set the DEFAULT page is read at (one short of the default, exactly
+//! it, and one past it), and the ways a token can fail to name a page (a
+//! client-invented string, and a cursor another list operation of this service
+//! minted).
 //!
 //! Every call goes through the shared harness (`crate::harness`), so each one is a
 //! separate HTTP request against one shared engine: what the listing reports was
@@ -30,7 +32,9 @@
 use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{call, clockwise_ring, counter_clockwise_ring, emulator, millis_of, Answer};
+use crate::harness::{
+    call, clockwise_ring, counter_clockwise_ring, emulator, millis_of, next_token, Answer,
+};
 
 /// The sentence a `NextToken` this service never issued is refused with.
 const NEXT_TOKEN_NOT_VALID: &str = "'NextToken' must be a valid token.";
@@ -331,11 +335,7 @@ async fn a_listing_is_ordered_by_geofence_id_and_walks_every_page_once() {
                         .to_string(),
                 );
             }
-            token = answer
-                .json()
-                .get("NextToken")
-                .and_then(Value::as_str)
-                .map(str::to_string);
+            token = next_token(&answer);
             if token.is_none() {
                 break;
             }
@@ -487,5 +487,188 @@ async fn a_listing_reports_a_write_that_arrived_after_the_first_one() {
         ),
         normalized(&(updated.geometry)()),
         "case \"after the update\": expected the geometry of the second write, got {entry}"
+    );
+}
+
+/// The number of geofences a request that names no `MaxResults` is served.
+///
+/// Source: the `ListGeofencesRequest$MaxResults` doc — "An optional limit for the
+/// number of geofences returned in a single call. Default value: 100" — which is
+/// also that member's `@range` maximum.
+const DEFAULT_PAGE_SIZE: usize = 100;
+
+/// The id of the `index`-th geofence of a bulk-written collection, zero padded so
+/// the ids' lexicographic order — the order a listing reports them in — is the
+/// order they are written in, and a walk can be compared against it.
+fn bulk_id(index: usize) -> String {
+    format!("fence-{index:03}")
+}
+
+/// Write `count` geofences into a fresh collection and answer their ids in listing
+/// order. Each one is the same small circle: a page-size case is about how many
+/// entries a page holds, not what they carry.
+async fn store_bulk(router: &MultiServiceRouter, collection: &str, count: usize) -> Vec<String> {
+    create_collection(router, collection).await;
+    let mut ids = Vec::new();
+    for index in 0..count {
+        let geofence_id = bulk_id(index);
+        let answer = call(
+            router,
+            "PUT",
+            &format!("/geofencing/v0/collections/{collection}/geofences/{geofence_id}"),
+            Some(json!({
+                "Geometry": { "Circle": { "Center": [-122.0, 47.0], "Radius": 100.0 } }
+            })),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 200,
+            "case {collection:?}: the write of {geofence_id:?} must be served, got {} {:?}",
+            answer.status, answer.body
+        );
+        ids.push(geofence_id);
+    }
+    ids.sort();
+    ids
+}
+
+/// The `GeofenceId`s a served listing reports, in the order it reported them.
+fn listed_ids(case: &str, answer: &Answer) -> Vec<String> {
+    entries(case, answer)
+        .iter()
+        .map(|entry| {
+            entry
+                .get("GeofenceId")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| {
+                    panic!("case {case:?}: an entry must carry a GeofenceId, got {entry}")
+                })
+                .to_string()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_request_naming_no_page_size_is_served_the_documented_default_of_a_hundred() {
+    let router = emulator();
+
+    // Rows: the stored-set sizes the default page is read at — one geofence short of
+    // the default, exactly the default (its published bound), and one past it, where
+    // the default must cut the set and hand out a token for the rest.
+    for count in [
+        DEFAULT_PAGE_SIZE - 1,
+        DEFAULT_PAGE_SIZE,
+        DEFAULT_PAGE_SIZE + 1,
+    ] {
+        let case = format!("{count} stored geofences, no MaxResults");
+        let collection = format!("bulk-{count}");
+        let ids = store_bulk(&router, &collection, count).await;
+
+        let answer = list_geofences(&router, &collection, None, None).await;
+        let page = listed_ids(&case, &answer);
+        let expected_page = count.min(DEFAULT_PAGE_SIZE);
+        assert_eq!(
+            page,
+            ids[..expected_page],
+            "case {case:?}: expected the first {expected_page} ids in id order, got {page:?}"
+        );
+
+        let token = next_token(&answer);
+        assert_eq!(
+            token.is_some(),
+            count > DEFAULT_PAGE_SIZE,
+            "case {case:?}: a NextToken is carried exactly when a further geofence \
+             follows the page, got {token:?}"
+        );
+
+        // Asking for the default explicitly is the same page: the member's default IS
+        // its range maximum.
+        let explicit = list_geofences(
+            &router,
+            &collection,
+            Some(DEFAULT_PAGE_SIZE as i32),
+            None,
+        )
+        .await;
+        assert_eq!(
+            listed_ids(&case, &explicit),
+            page,
+            "case {case:?}: MaxResults {DEFAULT_PAGE_SIZE} must serve the same page as \
+             naming none, got {:?}",
+            explicit.body
+        );
+
+        // The rest of the set follows the token, each geofence exactly once.
+        let mut walked = page.clone();
+        let mut next = token;
+        // Bounded by the stored set: one page per geofence is the longest a walk of
+        // it can be, and a longer chain would be a token that never ends.
+        for _ in 0..=count {
+            let Some(cursor) = next else { break };
+            let followed = list_geofences(&router, &collection, None, Some(&cursor)).await;
+            walked.extend(listed_ids(&case, &followed));
+            next = next_token(&followed);
+        }
+        assert_eq!(
+            next, None,
+            "case {case:?}: the walk must end without a further token, got {next:?}"
+        );
+        assert_eq!(
+            walked, ids,
+            "case {case:?}: the walk must visit every geofence once, in id order"
+        );
+    }
+}
+
+#[tokio::test]
+async fn listing_reports_the_store_without_consuming_a_page() {
+    // `ListGeofences` is `@readonly`: it reports what the collection holds, so
+    // reading a page — or replaying the token that names it — leaves every later
+    // caller the same answer, and a page is never handed out once only.
+    let router = emulator();
+    let ids = store_bulk(&router, "fences", 5).await;
+
+    let first = list_geofences(&router, "fences", Some(2), None).await;
+    let first_page = listed_ids("the first page", &first);
+    let token = next_token(&first).unwrap_or_else(|| {
+        panic!(
+            "a 5-geofence collection paged 2 at a time must carry a NextToken, got {:?}",
+            first.body
+        )
+    });
+
+    for attempt in 1..=3 {
+        let case = format!("the first page, read again ({attempt})");
+        let again = list_geofences(&router, "fences", Some(2), None).await;
+        assert_eq!(
+            listed_ids(&case, &again),
+            first_page,
+            "case {case:?}: the same request must report the same page, got {:?}",
+            again.body
+        );
+        assert_eq!(
+            next_token(&again).as_deref(),
+            Some(token.as_str()),
+            "case {case:?}: the same page must name the same next page, got {:?}",
+            again.body
+        );
+
+        let replayed = format!("the second page, replayed ({attempt})");
+        let second = list_geofences(&router, "fences", Some(2), Some(&token)).await;
+        assert_eq!(
+            listed_ids(&replayed, &second),
+            ids[2..4],
+            "case {replayed:?}: a replayed token must report its own page again, got {:?}",
+            second.body
+        );
+    }
+
+    // And the whole set is still there after all that paging.
+    let whole = list_geofences(&router, "fences", None, None).await;
+    assert_eq!(
+        listed_ids("the whole collection after paging", &whole),
+        ids,
+        "case \"the whole collection after paging\": paging may not consume a geofence, got {:?}",
+        whole.body
     );
 }

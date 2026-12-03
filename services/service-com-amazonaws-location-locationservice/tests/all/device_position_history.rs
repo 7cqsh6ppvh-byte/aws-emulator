@@ -32,7 +32,7 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 
 // The one HTTP harness this crate's suites share, declared from `tests/all.rs`.
-use crate::harness::{call, emulator, iso_millis, millis_of, wire_time, Answer};
+use crate::harness::{call, emulator, iso_millis, millis_of, next_token, wire_time, Answer};
 
 /// The tracker every case in this suite writes under.
 const TRACKER: &str = "history-tracker";
@@ -112,15 +112,6 @@ fn reported_sample_times(answer: &Answer) -> Vec<i64> {
         .iter()
         .map(|position| millis_of(position, "SampleTime"))
         .collect()
-}
-
-/// The `NextToken` a history answer carries, if any.
-fn next_token(answer: &Answer) -> Option<String> {
-    answer
-        .json()
-        .get("NextToken")
-        .and_then(Value::as_str)
-        .map(str::to_string)
 }
 
 /// An ISO 8601 rendering of an instant, for the rows whose bounds are relative to the
