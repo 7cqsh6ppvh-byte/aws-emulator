@@ -9,7 +9,7 @@
 //! [`crate::plan_execution_event_bus`], [`crate::execution_start_event`],
 //! [`crate::execution_refusal_messages`], [`crate::plan_execution_role_evaluation`]) and
 //! about what the end of an approval window does
-//! ([`crate::approval_window_closure`]) drive
+//! ([`crate::approval_window_closure`], [`crate::paused_step_operator_exits`]) drive
 //! the emulator through the same `MultiServiceRouter::dispatch` the router serves on a
 //! socket, so what they observe is what an SDK observes: `awsJson1_0`, `POST /`,
 //! `X-Amz-Target: ArcRegionSwitch.<Operation>`.
@@ -602,6 +602,174 @@ pub(crate) async fn events_of(
         "case {case:?}: ListPlanExecutionEvents expected 200, got {status} with {page}"
     );
     page["items"].as_array().cloned().unwrap_or_default()
+}
+
+/// The `status` of every step of an execution, in the order `GetPlanExecution` reports
+/// them.
+pub(crate) fn step_statuses(execution: &Value) -> Vec<String> {
+    execution["stepStates"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|step| step["status"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The `type` of every event on an execution's timeline, oldest first.
+pub(crate) async fn event_types(
+    emulator: &Emulator,
+    case: &str,
+    plan_arn: &str,
+    execution_id: &str,
+) -> Vec<String> {
+    events_of(emulator, case, plan_arn, execution_id)
+        .await
+        .iter()
+        .map(|event| event["type"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// The `executionId` of every execution of `plan_arn` that `ListPlanExecutions` selects by
+/// `state`.
+pub(crate) async fn listed_in_state(
+    emulator: &Emulator,
+    case: &str,
+    plan_arn: &str,
+    state: &str,
+) -> Vec<String> {
+    let (status, page) = emulator
+        .call(
+            "ListPlanExecutions",
+            &json!({"planArn": plan_arn, "state": state}),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: ListPlanExecutions(state={state:?}) expected 200, got {status} with \
+         {page}"
+    );
+    page["items"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| item["executionId"].as_str().unwrap_or_default().to_string())
+        .collect()
+}
+
+/// Decide one manual-approval step of one execution.
+pub(crate) async fn decide(
+    emulator: &Emulator,
+    plan_arn: &str,
+    execution_id: &str,
+    step_name: &str,
+    approval: &str,
+) -> (u16, Value) {
+    emulator
+        .call(
+            "ApprovePlanExecutionStep",
+            &json!({
+                "planArn": plan_arn,
+                "executionId": execution_id,
+                "stepName": step_name,
+                "approval": approval,
+            }),
+        )
+        .await
+}
+
+/// Ask `UpdatePlanExecutionStep` for one action on one step.
+pub(crate) async fn update_step(
+    emulator: &Emulator,
+    plan_arn: &str,
+    execution_id: &str,
+    step_name: &str,
+    action: &str,
+) -> (u16, Value) {
+    emulator
+        .call(
+            "UpdatePlanExecutionStep",
+            &json!({
+                "planArn": plan_arn,
+                "executionId": execution_id,
+                "stepName": step_name,
+                "actionToTake": action,
+                "comment": "driven by the operator runbook",
+            }),
+        )
+        .await
+}
+
+/// How far past the end of a window a case settles the store: enough that the window has
+/// certainly closed, and not a duration anything waits for — [`Emulator::settle_ahead`]
+/// applies what the clock WOULD owe at a later instant rather than sleeping to it.
+pub(crate) const PAST_THE_WINDOW: Duration = Duration::from_secs(120);
+
+/// Drive a fresh plan whose `activate` workflow runs `gates` — `(step name,
+/// timeoutMinutes)` manual-approval steps, in order — to the instant after the window of
+/// the gate at `undecided` has closed with nobody deciding it, every gate before it having
+/// been approved, and answer the plan ARN, the execution id and the execution as read
+/// there.
+pub(crate) async fn paused_on_an_undecided_gate(
+    emulator: &Emulator,
+    case: &str,
+    plan_name: &str,
+    gates: &[(&str, u32)],
+    undecided: usize,
+    target_region: &str,
+) -> (String, String, Value) {
+    let steps = gates
+        .iter()
+        .map(|(name, minutes)| approval_step_with_window(name, *minutes))
+        .collect();
+    let plan_arn = plan_with_steps(emulator, case, plan_name, steps).await;
+    let execution_id = start_execution(emulator, case, &plan_arn, target_region).await;
+
+    // Approve every gate before the one the case leaves undecided, so the failing step is
+    // reached the way a real run reaches it.
+    for (name, _) in &gates[..undecided] {
+        poll_until_state(
+            emulator,
+            case,
+            &plan_arn,
+            &execution_id,
+            &["pendingManualApproval"],
+        )
+        .await;
+        let (status, body) = decide(emulator, &plan_arn, &execution_id, name, "approve").await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: approving {name} expected 200, got {status} with {body}"
+        );
+    }
+    let waiting = poll_until_state(
+        emulator,
+        case,
+        &plan_arn,
+        &execution_id,
+        &["pendingManualApproval"],
+    )
+    .await;
+    assert_eq!(
+        step_statuses(&waiting).get(undecided).map(String::as_str),
+        Some("pendingApproval"),
+        "case {case:?}: expected the gate waiting for a decision, got {}",
+        waiting["stepStates"]
+    );
+
+    // Nobody decides it, and its window closes.
+    let window = Duration::from_secs(u64::from(gates[undecided].1) * 60);
+    emulator.settle_ahead(window + PAST_THE_WINDOW);
+    let paused = poll_until_state(
+        emulator,
+        case,
+        &plan_arn,
+        &execution_id,
+        &["pausedByFailedStep"],
+    )
+    .await;
+    (plan_arn, execution_id, paused)
 }
 
 /// Poll `GetPlanExecution` until the execution reports one of `states`, or the generous

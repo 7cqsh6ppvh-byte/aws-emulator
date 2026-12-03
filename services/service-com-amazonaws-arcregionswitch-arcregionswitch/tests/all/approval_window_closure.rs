@@ -25,23 +25,18 @@
 //! router serves on a socket, so what these tests observe is what an SDK observes:
 //! `awsJson1_0`, `POST /`, `X-Amz-Target: ArcRegionSwitch.<Operation>`.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_arcregionswitch_arcregionswitch::state;
 
 use crate::switch_support::{
-    approval_step_with_window, error_code, error_message, events_of, get_execution,
-    plan_with_steps, poll_until_state, start_execution, ACCOUNT, Emulator,
+    approval_step_with_window, decide, error_code, error_message, event_types, events_of,
+    get_execution, listed_in_state, paused_on_an_undecided_gate, plan_with_steps,
+    poll_until_state, start_execution, step_statuses, update_step, Emulator, ACCOUNT,
+    PAST_THE_WINDOW,
 };
 
 /// The Region every plan below covers beside the one it is executed in.
 const TARGET_REGION: &str = "us-west-2";
-
-/// How far past the end of a window a case settles the store: enough that the window has
-/// certainly closed, and not a duration anything waits for — [`Emulator::settle_ahead`]
-/// applies what the clock WOULD owe at a later instant rather than sleeping to it.
-const PAST_THE_WINDOW: Duration = Duration::from_secs(120);
 
 /// One row of the approval-window table: the gates the workflow runs, in order, with the
 /// window each one's execution block configures, and which of them the case lets close
@@ -81,109 +76,6 @@ const ROWS: &[Row] = &[
     },
 ];
 
-/// The steps of a row, as `CreatePlan` takes them.
-fn steps_of(row: &Row) -> Vec<Value> {
-    row.gates
-        .iter()
-        .map(|(name, minutes)| approval_step_with_window(name, *minutes))
-        .collect()
-}
-
-/// Decide one step of one execution.
-async fn decide(
-    emulator: &Emulator,
-    plan_arn: &str,
-    execution_id: &str,
-    step_name: &str,
-    approval: &str,
-) -> (u16, Value) {
-    emulator
-        .call(
-            "ApprovePlanExecutionStep",
-            &json!({
-                "planArn": plan_arn,
-                "executionId": execution_id,
-                "stepName": step_name,
-                "approval": approval,
-            }),
-        )
-        .await
-}
-
-/// Ask `UpdatePlanExecutionStep` for one action on one step.
-async fn update_step(
-    emulator: &Emulator,
-    plan_arn: &str,
-    execution_id: &str,
-    step_name: &str,
-    action: &str,
-) -> (u16, Value) {
-    emulator
-        .call(
-            "UpdatePlanExecutionStep",
-            &json!({
-                "planArn": plan_arn,
-                "executionId": execution_id,
-                "stepName": step_name,
-                "actionToTake": action,
-                "comment": "driven by the operator runbook",
-            }),
-        )
-        .await
-}
-
-/// The `status` of every step of an execution, in the order reported.
-fn step_statuses(execution: &Value) -> Vec<String> {
-    execution["stepStates"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|step| step["status"].as_str().unwrap_or_default().to_string())
-        .collect()
-}
-
-/// The `type` of every event on an execution's timeline, oldest first.
-async fn event_types(
-    emulator: &Emulator,
-    case: &str,
-    plan_arn: &str,
-    execution_id: &str,
-) -> Vec<String> {
-    events_of(emulator, case, plan_arn, execution_id)
-        .await
-        .iter()
-        .map(|event| event["type"].as_str().unwrap_or_default().to_string())
-        .collect()
-}
-
-/// The `executionId` of every execution of `plan_arn` the given `state` selects.
-async fn listed_in_state(
-    emulator: &Emulator,
-    case: &str,
-    plan_arn: &str,
-    state: &str,
-) -> Vec<String> {
-    let (status, page) = emulator
-        .call(
-            "ListPlanExecutions",
-            &json!({"planArn": plan_arn, "state": state}),
-        )
-        .await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: ListPlanExecutions(state={state:?}) expected 200, got {status} with \
-         {page}"
-    );
-    page["items"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .iter()
-        .map(|item| item["executionId"].as_str().unwrap_or_default().to_string())
-        .collect()
-}
-
 /// The execution `plan_arn` is ongoing, as `ListPlans` reports it.
 async fn ongoing_execution(emulator: &Emulator, case: &str, plan_arn: &str) -> Value {
     let (status, page) = emulator.call("ListPlans", &json!({})).await;
@@ -201,71 +93,21 @@ async fn ongoing_execution(emulator: &Emulator, case: &str, plan_arn: &str) -> V
         .unwrap_or(Value::Null)
 }
 
-/// Drive one row to the instant after its undecided gate's window has closed, and answer
-/// the plan ARN, the execution id and the execution as read then.
-async fn paused_on_the_undecided_gate(
-    emulator: &Emulator,
-    row: &Row,
-    plan_name: &str,
-) -> (String, String, Value) {
-    let case = row.case;
-    let plan_arn = plan_with_steps(emulator, case, plan_name, steps_of(row)).await;
-    let execution_id = start_execution(emulator, case, &plan_arn, TARGET_REGION).await;
-
-    // Approve every gate before the one the case leaves undecided, so the row's failing
-    // step is reached the way a real run reaches it.
-    for (name, _) in &row.gates[..row.undecided] {
-        poll_until_state(
-            emulator,
-            case,
-            &plan_arn,
-            &execution_id,
-            &["pendingManualApproval"],
-        )
-        .await;
-        let (status, body) = decide(emulator, &plan_arn, &execution_id, name, "approve").await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: approving {name} expected 200, got {status} with {body}"
-        );
-    }
-    let waiting = poll_until_state(
-        emulator,
-        case,
-        &plan_arn,
-        &execution_id,
-        &["pendingManualApproval"],
-    )
-    .await;
-    assert_eq!(
-        step_statuses(&waiting).get(row.undecided).map(String::as_str),
-        Some("pendingApproval"),
-        "case {case:?}: expected the gate waiting for a decision, got {}",
-        waiting["stepStates"]
-    );
-
-    // Nobody decides it, and its window closes.
-    let window = Duration::from_secs(u64::from(row.gates[row.undecided].1) * 60);
-    emulator.settle_ahead(window + PAST_THE_WINDOW);
-    let paused = poll_until_state(
-        emulator,
-        case,
-        &plan_arn,
-        &execution_id,
-        &["pausedByFailedStep"],
-    )
-    .await;
-    (plan_arn, execution_id, paused)
-}
-
 /// RULE 1: the window closing undecided fails the STEP and pauses the execution on it.
 #[tokio::test]
 async fn an_undecided_approval_window_fails_the_step_and_pauses_the_execution() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let emulator = Emulator::new();
-        let (plan_arn, execution_id, paused) =
-            paused_on_the_undecided_gate(&emulator, row, &format!("window-{index}")).await;
+        let (plan_arn, execution_id, paused) = paused_on_an_undecided_gate(
+            &emulator,
+            case,
+            &format!("window-{index}"),
+            row.gates,
+            row.undecided,
+            TARGET_REGION,
+        )
+        .await;
 
         // The step reached its own negative outcome; a step before it keeps what it came
         // to, and one behind it is still a step the clock has not reached.
@@ -367,8 +209,15 @@ async fn skipping_the_failed_step_carries_the_execution_on() {
     for (index, row) in ROWS.iter().enumerate() {
         let case = row.case;
         let emulator = Emulator::new();
-        let (plan_arn, execution_id, paused) =
-            paused_on_the_undecided_gate(&emulator, row, &format!("skip-{index}")).await;
+        let (plan_arn, execution_id, paused) = paused_on_an_undecided_gate(
+            &emulator,
+            case,
+            &format!("skip-{index}"),
+            row.gates,
+            row.undecided,
+            TARGET_REGION,
+        )
+        .await;
         let failed_step = row.gates[row.undecided].0;
 
         // A step behind the failed one has not started, so there is nothing to take out of
