@@ -301,11 +301,17 @@ pub fn refusing_violations_restoring_withheld<O: Operation>(
     violations_in::<O>(protocol, req, Echoes::Withheld).violations
 }
 
-/// What one collecting walk found: the violations, and the request's lists when the caller
-/// asked for them ([`Echoes::SubmittedWithLists`]; otherwise empty).
+/// What one collecting walk found: the violations, and the COLLECTIONS a clause can quote
+/// when the caller asked for them.
 #[derive(Debug, Default)]
 pub(crate) struct Refusing {
     pub(crate) violations: Vec<Violation>,
+    /// How a clause quoting a collection of the request can state it, keyed by the member
+    /// path the validating walk reports that member at; empty unless the caller asked.
+    /// Two modes fill it: the request's scalar lists ([`Echoes::SubmittedWithLists`],
+    /// [`submitted_lists`]), and every position the walk rendered
+    /// ([`Echoes::PrintedRenderingsRedactingOver`]), which carries a list of structures
+    /// too.
     pub(crate) lists: HashMap<String, String>,
     /// How a clause can state each violation's value, in the same order as `violations`,
     /// when the caller asked for it ([`Echoes::Renderings`]; otherwise empty).
@@ -637,6 +643,53 @@ pub fn refusing_violations_with_printed_echoes_over<O: Operation>(
         .collect()
 }
 
+/// [`refusing_violations_with_printed_echoes_over`], with every `@sensitive` value rendered
+/// as [`WITHHELD_VALUE`], and with how EVERY member POSITION the walk reached renders handed
+/// back beside the echoes.
+///
+/// The two halves a service needs when a clause of its refusals quotes a COLLECTION:
+///
+/// * a collection holding a `@sensitive` member is the one place such a value could still
+///   reach a message — the framework drops a `@sensitive` LEAF's value as it records the
+///   violation, while a collection's own `@length` is checked on the member before the walk
+///   descends into it. Withholding the whole composite
+///   ([`refusing_violations_with_shaped_echoes_over`]) states no value at all, where AWS
+///   states the collection element for element with the marker in place of each withheld
+///   value, so this renders the marker instead of the value;
+/// * a constraint broken by a collection's ELEMENTS is reported by the framework AT the
+///   element while AWS reports it at the collection member, where the value is the whole
+///   collection — which no violation carries. The renderings answer that: they are keyed by
+///   the member path the validating walk reports each position at, so a clause stated at a
+///   collection member reads its value under that path. Only positions this walk produced a
+///   rendering for are listed, under the same bounds every other echo is collected within,
+///   so a clause can never state a collection the caller did not send whole.
+///
+/// Everything else is [`refusing_violations_with_printed_echoes_over`]'s: the same
+/// collecting walk, the same violations, the same printed structure form and the same
+/// per-value and per-message echo bounds.
+#[must_use]
+pub fn refusing_violations_with_printed_echoes_redacting_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    printed: PrintedMembers,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let refusing = violations_in::<O>(
+        protocol,
+        req,
+        Echoes::PrintedRenderingsRedactingOver(max_positions, printed),
+    );
+    let renderings = refusing.lists;
+    (
+        refusing
+            .violations
+            .into_iter()
+            .zip(refusing.echoes)
+            .collect(),
+        renderings,
+    )
+}
+
 /// The members one or more SHAPES are printed with inside a clause, in the order they are
 /// printed: one entry per shape, naming the shape and its printed member list.
 ///
@@ -779,6 +832,11 @@ pub(crate) enum Echoes {
     /// stated by the caller for the shapes it names
     /// ([`refusing_violations_with_printed_echoes_over`]).
     PrintedRenderingsOver(usize, PrintedMembers),
+    /// As [`Self::PrintedRenderingsOver`], with every `@sensitive` value rendered as
+    /// [`WITHHELD_VALUE`] rather than as the value itself, and with how EVERY position the
+    /// walk reached renders handed back beside the echoes
+    /// ([`refusing_violations_with_printed_echoes_redacting_over`]).
+    PrintedRenderingsRedactingOver(usize, PrintedMembers),
     /// As [`Self::DeclaredRenderingsOver`], with the ceiling ONE COMPOSITE's rendering is
     /// kept up to stated by the SERVICE
     /// ([`refusing_violations_with_declared_echoes_rendering_up_to`]) instead of
@@ -830,6 +888,29 @@ pub(crate) enum StructureForm {
 /// and both the member NAMES and their ORDER are then the model's, as they are for a
 /// structure written against its own schema.
 pub type DeclaringShapes = &'static [&'static Schema];
+
+/// How the rendering of a value the model marks `@sensitive` reaches a clause.
+///
+/// Three different claims about the service being reproduced — a clause quoting what the
+/// caller sent, one quoting nothing at all, and one stating the marker where the value
+/// would have been — so the caller states the one its recordings show rather than this walk
+/// picking one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SensitiveValues {
+    /// The value renders as any other value does. The framework already drops a
+    /// `@sensitive` LEAF's value as it records a violation, so this is about the COMPOSITES
+    /// holding one.
+    #[default]
+    Disclosed,
+    /// The value renders as nothing, and so does every composite holding it, so a clause
+    /// quoting a collection cannot disclose one
+    /// ([`refusing_violations_with_shaped_echoes_over`]).
+    Withheld,
+    /// The value renders as [`WITHHELD_VALUE`], so a composite holding one still renders —
+    /// element for element, with the marker where each withheld value was
+    /// ([`refusing_violations_with_printed_echoes_redacting_over`]).
+    Redacted,
+}
 
 /// Whether a MAP is RENDERED inside a clause, or reported as a value this walk states
 /// nothing for.
@@ -1094,7 +1175,7 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         MapForm::Unrendered,
                         max_render,
                         max_render,
-                        false,
+                        SensitiveValues::Disclosed,
                     )
                     .into_iter()
                     .unzip();
@@ -1119,6 +1200,25 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                     Refusing {
                         violations,
                         lists: HashMap::new(),
+                        echoes,
+                    }
+                }
+                Echoes::PrintedRenderingsRedactingOver(max_positions, printed) => {
+                    let (echoed, renderings) = echoed_and_rendered_over(
+                        violations,
+                        &input,
+                        schema,
+                        max_positions,
+                        StructureForm::MembersPrinted(printed),
+                        MapForm::Unrendered,
+                        MAX_RESTORED_ECHO,
+                        MAX_RESTORED_ECHO,
+                        SensitiveValues::Redacted,
+                    );
+                    let (violations, echoes) = echoed.into_iter().unzip();
+                    Refusing {
+                        violations,
+                        lists: rendered_positions(renderings),
                         echoes,
                     }
                 }
@@ -1627,7 +1727,7 @@ fn echoed_over(
         maps,
         max_echo,
         MAX_RESTORED_ECHO,
-        false,
+        SensitiveValues::Disclosed,
     )
 }
 
@@ -1657,16 +1757,17 @@ fn echoed_over_withholding_sensitive(
         maps,
         max_echo,
         MAX_RESTORED_ECHO,
-        true,
+        SensitiveValues::Withheld,
     )
 }
 
 /// [`echoed_over`], with the ceiling one COMPOSITE's rendering is kept up to stated too
 /// ([`refusing_violations_with_declared_echoes_rendering_up_to`]).
 ///
-/// The ONE body every echo mode runs — [`echoed_over`] is this with the module's own
-/// composite ceiling — so a service that raises that ceiling runs exactly the same walk,
-/// the same path spelling and the same per-message budget as one that does not.
+/// [`echoed_over`] is this with the module's own composite ceiling, and this is
+/// [`echoed_and_rendered_over`] — the ONE body every echo mode runs — without the walk's own
+/// renderings, so a service that raises that ceiling runs exactly the same walk, the same
+/// path spelling and the same per-message budget as one that does not.
 #[allow(clippy::too_many_arguments)]
 fn echoed_over_rendering_up_to(
     violations: Vec<Violation>,
@@ -1677,8 +1778,51 @@ fn echoed_over_rendering_up_to(
     maps: MapForm,
     max_echo: usize,
     max_render: usize,
-    withholds_sensitive: bool,
+    sensitive_values: SensitiveValues,
 ) -> Vec<(Violation, SubmittedEcho)> {
+    echoed_and_rendered_over(
+        violations,
+        input,
+        schema,
+        max_positions,
+        structures,
+        maps,
+        max_echo,
+        max_render,
+        sensitive_values,
+    )
+    .0
+}
+
+/// What one echo walk found: each violation paired with how a clause can state the value it
+/// is about, and how each member POSITION the walk reached renders, paired with the path the
+/// validating walk reports a violation on it at.
+type EchoedAndRendered = (
+    Vec<(Violation, SubmittedEcho)>,
+    Vec<(String, Option<String>)>,
+);
+
+/// [`echoed_over_rendering_up_to`], handing the walk's own renderings back as well: how each
+/// member POSITION it reached renders, in walk order, paired with the path the validating
+/// walk reports a violation on it at.
+///
+/// The ONE body every echo mode runs. The renderings are the walk's own allocation rather
+/// than a copy of it, so a mode that does not read them pays nothing for them: a position's
+/// rendering is the value a clause stated AT that position quotes, which a clause stated at a
+/// COLLECTION member needs ([`refusing_violations_with_printed_echoes_redacting_over`]) and
+/// no violation carries.
+#[allow(clippy::too_many_arguments)]
+fn echoed_and_rendered_over(
+    violations: Vec<Violation>,
+    input: &dyn SerializableStruct,
+    schema: &Schema,
+    max_positions: usize,
+    structures: StructureForm,
+    maps: MapForm,
+    max_echo: usize,
+    max_render: usize,
+    sensitive_values: SensitiveValues,
+) -> EchoedAndRendered {
     // A refusal that states no value at all (an absent `@required` member is the common
     // case) is not worth a walk over the whole input. A violation whose value the
     // validating walk WITHHELD is not one of those: the member was there, so this walk
@@ -1687,10 +1831,13 @@ fn echoed_over_rendering_up_to(
         .iter()
         .all(|violation| violation.value.is_none() && !violation.sensitive)
     {
-        return violations
-            .into_iter()
-            .map(|violation| (violation, SubmittedEcho::Absent))
-            .collect();
+        return (
+            violations
+                .into_iter()
+                .map(|violation| (violation, SubmittedEcho::Absent))
+                .collect(),
+            Vec::new(),
+        );
     }
     let renderings = renderings_in(
         input,
@@ -1700,7 +1847,7 @@ fn echoed_over_rendering_up_to(
         maps,
         max_echo,
         max_render,
-        withholds_sensitive,
+        sensitive_values,
     );
     // ONE pass over the renderings builds the lookup, so the cost is O(positions) rather
     // than O(violations x positions).
@@ -1713,13 +1860,31 @@ fn echoed_over_rendering_up_to(
     // One clause may quote up to the stated ceiling, so the bytes all clauses of one
     // message restore is at least that much.
     let mut budget = MAX_RESTORED_TOTAL.max(max_echo);
-    violations
+    let echoed: Vec<(Violation, SubmittedEcho)> = violations
         .into_iter()
         .map(|violation| {
             let echo = echo_of(&violation, &by_path, &mut budget, max_echo);
             (violation, echo)
         })
-        .collect()
+        .collect();
+    (echoed, renderings)
+}
+
+/// The positions [`echoed_and_rendered_over`] produced a rendering for, keyed by the member
+/// path the validating walk reports each at: the value a clause quoting that position states.
+///
+/// A position the walk rendered nothing for is left out rather than carried as an empty
+/// string, so a clause reading this can tell "no rendering" from "rendered as nothing" and
+/// state no value at all for the first. The FIRST rendering of a repeated path wins, as it
+/// does in the echo lookup, so both read one position the same way.
+fn rendered_positions(renderings: Vec<(String, Option<String>)>) -> HashMap<String, String> {
+    let mut positions: HashMap<String, String> = HashMap::new();
+    for (position, rendering) in renderings {
+        if let Some(rendered) = rendering {
+            positions.entry(position).or_insert(rendered);
+        }
+    }
+    positions
 }
 
 /// How a clause can state `violation`'s value, within the bounds this module states and the
@@ -2846,7 +3011,7 @@ pub fn submitted_renderings_over(
         MapForm::Unrendered,
         MAX_RESTORED_ECHO,
         MAX_RESTORED_ECHO,
-        false,
+        SensitiveValues::Disclosed,
     )
 }
 
@@ -2862,7 +3027,7 @@ fn renderings_in(
     maps: MapForm,
     max_echo: usize,
     max_render: usize,
-    withholds_sensitive: bool,
+    sensitive_values: SensitiveValues,
 ) -> Vec<(String, Option<String>)> {
     // The ONLY walk that composes renderings: a caller that reads one named leaf
     // ([`submitted_leaves`], [`submitted_lists`]) pays nothing for them.
@@ -2873,7 +3038,7 @@ fn renderings_in(
         max_render: Some(max_render),
         structures,
         maps,
-        withholds_sensitive,
+        sensitive_values,
         ..SubmittedValues::default()
     };
     let _ = walk.write_struct(schema, input);
@@ -2928,6 +3093,24 @@ fn declaring_shape(schema: &Schema) -> Option<String> {
 /// about a value no walk ahead of it reported has to spell an unset member the same way a
 /// clause restored from the walk does.
 pub const UNSET_MEMBER: &str = "null";
+
+/// What a rendered structure states in place of the value of a member the model marks
+/// `@sensitive`: the value is withheld, and the marker says so where the value would have
+/// been.
+///
+/// The marker AWS's own validation layer prints — a refusal of a collection whose elements
+/// carry a `@sensitive` member states every element, with this in place of each such value —
+/// so a clause quoting that collection names which elements were refused without returning
+/// what the model says not to disclose. [`SensitiveValues::Redacted`] is the walk reading
+/// this rule.
+///
+/// `pub` for the same reason [`UNSET_MEMBER`] is, and THE HOME for this marker:
+/// `services/service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda/src/\
+/// state/document_batch.rs` and
+/// `services/service-com-amazonaws-directoryservicedata-directoryservicedata/src/service/\
+/// attribute_values.rs` each carry their own copy, written before this module had one, and
+/// are to be migrated onto this one rather than copied again.
+pub const WITHHELD_VALUE: &str = "*** REDACTED ***";
 
 /// How a BLOB member is stated inside a rendered structure, and wherever a clause renders
 /// one: the buffer the validating front end read it into, which states the value's LENGTH
@@ -3271,11 +3454,11 @@ struct SubmittedValues {
     structures: StructureForm,
     /// Whether a MAP renders at all, as the caller stated it ([`MapForm`]).
     maps: MapForm,
-    /// Whether a value the model marks `@sensitive` renders as NOTHING, so neither it nor
-    /// any composite holding it reaches a clause. Off by default: which values a service
+    /// How the rendering of a value the model marks `@sensitive` reaches a clause, as the
+    /// caller stated it ([`SensitiveValues`]). Disclosed by default: which values a service
     /// discloses in its refusals is that service's own fact, and a walk that withheld them
     /// unasked would drop the value half from clauses whose recordings carry it.
-    withholds_sensitive: bool,
+    sensitive_values: SensitiveValues,
     /// The member positions this walk may visit and record, or `None` for
     /// [`MAX_RECORDED_LEAVES`], the count this module states. A caller whose model
     /// declares a collection larger than that count states its own ceiling
@@ -3476,10 +3659,17 @@ impl SubmittedValues {
         // nothing, rather than as a value missing a part of itself.
         let rendering = rendering.filter(|rendered| rendered.len() <= self.echo_bound());
         // A value the model marks `@sensitive`, for a caller that states that rule: it
-        // renders as nothing, and so does every composite holding it, so a clause quoting a
-        // collection can never disclose one.
-        let rendering =
-            rendering.filter(|_| !(self.withholds_sensitive && marked_sensitive(schema)));
+        // renders as nothing, so no composite holding it reaches a clause, or as the marker
+        // that stands for a withheld value, so the composite still renders element for
+        // element — either way a clause quoting a collection discloses none.
+        let rendering = match self.sensitive_values {
+            SensitiveValues::Disclosed => rendering,
+            SensitiveValues::Withheld => rendering.filter(|_| !marked_sensitive(schema)),
+            SensitiveValues::Redacted if marked_sensitive(schema) => {
+                Some(WITHHELD_VALUE.to_string())
+            }
+            SensitiveValues::Redacted => rendering,
+        };
         let bytes = position.len() + rendering.as_ref().map_or(0, String::len);
         if clause == Clause::Own
             && self.renderings.len() < self.recorded_renderings_bound()

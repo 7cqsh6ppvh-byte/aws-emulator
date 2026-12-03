@@ -1016,20 +1016,45 @@ async fn put_events_fails_an_entry_whose_detail_type_is_over_the_documented_maxi
 async fn a_pattern_refusal_reports_the_expression_the_service_publishes() {
     let emulator = emulator();
 
-    // The expression as a refusal must report it: the body of the model's whole-value
-    // expression. The model's own text is in the row constants above rather than taken
-    // from the service, and the pair is dropped here rather than by the implementation's
-    // reading of it, so a wrong constant or a wrong rendering cannot make a row pass.
+    // The whole message a refusal of one `@pattern` carries.
     fn pattern_message(value: &str, path: &str, model_pattern: &str) -> String {
+        format!(
+            "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
+             constraint: {}",
+            pattern_requirement(model_pattern)
+        )
+    }
+
+    /// The requirement clause for a `@pattern`, over the expression as a refusal must report
+    /// it: the body of the model's whole-value expression. The model's own text is in the row
+    /// constants above rather than taken from the service, and the pair is dropped here
+    /// rather than by the implementation's reading of it, so a wrong constant or a wrong
+    /// rendering cannot make a row pass.
+    fn pattern_requirement(model_pattern: &str) -> String {
         let published = model_pattern
             .strip_prefix('^')
             .and_then(|body| body.strip_suffix('$'))
             .unwrap_or_else(|| {
                 panic!("the modelled pattern {model_pattern:?} must wrap the whole value")
             });
+        format!("Member must satisfy regular expression pattern: {published}")
+    }
+
+    /// The same message for a constraint an ELEMENT of a list broke: it is reported at the
+    /// member the list sat at, quoting the whole collection, over the element shape's whole
+    /// declared set — its `@length` maximum, its minimum, then the expression.
+    fn element_set_message(
+        collection: &str,
+        path: &str,
+        length_bounds: &[usize; 2],
+        model_pattern: &str,
+    ) -> String {
+        let [max, min] = length_bounds;
         format!(
-            "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: {published}"
+            "1 validation error detected: Value '{collection}' at '{path}' failed to satisfy \
+             constraint: Member must satisfy constraint: [Member must have length less than or \
+             equal to {max}, Member must have length greater than or equal to {min}, {}]",
+            pattern_requirement(model_pattern)
         )
     }
 
@@ -1113,7 +1138,12 @@ async fn a_pattern_refusal_reports_the_expression_the_service_publishes() {
             "RemoveTargets Ids element outside TargetId's pattern",
             "RemoveTargets",
             json!({ "Rule": "ok-rule", "Ids": ["bad id!"] }),
-            pattern_message("bad id!", "ids.1.member", TARGET_ID_PATTERN),
+            // A constraint an ELEMENT broke is reported at the member the list sat at, over
+            // the element shape's whole set, so the published expression is the last
+            // requirement of that set (`tests/all/collection_element_refusals.rs` is that
+            // rule's own suite). `TargetId` is `@length 1..64` beside its expression
+            // (`smithy_query(query="shape", shape="TargetIdList")`).
+            element_set_message("[bad id!]", "ids", &[64, 1], TARGET_ID_PATTERN),
         ),
         (
             "PutEvents EndpointId outside EndpointId's pattern",

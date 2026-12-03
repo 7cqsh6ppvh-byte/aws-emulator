@@ -56,6 +56,7 @@ use service_common::validation::SubmittedEcho;
 // The order this service states the clauses of one refusal in: a member's `@pattern`
 // requirement before the bounds on it. The tree's one statement of that order.
 use service_common::validation_message::in_pattern_first_order;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::state::cloudtrail_data_events::EventBusDataEvents;
@@ -72,6 +73,10 @@ mod arn_valued_members;
 /// of a dead-letter destination: the ARN-format refusal that member's form is checked with
 /// wherever a handler writes it.
 mod dead_letter_destination;
+
+/// Where this service reports a constraint one ELEMENT of a collection broke — at the member
+/// the collection sat at, over the element shape's whole set — and how that clause is built.
+mod collection_element_refusals;
 
 /// The error code this service answers an input-constraint violation with: the
 /// `ValidationException` the framework itself would have chosen for this
@@ -155,18 +160,40 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
 /// expression clause first, so a value outside both is refused for its grammar
 /// first and its size second.
 ///
+/// A constraint one ELEMENT of a collection broke is stated at the member the
+/// collection sat at, over the element shape's whole set and quoting the
+/// collection `quoted_collection` answers with ([`collection_element_refusals`]);
+/// every other violation keeps its own clause and its own path.
+///
 /// `None` declines the whole refusal — see [`constraint_clause`].
-fn constraint_envelope(violations: &[Violation]) -> Option<String> {
+fn constraint_envelope(
+    violations: &[Violation],
+    quoted_collection: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
     // A dead-letter destination's ARN states the ARN-format refusal its form is
     // checked with wherever a handler writes it, rather than the model's
     // minimum-length clause ([`dead_letter_destination`]).
     if let Some(refusal) = dead_letter_destination::form_refusal(violations) {
         return Some(refusal);
     }
-    let clauses: Vec<String> = in_pattern_first_order(violations)
-        .into_iter()
-        .map(|violation| constraint_clause(&enum_value_sets::as_this_service_states_it(violation)))
-        .collect::<Option<Vec<_>>>()?;
+    let mut clauses: Vec<String> = Vec::new();
+    // An identical clause is stated ONCE: a clause grouped at a collection member names
+    // that member, the collection it held and the whole set its elements must satisfy, so
+    // two offending elements of one list — and two constraints one element broke — are one
+    // validation error about one member. Recognised through a set rather than by rescanning
+    // the clauses already collected, so the cost stays linear in the violation count.
+    let mut stated: HashSet<String> = HashSet::new();
+    for violation in in_pattern_first_order(violations) {
+        let violation = enum_value_sets::as_this_service_states_it(violation);
+        let clause =
+            match collection_element_refusals::element_set_clause(&violation, quoted_collection) {
+                Some(grouped) => grouped,
+                None => constraint_clause(&violation)?,
+            };
+        if stated.insert(clause.clone()) {
+            clauses.push(clause);
+        }
+    }
     if clauses.is_empty() {
         return None;
     }
@@ -278,17 +305,28 @@ where
             // The protocol is read, used and dropped inside this one statement:
             // `&dyn ErasedServiceDefinition` is not `Sync`, so holding it across
             // the await below would make this future non-`Send`.
-            let refused: Vec<Violation> =
-                ::service_common::validation::refusing_violations_with_printed_echoes_over::<Op>(
+            //
+            // The walk hands back TWO things: each violation with how a clause can
+            // state the value it is about, and how every member POSITION of the
+            // request renders — which is what a clause stated at a COLLECTION
+            // member quotes, a value no violation carries
+            // ([`collection_element_refusals`]). A `@sensitive` value renders as
+            // the marker that stands for a withheld one, so a quoted collection
+            // discloses none of the credential members this model declares.
+            let (collected, collections) =
+                ::service_common::validation::refusing_violations_with_printed_echoes_redacting_over::<Op>(
                     svc.definition().protocol(),
                     req,
                     MAX_ECHO_POSITIONS,
                     crate::ops::put_events::PRINTED_ENTRY_MEMBERS,
-                )
+                );
+            let refused: Vec<Violation> = collected
                 .into_iter()
                 .map(|(violation, echo)| quoting_the_submitted_value(violation, echo))
                 .collect();
-            if let Some(message) = constraint_envelope(&refused) {
+            if let Some(message) =
+                constraint_envelope(&refused, &|path| collections.get(path).cloned())
+            {
                 return svc.definition().refusal_response(
                     aws_smithy_schema_server::ProtocolError::Invalid(refused),
                     Some(Refused {
@@ -568,7 +606,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         match refusal {
             Refusal::Invalid(violations) => Some(Refused {
                 code: VALIDATION_EXCEPTION.to_string(),
-                message: constraint_envelope(violations)?,
+                // This seam is handed the violations ALONE, never the request they
+                // were found in, so no collection of that request can be quoted
+                // here: a constraint one element of a collection broke keeps the
+                // framework's own clause about the element rather than being
+                // grouped without the value AWS states beside it
+                // ([`collection_element_refusals`]). Every refusal of a modelled
+                // operation is worded in the wrapper above, which holds the
+                // request; what reaches here is a refusal found after it
+                // (a body the collecting walk could not read at all).
+                message: constraint_envelope(violations, &|_| None)?,
             }),
             _ => None,
         }

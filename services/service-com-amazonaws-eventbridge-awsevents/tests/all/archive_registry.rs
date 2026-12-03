@@ -856,6 +856,15 @@ async fn delete_archive_is_not_blocked_by_a_replay_and_frees_its_bus() {
 /// that names another bus, and a filter that names a rule of another bus, are each
 /// refused with AWS's sentence for that member — the WORDING is the requirement, not
 /// only the code.
+///
+/// A filter that is not the ARN of a RULE at all is a different mistake and carries a
+/// different sentence: `FilterArns` is "a list of ARNs for rules to replay events to"
+/// (`ReplayDestination$FilterArns`), so such a value names nothing on any bus and the
+/// requirement it failed is the KIND of ARN it has to hold. The rows below span both
+/// sentences, and the form rows differ along what makes the value no rule ARN: another
+/// resource kind of this service, no ARN at all, and a rule name past the modelled
+/// grammar (`RuleName` is `@length 1..64`,
+/// `smithy_query(query="shape", shape="RuleName")`).
 #[tokio::test]
 async fn start_replay_refuses_leaving_the_event_bus_the_events_were_archived_from() {
     let router = emulator();
@@ -884,9 +893,17 @@ async fn start_replay_refuses_leaving_the_event_bus_the_events_were_archived_fro
         engine::emulator_account_id()
     );
 
+    // A rule name one character past `RuleName`'s modelled maximum, which no rule of
+    // any account carries, so an ARN carrying it is no rule ARN.
+    let past_the_rule_name = format!(
+        "arn:aws:events:{REGION}:{}:rule/{}",
+        engine::emulator_account_id(),
+        "r".repeat(65)
+    );
+
     let now = ::aws_smithy_types::DateTime::from(::std::time::SystemTime::now()).secs();
     // (case, the Destination, the error code and the sentence it is refused with)
-    let rows: [(&str, Value, &str, String); 3] = [
+    let rows: [(&str, Value, &str, String); 6] = [
         (
             "a destination that is not the bus the events were archived from",
             json!({ "Arn": other }),
@@ -911,6 +928,27 @@ async fn start_replay_refuses_leaving_the_event_bus_the_events_were_archived_fro
             json!({ "Arn": source, "FilterArns": [absent_rule] }),
             "ResourceNotFoundException",
             state::no_such_rule("source-bus", "nobody-put-this"),
+        ),
+        (
+            "a filter holding an event bus ARN, which is no rule ARN",
+            json!({ "Arn": source, "FilterArns": [source.clone()] }),
+            "ValidationException",
+            "Parameter Destination.FilterArns is not valid. Reason: Must contain rules ARNs."
+                .to_string(),
+        ),
+        (
+            "a filter holding text that is no ARN at all",
+            json!({ "Arn": source, "FilterArns": ["source-rule"] }),
+            "ValidationException",
+            "Parameter Destination.FilterArns is not valid. Reason: Must contain rules ARNs."
+                .to_string(),
+        ),
+        (
+            "a filter whose rule name is past the modelled grammar",
+            json!({ "Arn": source, "FilterArns": [past_the_rule_name] }),
+            "ValidationException",
+            "Parameter Destination.FilterArns is not valid. Reason: Must contain rules ARNs."
+                .to_string(),
         ),
     ];
 

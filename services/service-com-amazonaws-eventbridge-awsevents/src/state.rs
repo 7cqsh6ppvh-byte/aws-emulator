@@ -3606,14 +3606,10 @@ pub fn parse_tagged_resource(arn: &str, request_region: &str) -> Result<TaggedRe
             name: name.to_string(),
         });
     }
-    if let Some(path) = resource.strip_prefix("rule/") {
-        let (event_bus_name, name) = match path.rsplit_once('/') {
-            Some((bus, name)) => (bus, name),
-            None => (DEFAULT_EVENT_BUS_NAME, path),
-        };
-        if !is_event_bus_name(event_bus_name) || !is_rule_name(name) {
+    if arn_form::names_a_rule(resource) {
+        let Some((event_bus_name, name)) = arn_form::rule_in_resource(resource) else {
             return Err(malformed());
-        }
+        };
         return Ok(TaggedResource::Rule {
             region,
             event_bus_name: event_bus_name.to_string(),

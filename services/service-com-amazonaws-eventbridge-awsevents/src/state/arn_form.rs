@@ -76,6 +76,46 @@ fn is_name_character(character: char) -> bool {
     character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
 }
 
+/// The resource TYPE a rule's ARN names, with the separator its names follow:
+/// `arn:…:events:…:rule/<name>` for a rule of the `default` bus and
+/// `arn:…:events:…:rule/<bus>/<name>` for any other ([`super::rule_arn`] mints
+/// both).
+const RULE_RESOURCE: &str = "rule/";
+
+/// Whether an `events` ARN's RESOURCE segment names a rule at all, whatever names
+/// it carries.
+///
+/// The question that tells a rule ARN whose FORM is wrong from a well-formed ARN
+/// addressing another resource kind, which this service refuses in different words
+/// ([`not_a_tagged_resource`]) — so the two are asked separately, this one first.
+pub fn names_a_rule(resource: &str) -> bool {
+    resource.starts_with(RULE_RESOURCE)
+}
+
+/// The event bus and the rule an `events` ARN's RESOURCE segment names, or `None`
+/// when it names no rule that any account could hold.
+///
+/// A rule name carries no `/` (`RuleName`'s pattern `^[\.\-_A-Za-z0-9]+$`) while a
+/// bus name may (a partner bus), so the rule is the text after the LAST separator
+/// and the bus is everything between the resource type and it; a resource naming no
+/// bus at all is a rule of the account's `default` bus, which is the form this
+/// service mints for one. Each half is held to the name its own resource's modelled
+/// grammar admits ([`is_rule_name`], [`is_event_bus_name`]), for the reason the
+/// module header states.
+///
+/// The ONE reading of that segment, shared by [`super::parse_tagged_resource`] and
+/// so by [`super::rule_named_by_arn`], so no member carrying a rule ARN can admit
+/// one another member refuses. Whether the rule EXISTS is the store's answer, never
+/// this reading's.
+pub fn rule_in_resource(resource: &str) -> Option<(&str, &str)> {
+    let path = resource.strip_prefix(RULE_RESOURCE)?;
+    let (event_bus_name, name) = match path.rsplit_once('/') {
+        Some(split) => split,
+        None => (super::DEFAULT_EVENT_BUS_NAME, path),
+    };
+    (is_event_bus_name(event_bus_name) && is_rule_name(name)).then_some((event_bus_name, name))
+}
+
 /// Why `value` is no ARN, or `None` when it is one.
 ///
 /// For a member the model constrains by LENGTH alone: nothing about the resource
@@ -176,6 +216,73 @@ mod tests {
             assert_eq!(
                 admitted, expected,
                 "case {case:?}: expected is_rule_name to be {expected}, got {admitted}"
+            );
+        }
+    }
+
+    /// The RESOURCE segment of a rule's ARN is read as exactly the two forms this
+    /// service mints one in, each name held to its own grammar — and the bus a
+    /// segment naming none is the account's `default` one.
+    ///
+    /// The whole ARN around it (its fields, its vendor) is the shared parse's, read
+    /// through [`super::parse_tagged_resource`] and so through
+    /// [`super::rule_named_by_arn`]; this is the segment half alone, which is this
+    /// module's.
+    #[test]
+    fn a_rule_arn_is_the_minted_form() {
+        let long_rule = "r".repeat(MAX_RULE_NAME_CHARS);
+        let over_long_rule = "r".repeat(MAX_RULE_NAME_CHARS + 1);
+        let on_default = format!("rule/{long_rule}");
+        let past_the_name = format!("rule/{over_long_rule}");
+        // (case, the resource segment, the bus and the rule it names)
+        type Row<'r> = (&'r str, &'r str, Option<(&'r str, &'r str)>);
+        let rows: [Row; 9] = [
+            (
+                "a rule of the default bus, which the segment names implicitly",
+                "rule/a-rule",
+                Some((super::super::DEFAULT_EVENT_BUS_NAME, "a-rule")),
+            ),
+            (
+                "a rule of a named bus",
+                "rule/a-bus/a-rule",
+                Some(("a-bus", "a-rule")),
+            ),
+            (
+                "a rule of a partner bus, whose name carries separators",
+                "rule/aws.partner/example.com/1/a-rule",
+                Some(("aws.partner/example.com/1", "a-rule")),
+            ),
+            (
+                "the longest rule name",
+                on_default.as_str(),
+                Some((super::super::DEFAULT_EVENT_BUS_NAME, long_rule.as_str())),
+            ),
+            (
+                "one character past the rule name's maximum",
+                past_the_name.as_str(),
+                None,
+            ),
+            ("an event bus's segment, which names no rule", "event-bus/a-bus", None),
+            (
+                "an empty bus segment, which no bus can be named",
+                "rule//a-rule",
+                None,
+            ),
+            ("the resource type with no name after it", "rule/", None),
+            ("a bare rule name, which is no resource segment", "a-rule", None),
+        ];
+        for (case, resource, expected) in rows {
+            let named = rule_in_resource(resource);
+            assert_eq!(
+                named, expected,
+                "case {case:?}: expected rule_in_resource({resource:?}) to be {expected:?}, got \
+                 {named:?}"
+            );
+            assert_eq!(
+                names_a_rule(resource),
+                resource.starts_with("rule/"),
+                "case {case:?}: a segment opening with the rule resource type names a rule, \
+                 whatever names it carries"
             );
         }
     }

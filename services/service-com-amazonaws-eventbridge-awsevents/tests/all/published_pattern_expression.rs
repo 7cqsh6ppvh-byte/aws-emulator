@@ -22,9 +22,15 @@
 //!
 //! The rows span the class rather than one case: they differ along the shape (five of them,
 //! both published forms), the operation (nine, over creates, updates and reads), the member
-//! (a key identifier, a name, an event-source name, a list element), the depth the member
-//! sits at, and what makes the submitted value violate its expression (a character the
-//! expression admits nowhere, a space, a missing segment).
+//! (a key identifier, a name, an event-source name, a member of a list element), the depth
+//! the member sits at, and what makes the submitted value violate its expression (a
+//! character the expression admits nowhere, a space, a missing segment).
+//!
+//! One position is NOT among them: a constraint an ELEMENT of a list broke is reported at the
+//! member the list sat at, over the element shape's whole set, so the expression this rule is
+//! about sits inside that nested set rather than in a clause of its own
+//! (`tests/all/collection_element_refusals.rs` is that rule's suite, and asserts this same
+//! rendering inside it).
 
 use std::sync::Arc;
 
@@ -284,11 +290,17 @@ async fn a_pattern_refusal_quotes_the_expression_the_shape_is_published_with() {
             Quoting::WithoutTheWholeValuePair,
         ),
         (
-            "RemoveTargets' Ids element",
-            "RemoveTargets",
-            json!({ "Rule": "a-rule", "Ids": ["bad id!"] }),
+            "PutTargets' target Id, a member inside a list ELEMENT",
+            "PutTargets",
+            json!({
+                "Rule": "a-rule",
+                "Targets": [{
+                    "Id": "bad id!",
+                    "Arn": "arn:aws:sqs:us-west-2:000000000000:a-queue",
+                }],
+            }),
             "bad id!",
-            "ids.1.member",
+            "targets.1.member.id",
             TARGET_ID_PATTERN,
             Quoting::WithoutTheWholeValuePair,
         ),
