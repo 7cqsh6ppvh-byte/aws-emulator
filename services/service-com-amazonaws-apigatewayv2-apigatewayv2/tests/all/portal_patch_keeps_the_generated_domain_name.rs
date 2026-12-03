@@ -10,7 +10,7 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
-//! > address the portal's readers hand a consumer. The service MINTS it for the portal and
+//! > domain name the portal's readers hand a consumer. The service MINTS it for the portal and
 //! > settles it ONCE, by the create, so a patch is not a caller's way to move it: whatever an
 //! > `UpdatePortal` rewrites, its answer and every later read carry that one value.
 //!

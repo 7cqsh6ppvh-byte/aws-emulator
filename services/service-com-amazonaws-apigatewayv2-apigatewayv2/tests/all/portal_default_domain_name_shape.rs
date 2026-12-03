@@ -9,12 +9,12 @@
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is "the portal default domain
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
-//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): the one address
+//! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): the one domain name
 //! > the portal's readers hand a consumer, which the service MINTS for the portal and settles
 //! > ONCE, when the portal is created. It is a fact of the portal, so no later call moves it:
 //! > every reader answers that one value, whichever endpoint the READING client happens to
-//! > reach this emulator at. That the value is an address this emulator answers the portal's
-//! > site at is `portal_default_domain_is_dialable`'s subject.
+//! > reach this emulator at. That the value is a DNS name rather than a listener authority is
+//! > `portal_read_and_update_publish_a_domain_name`'s subject.
 //!
 //! What the sibling suite `portal_default_domain_name_is_generated` spans is the operations
 //! that report the member and the endpoint the CREATE was addressed at. What is spanned HERE is

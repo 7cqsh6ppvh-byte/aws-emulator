@@ -9,10 +9,11 @@
 //! and asks for its root expects the portal's site, and expects to stop getting it once
 //! `DisablePortal` has taken the publication down.
 //!
-//! A name in the zone AWS generates those domains in resolves nowhere on this machine, so the
-//! host that member carries is one of this emulator's own: each portal is given a socket
-//! ([`crate::state::portal_transport`]) whose `host:port` the portal's default domain and its
-//! URL-typed members alike carry, and which answers for it ([`super::portal`] claims both).
+//! A name in the zone AWS generates those domains in resolves nowhere on this machine, so each
+//! portal is also given a socket ([`crate::state::portal_transport`]) whose `host:port` the
+//! portal's URL-typed members carry — the address a client of this machine dials to reach the
+//! generated domain's site, which that domain's own member cannot carry because a port is no
+//! part of a name ([`super::portal`] claims both).
 //! This module is the handler the core hands each connection accepted there:
 //!
 //! 1. encryption is negotiated in band, because the address is published for `https` callers

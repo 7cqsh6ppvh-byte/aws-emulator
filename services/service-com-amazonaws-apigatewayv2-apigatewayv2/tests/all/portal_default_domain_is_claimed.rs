@@ -13,9 +13,10 @@
 //! > value this emulator announces is one it CLAIMS for that portal — a request addressed
 //! > there is decided by THIS service, with the refusal a portal that has nothing live earns
 //! > before a publish and that portal's own page once a publish has settled, and never with
-//! > the front door's answer for a request no service claimed. A host no client of this
-//! > machine reaches would announce an address that answers nothing, so what is announced is
-//! > the address of the socket this emulator serves the portal on.
+//! > the front door's answer for a request no service claimed. A name in the zone AWS
+//! > generates those domains in resolves nowhere near this process, so what is announced is a
+//! > name in a zone this emulator may announce in, served at the socket it opened for the
+//! > portal.
 //!
 //! The rows span what the rule generalises over: how many portal products the portal includes
 //! (none, the one the recorded case carried, and two), the `EndpointConfiguration` the create
@@ -25,9 +26,9 @@
 //! own AWS host).
 //!
 //! The second test is the one an emulator that can open NO socket for the portal takes —
-//! what a host driving this emulator in process hands it: a portal with no address of its own
-//! announces the name generated from its own id and Region there, and that name is claimed
-//! for the portal just the same.
+//! what a host driving this emulator in process hands it: the portal announces the same
+//! generated name there, and that name is claimed
+//! for the portal just the same, the site being served on this emulator's own endpoint.
 //!
 //! The sibling suites assert what the name answers (`portal_data_plane`), that the address is
 //! dialable over a real connection (`portal_published_address`,

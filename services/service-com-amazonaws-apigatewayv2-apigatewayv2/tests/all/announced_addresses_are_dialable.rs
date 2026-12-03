@@ -18,9 +18,10 @@
 //! > so announcing one announces an address nothing reaches.
 //!
 //! A member that hands a caller a value it writes in a `Host` header rather than a URL it
-//! fetches names the same address without the scheme and path a URL carries:
-//! `EndpointConfigurationResponse$PortalDefaultDomainName` is the portal's default domain
-//! "generated and managed by API Gateway", asserted over real connections by
+//! fetches is not an address at all: `EndpointConfigurationResponse$PortalDefaultDomainName`
+//! is the portal's default domain "generated and managed by API Gateway", a NAME this service
+//! answers for host-style at the address below, asserted by
+//! `portal_read_and_update_publish_a_domain_name` and
 //! `portal_default_domain_is_dialable`.
 //!
 //! The rows span what the rule generalises over: the resource whose address is announced (an
@@ -211,8 +212,8 @@ async fn announced(emulator: &MultiServiceRouter, row: &Row, host: &str) -> (Str
             let portal_id = as_str(&created, "portalId");
             // The member that hands a client a URL for the portal's site is the URL-typed
             // one: `Preview$PreviewUrl`, reported once a preview has been started.
-            // (`EndpointConfigurationResponse$PortalDefaultDomainName` names the same address
-            // without a scheme or a path, and is
+            // (`EndpointConfigurationResponse$PortalDefaultDomainName` is the NAME served at
+            // that same address, and is
             // `portal_default_domain_is_dialable`'s subject.)
             let (status, started) = call_at_host(
                 emulator,

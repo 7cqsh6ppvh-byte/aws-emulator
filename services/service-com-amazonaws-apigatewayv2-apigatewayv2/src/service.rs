@@ -185,9 +185,10 @@ pub mod websocket;
 pub mod domain_name_socket;
 // `pub` for the same reason: `portal_socket::open_for_portal` is called by the operation that
 // mints a portal, which is what opens that portal's socket and gives the record the `host:port`
-// its `EndpointConfigurationResponse$PortalDefaultDomainName` and its URL-typed members
-// (`Preview$PreviewUrl`) send a client to. A portal this emulator could open no socket for
-// announces the name generated from its own id and Region instead.
+// its URL-typed members (`Preview$PreviewUrl`) send a client to — the address that reaches the
+// site its generated
+// `EndpointConfigurationResponse$PortalDefaultDomainName` names. A portal this emulator could
+// open no socket for sends a client to its own site path on this emulator's front door instead.
 pub mod portal_socket;
 // `pub` for the same reason: `invoke_plane_socket::ensure_published` is called by the
 // operations that mint an HTTP api, which is what opens the socket this emulator publishes an

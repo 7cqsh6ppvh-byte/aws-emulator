@@ -216,8 +216,7 @@ fn resolve<'s, 'r>(
 ///   to the site carries (`Preview$PreviewUrl`), so a client that fetches one of those URLs is
 ///   answered by this plane. (A portal this emulator could open no socket for carries its own
 ///   path there instead, which the path-style resolution above claims.)
-/// * the default domain it publishes — the address this emulator serves the portal's site at,
-///   or the generated NAME for a portal it could open no socket for
+/// * the default domain it publishes — the NAME this service generated for the portal
 ///   ([`crate::state::announced_portal_default_domain_name`]), which a consumer writes in a
 ///   `Host` header;
 /// * and the `DomainName` the account brought ("You can provide a custom domain to override

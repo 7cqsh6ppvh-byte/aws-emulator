@@ -9,10 +9,11 @@
 //!
 //! > `EndpointConfigurationResponse$PortalDefaultDomainName` is the default domain this
 //! > service mints for the portal — "generated and managed by API Gateway" — so it carries the
-//! > address this emulator serves that site at and nothing else, and it is a host THIS
+//! > NAME generated for that portal and nothing else, and it is a host THIS
 //! > emulator answers for: a request addressed to it is served the build of the portal's last
 //! > settled publish at its root, is refused while the portal has nothing live, and reaches
-//! > nothing at all once the portal is deleted. The same `host:port` travels in the portal's
+//! > nothing at all once the portal is deleted. The ADDRESS that name's site is served at
+//! > travels in the portal's
 //! > URL-typed members (`Preview$PreviewUrl`), with the scheme and path a URL needs.
 //!
 //! The sibling suites (`portal_data_plane`, `portal_publication_revocation`) assert WHAT that

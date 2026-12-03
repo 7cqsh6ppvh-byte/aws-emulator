@@ -4025,9 +4025,9 @@ pub const PORTAL_ENDPOINT_LABEL: &str = "portal";
 /// a name of its own in ([`announced_portal_default_domain_name`]), and everything between
 /// them is this fixed text.
 ///
-/// A generated NAME is what the member carries only where this emulator serves the portal at
-/// no address at all: where it opened a socket for the portal, the member carries that
-/// socket's address, because that is the host a consumer reaches the portal's site at (see
+/// A generated NAME is what the member carries wherever the portal is served: the ADDRESS this
+/// emulator answers the site at is a socket's, and an address with a port belongs in the
+/// portal's URL-typed members rather than in one typed as a domain name (see
 /// `crate::ops::create_portal`).
 const PORTAL_DEFAULT_DOMAIN_ID_PREFIX: &str = "p-";
 const PORTAL_DEFAULT_DOMAIN_LABEL: &str = "apigw-portal";
@@ -4045,20 +4045,19 @@ pub fn portal_default_domain_name(portal_id: &str, region: &str, zone: &str) -> 
     )
 }
 
-/// The default domain name this emulator announces for a portal it serves at NO ADDRESS: the
-/// name generated from the portal's own id and the Region it lives in
-/// ([`portal_default_domain_name`]), in the zone this emulator may announce a name of its own
-/// in.
+/// The default domain name this emulator announces for a portal: the name generated from the
+/// portal's own id and the Region it lives in ([`portal_default_domain_name`]), in the zone
+/// this emulator may announce a name of its own in.
 ///
 /// `EndpointConfigurationResponse$PortalDefaultDomainName` is the one host a consumer of the
 /// portal is handed — "this domain name is generated and managed by API Gateway" — so what it
-/// carries is the host this emulator ANSWERS that portal's website at: the address of the
-/// socket the core opened for it (`crate::ops::create_portal`). This generated name is the
-/// fallback for an emulator that could open none and is reached at no address either — one
-/// driven in process, with no socket behind it — where there is no address of this process to
-/// name at all.
+/// carries is a domain NAME: a dotted sequence of host labels, which a consumer writes in a
+/// `Host` header and points a DNS alias at (the `PortalDomainHostedZoneId` beside it is for
+/// exactly that). Neither a port nor a bare address literal can play either part, so the
+/// address a socket of this emulator landed on is never spliced into this member; the portal's
+/// URL-typed members announce that address instead ([`portal_preview_url`]).
 ///
-/// The zone is then the one this emulator may announce a name of its own in (the workspace's
+/// The zone is the one this emulator may announce a name of its own in (the workspace's
 /// one reading of that question,
 /// `service_common::data_plane_addressing::announced_zone_of_authority`:
 /// the zone of the endpoint the request reached this emulator on, and the loopback zone
@@ -4116,10 +4115,9 @@ pub fn portal_preview_url(site_base: &str) -> String {
 ///
 /// It is the portal's own path on this emulator's front door, which is where the site is
 /// served when the portal has no socket of its own — and a path belongs in no domain-name
-/// member, which is why `EndpointConfigurationResponse$PortalDefaultDomainName` falls back to
-/// the generated NAME there instead ([`announced_portal_default_domain_name`]) rather than to
-/// this. Where the portal DID get a socket, that socket's `host:port` is both this base and
-/// what the member publishes.
+/// member, which is why `EndpointConfigurationResponse$PortalDefaultDomainName` carries the
+/// generated NAME ([`announced_portal_default_domain_name`]) rather than this, or the
+/// `host:port` of the socket where the portal got one.
 ///
 /// A URL a client FETCHES has to lead back to this emulator, so this names an address this
 /// process is REACHED at:

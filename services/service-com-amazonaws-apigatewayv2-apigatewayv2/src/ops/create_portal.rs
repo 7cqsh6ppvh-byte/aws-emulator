@@ -5,7 +5,8 @@
 //! portal's website on (`crate::service::portal_socket`) and keeps that socket's `host:port`
 //! as the base of the portal's URL-typed members, mints the portal's default domain NAME from
 //! its own id and Region (`crate::state::announced_portal_default_domain_name`, the name this
-//! service then answers for host-style), resolves the endpoint configuration the request asked
+//! service then answers for host-style — a domain name, never a listener's authority),
+//! resolves the endpoint configuration the request asked
 //! for, persists a [`crate::state::Portal`] record under that id, and answers with that STORED
 //! record. This is the ONLY file to touch for this operation.
 //!
@@ -312,23 +313,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         // "The portal default domain name. This domain name is generated and managed by API
-        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is the
-        // one host a consumer of this portal is handed, so what this emulator fills it with is
-        // the host it ANSWERS that portal's website at — the ADDRESS of the socket the core
-        // opened for the portal, which a client on this machine reaches the site at. A name in
-        // the zone AWS generates those domains in resolves nowhere near this process, so a
-        // consumer could reach no portal at one; the generated name is the fallback for a
-        // portal this emulator could open no socket for
+        // Gateway" (`EndpointConfigurationResponse$PortalDefaultDomainName`): the member is a
+        // domain NAME the service generates, so it carries a dotted sequence of host labels and
+        // nothing else. A consumer writes it in a `Host` header and points a DNS alias at it —
+        // the `PortalDomainHostedZoneId` beside it is for exactly that — and neither a port nor
+        // a bare address literal can play either part, so no listener's authority belongs here
+        // whatever address this emulator ends up serving the site at. It is minted from the
+        // portal's own id and the Region it lives in
         // (`crate::state::announced_portal_default_domain_name`, which states the whole rule),
-        // because the address the site is served at is then this emulator's front door and a
-        // PATH on it, and no path belongs in this member. The portal data plane claims whatever
-        // each portal RECORDS here (`crate::service::portal`), so the domain announced is one
-        // this emulator serves the portal's site on either way.
-        let (site_base, socket, portal_default_domain_name) = match opened {
-            Ok(opened) => {
-                let announced = opened.authority.clone();
-                (opened.authority, Some(opened.listener), announced)
-            }
+        // and this service ANSWERS for the name it minted, host-style
+        // (`crate::service::portal`, which claims whatever each portal RECORDS here). The
+        // ADDRESS a client of this machine dials is the socket's, which the portal's URL-typed
+        // members carry (`Preview$PreviewUrl`) through `site_base` below.
+        let portal_default_domain_name = crate::state::announced_portal_default_domain_name(
+            &portal_id,
+            &region,
+            ctx.parts(),
+            ctx.endpoint().as_str(),
+        );
+        let (site_base, socket) = match opened {
+            Ok(opened) => (opened.authority, Some(opened.listener)),
             Err(reason) => {
                 // An emulator that could not open a socket for this portal serves the site
                 // at the portal's own endpoint on this emulator's front door, which is the
@@ -349,12 +353,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ctx.endpoint().as_str(),
                     ),
                     ::std::option::Option::None,
-                    crate::state::announced_portal_default_domain_name(
-                        &portal_id,
-                        &region,
-                        ctx.parts(),
-                        ctx.endpoint().as_str(),
-                    ),
                 )
             }
         };

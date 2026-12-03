@@ -3,11 +3,11 @@
 //! The FORM of the default domain a portal publishes, on every operation that reports a
 //! portal.
 //!
-//! (The file's NAME predates the corrected reading below, and the tooling a fix is made with
-//! cannot rename a file: what the member carries is an address this emulator answers at, which
-//! IS a host with the port its listener landed on. `portal_default_domain_is_dialable` states
-//! that rule and asserts it over real connections; what is asserted HERE is that every reader
-//! reports the one value the create settled, and that this service answers for it.)
+//! (What is asserted HERE is that every reader reports the one value the create settled, and
+//! that this service answers for it; the FORM that value takes — a DNS name, never a listener
+//! authority — is `portal_read_and_update_publish_a_domain_name`'s subject, and the address a
+//! client of this machine dials to reach that name's site is
+//! `portal_default_domain_is_dialable`'s.)
 //!
 //! The rule, one level above the recorded cases that filed the issue (a `CreatePortal`, a
 //! `GetPortal` and an `UpdatePortal` whose `endpointConfiguration.portalDefaultDomainName` was
@@ -18,17 +18,16 @@
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and it is the one
 //! > host a consumer of the portal addresses its site by, so this emulator fills it with the
-//! > address it ANSWERS that site at — the `host:port` of the socket the core opened for the
-//! > portal — because a name in the zone AWS generates those domains in resolves nowhere near
-//! > this process. It carries no scheme and no path, because a client writes
-//! > it in a `Host` header
-//! > rather than fetching it as a URL. The value is settled ONCE, by the create, so every
+//! > NAME it generates for the portal from that portal's own id and Region. It carries no
+//! > scheme, no path and no `:<port>` suffix, because a client writes it in a `Host` header and
+//! > points a DNS alias at it rather than dialling it as an address.
+//! > The value is settled ONCE, by the create, so every
 //! > operation that reports the portal reports that one value and no later caller's endpoint
 //! > moves it; and this service ANSWERS for it, so a request addressed there is refused while
 //! > the portal has nothing live and is served the portal's page once a publish has settled.
 //! > The URL-typed members that send a client to the site (`Preview$PreviewUrl`, asserted by
-//! > `announced_addresses_are_dialable` and `portal_published_address`) carry that same
-//! > address with the scheme and path a URL needs.
+//! > `announced_addresses_are_dialable` and `portal_published_address`) carry the ADDRESS that
+//! > site is served at, with the scheme and path a URL needs.
 //!
 //! The rows span what the rule generalises over: the endpoint the create was addressed at
 //! (this service's own AWS host, the emulator's own endpoint as an IP literal with and without

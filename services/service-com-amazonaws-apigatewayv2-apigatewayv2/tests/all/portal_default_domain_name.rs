@@ -9,9 +9,10 @@
 //! > name. This domain name is generated and managed by API Gateway", typed
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`), and a client
-//! > writes the value in a `Host` header and dials it — so this emulator publishes the address
-//! > it serves that portal's site at: the `host:port` of the listener the core opened for the
-//! > portal. It is settled once, by the create, so every operation that reports the portal
+//! > writes the value in a `Host` header and points a DNS alias at it — so this emulator
+//! > publishes the NAME it generates for that portal, from the portal's own id and Region,
+//! > carrying no port, which is no part of a name. It is settled once, by the create, so every
+//! > operation that reports the portal
 //! > reports that one value; and this emulator ANSWERS for it, so a request addressed there is
 //! > refused while the portal has nothing live and is answered the portal's page once a
 //! > publish has settled.

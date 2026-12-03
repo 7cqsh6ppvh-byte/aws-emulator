@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The default domain a portal announces is the ADDRESS this emulator serves the site at, and
-//! the portal's site answers there only while it is published.
+//! The default domain a portal announces is a NAME this service generates for it, reached at
+//! the address this emulator serves the site at, and the portal's site answers there only while
+//! it is published.
 //!
 //! The rule, one level above the recorded cases (a `CreatePortal` whose
 //! `endpointConfiguration.portalDefaultDomainName` was asserted by shape rather than by
@@ -12,12 +13,12 @@
 //! > `__stringMin3Max256`
 //! > (`smithy_query(query="shape",shape="EndpointConfigurationResponse")`): the one host a
 //! > consumer of the portal is handed — which it writes in a `Host` header and points a DNS
-//! > alias at (the `PortalDomainHostedZoneId` beside it is for exactly that). So this emulator
-//! > fills it with the address it ANSWERS the site at — the `host:port` of the listener the
-//! > core opened for that portal — because a name in the zone AWS generates those domains in
-//! > resolves nowhere near this process, and a consumer handed one could reach no portal at
-//! > all. The URL-typed members that send a client to the site carry that same address with
-//! > the scheme and path a URL needs (`Preview$PreviewUrl`). A consumer that dials it reaches
+//! > alias at (the `PortalDomainHostedZoneId` beside it is for exactly that). So it is a NAME,
+//! > generated from the portal's own id and Region, carrying no `:port` suffix: a port is no
+//! > part of a name, and nothing can alias one. The address a client of this machine DIALS to
+//! > reach that name's site is the socket the core opened for the portal, which the URL-typed
+//! > members carry with the scheme and path a URL needs (`Preview$PreviewUrl`). A consumer
+//! > that dials it, addressing the published name, reaches
 //! > the portal's own site: refused while nothing is live, served once `PublishPortal` has
 //! > settled in
 //! > `PUBLISHED`, and refused again, on every later probe, once `DisablePortal` has driven the
@@ -363,9 +364,6 @@ async fn a_client_that_addresses_the_announced_default_domain_reaches_the_portal
         let portal_id = as_str(&created, "portalId");
         let published = announced(case, "CreatePortal", &created);
         assert_published_domain_name(case, &published, &portal_id);
-        // The member is the ADDRESS this emulator serves the portal's site at: a host on this
-        // machine with the port the portal's own listener answers on.
-        assert_dialable_domain(case, &published);
 
         // And the address the site is SERVED at is an address on this machine, with the port
         // the core assigned the portal's own listener, which accepts a connection.
