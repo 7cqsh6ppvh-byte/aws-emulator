@@ -1,0 +1,19 @@
+[package]
+name = "smithy-model-embed"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# The model is read and written back by the SAME JSON implementation the emulator parses a
+# model with, so a facts-only copy is the model's own document minus the entries dropped —
+# no reading of the text is done here.
+serde_json = { workspace = true }
+
+[dev-dependencies]
+# Declares one module per `tests/all/<name>.rs` suite in the single `all` test target.
+automod = { workspace = true }
+
+[lints]
+workspace = true

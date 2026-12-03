@@ -1441,207 +1441,23 @@ fn api_for(service: &str) -> Option<&'static Api> {
         .find(|api| same_service_token(api.sdk_token, service))
 }
 
-/// The Smithy MODEL of each service a call may be made to, embedded from the crate that
-/// service's own emulator is generated from — the SAME file, so nothing read out of it can
-/// drift from the surface that service serves. The include is a COMPILE-TIME read: a model
-/// that moves fails this crate's build rather than changing what a call does.
-///
-/// Which service each belongs to is stated on that service's own [`APIS`] entry
-/// ([`Api::model`]); what is read out of them is the names the service's own SDK package
-/// exports, which an `import` of that package binds, and the input members an SDK client fills
-/// in itself (`super::node_sdk_exports`, which answers both from one reading), and for a
-/// `restJson1` service where each member of a request belongs ([`super::rest_json`]).
-pub(super) const SQS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-sqs-amazonsqs/smithy-model/\
-     com-amazonaws-sqs-amazonsqs.json"
-);
-pub(super) const SNS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-sns-amazonsimplenotificationservice/smithy-model/\
-     com-amazonaws-sns-amazonsimplenotificationservice.json"
-);
-pub(super) const STS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-sts-awssecuritytokenservicev20110615/smithy-model/\
-     com-amazonaws-sts-awssecuritytokenservicev20110615.json"
-);
-pub(super) const IAM_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-iam-awsidentitymanagementv20100508/smithy-model/\
-     com-amazonaws-iam-awsidentitymanagementv20100508.json"
-);
-pub(super) const EVENTBRIDGE_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-eventbridge-awsevents/smithy-model/\
-     com-amazonaws-eventbridge-awsevents.json"
-);
-pub(super) const PIPES_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-pipes-pipes/smithy-model/\
-     com-amazonaws-pipes-pipes.json"
-);
-pub(super) const DYNAMODB_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-dynamodb-dynamodb-20120810/smithy-model/\
-     com-amazonaws-dynamodb-dynamodb-20120810.json"
-);
-pub(super) const CLOUDWATCH_LOGS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-cloudwatchlogs-logs-20140328/smithy-model/\
-     com-amazonaws-cloudwatchlogs-logs-20140328.json"
-);
-pub(super) const CLOUDWATCH_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-cloudwatch-graniteserviceversion20100801/smithy-model/\
-     com-amazonaws-cloudwatch-graniteserviceversion20100801.json"
-);
-pub(super) const SECRETSMANAGER_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-secretsmanager-secretsmanager/smithy-model/\
-     com-amazonaws-secretsmanager-secretsmanager.json"
-);
-pub(super) const SSM_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-ssm-amazonssm/smithy-model/\
-     com-amazonaws-ssm-amazonssm.json"
-);
-pub(super) const KMS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-kms-trentservice/smithy-model/\
-     com-amazonaws-kms-trentservice.json"
-);
-pub(super) const APIGATEWAY_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-apigateway-backplanecontrolservice/smithy-model/\
-     com-amazonaws-apigateway-backplanecontrolservice.json"
-);
-pub(super) const APIGATEWAYMANAGEMENTAPI_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi/\
-     smithy-model/com-amazonaws-apigatewaymanagementapi-apigatewaymanagementapi.json"
-);
-pub(super) const SES_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-ses-simpleemailservice/smithy-model/\
-     com-amazonaws-ses-simpleemailservice.json"
-);
-pub(super) const SESV2_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-sesv2-simpleemailservice-v2/smithy-model/\
-     com-amazonaws-sesv2-simpleemailservice-v2.json"
-);
-pub(super) const S3_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-s3-amazons3/smithy-model/com-amazonaws-s3-amazons3.json"
-);
-pub(super) const SFN_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-sfn-awsstepfunctions/smithy-model/\
-     com-amazonaws-sfn-awsstepfunctions.json"
-);
-pub(super) const RDS_DATA_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-rdsdata-rdsdataservice/smithy-model/\
-     com-amazonaws-rdsdata-rdsdataservice.json"
-);
-pub(super) const OPENSEARCH_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-opensearch-amazonopensearchservice/smithy-model/\
-     com-amazonaws-opensearch-amazonopensearchservice.json"
-);
-pub(super) const XRAY_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-xray-awsxray/smithy-model/\
-     com-amazonaws-xray-awsxray.json"
-);
-pub(super) const CLOUDFRONT_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-cloudfront-cloudfront2020-05-31/smithy-model/\
-     com-amazonaws-cloudfront-cloudfront2020-05-31.json"
-);
-pub(super) const RDS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-rds-amazonrdsv19/smithy-model/\
-     com-amazonaws-rds-amazonrdsv19.json"
-);
-pub(super) const GLUE_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-glue-awsglue/smithy-model/\
-     com-amazonaws-glue-awsglue.json"
-);
-pub(super) const APPCONFIGDATA_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-appconfigdata-appconfigdata/smithy-model/\
-     com-amazonaws-appconfigdata-appconfigdata.json"
-);
-pub(super) const APPCONFIG_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-appconfig-amazonappconfig/smithy-model/\
-     com-amazonaws-appconfig-amazonappconfig.json"
-);
-pub(super) const CONFIG_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-configservice-starlingdoveservice/smithy-model/\
-     com-amazonaws-configservice-starlingdoveservice.json"
-);
-pub(super) const CODEDEPLOY_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-codedeploy-codedeploy-20141006/smithy-model/\
-     com-amazonaws-codedeploy-codedeploy-20141006.json"
-);
-pub(super) const CODEPIPELINE_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-codepipeline-codepipeline-20150709/smithy-model/\
-     com-amazonaws-codepipeline-codepipeline-20150709.json"
-);
-pub(super) const REKOGNITION_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-rekognition-rekognitionservice/smithy-model/\
-     com-amazonaws-rekognition-rekognitionservice.json"
-);
-pub(super) const BEDROCK_AGENT_RUNTIME_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice/\
-     smithy-model/\
-     com-amazonaws-bedrockagentruntime-amazonbedrockagentruntimeservice.json"
-);
-pub(super) const BEDROCK_AGENT_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda/\
-     smithy-model/\
-     com-amazonaws-bedrockagent-amazonbedrockagentbuildtimelambda.json"
-);
-pub(super) const OPENSEARCHSERVERLESS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-opensearchserverless-opensearchserverless/smithy-model/\
-     com-amazonaws-opensearchserverless-opensearchserverless.json"
-);
-pub(super) const KINESIS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-kinesis-kinesis-20131202/smithy-model/\
-     com-amazonaws-kinesis-kinesis-20131202.json"
-);
-pub(super) const COGNITO_IDP_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-cognitoidentityprovider-\
-     awscognitoidentityproviderservice/smithy-model/\
-     com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice.json"
-);
-pub(super) const IOT_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-iot-awsiotservice/smithy-model/\
-     com-amazonaws-iot-awsiotservice.json"
-);
-pub(super) const IOT_DATA_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-iotdataplane-iotmoonrakerservice/smithy-model/\
-     com-amazonaws-iotdataplane-iotmoonrakerservice.json"
-);
-pub(super) const S3VECTORS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-s3vectors-s3vectors/smithy-model/\
-     com-amazonaws-s3vectors-s3vectors.json"
-);
-pub(super) const TRANSFER_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-transfer-transferservice/smithy-model/\
-     com-amazonaws-transfer-transferservice.json"
-);
-pub(super) const EC2_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-ec2-amazonec2/smithy-model/\
-     com-amazonaws-ec2-amazonec2.json"
-);
-pub(super) const CLOUDFORMATION_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-cloudformation-cloudformation/smithy-model/\
-     com-amazonaws-cloudformation-cloudformation.json"
-);
-pub(super) const SCHEDULER_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-scheduler-awschronosservice/smithy-model/\
-     com-amazonaws-scheduler-awschronosservice.json"
-);
-pub(super) const BATCH_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-batch-awsbatchv20160810/smithy-model/\
-     com-amazonaws-batch-awsbatchv20160810.json"
-);
-pub(super) const ECR_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-ecr-amazonec2containerregistry-v20150921/smithy-model/\
-     com-amazonaws-ecr-amazonec2containerregistry-v20150921.json"
-);
-pub(super) const ECS_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-ecs-amazonec2containerservicev20141113/smithy-model/\
-     com-amazonaws-ecs-amazonec2containerservicev20141113.json"
-);
-pub(super) const FSX_MODEL: &str = include_str!(
-    "../../../../service-com-amazonaws-fsx-awssimbaapiservice-v20180301/smithy-model/\
-     com-amazonaws-fsx-awssimbaapiservice-v20180301.json"
-);
-/// THIS service's own model, read the same way as every other entry's: a call a handler makes
-/// to Lambda is bound by the model this crate is generated from, so the surface a running
-/// function reaches is the surface this emulator serves.
-pub(super) const LAMBDA_MODEL: &str =
-    include_str!("../../../smithy-model/com-amazonaws-lambda-awsgirapiservice.json");
+// The Smithy MODEL of each service a call may be made to, embedded from the crate that
+// service's own emulator is generated from — the SAME file, so nothing read out of it can
+// drift from the surface that service serves. The include is a COMPILE-TIME read: a model
+// that moves fails this crate's build rather than changing what a call does.
+//
+// What is embedded is each model's WIRE FACTS: `build.rs` holds the table of which service
+// is read under which constant, and drops from every copy the entries this seam has no
+// reader for — the documentation prose, the examples, and the endpoint and smoke test cases
+// a code generator is given — rather than putting tens of megabytes of text no call consults
+// into the emulator's binary.
+//
+// Which service each belongs to is stated on that service's own `APIS` entry
+// (`Api::model`); what is read out of them is the names the service's own SDK package
+// exports, which an `import` of that package binds, and the input members an SDK client fills
+// in itself (`super::node_sdk_exports`, which answers both from one reading), and for a
+// `restJson1` service where each member of a request belongs (`super::rest_json`).
+include!(concat!(env!("OUT_DIR"), "/service_models.rs"));
 
 /// AWS X-Ray's own model, which a call to it is bound by, embedded exactly as the API
 /// Gateway model below is and for the same reason: the wire facts of its operations are that

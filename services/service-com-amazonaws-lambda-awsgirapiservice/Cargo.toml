@@ -493,11 +493,19 @@ emulator-core-build-support = { workspace = true }
 # (`state::execution::python_library`). No feature of it is built here — only the constant
 # naming where that library is — and nothing is read while a function runs.
 rustpython-pylib = { version = "0.6" }
+# Puts each model `state::execution::aws_api` reads into the build carrying only the wire
+# facts that seam reads out of it: the documentation prose, the examples and the generator's
+# endpoint and smoke test cases are dropped, so tens of megabytes of text no call consults
+# stay out of the emulator's binary.
+smithy-model-embed = { path = "../smithy-model-embed" }
 
 [dev-dependencies]
-# The one integration-test target is rooted at tests/all/main.rs, which declares one module
-# per suite file under tests/all/ rather than listing them by hand.
+# The one integration-test target is rooted at tests/all/main.rs, which declares one suite
+# per file under tests/all/ rather than listing them by hand.
 automod = { workspace = true }
+# The entries the build drops from the models it embeds, so the suite asserting what those
+# copies carry names the same set the build does rather than a second list of its own.
+smithy-model-embed = { path = "../smithy-model-embed" }
 # The VPC, subnets and security groups a function's attachment is asserted against are
 # created through Amazon EC2's OWN API in the VPC-attachment tests, and the interfaces
 # Lambda stood up are read back through its `DescribeNetworkInterfaces`: the client that
