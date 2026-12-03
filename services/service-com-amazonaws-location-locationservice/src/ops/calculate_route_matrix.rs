@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CalculateRouteMatrix
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CalculateRouteMatrix`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: calculates one route per pair of a request's `DeparturePositions` and
+//! `DestinationPositions` through the route calculator resource stored under
+//! `CalculatorName` in
+//! [`crate::state::ComAmazonawsLocationLocationserviceState::route_calculators`], or
+//! `ResourceNotFoundException` when the account holds no such resource. How a route
+//! is measured and timed, and which travel modes the calculator's own data provider
+//! calculates one at, are [`crate::state::routing`]'s; this is the only file to touch
+//! for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CalculateRouteMatrix::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The emulator holds no road network, so the positions a route is calculated from
+//! are the positions the request named: where the model documents the snapped
+//! positions as "the list of departure/origin positions used for calculation of the
+//! RouteMatrix", that is what those members report, and no coordinate is moved to a
+//! road.
 //!
 //! ## Shape of an operation
 //!
@@ -159,6 +164,11 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+/// How a route between two positions is measured and timed, and which travel modes a
+/// calculator's data provider calculates one at: shared with every other route this
+/// service calculates rather than written per operation.
+use crate::state::routing;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -231,18 +241,211 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CalculateRouteMatrix` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CalculateRouteMatrixErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CalculateRouteMatrix"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CalculateRouteMatrixErrorModeled::InternalServerException(InternalServerException {
+                message: "the Amazon Location state store is unavailable".to_string(),
+            })
+        })?;
+
+        // Both members are modelled enums with a documented default, so the request
+        // boundary already refused a value outside either one; what is left is which
+        // value this calculation runs at.
+        let travel_mode = input
+            .travel_mode
+            .unwrap_or_else(|| routing::DEFAULT_TRAVEL_MODE.to_string());
+        let distance_unit = input
+            .distance_unit
+            .unwrap_or_else(|| crate::state::DISTANCE_UNIT_KILOMETERS.to_string());
+
+        // A request states its time of departure at most once, and an instant it
+        // states has to still be ahead of the service's clock.
+        if input.departure_time.is_some() && input.depart_now.is_some() {
+            return Err(pair_validation_failed(routing::DEPARTURE_TIME_AND_DEPART_NOW));
+        }
+        if let Some(departure_time) = &input.departure_time {
+            if crate::state::from_date_time(departure_time) < crate::state::now_millis() {
+                return Err(validation_failed(
+                    routing::DEPARTURE_TIME_IN_THE_PAST.to_string(),
+                    routing::DEPARTURE_TIME_MEMBER,
+                ));
+            }
+        }
+
+        // Route preferences belong to one travel mode each, so options sent for a mode
+        // this request is not calculated at are refused rather than ignored.
+        for (sent, member, mode) in [
+            (
+                input.car_mode_options.is_some(),
+                routing::CAR_MODE_OPTIONS_MEMBER,
+                routing::TRAVEL_MODE_CAR,
+            ),
+            (
+                input.truck_mode_options.is_some(),
+                routing::TRUCK_MODE_OPTIONS_MEMBER,
+                routing::TRAVEL_MODE_TRUCK,
+            ),
+        ] {
+            if sent && travel_mode != mode {
+                return Err(validation_failed(
+                    routing::mode_options_require_travel_mode(member, mode),
+                    member,
+                ));
+            }
+        }
+
+        // The two list lengths are what size this calculation, so each is checked
+        // against the API's own maximum per list BEFORE anything is allocated from
+        // them: the matrix is then at most 350 x 350 cells however large a body
+        // arrives, and neither the work nor the response is sized by the caller.
+        for (positions, member) in [
+            (&input.departure_positions, DEPARTURE_POSITIONS_MEMBER),
+            (&input.destination_positions, DESTINATION_POSITIONS_MEMBER),
+        ] {
+            if positions.len() > routing::MAX_ROUTE_MATRIX_POSITIONS {
+                return Err(validation_failed(
+                    crate::state::max_length_refusal(
+                        member,
+                        routing::MAX_ROUTE_MATRIX_POSITIONS,
+                    ),
+                    member,
+                ));
+            }
+        }
+
+        // `Position` is `len 2..2` at the request boundary but carries no coordinate
+        // domain, so every position is read against the WGS 84 domain here, the same
+        // check every other position this service reads passes.
+        let departures = checked_positions(&input.departure_positions, DEPARTURE_POSITIONS_MEMBER)?;
+        let destinations =
+            checked_positions(&input.destination_positions, DESTINATION_POSITIONS_MEMBER)?;
+
+        // The calculator's own data provider is everything this calculation takes
+        // from the store, so it is read out and the guard dropped before the matrix
+        // is built: one request never holds the shared lock while doing work the
+        // caller chose the size of.
+        let data_source = {
+            let store = state.lock();
+            store
+                .route_calculators
+                .get(&input.calculator_name)
+                .ok_or_else(|| {
+                    CalculateRouteMatrixErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: crate::state::resource_not_found(
+                                crate::state::ROUTE_CALCULATOR_RESOURCE,
+                                &input.calculator_name,
+                            ),
+                        },
+                    )
+                })?
+                .data_source
+                .clone()
+        };
+
+        // Which travel modes can be calculated at all is a property of the
+        // calculator's own data provider, so it is asked of the STORED provider
+        // rather than of the request.
+        routing::validate_travel_mode(&data_source, &travel_mode)
+            .map_err(|why| validation_failed(why, routing::TRAVEL_MODE_MEMBER))?;
+
+        // One row per departure position, one entry per destination inside it, in the
+        // order the request listed them: "given departure positions A and B, and
+        // destination positions X and Y, CalculateRouteMatrix will return time and
+        // distance for routes from A to X, A to Y, B to X, and B to Y (in that
+        // order)".
+        let route_matrix: Vec<Vec<RouteMatrixEntry>> = departures
+            .iter()
+            .map(|from| {
+                destinations
+                    .iter()
+                    .map(|to| {
+                        let route =
+                            routing::route_estimate(*from, *to, &travel_mode, &distance_unit);
+                        RouteMatrixEntry {
+                            distance: Some(route.distance),
+                            duration_seconds: Some(route.duration_seconds),
+                            // Every pair of positions in the WGS 84 domain has a
+                            // great-circle arc between them, so no cell of the matrix
+                            // is an error result.
+                            error: None,
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+
+        // `CalculateRouteMatrixSummary$RouteCount`: "The count of cells in the route
+        // matrix. Equal to the number of DeparturePositions multiplied by the number
+        // of DestinationPositions." Both lists are held to
+        // [`routing::MAX_ROUTE_MATRIX_POSITIONS`] above, so the product fits an `i32`
+        // for every request this handler serves.
+        let route_count = i32::try_from(departures.len().saturating_mul(destinations.len()))
+            .unwrap_or(i32::MAX);
+        let snapped = routing::reports_snapped_positions(&data_source);
+
+        Ok(CalculateRouteMatrixOutput {
+            route_matrix,
+            // The positions the matrix was calculated from, reported for the one
+            // provider whose read documents them.
+            snapped_departure_positions: snapped.then(|| reported_positions(&departures)),
+            snapped_destination_positions: snapped.then(|| reported_positions(&destinations)),
+            summary: CalculateRouteMatrixSummary {
+                data_source,
+                route_count,
+                // Nothing in the matrix failed: "If this number is 0, all routes were
+                // calculated successfully."
+                error_count: 0,
+                distance_unit,
+            },
+        })
     }
+}
+
+/// The input member a refusal about the departure (origin) positions names.
+const DEPARTURE_POSITIONS_MEMBER: &str = "DeparturePositions";
+
+/// The input member a refusal about the destination positions names.
+const DESTINATION_POSITIONS_MEMBER: &str = "DestinationPositions";
+
+/// Every position of one list read as a WGS 84 coordinate, or the refusal naming the
+/// first element outside the domain.
+fn checked_positions(
+    positions: &[Vec<f64>],
+    member: &str,
+) -> Result<Vec<[f64; 2]>, CalculateRouteMatrixError> {
+    positions
+        .iter()
+        .enumerate()
+        .map(|(index, position)| {
+            crate::state::wgs84_position(position)
+                .map_err(|why| validation_failed(why, &format!("{member}[{index}]")))
+        })
+        .collect()
+}
+
+/// The `PositionList` wire form of the positions a route was calculated from.
+fn reported_positions(positions: &[[f64; 2]]) -> Vec<Vec<f64>> {
+    positions.iter().map(|position| position.to_vec()).collect()
+}
+
+/// The modelled `ValidationException` this operation refuses a bad member with: the
+/// sentence stated once, and the member it concerns named in `FieldList` so a client
+/// can tell which input to correct.
+fn validation_failed(why: String, member: &str) -> CalculateRouteMatrixError {
+    CalculateRouteMatrixErrorModeled::ValidationException(
+        crate::state::field_validation_exception(member, why),
+    )
+    .into()
+}
+
+/// The same refusal for a rule about a PAIR of members, where neither member's value
+/// is the one at fault: the sentence states the pair and names no field.
+fn pair_validation_failed(why: &str) -> CalculateRouteMatrixError {
+    CalculateRouteMatrixErrorModeled::ValidationException(ValidationException {
+        message: why.to_string(),
+        reason: crate::state::FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Vec::new(),
+    })
+    .into()
 }

@@ -134,8 +134,8 @@ pub use map_styles::{
 /// the handlers raise themselves.
 mod constraint_refusals;
 pub use constraint_refusals::{
-    constraint_validation_exception, modelled_member_path, pattern_refusal, quoted_member,
-    refused_constraint, VALIDATION_EXCEPTION_CODE, VALIDATION_EXCEPTION_STATUS,
+    constraint_validation_exception, max_length_refusal, modelled_member_path, pattern_refusal,
+    quoted_member, refused_constraint, VALIDATION_EXCEPTION_CODE, VALIDATION_EXCEPTION_STATUS,
 };
 
 /// The sprite sheet a map resource publishes and the two paired files a sprite
@@ -177,6 +177,13 @@ pub mod source_attribution;
 /// provider and no places of its own, so every Places operation reaches the same
 /// records.
 pub mod places;
+
+/// What calculating a route between two positions measures — how far it runs, how
+/// long it takes at a travel mode, and which modes the calculator's own data
+/// provider calculates at all. Beside this module because every one of those is a
+/// question about a STORED route calculator and the units a request asks it in, and
+/// because a matrix of routes and a single route ask exactly the same questions.
+pub mod routing;
 
 /// Epoch milliseconds. Amazon Location renders every timestamp in ISO 8601
 /// `YYYY-MM-DDThh:mm:ss.sssZ` (see the `CreateTime`/`SampleTime` member docs in the

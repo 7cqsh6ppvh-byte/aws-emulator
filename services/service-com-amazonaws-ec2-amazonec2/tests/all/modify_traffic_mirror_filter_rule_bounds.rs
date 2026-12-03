@@ -43,6 +43,10 @@ const REGION: &str = "us-west-2";
 /// the crate's one definition of it.
 const MIN_RULE_NUMBER: i32 = ec2::state::MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER;
 
+/// The ceiling of that same numbered rule set — "Enter a priority between 1 and 32766" — from
+/// the crate's one definition of it.
+const MAX_RULE_NUMBER: i32 = ec2::state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER;
+
 /// The largest IP protocol number: "the protocol, for example TCP, to assign to the Traffic
 /// Mirror rule" (`ModifyTrafficMirrorFilterRuleRequest$Protocol`) is an IANA protocol number,
 /// which occupies a single byte — from the crate's one definition of that bound.
@@ -90,6 +94,15 @@ struct BoundCase {
 /// number and the member it was assigned to is not what the sentence names.
 fn unknown_protocol_message(protocol: i32) -> String {
     format!("Invalid value '{protocol}' for IP protocol. Unknown protocol.")
+}
+
+/// The sentence EC2 words a rule number outside the range a numbered Traffic Mirror rule set
+/// publishes with — the whole message rather than a fragment of it, because this class names
+/// the member and the range it publishes and echoes nothing of the request. Built from the
+/// crate's own bounds, the same way [`super::wire_accepted_value_refusals`] pins it for both
+/// calls that write a rule number.
+fn rule_number_out_of_range_message() -> String {
+    format!("RuleNumber is outside the allowed range of {MIN_RULE_NUMBER}-{MAX_RULE_NUMBER}")
 }
 
 /// One call of `action` signed for the Region above.
@@ -265,7 +278,7 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             assigned: vec![param("RuleNumber", &(MIN_RULE_NUMBER - 1).to_string())],
             outcome: Outcome::Refused(
                 ec2::state::INVALID_PARAMETER_VALUE,
-                vec!["ruleNumber".to_string(), (MIN_RULE_NUMBER - 1).to_string()],
+                vec![rule_number_out_of_range_message()],
             ),
         },
         BoundCase {
@@ -273,7 +286,7 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             assigned: vec![param("RuleNumber", "-5")],
             outcome: Outcome::Refused(
                 ec2::state::INVALID_PARAMETER_VALUE,
-                vec!["ruleNumber".to_string(), "-5".to_string()],
+                vec![rule_number_out_of_range_message()],
             ),
         },
         BoundCase {

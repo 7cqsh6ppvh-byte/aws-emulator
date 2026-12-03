@@ -150,6 +150,15 @@ pub fn quoted_member(path: &str) -> String {
     }
 }
 
+/// The sentence a string or a collection longer than the maximum its model declares
+/// is refused with: the member name in single quotes, then the length it has to be
+/// inside. Public so a handler that enforces the same bound ITSELF — a maximum the
+/// request boundary does not refuse before the handler runs — states it in this one
+/// wording rather than a second one.
+pub fn max_length_refusal(member: &str, max: impl ::std::fmt::Display) -> String {
+    format!("'{member}' must have length at most {max}")
+}
+
 /// The sentence this service words for one violation, or `None` for a violation
 /// kind it states no sentence of its own for.
 ///
@@ -164,7 +173,7 @@ fn sentence_for(violation: &Violation) -> Option<String> {
     Some(match &violation.kind {
         ViolationKind::Pattern(pattern) => pattern_refusal(&member, pattern),
         ViolationKind::MinLength(min) => format!("'{member}' must have length at least {min}"),
-        ViolationKind::MaxLength(max) => format!("'{member}' must have length at most {max}"),
+        ViolationKind::MaxLength(max) => max_length_refusal(&member, max),
         ViolationKind::MinValue(min) => format!("'{member}' must not be less than {min}"),
         ViolationKind::MaxValue(max) => format!("'{member}' must not be greater than {max}"),
         // A member the request never carried, a value outside an enumerated set and
