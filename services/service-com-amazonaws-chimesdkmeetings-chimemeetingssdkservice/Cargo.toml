@@ -49,6 +49,9 @@ hex = { workspace = true }
 # `net` + `io-util`: the socket a test opens to the published media address, so the
 # handshake travels the same path a client's does rather than an in-process dispatch.
 tokio = { workspace = true, features = ["net", "io-util"] }
+# Draws the generated external identifiers the documented character class is asserted as an
+# invariant over (`tests/all/external_identifier_pattern_property.rs`).
+proptest = { version = "1", default-features = false, features = ["std", "bit-set"] }
 
 [lints]
 workspace = true

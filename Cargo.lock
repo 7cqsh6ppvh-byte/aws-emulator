@@ -12653,6 +12653,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "proptest",
  "serde_json",
  "service-common",
  "sha2 0.10.9",
