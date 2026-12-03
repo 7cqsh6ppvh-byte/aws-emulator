@@ -460,12 +460,14 @@ fn perform_command(script: &str, scope: &Scope) -> Performed<PerformedCommand> {
         }
         files.files.insert(path.to_string(), contents.to_string());
     }
-    files
-        .files
-        .insert(TASK_STDOUT_PATH.to_string(), stream_text(session.output()));
-    files
-        .files
-        .insert(TASK_STDERR_PATH.to_string(), stream_text(session.errors()));
+    files.files.insert(
+        TASK_STDOUT_PATH.to_string(),
+        stream_text(session.output(), session.output_ends_with_newline()),
+    );
+    files.files.insert(
+        TASK_STDERR_PATH.to_string(),
+        stream_text(session.errors(), session.errors_end_with_newline()),
+    );
     Ok(PerformedCommand {
         status,
         unresolved: session.unresolved_commands(),

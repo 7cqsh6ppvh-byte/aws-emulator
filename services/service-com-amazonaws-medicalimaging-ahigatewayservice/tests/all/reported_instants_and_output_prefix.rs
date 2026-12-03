@@ -167,9 +167,9 @@ async fn poll_until_ended(
     }
 }
 
-/// Poll `GetImageSet` until the deletion of `image_set_id` has landed, and answer that
-/// answer — the one read that reports a `deletedAt`.
-async fn poll_until_deleted(
+/// Poll `GetImageSet` until the deletion of `image_set_id` has landed — which is when the
+/// image set becomes absent to it — and answer that answer.
+async fn poll_until_absent(
     emulator: &Emulator,
     case: &str,
     datastore_id: &str,
@@ -178,12 +178,12 @@ async fn poll_until_deleted(
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
         let answer = get_image_set(emulator, datastore_id, image_set_id, None).await;
-        if answer.status == 200 && !answer.field(&["deletedAt"]).is_null() {
+        if answer.status == 404 {
             return answer;
         }
         assert!(
             Instant::now() < deadline,
-            "case {case:?}: the deletion never reported a deletedAt, last answer {answer:?}"
+            "case {case:?}: the deletion never made the image set absent, last answer {answer:?}"
         );
         tokio::time::sleep(POLL_INTERVAL).await;
     }
@@ -258,20 +258,22 @@ async fn every_reported_instant_is_served_at_millisecond_precision() {
         assert_instant(&found, case, member, summary[member].as_f64());
     }
 
-    // And the one instant only a landed deletion reports.
+    // And the instants a retired image set reports: none at all, because a landed deletion
+    // makes the image set absent to this read, so no answer of it carries an instant to
+    // report at any precision.
     let case = "GetImageSet after DeleteImageSet";
     let deleted = delete_image_set(&emulator, &datastore_id, &image_set_id).await;
     assert_eq!(
         deleted.status, 200,
         "case {case:?}: expected HTTP 200 from DeleteImageSet, got {deleted:?}"
     );
-    let tombstone = poll_until_deleted(&emulator, case, &datastore_id, &image_set_id).await;
-    assert_instant(
-        &tombstone,
-        case,
-        "deletedAt",
-        tombstone.field(&["deletedAt"]).as_f64(),
-    );
+    let absent = poll_until_absent(&emulator, case, &datastore_id, &image_set_id).await;
+    for member in ["createdAt", "updatedAt", "lastAccessedAt", "deletedAt"] {
+        assert!(
+            absent.field(&[member]).is_null(),
+            "case {case:?}: expected no {member} from a retired image set, got {absent:?}"
+        );
+    }
 }
 
 /// RULE 2 (above): the output prefix a job reports is its OWN.

@@ -194,10 +194,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
         // A DELETED image set is a tombstone: it takes part in no further work, so its
-        // version history is listed by nothing — the answer `GetImageSetMetadata` and
-        // `GetImageFrame` give for the content that went with the deletion, decided by the
-        // one helper that owns the rule ([`crate::state::ImageSet::is_deleted`]). The
-        // properties of the record itself are still reported, by `GetImageSet`.
+        // version history is listed by nothing — the answer `GetImageSetMetadata`,
+        // `GetImageFrame` and `GetImageSet` give for an image set whose deletion has
+        // landed, decided by the one helper that owns the rule
+        // ([`crate::state::ImageSet::is_deleted`]).
         if image_set.is_deleted() {
             return Err(ListImageSetVersionsErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {

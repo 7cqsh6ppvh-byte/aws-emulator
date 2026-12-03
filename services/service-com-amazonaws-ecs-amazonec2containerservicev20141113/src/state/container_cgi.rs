@@ -220,7 +220,7 @@ fn ran(
         // The whole script is read by the grammar in ONE piece, so a here-document opened on one
         // line carries the lines under it and the status is the last command's.
         let _status = session.run(&text);
-        let written = stream_text(session.output());
+        let written = stream_text(session.output(), session.output_ends_with_newline());
         // A script this session performed NO command of wrote nothing that was really produced:
         // such a run answers no document at all (see [`executed`]).
         let ran_something = session.unresolved_commands() == 0 || !written.is_empty();

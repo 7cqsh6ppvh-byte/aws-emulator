@@ -55,8 +55,9 @@ fn unheld_id() -> String {
 /// import leaves behind.
 const SEEDED_WORKFLOW_STATUS: ImageSetWorkflowStatus = ImageSetWorkflowStatus::Imported;
 
-/// The service's constant text for an image frame no image set holds pixel data under.
-const IMAGE_FRAME_NOT_FOUND: &str = "ImageFrame resource is not found.";
+/// The service's constant text for an image frame no image set holds pixel data under —
+/// AWS's sentence, which names the frame asked for and the image set it was asked inside.
+const IMAGE_FRAME_NOT_FOUND: &str = "Requested ImageFrame for provided ImageSet resource does not exist.";
 
 /// The service's one sentence for an image set a data store does not hold — AWS's text,
 /// which covers an absent image set and an absent version of one alike.

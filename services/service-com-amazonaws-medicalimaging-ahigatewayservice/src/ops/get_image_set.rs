@@ -5,6 +5,10 @@
 //! Reports one image set's properties from persisted state: the version the caller
 //! named through `version`, or the latest version when it named none.
 //!
+//! An image set whose deletion has LANDED is absent to this read, as it is to every other
+//! call that resolves an image set by id: the record left behind is a tombstone this API
+//! reports nothing of ([`crate::state::ImageSet::is_deleted`]).
+//!
 //! A REPORTING operation (`@readonly` in the model), so it writes nothing of its own.
 //! It does call [`crate::state::ComAmazonawsMedicalimagingAhigatewayserviceState::advance_clock`]
 //! first, like every handler, which materialises only a transition the CLOCK already
@@ -186,6 +190,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
             })
         })?;
+        // A deletion that has LANDED leaves a tombstone, and a tombstone is not a resource
+        // this API reports: the image set gave up everything it held, so what the request
+        // names is absent rather than present in a terminal state — the same answer
+        // `GetImageFrame`, `GetImageSetMetadata`, `ListImageSetVersions`,
+        // `UpdateImageSetMetadata` and `CopyImageSet` give, decided by the one helper that
+        // owns the rule ([`crate::state::ImageSet::is_deleted`]). A deletion still in
+        // flight is a different case: the image set is still there, `LOCKED` and
+        // `DELETING`, which is exactly what this read reports until the deletion lands.
+        if image_set.is_deleted() {
+            return Err(GetImageSetErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: crate::state::IMAGE_SET_NOT_FOUND_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
 
         // `version` names ONE version of the image set; without it the latest is
         // reported. A version this image set does not hold is absent, not invalid, and it

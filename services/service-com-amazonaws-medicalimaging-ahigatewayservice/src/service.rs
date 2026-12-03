@@ -45,6 +45,8 @@ use smithy_server_runtime::{
 };
 use std::sync::Arc;
 
+pub(crate) mod request_endpoint;
+
 /// The error code this service answers an input-constraint violation with: the modeled
 /// `ValidationException`, which every operation that can be refused declares with
 /// `@httpError 400`. It is also the framework's own default code for a refusal, restated
@@ -127,7 +129,21 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
+        //
+        // This service's model routes every request through the generated table, so
+        // nothing is overridden. What this seam IS used for is the one fact about the
+        // request that `override_refusal` below cannot see and needs: which of this
+        // service's two endpoints is answering, which the operation the request names
+        // decides (`crate::service::request_endpoint`). Read through the framework's own
+        // routing key — the operation's shape name — so the two seams agree on the
+        // operation by construction rather than by a second, hand-written route match.
+        let routing_key = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok();
+        request_endpoint::record(routing_key);
         None
     }
 

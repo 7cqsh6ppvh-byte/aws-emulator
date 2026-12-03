@@ -5,8 +5,10 @@
 //!
 //! RULE: a delete of an image set the data store holds is ACCEPTED and starts an
 //! asynchronous retirement — the call answers `LOCKED` / `DELETING` and the CLOCK, not a
-//! later reader, lands the image set on `DELETED` / `DELETED`, which is when it gets its
-//! `deletedAt` and loses the pixel data it held. The operation is `@idempotent`: a repeat
+//! later reader, lands the image set on `DELETED` / `DELETED`, which is when it loses the
+//! pixel data it held and becomes ABSENT to every read of it: once the retirement has
+//! landed, `GetImageSet` answers the image set exactly as it does an identifier the data
+//! store never held. The operation is `@idempotent`: a repeat
 //! call reports the pair the image set is on without moving the instant the retirement
 //! falls due, so no repeat can resurrect an image set or postpone its deletion. What the
 //! rule does not admit is the modelled failure: a data store or image set the service
@@ -153,6 +155,61 @@ pub(crate) fn move_due_instant(
     pending.due_at = due_at;
 }
 
+/// The instant the record of `image_set_id` says its deletion landed at.///
+/// Read from state, and for one assertion only: a retired image set is absent to every
+/// read of it, so the instant the deletion was stamped at is reachable nowhere over the
+/// wire — what a case asserts about it is that it is stamped once and never re-dated.
+fn recorded_deletion_instant(
+    emulator: &Emulator,
+    case: &str,
+    datastore_id: &str,
+    image_set_id: &str,
+) -> SystemTime {
+    let state = service_state(emulator.engine()).expect("the medical-imaging state store");
+    let store = state.lock();
+    let image_set = store
+        .datastores
+        .get(datastore_id)
+        .expect("the seeded data store")
+        .image_sets
+        .get(image_set_id)
+        .unwrap_or_else(|| panic!("case {case:?}: expected the retired image set's record"));
+    image_set
+        .deleted_at
+        .unwrap_or_else(|| panic!("case {case:?}: expected the landed deletion to be stamped"))
+}
+
+/// The version the record of a RETIRED image set is on and the state it is in, read from
+/// state because a retired image set is absent to every read of it over the wire.
+///
+/// `pub(crate)` because the suites about an update or a copy that reaches the image sets of
+/// a study assert that a retired one took no part, which is their rule rather than this
+/// one's.
+pub(crate) fn recorded_version_and_state(
+    emulator: &Emulator,
+    case: &str,
+    datastore_id: &str,
+    image_set_id: &str,
+) -> (String, String) {
+    let state = service_state(emulator.engine()).expect("the medical-imaging state store");
+    let store = state.lock();
+    let image_set = store
+        .datastores
+        .get(datastore_id)
+        .expect("the seeded data store")
+        .image_sets
+        .get(image_set_id)
+        .unwrap_or_else(|| panic!("case {case:?}: expected the image set's record"));
+    (
+        image_set.latest_version_id(),
+        image_set
+            .latest_version
+            .image_set_state
+            .as_wire()
+            .to_string(),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // The retirement: LOCKED/DELETING now, DELETED/DELETED when the clock says so
 // ---------------------------------------------------------------------------
@@ -216,8 +273,8 @@ fn delete_cases() -> Vec<DeleteCase> {
 }
 
 /// RULE (above): the delete answers `LOCKED` / `DELETING`, the clock lands
-/// `DELETED` / `DELETED` with `deletedAt`, the pixel data goes with the landing, and
-/// every call is idempotent.
+/// `DELETED` / `DELETED` and with it the image set's absence from every read, the pixel
+/// data goes with the landing, and every call is idempotent.
 #[tokio::test]
 async fn a_delete_locks_the_image_set_and_the_clock_retires_it() {
     for case in delete_cases() {
@@ -320,35 +377,24 @@ async fn a_delete_locks_the_image_set_and_the_clock_retires_it() {
 
         let landed = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
         assert_eq!(
-            landed.status, 200,
-            "case {name:?}: a retired image set is still readable as a tombstone, got {landed:?}"
+            (landed.status, landed.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {name:?}: a retired image set is absent to GetImageSet, got {landed:?}"
         );
         assert_eq!(
-            landed.string(&["imageSetState"]),
-            "DELETED",
-            "case {name:?}: expected imageSetState DELETED once the retirement landed, got {landed:?}"
+            landed.string(&["message"]),
+            IMAGE_SET_NOT_FOUND,
+            "case {name:?}: expected the image-set-not-found text once the retirement landed, \
+             got {landed:?}"
         );
+        // The record itself holds the instant the deletion landed — read for this one
+        // assertion, since no read of an absent image set reports it: it is stamped once,
+        // never re-dated, and never before the image set existed.
+        let deleted_at = recorded_deletion_instant(&emulator, name, &datastore_id, &image_set_id);
+        let reread = recorded_deletion_instant(&emulator, name, &datastore_id, &image_set_id);
         assert_eq!(
-            landed.string(&["imageSetWorkflowStatus"]),
-            "DELETED",
-            "case {name:?}: expected imageSetWorkflowStatus DELETED once it landed, got {landed:?}"
-        );
-        let deleted_at = landed.field(&["deletedAt"]).as_f64();
-        assert!(
-            deleted_at.is_some_and(|instant| instant > 0.0),
-            "case {name:?}: expected a deletedAt timestamp once the retirement landed, got {landed:?}"
-        );
-        let created_at = landed.field(&["createdAt"]).as_f64();
-        assert!(
-            created_at.is_some_and(|created| deleted_at.is_some_and(|gone| gone >= created)),
-            "case {name:?}: deletedAt must not precede createdAt, got {landed:?}"
-        );
-        // Stable across reads: a reporting operation does not re-date the deletion.
-        let reread = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
-        assert_eq!(
-            reread.field(&["deletedAt"]),
-            landed.field(&["deletedAt"]),
-            "case {name:?}: deletedAt must not move between reads, got {reread:?} after {landed:?}"
+            deleted_at, reread,
+            "case {name:?}: the instant the deletion landed must not move between reads"
         );
         for version in 1..=case.versions {
             let read = get_image_set(
@@ -359,10 +405,10 @@ async fn a_delete_locks_the_image_set_and_the_clock_retires_it() {
             )
             .await;
             assert_eq!(
-                read.string(&["imageSetState"]),
-                "DELETED",
-                "case {name:?} version {version}: no version of a retired image set reports \
-                 another state, got {read:?}"
+                (read.status, read.error_code.as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {name:?} version {version}: no version of a retired image set is \
+                 reported, got {read:?}"
             );
         }
         // The pixel data went with the image set.
@@ -397,12 +443,10 @@ async fn a_delete_locks_the_image_set_and_the_clock_retires_it() {
                 "DELETED",
                 "case {name:?} repeat {call}: expected DELETED, got {again:?}"
             );
-            let after = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
+            let after = recorded_deletion_instant(&emulator, name, &datastore_id, &image_set_id);
             assert_eq!(
-                after.field(&["deletedAt"]),
-                landed.field(&["deletedAt"]),
-                "case {name:?} repeat {call}: a repeat delete must not re-date the deletion, \
-                 got {after:?} after {landed:?}"
+                after, deleted_at,
+                "case {name:?} repeat {call}: a repeat delete must not re-date the deletion"
             );
         }
     }
@@ -445,18 +489,28 @@ async fn the_clock_alone_lands_the_retirement_the_delete_promised() {
 
         let landed = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
         assert_eq!(
-            landed.string(&["imageSetState"]),
-            "DELETED",
-            "case versions={versions}: expected DELETED after the retirement span, got {landed:?}"
+            (landed.status, landed.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case versions={versions}: expected the retired image set to be absent after the \
+             retirement span, got {landed:?}"
         );
         assert_eq!(
-            landed.string(&["imageSetWorkflowStatus"]),
-            "DELETED",
-            "case versions={versions}: expected DELETED after the retirement span, got {landed:?}"
+            landed.string(&["message"]),
+            IMAGE_SET_NOT_FOUND,
+            "case versions={versions}: expected the image-set-not-found text, got {landed:?}"
         );
-        assert!(
-            landed.field(&["deletedAt"]).as_f64().is_some_and(|instant| instant > 0.0),
-            "case versions={versions}: expected a deletedAt timestamp, got {landed:?}"
+        // The delete the clock landed is the one the terminal pair is reported by, and it
+        // is idempotent: the pair does not depend on how many times it is asked for.
+        let again = delete_image_set(&emulator, &datastore_id, &image_set_id).await;
+        assert_eq!(
+            (
+                again.status,
+                again.string(&["imageSetState"]),
+                again.string(&["imageSetWorkflowStatus"])
+            ),
+            (200, "DELETED".to_string(), "DELETED".to_string()),
+            "case versions={versions}: expected DELETED/DELETED after the retirement span, got \
+             {again:?}"
         );
     }
 }

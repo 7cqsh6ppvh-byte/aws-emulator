@@ -247,9 +247,9 @@ async fn prepared_arn(emulator: &Emulator, row: &Row) -> String {
                 tokio::time::sleep(SETTLE_MULTIPLE * IMAGE_SET_DELETION_DELAY).await;
                 let read = get_image_set(emulator, &datastore_id, &image_set_id, None).await;
                 assert_eq!(
-                    read.string(&["imageSetState"]),
-                    "DELETED",
-                    "case {case:?}: expected the retirement to have landed, got {read:?}"
+                    read.status, 404,
+                    "case {case:?}: expected the retirement to have landed, which is when the \
+                     image set becomes absent, got {read:?}"
                 );
             }
             Some(image_set_id)

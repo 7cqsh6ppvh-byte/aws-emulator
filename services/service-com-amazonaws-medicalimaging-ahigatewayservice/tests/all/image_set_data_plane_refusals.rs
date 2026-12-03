@@ -292,9 +292,9 @@ async fn an_absent_image_set_and_an_absent_version_are_one_sentence() {
         );
     }
 
-    // A tombstone is the same absence: a DELETED image set holds no content and no
-    // version history, so the readers of either answer with the one sentence. Its
-    // PROPERTIES are still reported, which is `GetImageSet`'s own rule.
+    // A tombstone is the same absence: a DELETED image set holds no content, no version
+    // history and no properties any read reports, so every reader of it answers with the
+    // one sentence.
     let retired = seed_image_set(&emulator, &datastore_id, 2);
     put_in_state(&emulator, &datastore_id, &retired, ImageSetState::Deleted);
     for (case, answer) in [
@@ -306,6 +306,14 @@ async fn an_absent_image_set_and_an_absent_version_are_one_sentence() {
             "ListImageSetVersions of a tombstone",
             list_versions(&emulator, &datastore_id, &retired, "").await,
         ),
+        (
+            "GetImageSet of a tombstone",
+            get_image_set(&emulator, &datastore_id, &retired, None).await,
+        ),
+        (
+            "GetImageSet of a version of a tombstone",
+            get_image_set(&emulator, &datastore_id, &retired, Some("1")).await,
+        ),
     ] {
         assert_refused(
             case,
@@ -315,12 +323,6 @@ async fn an_absent_image_set_and_an_absent_version_are_one_sentence() {
             IMAGE_SET_ABSENT,
         );
     }
-    let reported = get_image_set(&emulator, &datastore_id, &retired, None).await;
-    assert_eq!(
-        (reported.status, reported.string(&["imageSetState"])),
-        (200, "DELETED".to_string()),
-        "expected the tombstone's properties to be reported, got {reported:?}"
-    );
 }
 
 // ---------------------------------------------------------------------------

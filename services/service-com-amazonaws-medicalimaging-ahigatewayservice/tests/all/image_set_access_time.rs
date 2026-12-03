@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::Value;
 
 use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
-    ImageSetState, IMAGE_SET_COPY_DELAY,
+    service_state, ImageSetState, IMAGE_SET_COPY_DELAY,
 };
 
 use crate::datastore_lifecycle::{Answer, Emulator, SETTLE_MULTIPLE};
@@ -71,6 +71,29 @@ fn last_access(answer: &Answer, case: &str) -> f64 {
         .field(&["lastAccessedAt"])
         .as_f64()
         .unwrap_or_else(|| panic!("case {case:?}: expected a lastAccessedAt instant, got {answer:?}"))
+}
+
+/// The last-access instant the RECORD of `image_set_id` holds, as the wire would carry it.
+///
+/// Read from state for the rows about a RETIRED image set only: such an image set is absent
+/// to every read of it, so the instant it holds is reachable nowhere over the wire — and
+/// what those rows assert is that a refused call moved it nowhere.
+fn recorded_last_access(
+    emulator: &Emulator,
+    case: &str,
+    datastore_id: &str,
+    image_set_id: &str,
+) -> f64 {
+    let state = service_state(emulator.engine()).expect("the medical-imaging state store");
+    let store = state.lock();
+    let image_set = store
+        .datastores
+        .get(datastore_id)
+        .expect("the seeded data store")
+        .image_sets
+        .get(image_set_id)
+        .unwrap_or_else(|| panic!("case {case:?}: expected the seeded image set's record"));
+    wire_instant(image_set.last_accessed_at)
 }
 
 /// The `createdAt` one answer reports.
@@ -141,9 +164,9 @@ async fn an_unaccessed_image_set_reports_the_instant_it_came_into_existence() {
             state: ImageSetState::Active,
         },
         UnaccessedCase {
-            case: "a deleted image set, which still reports its properties",
+            case: "an image set held locked, which still reports its properties",
             frames: 1,
-            state: ImageSetState::Deleted,
+            state: ImageSetState::Locked,
         },
     ];
 
@@ -195,10 +218,10 @@ async fn an_unaccessed_image_set_reports_the_instant_it_came_into_existence() {
             case.case
         );
 
-        // The search summary reports the same instant for the same image set. A DELETED
-        // image set is not among the image sets a search reports at all, so that row has
+        // The search summary reports the same instant for the same image set. Only an
+        // `ACTIVE` image set is among the image sets a search reports, so the other row has
         // no summary to compare.
-        if case.state != ImageSetState::Deleted {
+        if case.state == ImageSetState::Active {
             let searched = search(&emulator, &datastore_id, None, "").await;
             let summary = summary_for(&searched, &image_set_id, case.case);
             assert_eq!(
@@ -408,12 +431,21 @@ async fn a_call_that_serves_no_pixel_data_records_no_access() {
     );
 
     for case in &cases {
+        // A retired image set is absent to every read of it, so the instant it holds is
+        // read from its record; every other row reads it back over the wire.
         let read_back_id = match case.wrong {
             Wrong::DeletedImageSet => deleted_id.clone(),
             _ => held_id.clone(),
         };
-        let before = get_image_set(&emulator, &datastore_id, &read_back_id, None).await;
-        let expected = last_access(&before, case.case);
+        let expected = match case.wrong {
+            Wrong::DeletedImageSet => {
+                recorded_last_access(&emulator, case.case, &datastore_id, &read_back_id)
+            }
+            _ => {
+                let before = get_image_set(&emulator, &datastore_id, &read_back_id, None).await;
+                last_access(&before, case.case)
+            }
+        };
 
         tokio::time::sleep(APART).await;
         let (datastore, image_set, frame) = match &case.wrong {
@@ -437,12 +469,19 @@ async fn a_call_that_serves_no_pixel_data_records_no_access() {
             case.case, case.expected_status
         );
 
-        let after = get_image_set(&emulator, &datastore_id, &read_back_id, None).await;
+        let after = match case.wrong {
+            Wrong::DeletedImageSet => {
+                recorded_last_access(&emulator, case.case, &datastore_id, &read_back_id)
+            }
+            _ => {
+                let read = get_image_set(&emulator, &datastore_id, &read_back_id, None).await;
+                last_access(&read, case.case)
+            }
+        };
         assert_eq!(
-            last_access(&after, case.case),
-            expected,
+            after, expected,
             "case {:?}: a request that served no pixel data must leave the last-access instant \
-             at {expected}, got {after:?}",
+             at {expected}, got {after}",
             case.case
         );
     }

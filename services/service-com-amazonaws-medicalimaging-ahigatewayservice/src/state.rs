@@ -394,7 +394,7 @@ pub const DEFAULT_REGION: &str = "us-east-1";
 //    own clauses, with every `@pattern` quoted WITHOUT the anchors the model spells it
 //    with — and with the rejected value withheld for the members this service does not
 //    reflect ([`constraint_clause`], [`VALUE_WITHHOLDING_MEMBERS`],
-//    [`URI_BOUND_MEMBERS`], [`validation_envelope`]).
+//    [`URI_PATH_MEMBERS`], [`URI_QUERY_MEMBERS`], [`validation_envelope`]).
 //
 // A malformed resource ARN is NOT one of them: the ARN parse runs before constraint
 // validation, so `crate::service` answers it with the modelled `BadRequestException`
@@ -443,6 +443,11 @@ pub const IMAGE_SET_NOT_FOUND_MESSAGE: &str =
 /// named is one the image set no longer has a latest of, and no retry will make that
 /// identifier the latest again. The whole sentence is fixed text — it interpolates
 /// neither the version supplied nor the one the image set is really on.
+///
+/// Reached only on an image set that has SETTLED: a claim that went stale because another
+/// modification is in flight on the image set is that modification's conflict
+/// ([`IMAGE_SET_NOT_ACTIVE_MESSAGE`]), which every operation taking a `latestVersionId`
+/// decides first.
 pub const IMAGE_SET_VERSION_NOT_LATEST_MESSAGE: &str =
     "Requested version(s) of ImageSet(s) is not the latest.";
 
@@ -479,9 +484,13 @@ pub const IMAGE_SET_COPY_INCONSISTENT_METADATA_MESSAGE: &str =
      level metadata elements, so the copy cannot be completed without the force flag.";
 
 /// The text this service answers a request naming an image frame an image set does not
-/// hold with — the resource KIND, by the same rule as [`IMAGE_SET_NOT_FOUND_MESSAGE`],
-/// with no identifier from the request in it.
-pub const IMAGE_FRAME_NOT_FOUND_MESSAGE: &str = "ImageFrame resource is not found.";
+/// hold with.
+///
+/// AWS's own sentence, and the whole of it is fixed text: it names the resource kind the
+/// request asked for and the resource kind it asked inside, by the same rule as
+/// [`IMAGE_SET_NOT_FOUND_MESSAGE`], with no identifier from the request in it.
+pub const IMAGE_FRAME_NOT_FOUND_MESSAGE: &str =
+    "Requested ImageFrame for provided ImageSet resource does not exist.";
 
 /// The `Patient` level of the aggregated DICOM metadata document — the document
 /// `GetImageSetMetadata` serves, `UpdateImageSetMetadata` writes and `CopyImageSet`'s
@@ -601,7 +610,8 @@ const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
 ///   spells it with. AWS advertises the expression a value must satisfy, not the
 ///   anchoring that makes the match total, and a client reconstructing the advertised
 ///   pattern from the message must get the one the service really emits.
-/// * a violation on one of [`VALUE_WITHHOLDING_MEMBERS`] or [`URI_BOUND_MEMBERS`] (or a
+/// * a violation on one of [`VALUE_WITHHOLDING_MEMBERS`], [`URI_PATH_MEMBERS`] or
+///   [`URI_QUERY_MEMBERS`] (or a
 ///   DICOM attribute) is stated as `<path> failed to satisfy constraint: <requirement>`,
 ///   with no value at all: this service does not reflect the address a request was made
 ///   to, free text a caller composed, a storage location, a key reference or patient
@@ -689,8 +699,8 @@ pub fn constraint_requirement(kind: ViolationKind) -> String {
 /// neither class and keep their echoed value — which is what the recorded corpus shows:
 /// the clauses about the data store's name and its KMS key carry no value where the one
 /// about the authorizer's function ARN carries it. The members the request URI binds are
-/// their own class, keyed on the whole validation path rather than on the member name
-/// ([`URI_BOUND_MEMBERS`]).
+/// their own two classes, keyed on the whole validation path rather than on the member name
+/// ([`URI_PATH_MEMBERS`], [`URI_QUERY_MEMBERS`]).
 const VALUE_WITHHOLDING_MEMBERS: &[&str] = &[
     "datastorename",
     "jobname",
@@ -702,19 +712,17 @@ const VALUE_WITHHOLDING_MEMBERS: &[&str] = &[
     "removableattributes",
 ];
 
-/// The input members this service's model binds to the request URI — its PATH
-/// (`@httpLabel`) and its QUERY STRING (`@httpQuery`) — in the same lowercased spelling:
-/// the address a request was made to rather than content a member of it held.
+/// The input members this service's model binds to the request's URI PATH — its
+/// `@httpLabel` members — in the same lowercased spelling: the address a request was made
+/// to rather than content a member of it held.
 ///
-/// A clause about one of them carries NO value: the recorded corpus words the refusal of
-/// a `datastoreId` outside its `@pattern` as `datastoreId failed to satisfy constraint:
-/// …`, and the refusal of a `versionId` outside its `@pattern` and of a `maxResults`
-/// outside its `@range` the same way, with no `Value '<v>' at '<path>'` prefix — the
-/// rejected value is part of the URI the caller addressed the request to rather than
-/// something a member of the request carried. Every member this service's model binds to
-/// the URI is listed (`smithy_query(query="digest")`: the `datastoreId`, `imageSetId`,
-/// `sourceImageSetId`, `jobId` and `resourceArn` labels, and the `versionId`, `maxResults`
-/// and `nextToken` query parameters), so the whole class is worded the one way rather than
+/// A clause about one of them carries NO value, whichever endpoint answers: the recorded
+/// corpus words the refusal of a `datastoreId` outside its `@pattern` as `datastoreId
+/// failed to satisfy constraint: …`, with no `Value '<v>' at '<path>'` prefix — a path
+/// label is part of the URI the caller addressed the request to rather than something a
+/// member of the request carried. Every label this service's model binds is listed
+/// (`smithy_query(query="digest")`: the `datastoreId`, `imageSetId`, `sourceImageSetId`,
+/// `jobId` and `resourceArn` labels), so the whole class is worded the one way rather than
 /// only the members the corpus happens to record.
 ///
 /// Matched on the WHOLE validation path, which is why this is a separate list from
@@ -722,13 +730,37 @@ const VALUE_WITHHOLDING_MEMBERS: &[&str] = &[
 /// the input, while a member of a nested payload that shares its name
 /// (`copyImageSetInformation.destinationImageSet.imageSetId`) is a value the request
 /// CARRIED, and keeps its echoed value.
-const URI_BOUND_MEMBERS: &[&str] = &[
+const URI_PATH_MEMBERS: &[&str] = &[
     "datastoreid",
     "imagesetid",
     "sourceimagesetid",
     "jobid",
     "resourcearn",
+];
+
+/// The input members this service's model binds to the request's QUERY STRING and
+/// CONSTRAINS — the `@httpQuery` members carrying a `@pattern`, a `@range` or a `@length`
+/// (`smithy_query(query="digest")`, then each operation's input: the `version` /
+/// `latestVersion` version identifiers, the `maxResults` page size and the `nextToken`
+/// cursor), in the same lowercased spelling. A query member the model constrains in no way
+/// — the `force`, `promoteToPrimary` and `includeStudyImageSets` flags — is refused for no
+/// constraint at all, and a query member typed by a modelled ENUM is refused in the
+/// enum-value class this service words the one way on either endpoint
+/// ([`enum_value_error`]), so neither is in this class.
+///
+/// A clause about one of them carries no value only when the DATA-PLANE endpoint answers:
+/// the recorded corpus words the refusal of a `version` outside its `@pattern`, and of a
+/// `maxResults` outside its `@range`, as `versionId failed to satisfy constraint: …` /
+/// `maxResults failed to satisfy constraint: …` there, where the control-plane endpoint
+/// states the standard `Value '<v>' at 'maxResults'` subject for the same bound on the same
+/// member. Which endpoint serves a request is the operation it names
+/// (`crate::service::request_endpoint`), so the class is keyed on the member and the answer
+/// on the endpoint.
+///
+/// Matched on the WHOLE validation path, for the reason [`URI_PATH_MEMBERS`] states.
+const URI_QUERY_MEMBERS: &[&str] = &[
     "versionid",
+    "latestversionid",
     "maxresults",
     "nexttoken",
 ];
@@ -756,11 +788,17 @@ const SENSITIVE_DICOM_MEMBERS: &[&str] = &[
 /// Keyed on the MEMBER — the last segment of the validation path — never on what the
 /// caller sent: the same member withholds its value whatever the violation and whatever
 /// the value was. The members the URI binds are keyed on the WHOLE path instead, for the
-/// reason [`URI_BOUND_MEMBERS`] states.
+/// reason [`URI_PATH_MEMBERS`] states, and a member the QUERY STRING carries withholds its
+/// value on the endpoint that words a clause that way
+/// ([`URI_QUERY_MEMBERS`], [`crate::service::request_endpoint`]).
 fn withholds_value(path: &str) -> bool {
     let whole = path.to_ascii_lowercase();
-    if URI_BOUND_MEMBERS.contains(&whole.as_str()) {
+    if URI_PATH_MEMBERS.contains(&whole.as_str()) {
         return true;
+    }
+    if URI_QUERY_MEMBERS.contains(&whole.as_str()) {
+        return crate::service::request_endpoint::current()
+            == crate::service::request_endpoint::RequestEndpoint::DataPlane;
     }
     let member = path.rsplit('.').next().unwrap_or(path).to_ascii_lowercase();
     VALUE_WITHHOLDING_MEMBERS.contains(&member.as_str())
@@ -1895,9 +1933,12 @@ impl ImageSet {
     }
 
     /// Whether this image set has been deleted — the terminal state a delete lands on,
-    /// after which the record is a tombstone: it still reports its properties and its
-    /// `deletedAt`, but holds none of the content it held
-    /// ([`ImageSet::release_content`]) and takes part in no further work.
+    /// after which the record is a tombstone: it holds none of the content it held
+    /// ([`ImageSet::release_content`]), takes part in no further work, and is reported by
+    /// no read of the image set, which answers as it does for an identifier the data store
+    /// never held. The record itself survives until the clock reaps it
+    /// ([`IMAGE_SET_DELETED_RETENTION`]), which is what keeps a repeat `DeleteImageSet`
+    /// idempotent.
     pub fn is_deleted(&self) -> bool {
         self.latest_version.image_set_state == ImageSetState::Deleted
     }
@@ -2220,8 +2261,9 @@ impl Datastore {
     /// holds nor can be worked on ([`ImageSet::is_deleted`]) — the rule
     /// [`ComAmazonawsMedicalimagingAhigatewayserviceState::datastores_in`] states for the
     /// data stores of a region. Use [`Datastore::image_sets`] directly where the records
-    /// themselves are what the call is about: reporting one by its id, or bounding how
-    /// many records this emulator holds ([`MAX_IMAGE_SET_RECORDS_PER_DATASTORE`]).
+    /// themselves are what the call is about: resolving one by its id — which is how a
+    /// deletion stays idempotent — or bounding how many records this emulator holds
+    /// ([`MAX_IMAGE_SET_RECORDS_PER_DATASTORE`]).
     pub fn held_image_sets(&self) -> impl Iterator<Item = &ImageSet> {
         self.image_sets
             .values()

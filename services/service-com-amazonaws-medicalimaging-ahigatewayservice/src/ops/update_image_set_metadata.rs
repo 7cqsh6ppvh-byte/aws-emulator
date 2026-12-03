@@ -884,24 +884,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // The optimistic-concurrency check, before the state check: a caller whose view of
-        // the image set is stale is told THAT, whatever the image set is doing now. A
-        // version that is not the image set's latest is one the service holds no latest
-        // of, which is the NOT-FOUND class (404) rather than a conflict: no retry makes
-        // that identifier the latest again
+        // The precondition on the image set itself, BEFORE the version it is on: an image
+        // set takes a metadata update only while it is `ACTIVE` with no modification of its
+        // own in flight, and one a modification already holds is refused with the modelled
+        // `ConflictException` (HTTP 409) whatever version the caller quoted
+        // ([`crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE`]). That order is what the loser of
+        // two concurrent updates is answered by: the winner both locks the image set and
+        // advances its latest version, so the loser's claim went stale BECAUSE the image
+        // set is busy — an inconsistent-state refusal the caller retries after re-reading
+        // the version, not a resource that is gone.
+        if !is_updatable(image_set) {
+            return Err(UpdateImageSetMetadataErrorModeled::ConflictException(
+                ConflictException {
+                    message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
+                },
+            )
+            .into());
+        }
+
+        // The optimistic-concurrency check, on an image set that has settled: a version
+        // that is not the image set's latest is one the service holds no latest of, which
+        // is the NOT-FOUND class (404) rather than a conflict — no retry makes that
+        // identifier the latest again
         // ([`crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE`]).
         if image_set.latest_version_id() != input.latest_version_id {
             return Err(UpdateImageSetMetadataErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        }
-        if !is_updatable(image_set) {
-            return Err(UpdateImageSetMetadataErrorModeled::ConflictException(
-                ConflictException {
-                    message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
                 },
             )
             .into());

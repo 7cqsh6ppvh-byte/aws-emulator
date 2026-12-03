@@ -5,10 +5,11 @@
 //! RULE: the landing of an image set's deletion releases the DICOM content the image set
 //! held — its pixel data, the DICOM attributes describing that content (the ones the model
 //! names and the ones held at the path they were written at alike) and the snapshot every
-//! superseded version kept of those attributes — and leaves a tombstone that still reports
-//! the image set's PROPERTIES: its identifiers, its versions, its states, its timestamps
-//! and the tags kept on the record. Nothing of the content survives for a reader to report,
-//! and the content goes exactly when the retirement lands, not when the call is made.
+//! superseded version kept of those attributes — and makes the image set ABSENT to every
+//! read of it, leaving a record that keeps only what is not the image set's content: the
+//! tags held on it, which the tagging calls answer to for as long as the record stands.
+//! Nothing of the content survives for a reader to report, and the content goes exactly
+//! when the retirement lands, not when the call is made.
 //!
 //! This suite is a TABLE whose rows differ along what the record holds going in: modelled
 //! attributes only, attributes the model does not name written at the patient, study,
@@ -398,25 +399,14 @@ async fn the_landing_of_a_deletion_releases_the_content_the_image_set_held() {
 
         let landed = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
         assert_eq!(
-            landed.string(&["imageSetState"]),
-            "DELETED",
-            "case {name:?}: expected the clock to land DELETED, got {landed:?}"
-        );
-        assert!(
-            landed
-                .field(&["deletedAt"])
-                .as_f64()
-                .is_some_and(|instant| instant > 0.0),
-            "case {name:?}: expected a deletedAt once the retirement landed, got {landed:?}"
+            (landed.status, landed.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {name:?}: expected the landed retirement to make the image set absent, got \
+             {landed:?}"
         );
 
-        // What the tombstone KEEPS: the properties of the image set, including the tags
-        // held on the record.
-        assert_eq!(
-            landed.string(&["imageSetId"]),
-            image_set_id,
-            "case {name:?}: a tombstone reports its own identifier, got {landed:?}"
-        );
+        // What the RECORD the tombstone left behind keeps: the tags held on it, which the
+        // tagging calls answer to for as long as the record stands.
         let tags_after = list_tags(&emulator, &arn).await;
         assert_eq!(
             tags_after.string(&["tags", RECORD_TAG.0]),

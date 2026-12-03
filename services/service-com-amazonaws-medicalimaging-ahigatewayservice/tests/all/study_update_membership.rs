@@ -46,7 +46,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
 
 use crate::datastore_lifecycle::{Emulator, SETTLE_MULTIPLE};
 use crate::image_set_copy::get_image_set;
-use crate::image_set_deletion::delete_image_set;
+use crate::image_set_deletion::{delete_image_set, recorded_version_and_state};
 use crate::image_set_metadata::get_image_set_metadata;
 use crate::image_set_metadata_updates::{
     at, dicom_updates, read_document, seed_image_set, seeded_tags, update_metadata, STUDY_UID,
@@ -206,9 +206,9 @@ async fn a_study_wide_update_is_decided_by_the_image_sets_the_store_still_holds(
                 if *condition == Sibling::Retired {
                     let read = get_image_set(&emulator, &datastore_id, image_set_id, None).await;
                     assert_eq!(
-                        read.string(&["imageSetState"]),
-                        "DELETED",
-                        "case {name:?}: the row needs a landed retirement going in, got {read:?}"
+                        read.status, 404,
+                        "case {name:?}: the row needs a landed retirement going in, which is \
+                         when the image set becomes absent, got {read:?}"
                     );
                 }
             }
@@ -324,32 +324,36 @@ async fn a_study_wide_update_is_decided_by_the_image_sets_the_store_still_holds(
         );
 
         // Every image set the store still holds in the study took the update; a tombstone
-        // took no part in it.
+        // took no part in it — read from state, since a retired image set is absent to
+        // every read of it.
         for (condition, image_set_id) in &siblings {
-            let read = get_image_set(&emulator, &datastore_id, image_set_id, None).await;
             match condition {
-                Sibling::Active => assert_eq!(
-                    (
-                        read.string(&["versionId"]),
-                        read.string(&["imageSetState"]),
-                        read.string(&["imageSetWorkflowStatus"]),
-                    ),
-                    (
-                        "2".to_string(),
-                        "LOCKED".to_string(),
-                        "UPDATING_FOR_STUDY_CONSISTENCY".to_string(),
-                    ),
-                    "case {name:?}: expected the held sibling brought into line, got {read:?}"
-                ),
-                Sibling::Retired => assert_eq!(
-                    (
-                        read.string(&["versionId"]),
-                        read.string(&["imageSetState"]),
-                    ),
-                    ("1".to_string(), "DELETED".to_string()),
-                    "case {name:?}: expected the retired sibling untouched and still DELETED, \
-                     got {read:?}"
-                ),
+                Sibling::Active => {
+                    let read = get_image_set(&emulator, &datastore_id, image_set_id, None).await;
+                    assert_eq!(
+                        (
+                            read.string(&["versionId"]),
+                            read.string(&["imageSetState"]),
+                            read.string(&["imageSetWorkflowStatus"]),
+                        ),
+                        (
+                            "2".to_string(),
+                            "LOCKED".to_string(),
+                            "UPDATING_FOR_STUDY_CONSISTENCY".to_string(),
+                        ),
+                        "case {name:?}: expected the held sibling brought into line, got {read:?}"
+                    )
+                }
+                Sibling::Retired => {
+                    let recorded =
+                        recorded_version_and_state(&emulator, name, &datastore_id, image_set_id);
+                    assert_eq!(
+                        recorded,
+                        ("1".to_string(), "DELETED".to_string()),
+                        "case {name:?}: expected the retired sibling untouched and still \
+                         DELETED, got {recorded:?}"
+                    )
+                }
                 Sibling::UpdateInFlight | Sibling::DeletionInFlight => unreachable!(
                     "case {name:?}: a row with work in flight is refused, not accepted"
                 ),
@@ -424,14 +428,12 @@ async fn a_study_wide_update_is_decided_by_the_image_sets_the_store_still_holds(
         // Nothing of the second update reached a tombstone either.
         for (condition, image_set_id) in &siblings {
             if *condition == Sibling::Retired {
-                let read = get_image_set(&emulator, &datastore_id, image_set_id, None).await;
+                let recorded =
+                    recorded_version_and_state(&emulator, name, &datastore_id, image_set_id);
                 assert_eq!(
-                    (
-                        read.string(&["versionId"]),
-                        read.string(&["imageSetState"]),
-                    ),
+                    recorded,
                     ("1".to_string(), "DELETED".to_string()),
-                    "case {name:?}: expected the retired sibling still untouched, got {read:?}"
+                    "case {name:?}: expected the retired sibling still untouched, got {recorded:?}"
                 );
             }
         }

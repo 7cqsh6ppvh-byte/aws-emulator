@@ -3,14 +3,17 @@
 //! End-to-end cover for the LAST phase of an image set's life: what a client polling a
 //! deletion to its end reads.
 //!
-//! RULE: a deletion that has LANDED is reported before it is forgotten — the record answers
-//! `GetImageSet` with `imageSetState` / `imageSetWorkflowStatus` `DELETED` and the
-//! `deletedAt` the clock stamped on it — and the CLOCK then REAPS that record
-//! (`IMAGE_SET_DELETED_RETENTION`). Past the reaping the data store holds no such image
-//! set, so every call naming it is answered exactly as it is for an identifier nothing ever
-//! minted: HTTP 404 `ResourceNotFoundException` with the service's constant text for an
-//! image set it does not hold. That is the answer a client that waits for a deletion by
-//! polling until the image set is gone is waiting for, so such a poll terminates.
+//! RULE: a deletion that has LANDED makes the image set ABSENT to every read of it —
+//! `GetImageSet`, `GetImageSetMetadata` and `ListImageSetVersions` all answer HTTP 404
+//! `ResourceNotFoundException` with the service's constant text for an image set it does
+//! not hold, exactly as they do for an identifier nothing ever minted — while the RECORD
+//! the deletion left behind stands until the CLOCK REAPS it
+//! (`IMAGE_SET_DELETED_RETENTION`). What that record is for is the `@idempotent` repeat
+//! delete, which reports the terminal `DELETED` / `DELETED` pair for as long as it stands;
+//! past the reaping the data store holds no such image set at all, so the repeat delete is
+//! answered as one of an identifier nothing minted too. A client that waits for a deletion
+//! by polling until the image set is gone reaches that answer the moment the deletion
+//! lands, so such a poll terminates.
 //!
 //! The reaping is a change the CLOCK owes, not one a reader makes: nothing a read does
 //! moves it, an image set no delete has landed on is never reaped, and the instant it falls
@@ -170,7 +173,34 @@ async fn poll_until_absent(
     }
 }
 
-/// Poll `GetImageSet` until the deletion has LANDED on `DELETED`, and answer that answer.
+/// Poll the `@idempotent` delete until the RECORD behind a landed deletion has been reaped
+/// — which is when even that call is answered as one of an identifier nothing minted — and
+/// answer that answer. Panics past [`POLL_DEADLINE`], which bounds a hung emulator rather
+/// than the span being waited for.
+async fn poll_until_reaped(
+    emulator: &Emulator,
+    case: &str,
+    datastore_id: &str,
+    image_set_id: &str,
+) -> Answer {
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let answer = delete_image_set(emulator, datastore_id, image_set_id).await;
+        if answer.status == 404 {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the record of the retired image set was never reaped, last answer \
+             {answer:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Poll the `@idempotent` delete until it reports the retirement LANDED on `DELETED`, and
+/// answer that answer. The repeat delete is the one call that still reports the terminal
+/// pair: every READ of the image set is refused from the instant the deletion lands.
 async fn poll_until_deleted(
     emulator: &Emulator,
     case: &str,
@@ -179,7 +209,7 @@ async fn poll_until_deleted(
 ) -> Answer {
     let deadline = Instant::now() + POLL_DEADLINE;
     loop {
-        let answer = get_image_set(emulator, datastore_id, image_set_id, None).await;
+        let answer = delete_image_set(emulator, datastore_id, image_set_id).await;
         if answer.status == 200 && answer.string(&["imageSetState"]) == "DELETED" {
             return answer;
         }
@@ -191,8 +221,9 @@ async fn poll_until_deleted(
     }
 }
 
-/// RULE (above): the tombstone is reported, the clock reaps it, and every read of the image
-/// set then answers 404 `ResourceNotFoundException`.
+/// RULE (above): the landed deletion is absent to every read, the record behind it stands
+/// for the `@idempotent` repeat delete, the clock reaps it, and then even that repeat is
+/// answered as one of an identifier nothing minted.
 #[tokio::test]
 async fn a_landed_deletion_is_reported_and_then_reaped() {
     let cases = [
@@ -237,44 +268,49 @@ async fn a_landed_deletion_is_reported_and_then_reaped() {
             "case {name:?}: expected HTTP 200 from DeleteImageSet, got {deleted:?}"
         );
 
-        // The deletion lands on its own, and while the record stands it REPORTS the
-        // deletion: the terminal pair and the instant it was deleted at.
+        // The deletion lands on its own, and the record behind it stands: the repeat delete
+        // reports the terminal pair while it does, and every READ of the image set is
+        // refused from the instant it landed.
         let landed = poll_until_deleted(&emulator, name, &datastore_id, &image_set_id).await;
         assert_eq!(
             landed.string(&["imageSetWorkflowStatus"]),
             "DELETED",
             "case {name:?}: expected the workflow status DELETED once it landed, got {landed:?}"
         );
-        assert!(
-            landed.field(&["deletedAt"]).as_f64().is_some_and(|at| at > 0.0),
-            "case {name:?}: expected a deletedAt on the tombstone, got {landed:?}"
-        );
+        for read in [Polled::Properties, Polled::Metadata, Polled::Versions] {
+            let refused = read.read(&emulator, &datastore_id, &image_set_id).await;
+            assert_eq!(
+                (refused.status, refused.error_code.as_str()),
+                (404, "ResourceNotFoundException"),
+                "case {name:?}: expected {read:?} to report the retired image set absent, got \
+                 {refused:?}"
+            );
+            assert_eq!(
+                refused.string(&["message"]),
+                IMAGE_SET_NOT_FOUND_MESSAGE,
+                "case {name:?}: expected the service's image-set-not-found text, got {refused:?}"
+            );
+        }
         assert!(
             record_is_held(&emulator, &datastore_id, &image_set_id),
-            "case {name:?}: the record must stand while the deletion is still reported"
+            "case {name:?}: the record must stand while the repeat delete still reports it"
         );
 
         // The reaping is what ends that window, and it is the CLOCK's: making it fall due
-        // is all a case does.
+        // is all a case does. What ends with it is the repeat delete's answer, so that is
+        // what a case polls for — the reads were refused before the reaping too.
         make_reaping_due(&emulator, name, &datastore_id, &image_set_id);
 
-        let absent = poll_until_absent(
-            &emulator,
-            name,
-            &datastore_id,
-            &image_set_id,
-            case.polled,
-        )
-        .await;
+        let reaped = poll_until_reaped(&emulator, name, &datastore_id, &image_set_id).await;
         assert_eq!(
-            absent.error_code, "ResourceNotFoundException",
+            reaped.error_code, "ResourceNotFoundException",
             "case {name:?}: expected ResourceNotFoundException once the record was reaped, got \
-             {absent:?}"
+             {reaped:?}"
         );
         assert_eq!(
-            absent.string(&["message"]),
+            reaped.string(&["message"]),
             IMAGE_SET_NOT_FOUND_MESSAGE,
-            "case {name:?}: expected the service's image-set-not-found text, got {absent:?}"
+            "case {name:?}: expected the service's image-set-not-found text, got {reaped:?}"
         );
         assert!(
             !record_is_held(&emulator, &datastore_id, &image_set_id),
@@ -283,7 +319,7 @@ async fn a_landed_deletion_is_reported_and_then_reaped() {
 
         // EVERY read of the image set answers the same way once the record is gone, not
         // just the one the client happened to poll with.
-        for read in [Polled::Properties, Polled::Metadata, Polled::Versions] {
+        for read in [Polled::Properties, Polled::Metadata, Polled::Versions, case.polled] {
             let answer = read.read(&emulator, &datastore_id, &image_set_id).await;
             assert_eq!(
                 (answer.status, answer.error_code.as_str()),
@@ -305,8 +341,9 @@ async fn a_landed_deletion_is_reported_and_then_reaped() {
 }
 
 /// RULE, through the REAL clock and nothing else: a client that polls `GetImageSet` until
-/// the image set is gone reaches that answer on its own, and an image set nothing deleted
-/// is never reaped out from under it.
+/// the image set is gone reaches that answer on its own — as the deletion lands, and again
+/// once the record behind it is reaped — and an image set nothing deleted is never reaped
+/// out from under it.
 #[tokio::test]
 async fn the_clock_alone_reaps_a_retired_image_set() {
     let emulator = Emulator::new();
@@ -324,14 +361,6 @@ async fn the_clock_alone_reaps_a_retired_image_set() {
         "case \"the clock reaps it\": expected HTTP 200 from DeleteImageSet, got {deleted:?}"
     );
 
-    let landed = poll_until_deleted(&emulator, "the clock reaps it", &datastore_id, &retired_id)
-        .await;
-    assert_eq!(
-        landed.string(&["imageSetState"]),
-        "DELETED",
-        "case \"the clock reaps it\": expected the deletion to land on DELETED, got {landed:?}"
-    );
-
     let absent = poll_until_absent(
         &emulator,
         "the clock reaps it",
@@ -345,8 +374,26 @@ async fn the_clock_alone_reaps_a_retired_image_set() {
         "case \"the clock reaps it\": expected the poll to reach ResourceNotFoundException, got \
          {absent:?}"
     );
+    // The record behind it is reaped by the clock too, and nothing else: past the reaping
+    // even the `@idempotent` delete is answered as one of an identifier nothing minted.
+    let deadline = Instant::now() + POLL_DEADLINE;
+    loop {
+        let again = delete_image_set(&emulator, &datastore_id, &retired_id).await;
+        if again.status == 404 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case \"the clock reaps it\": the record was never reaped, last answer {again:?}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    assert!(
+        !record_is_held(&emulator, &datastore_id, &retired_id),
+        "case \"the clock reaps it\": expected the reaping to drop the record"
+    );
     // The two spans the clock owed are the deletion's and the retention of its record; the
-    // poll above waited for the CONDITION, and this states what it was waiting on.
+    // polls above waited for the CONDITION, and this states what they were waiting on.
     assert!(
         IMAGE_SET_DELETION_DELAY + IMAGE_SET_DELETED_RETENTION < POLL_DEADLINE,
         "the poll deadline must leave room for the deletion and the retention of its record"

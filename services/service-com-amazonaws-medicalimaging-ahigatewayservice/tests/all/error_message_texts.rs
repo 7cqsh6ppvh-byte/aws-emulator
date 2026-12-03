@@ -8,8 +8,9 @@
 //!    (`N validation error(s) detected: `) over the framework's own clauses, quoting
 //!    every `@pattern` without the `^` / `$` the model spells it with — and withholding
 //!    the rejected value for a member that carries a caller-chosen name, an
-//!    encryption-key reference or a resource identifier the request URI binds
-//!    (`@httpLabel`), where every other member's clause echoes it.
+//!    encryption-key reference or a resource identifier the request URI PATH binds
+//!    (`@httpLabel`), and for a constrained `@httpQuery` member on the data-plane
+//!    endpoint, where every other member's clause echoes it.
 //! 2. A `nextToken` this service did not issue is refused with ONE fixed sentence that
 //!    does not vary with the token supplied.
 //! 3. A request naming a resource that does not exist is refused with a text that is a
@@ -181,18 +182,20 @@ fn envelope(clauses: &[String]) -> String {
 /// RULE: an input-constraint refusal is HTTP 400 `ValidationException` whose message is
 /// the AWS envelope `N validation error(s) detected: ` over one clause per violation,
 /// every `@pattern` requirement quoting the expression WITHOUT the model's `^` / `$`
-/// anchors — and a member the request URI binds (an `@httpLabel` path label or an
-/// `@httpQuery` query parameter), or one carrying a caller-chosen NAME, a storage
-/// location or an encryption-key reference, states its clause as
+/// anchors — and a member the request URI PATH binds (an `@httpLabel`), one carrying a
+/// caller-chosen NAME, a storage location or an encryption-key reference, or a constrained
+/// `@httpQuery` member of a DATA-PLANE operation, states its clause as
 /// `<memberPath> failed to satisfy constraint: <requirement>`, withholding the rejected
-/// value that every other member's clause echoes.
+/// value that every other member's clause echoes — including the same `maxResults` bound on
+/// a control-plane operation.
 ///
 /// Rows span the axes the rule generalises over: the constraint CLASS (pattern, both
 /// length bounds, both range bounds, an absent required member), the member (body
 /// member, query parameter, URI label) and whether it withholds its value — including
 /// `jobName`, a name member the issue never cited — the operation (CreateDatastore,
-/// ListDatastores, StartDICOMImportJob, GetDICOMImportJob, GetDatastore) and, for one
-/// pattern, two different offending values, which get the same message.
+/// ListDatastores, ListImageSetVersions, StartDICOMImportJob, GetDICOMImportJob,
+/// GetDatastore)
+/// and, for one pattern, two different offending values, which get the same message.
 #[tokio::test]
 async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
     let unknown = "0".repeat(32);
@@ -344,8 +347,9 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             uri: "/datastore?maxResults=0".to_string(),
             body: None,
             offending: "0".to_string(),
-            withholds_value: true,
-            clauses: vec![clause(
+            withholds_value: false,
+            clauses: vec![clause_with_value(
+                "0",
                 "maxResults",
                 "Member must have value greater than or equal to 1",
             )],
@@ -354,6 +358,23 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             case: "ListDatastores with maxResults above the published maximum",
             method: "GET",
             uri: "/datastore?maxResults=51".to_string(),
+            body: None,
+            offending: "51".to_string(),
+            withholds_value: false,
+            clauses: vec![clause_with_value(
+                "51",
+                "maxResults",
+                "Member must have value less than or equal to 50",
+            )],
+        },
+        ClauseCase {
+            // The same member on the DATA-PLANE endpoint, where the clause names the
+            // member alone: one rule, two endpoints.
+            case: "ListImageSetVersions with maxResults above the published maximum",
+            method: "POST",
+            uri: format!(
+                "/datastore/{unknown}/imageSet/{unknown}/listImageSetVersions?maxResults=51"
+            ),
             body: None,
             offending: "51".to_string(),
             withholds_value: true,
@@ -370,13 +391,18 @@ async fn a_constraint_refusal_states_the_services_clause_for_every_member() {
             uri: format!("/datastore?nextToken={over_long_token}"),
             body: None,
             offending: over_long_token.clone(),
-            withholds_value: true,
+            withholds_value: false,
             clauses: vec![
-                clause(
+                clause_with_value(
+                    &over_long_token,
                     "nextToken",
                     "Member must have length less than or equal to 8192",
                 ),
-                clause("nextToken", &pattern_requirement(NEXT_TOKEN_PATTERN)),
+                clause_with_value(
+                    &over_long_token,
+                    "nextToken",
+                    &pattern_requirement(NEXT_TOKEN_PATTERN),
+                ),
             ],
         },
         ClauseCase {

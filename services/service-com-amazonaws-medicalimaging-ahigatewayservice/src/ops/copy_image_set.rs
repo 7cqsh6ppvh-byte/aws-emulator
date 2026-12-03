@@ -594,22 +594,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        if source.latest_version.image_set_state != ImageSetState::Active {
+            // The precondition on the image set itself, BEFORE the version it is on: an
+            // image set a modification already holds is refused as a conflict whatever
+            // version the caller quoted, so a caller whose claim went stale because the
+            // image set is busy is told THAT and retries, by the rule
+            // `UpdateImageSetMetadata` applies to its own `latestVersionId` too.
+            return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
+                message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
+            })
+            .into());
+        }
         if source.latest_version_id() != information.source_image_set.latest_version_id {
-            // A version that is not the image set's latest is one the service holds no
-            // latest of: the NOT-FOUND class (404), by the rule
-            // [`crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE`] states, which
+            // A version that is not the image set's latest, on an image set that has
+            // settled, is one the service holds no latest of: the NOT-FOUND class (404), by
+            // the rule [`crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE`] states, which
             // `UpdateImageSetMetadata` applies to its own `latestVersionId` too.
             return Err(CopyImageSetErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
                     message: crate::state::IMAGE_SET_VERSION_NOT_LATEST_MESSAGE.to_string(),
                 },
             )
-            .into());
-        }
-        if source.latest_version.image_set_state != ImageSetState::Active {
-            return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
-                message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
-            })
             .into());
         }
         // Which DICOM hierarchy the source belongs to, which a whole copy of it carries.
@@ -663,6 +668,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
+                // The destination is decided in the same order as the source: busy before
+                // stale, so an image set another modification holds is a conflict whatever
+                // version the request quoted for it.
+                if held.latest_version.image_set_state != ImageSetState::Active {
+                    return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
+                        message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
+                    })
+                    .into());
+                }
                 if held.latest_version_id() != destination.latest_version_id {
                     return Err(CopyImageSetErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
@@ -670,12 +684,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                                 .to_string(),
                         },
                     )
-                    .into());
-                }
-                if held.latest_version.image_set_state != ImageSetState::Active {
-                    return Err(CopyImageSetErrorModeled::ConflictException(ConflictException {
-                        message: crate::state::IMAGE_SET_NOT_ACTIVE_MESSAGE.to_string(),
-                    })
                     .into());
                 }
                 // `force` "will force completion of the CopyImageSet operation, even if

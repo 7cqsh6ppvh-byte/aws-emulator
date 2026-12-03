@@ -40,7 +40,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
 use crate::datastore_lifecycle::{Emulator, SETTLE_MULTIPLE};
 use crate::image_frames::{pixel_data, seed_image_set_with_frames, SeedFrame};
 use crate::image_set_copy::{copy_image_set, get_image_set, information};
-use crate::image_set_deletion::delete_image_set;
+use crate::image_set_deletion::{delete_image_set, recorded_version_and_state};
 
 /// Which of the two image sets a copy names is the retired one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,20 +408,15 @@ async fn a_copy_naming_a_deleted_image_set_answers_the_image_set_absent() {
             case.expected_message
         );
 
-        // A refusal writes nothing: the retired image set keeps its state and its version,
-        // and the live counterpart is untouched.
-        let read = get_image_set(&emulator, &datastore_id, &retired, None).await;
+        // A refusal writes nothing: the image set under test keeps its state and its
+        // version, and the live counterpart is untouched. Read from the record, because a
+        // retired image set is absent to every read of it over the wire.
+        let recorded = recorded_version_and_state(&emulator, case.case, &datastore_id, &retired);
         assert_eq!(
-            read.string(&["imageSetState"]),
-            case.state.as_wire(),
-            "case {:?}: the refused copy must leave the image set on its own state, got \
-             {read:?}",
-            case.case
-        );
-        assert_eq!(
-            read.string(&["versionId"]),
-            case.versions.to_string(),
-            "case {:?}: the refused copy must add no version, got {read:?}",
+            recorded,
+            (case.versions.to_string(), case.state.as_wire().to_string()),
+            "case {:?}: the refused copy must leave the image set on its own state and add no \
+             version, got {recorded:?}",
             case.case
         );
         let live_read = get_image_set(&emulator, &datastore_id, &live, None).await;

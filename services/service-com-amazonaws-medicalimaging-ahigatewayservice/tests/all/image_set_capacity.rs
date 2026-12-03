@@ -41,7 +41,7 @@ use service_com_amazonaws_medicalimaging_ahigatewayservice::state::{
 
 use crate::datastore_lifecycle::{Emulator, SETTLE_MULTIPLE};
 use crate::image_set_copy::{copy_image_set, get_image_set, information, seed_image_set};
-use crate::image_set_deletion::delete_image_set;
+use crate::image_set_deletion::{delete_image_set, recorded_version_and_state};
 use crate::image_set_metadata_updates::{
     dicom_updates, seed_image_set as seed_image_set_with_tags, seeded_tags, update_metadata,
     STUDY_UID,
@@ -94,9 +94,10 @@ async fn seed_tombstones(
     for image_set_id in &retired {
         let read = get_image_set(emulator, datastore_id, image_set_id, None).await;
         assert_eq!(
-            read.string(&["imageSetState"]),
-            "DELETED",
-            "case {case:?}: expected the retired image set on DELETED, got {read:?}"
+            (read.status, read.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {case:?}: expected the retired image set to be absent to GetImageSet once \
+             the deletion landed, got {read:?}"
         );
     }
     retired
@@ -498,16 +499,14 @@ async fn a_retired_image_set_of_the_study_neither_takes_a_study_wide_update_nor_
         }
 
         // A tombstone took no part: no version was pushed onto it and it is still retired.
+        // Read from state, since a retired image set is absent to every read of it.
         for tombstone in &retired {
-            let read = get_image_set(&emulator, &datastore_id, tombstone, None).await;
+            let recorded = recorded_version_and_state(&emulator, case, &datastore_id, tombstone);
             assert_eq!(
-                (
-                    read.string(&["versionId"]),
-                    read.string(&["imageSetState"]),
-                ),
+                recorded,
                 ("1".to_string(), "DELETED".to_string()),
                 "case {case:?}: expected the retired sibling untouched and still DELETED, got \
-                 {read:?}"
+                 {recorded:?}"
             );
         }
     }

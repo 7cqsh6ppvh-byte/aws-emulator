@@ -62,6 +62,10 @@ fn unheld_id() -> String {
     "0".repeat(32)
 }
 
+/// The service's one sentence for an image set a data store does not hold — AWS's text,
+/// which covers an absent image set and an absent version of one alike.
+const IMAGE_SET_NOT_FOUND: &str = "Requested ImageSet resource or its version does not exist.";
+
 /// One version to seed, in the order the versions are pushed.
 #[derive(Debug, Clone, Copy)]
 struct VersionSeed {
@@ -131,9 +135,10 @@ fn seed(emulator: &Emulator, datastore_id: &str, case: &ReadCase) -> String {
 }
 
 /// The rows span: one, two and four versions; each version's own state, workflow status,
-/// force flag and message; a primary and a secondary image set; a locked image set; a
-/// deleted tombstone; and an image set whose content was last accessed when it was
-/// created against ones accessed later than that.
+/// force flag and message; a primary and a secondary image set; a locked image set; and an
+/// image set whose content was last accessed when it was created against ones accessed
+/// later than that. A RETIRED image set is not among them: no read reports one, which is
+/// its own suite below ([`retired_case`]).
 fn read_cases() -> Vec<ReadCase> {
     vec![
         ReadCase {
@@ -261,31 +266,80 @@ fn read_cases() -> Vec<ReadCase> {
                 },
             ],
         },
-        ReadCase {
-            case: "a deleted tombstone, which still reports its properties",
-            is_primary: true,
-            created_offset_secs: 40,
-            deleted_offset_secs: Some(90),
-            // Accessed while it was still readable; the tombstone keeps reporting it.
-            last_accessed_offset_secs: 45,
-            versions: vec![
-                VersionSeed {
-                    state: ImageSetState::Deleted,
-                    workflow: ImageSetWorkflowStatus::Deleted,
-                    forced: false,
-                    message: None,
-                    updated_offset_secs: 40,
-                },
-                VersionSeed {
-                    state: ImageSetState::Deleted,
-                    workflow: ImageSetWorkflowStatus::Deleted,
-                    forced: false,
-                    message: None,
-                    updated_offset_secs: 90,
-                },
-            ],
-        },
     ]
+}
+
+/// A row seeding an image set whose deletion has LANDED: every version is on the terminal
+/// pair and the record carries the instant it was deleted at.
+fn retired_case() -> ReadCase {
+    ReadCase {
+        case: "a retired image set, which no read reports",
+        is_primary: true,
+        created_offset_secs: 40,
+        deleted_offset_secs: Some(90),
+        last_accessed_offset_secs: 45,
+        versions: vec![
+            VersionSeed {
+                state: ImageSetState::Deleted,
+                workflow: ImageSetWorkflowStatus::Deleted,
+                forced: false,
+                message: None,
+                updated_offset_secs: 40,
+            },
+            VersionSeed {
+                state: ImageSetState::Deleted,
+                workflow: ImageSetWorkflowStatus::Deleted,
+                forced: false,
+                message: None,
+                updated_offset_secs: 90,
+            },
+        ],
+    }
+}
+
+/// RULE: an image set whose deletion has LANDED is absent to this read — HTTP 404
+/// `ResourceNotFoundException` with the service's one sentence for an image set it does not
+/// hold — whichever version the request names and whether it names one at all, exactly as
+/// for an identifier the data store never held.
+#[tokio::test]
+async fn a_retired_image_set_is_reported_by_no_read_of_it() {
+    let emulator = Emulator::new();
+    let datastore_id = emulator.active_datastore("retired.store", "retired").await;
+
+    let case = retired_case();
+    let image_set_id = seed(&emulator, &datastore_id, &case);
+    let unheld = unheld_id();
+
+    // Every version the record holds, one past its latest, and no version at all — beside
+    // the same reads of an identifier nothing minted, which must answer identically.
+    let named: Vec<Option<String>> = (1..=case.versions.len() + 1)
+        .map(|version| Some(version.to_string()))
+        .chain(std::iter::once(None))
+        .collect();
+    for version in &named {
+        let read = get_image_set(&emulator, &datastore_id, &image_set_id, version.as_deref()).await;
+        assert_eq!(
+            (read.status, read.error_code.as_str()),
+            (404, "ResourceNotFoundException"),
+            "case {:?} version={version:?}: expected the retired image set to be absent, got \
+             {read:?}",
+            case.case
+        );
+        assert_eq!(
+            read.string(&["message"]),
+            IMAGE_SET_NOT_FOUND,
+            "case {:?} version={version:?}: expected the image-set-not-found text, got {read:?}",
+            case.case
+        );
+        let never_minted =
+            get_image_set(&emulator, &datastore_id, &unheld, version.as_deref()).await;
+        assert_eq!(
+            read.body, never_minted.body,
+            "case {:?} version={version:?}: a retired image set must be answered exactly as an \
+             identifier nothing minted, got {read:?} against {never_minted:?}",
+            case.case
+        );
+    }
 }
 
 /// The expected number on the wire for a seeded offset.
@@ -444,7 +498,7 @@ async fn reading_an_image_set_changes_nothing_a_later_caller_sees() {
     let datastore_id = emulator.active_datastore("reads.store", "reads").await;
 
     // The rows differ along the state a read could be tempted to move on: an active
-    // image set, one held locked with nothing owed on it, and a deleted tombstone.
+    // image set and one held locked with nothing owed on it.
     for case in read_cases() {
         let image_set_id = seed(&emulator, &datastore_id, &case);
         let first = get_image_set(&emulator, &datastore_id, &image_set_id, None).await;
