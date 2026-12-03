@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -39,11 +39,14 @@ use smithy_server_runtime::MultiServiceRouter;
 // The same encoder escapes an ARN for a non-greedy URI label, which is what an SDK sends.
 use super::query_wire::{elements, form_encode, opt_element};
 
-/// Long enough for the stack's clock-owed span (`STATUS_TRANSITION_DELAY`, 500 ms) and the
-/// cluster's own `CREATING` -> `ACTIVE` span (`CLUSTER_ACTIVATION_DELAY`, 500 ms) to come
-/// due, so the stack reports the template it deployed and Amazon MSK reports the cluster
-/// ready.
-const PAST_BOTH_SPANS: Duration = Duration::from_millis(1_200);
+/// How long a poll in this suite waits for a value the clock owes a resource before
+/// it calls the run a failure: far longer than any span this emulator owes a
+/// transition, so the deadline says nothing about how fast the host runs.
+const SETTLED_DEADLINE: Duration = Duration::from_secs(60);
+
+/// The cadence an unsettled read is taken again at — a probing interval, not a
+/// bound on the transition.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// The single account id this emulator mints every ARN under.
 const ACCOUNT: &str = "000000000000";
@@ -113,6 +116,74 @@ async fn cloudformation(
     let status = response.status().as_u16();
     let payload = String::from_utf8_lossy(response.body()).to_string();
     (status, payload)
+}
+
+/// Poll `DescribeStacks` until the stack's create has SETTLED — any status other
+/// than the in-flight one — and hand that read back.
+///
+/// Waits for the CONDITION rather than for a span: a stack leaves
+/// `CREATE_IN_PROGRESS` on a clock, and so does the cluster it provisions, so the
+/// loop looks again until the status is terminal or [`SETTLED_DEADLINE`] passes.
+async fn stack_settled(
+    router: &MultiServiceRouter,
+    region: &str,
+    stack_name: &str,
+    case: &str,
+) -> String {
+    let deadline = Instant::now() + SETTLED_DEADLINE;
+    loop {
+        let (status, described) =
+            cloudformation(router, region, "DescribeStacks", &[("StackName", stack_name)]).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
+             {described}"
+        );
+        let reported = opt_element(&described, "StackStatus").unwrap_or_default();
+        if reported != "CREATE_IN_PROGRESS" {
+            return described;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the stack {stack_name} never left CREATE_IN_PROGRESS, last read \
+             {described}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+/// Poll the Amazon MSK read at `uri` until the cluster it resolves reports `ACTIVE`,
+/// and hand that read back.
+///
+/// The same reason [`stack_settled`] polls: a created cluster is `CREATING` for the
+/// span the service owes its activation, which a client waits out by looking again.
+async fn cluster_active(
+    router: &MultiServiceRouter,
+    region: &str,
+    uri: &str,
+    case: &str,
+) -> Value {
+    let deadline = Instant::now() + SETTLED_DEADLINE;
+    loop {
+        let (status, answer) = kafka(router, region, "GET", uri).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the Amazon MSK read of the ARN the stack \
+             reported, got {status} with body {answer}"
+        );
+        if answer
+            .pointer("/clusterInfo/state")
+            .and_then(Value::as_str)
+            == Some("ACTIVE")
+        {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the cluster never reported ACTIVE, last read {answer}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Call one Amazon MSK operation over its restJson1 wire, signed for `region`. The service
@@ -454,14 +525,7 @@ async fn a_stack_provisions_the_msk_cluster_its_template_declares() {
         );
 
         // The stack reports the template it deployed once the create COMPLETES.
-        tokio::time::sleep(PAST_BOTH_SPANS).await;
-        let (status, described) =
-            cloudformation(&router, region, "DescribeStacks", &[("StackName", &stack_name)]).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from DescribeStacks, got {status} with body \
-             {described}"
-        );
+        let described = stack_settled(&router, region, &stack_name, case).await;
         assert_eq!(
             opt_element(&described, "StackStatus").as_deref(),
             Some("CREATE_COMPLETE"),
@@ -525,12 +589,7 @@ async fn a_stack_provisions_the_msk_cluster_its_template_declares() {
             Kind::Provisioned => format!("/v1/clusters/{}", form_encode(&cluster_arn)),
             Kind::Serverless => format!("/api/v2/clusters/{}", form_encode(&cluster_arn)),
         };
-        let (status, answer) = kafka(&router, region, "GET", &read_uri).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected HTTP 200 from the Amazon MSK read of the ARN the stack \
-             reported, got {status} with body {answer}"
-        );
+        let answer = cluster_active(&router, region, &read_uri, case).await;
         let info = answer
             .get("clusterInfo")
             .cloned()
@@ -549,8 +608,7 @@ async fn a_stack_provisions_the_msk_cluster_its_template_declares() {
         assert_eq!(
             info.get("state").and_then(Value::as_str),
             Some("ACTIVE"),
-            "case {case:?}: expected the cluster to be ACTIVE once its activation span came \
-             due, got {info}"
+            "case {case:?}: expected the cluster the poll settled on to be ACTIVE, got {info}"
         );
 
         // The configuration each kind of cluster reports, as the template declared it.
@@ -782,7 +840,7 @@ async fn a_second_cluster_of_one_name_fails_the_stack() {
             "case {case:?}: expected HTTP 200 from CreateStack for {stack}, got {status} with \
              body {body}"
         );
-        tokio::time::sleep(PAST_BOTH_SPANS).await;
+        stack_settled(&router, region, stack, case).await;
     }
 
     let (_, first) = cloudformation(&router, region, "DescribeStacks", &[("StackName", "msk-first")])

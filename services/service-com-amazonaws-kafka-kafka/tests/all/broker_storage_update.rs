@@ -830,7 +830,7 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
         .expect("a fresh registry accepts the first cluster");
     // Settled by the clock, not by a call: the cluster is ACTIVE once its
     // provisioning instant has passed.
-    let active_at = created + Duration::from_secs(1);
+    let active_at = created + CLUSTER_ACTIVATION_DELAY;
     let version_before = state
         .settled_cluster_in(REGION, &cluster_arn, active_at)
         .map(|cluster| (cluster.state.clone(), cluster.current_version.clone()))

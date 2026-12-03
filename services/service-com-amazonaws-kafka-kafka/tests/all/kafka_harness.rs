@@ -1328,6 +1328,29 @@ pub fn sleep_past_activation() {
     std::thread::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250));
 }
 
+/// The shortest a span this service owes a clock-owed transition may be: the time a
+/// client spends on the calls it makes WHILE the transition is in flight.
+///
+/// A client that has just started a transition does not stop at one read — it reads
+/// the resource, issues the calls that phase refuses, and reads it again to check
+/// the refusals changed nothing. Each of those is a round trip of a few
+/// milliseconds, so a span shorter than this is one such a client never observes at
+/// all, and every precondition that exists BECAUSE the resource is still settling
+/// becomes unreachable.
+///
+/// Written here rather than taken from the service, so shrinking a span back inside
+/// a client's own request gap fails the suites that pin it; and written ONCE beside
+/// [`CLIENT_POLL_INTERVAL`], so the two bounds of that one rule cannot drift apart.
+pub const CLIENT_CALL_SEQUENCE: Duration = Duration::from_secs(1);
+
+/// The longest such a span may be: the interval a client polls a lifecycle at.
+///
+/// A client waiting for a transition looks again at an AWS-sized cadence (seconds to
+/// tens of seconds), so a span inside one such interval costs that client no extra
+/// poll — and a bring-up that crosses several of them still finishes inside the
+/// budget the client has for the sequence.
+pub const CLIENT_POLL_INTERVAL: Duration = Duration::from_secs(5);
+
 /// How far ahead [`hold_until`] writes a stored due instant to HOLD a transition in
 /// flight: generous, because nothing waits for it to pass.
 pub const HELD_WINDOW: Duration = Duration::from_secs(600);
@@ -1342,6 +1365,9 @@ pub const HELD_WINDOW: Duration = Duration::from_secs(600);
 pub enum Owed<'a> {
     /// A cluster's `CREATING` -> `ACTIVE` activation, by cluster ARN.
     ClusterActivation(&'a str),
+    /// The completion of the cluster operation an accepted update has in flight,
+    /// by cluster ARN.
+    ClusterUpdate(&'a str),
     /// A topic's activation, by its cluster's ARN and its own name.
     TopicActivation(&'a str, &'a str),
     /// A topic's removal from the registry, by the same pair.
@@ -1367,6 +1393,16 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
             held.active_due = due;
         }
+        Owed::ClusterUpdate(arn) => {
+            let held = store
+                .clusters
+                .get_mut(arn)
+                .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"));
+            held.pending_update
+                .as_mut()
+                .unwrap_or_else(|| panic!("the cluster {arn} holds an in-flight operation"))
+                .due = due;
+        }
         Owed::TopicActivation(cluster, topic) => {
             let held = store
                 .topics
@@ -1381,6 +1417,45 @@ pub fn hold_until(emulator: &Emulator, owed: Owed<'_>, window: Duration) {
                 .unwrap_or_else(|| panic!("the cluster {cluster} holds the topic {topic}"));
             held.removal_due = Some(due);
         }
+    }
+}
+
+/// The instant the service STORED for `owed`: the read counterpart of
+/// [`hold_until`], over the same one enumeration of which instant a suite means.
+///
+/// A suite whose rule is about the instant ITSELF — how far ahead of the call that
+/// started the transition the service owes it — reads it here rather than reaching
+/// into the store on its own, so `Owed` stays the single place that names each
+/// clock-owed instant of this service.
+pub fn owed_due(emulator: &Emulator, owed: Owed<'_>) -> SystemTime {
+    let state = service_com_amazonaws_kafka_kafka::state::service_state(&*emulator.engine)
+        .expect("the kafka service state is mounted on the harness engine");
+    let store = state.lock();
+    let cluster = |arn: &str| {
+        store
+            .clusters
+            .get(arn)
+            .unwrap_or_else(|| panic!("the registry holds the cluster {arn}"))
+    };
+    let topic = |cluster_arn: &str, name: &str| {
+        store
+            .topics
+            .get(&(cluster_arn.to_string(), name.to_string()))
+            .unwrap_or_else(|| panic!("the cluster {cluster_arn} holds the topic {name}"))
+    };
+    match owed {
+        Owed::ClusterActivation(arn) => cluster(arn).active_due,
+        Owed::ClusterUpdate(arn) => {
+            cluster(arn)
+                .pending_update
+                .as_ref()
+                .unwrap_or_else(|| panic!("the cluster {arn} holds an in-flight operation"))
+                .due
+        }
+        Owed::TopicActivation(arn, name) => topic(arn, name).active_due,
+        Owed::TopicRemoval(arn, name) => topic(arn, name)
+            .removal_due
+            .unwrap_or_else(|| panic!("the topic {name} of {arn} is being removed")),
     }
 }
 

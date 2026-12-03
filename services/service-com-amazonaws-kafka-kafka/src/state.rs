@@ -314,34 +314,32 @@ use crate::ops::types::{
 /// CHOSEN, not documented: the real service takes minutes. What the span has to
 /// satisfy is a pair of readings, and both of them are a client's:
 ///
-/// * the call that STARTS the transition answers the transient value, and a caller
-///   that reads the resource in the same breath — before it has done anything else
-///   — still observes it, together with the state refusals that go with it. So the
-///   span is never zero;
-/// * a client that LOOKS AGAIN observes the terminal value on its FIRST re-read.
-///   A client polls a lifecycle at an AWS-sized interval (seconds to tens of
-///   seconds), so a span its first re-read misses costs that client a whole
-///   interval per transition — and a bring-up that crosses several of them
-///   (a cluster's activation, the change an update applies, a topic's activation)
-///   then outlasts the budget the client has for the whole sequence, which is how
-///   a sub-second span still makes an emulated lifecycle unusable.
+/// * the transient value is OBSERVABLE. The call that starts the transition
+///   answers it, and a caller that goes on working — reads the resource, is
+///   refused the calls that state refuses, reads it again to check the refusals
+///   changed nothing — still finds the resource in it. That is a whole sequence of
+///   round trips, not one, so the span has to be longer than a client's request
+///   gap by a wide margin rather than merely non-zero: a span inside that gap is a
+///   state machine with no intermediate state, where every precondition that
+///   exists BECAUSE the resource is still settling becomes unreachable;
+/// * the terminal value arrives inside the budget a client has for the whole
+///   sequence. A client polls a lifecycle at an AWS-sized interval (seconds to
+///   tens of seconds) and a bring-up crosses several of these transitions, so the
+///   span must stay well under one such interval.
 ///
-/// The second reading is what fixes the magnitude: the gap between a client's call
-/// and its next one is a round trip — under a hundredth of a second against an
-/// emulator on the same machine — so the span has to be shorter than that, while
-/// staying above the time one caller's own two calls take in process.
+/// Both readings are satisfied by a few seconds: three orders of magnitude above
+/// the round trips a client spends while the transition is in flight, and well
+/// inside one poll interval of a client that waits for it.
 ///
 /// It is the span of the transitions a client crosses to BRING A CLUSTER UP — a
 /// cluster's activation ([`CLUSTER_ACTIVATION_DELAY`]), the change an accepted
 /// cluster update applies ([`CLUSTER_UPDATE_DELAY`]) and a topic's activation and
-/// removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]) — because those
-/// are the ones a single client sequence crosses SEVERAL of before it can use the
-/// cluster, so a span each of them loses compounds into that sequence's whole
-/// budget. A transition a caller polls on its own and nothing else waits behind —
-/// a VPC connection's placement, a channel's, a replicator's, a configuration's
-/// removal, and the rolling restart a `RebootBroker` has to be observable AS —
-/// keeps the longer span of its own above.
-pub const CLOCK_OWED_SPAN: Duration = Duration::from_millis(5);
+/// removal ([`TOPIC_ACTIVATION_DELAY`], [`TOPIC_DELETION_DELAY`]). A transition a
+/// caller polls on its own and nothing else waits behind — a VPC connection's
+/// placement, a channel's, a replicator's, a configuration's removal, and the
+/// rolling restart a `RebootBroker` has to be observable AS — keeps the span of
+/// its own.
+pub const CLOCK_OWED_SPAN: Duration = Duration::from_secs(3);
 
 /// How long after a cluster create a new cluster becomes `ACTIVE`:
 /// [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this service
@@ -532,10 +530,11 @@ pub fn cluster_has_broker_nodes(state: &str) -> bool {
 ///
 /// CHOSEN, not documented: the real service reconfigures or restarts brokers over
 /// minutes. [`CLOCK_OWED_SPAN`], the one span every clock-owed transition of this
-/// service takes, so a caller
-/// that describes the cluster immediately still observes `UPDATING`, its active
-/// operation ARN and the pre-update configuration, while a caller that looks again
-/// sees the new configuration and the new cluster version on its first re-read.
+/// service takes, so a caller that describes the cluster while the change rolls
+/// out observes `UPDATING`, its active operation ARN and the pre-update
+/// configuration — and the refusals that state carries — while a caller that waits
+/// for the operation to settle sees the new configuration and the new cluster
+/// version.
 pub const CLUSTER_UPDATE_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long a `RebootBroker` stays in flight before the cluster leaves
@@ -661,8 +660,8 @@ pub const VPC_CONNECTION_AUTHENTICATION_TYPES: [&str; 3] = [
 /// CHOSEN, not documented: the real service creates the topic on the cluster's
 /// brokers, which takes as long as it takes. [`CLOCK_OWED_SPAN`], the one span
 /// every clock-owed transition of this service takes, so a caller that describes
-/// the topic immediately still observes `CREATING` while one that looks again sees
-/// `ACTIVE` on its first re-read.
+/// the topic while it is being created observes `CREATING` while one that waits
+/// for the span sees `ACTIVE`.
 pub const TOPIC_ACTIVATION_DELAY: Duration = CLOCK_OWED_SPAN;
 
 /// How long after `DeleteTopic` a topic marked `DELETING` is actually gone.

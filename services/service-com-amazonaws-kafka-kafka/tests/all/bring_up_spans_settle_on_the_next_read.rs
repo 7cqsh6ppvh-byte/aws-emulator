@@ -3,16 +3,17 @@
 //! The spans a client's BRING-UP of a cluster crosses, and what each of them
 //! reports to the two readers that matter.
 //!
-//! RULE under test: a transition this service owes the clock is due within the gap
-//! between the call that STARTS it and the caller's NEXT call, so a client that
-//! looks again reads the terminal value on its FIRST re-read; and the span is never
-//! zero, so the starting call's own answer — and a read taken while the stored
-//! instant is still ahead — report the transient value together with the state
-//! refusals that go with it. A bring-up crosses SEVERAL of these spans (a cluster's
-//! activation, the change an accepted cluster update applies, a topic's activation
-//! and its removal), so a span a client's first re-read misses costs that client a
-//! whole poll interval per transition and the sequence as a whole outlasts the
-//! budget it has for the bring-up.
+//! RULE under test: a transition this service owes the clock is in flight for long
+//! enough that its transient value stays OBSERVABLE to a client — the call that
+//! starts it answers that value, and a caller that goes on working (reads the
+//! resource, is refused the calls that state refuses, reads it again) still finds
+//! the resource in it — and short enough that a client polling at an AWS-sized
+//! cadence reads the terminal value on its next poll. A bring-up crosses SEVERAL of
+//! these spans (a cluster's activation, the change an accepted cluster update
+//! applies, a topic's activation and its removal), so each of them is bounded the
+//! same way: a span inside a client's own request gap is a state machine with no
+//! intermediate state, and a span past a poll interval is a lifecycle that outlasts
+//! the budget the client has for the whole sequence.
 //!
 //! The rows span what the rule generalises over: WHICH transition of the bring-up is
 //! in flight — the cluster's activation, the cluster change an accepted update
@@ -33,27 +34,20 @@ use service_com_amazonaws_kafka_kafka::state::{
     TOPIC_DELETION_DELAY,
 };
 
-use crate::kafka_harness::{hold_until, pct, ClusterRequest, Emulator, Owed, HELD_WINDOW};
-
-/// The window a client's NEXT call falls in, and therefore the longest a clock-owed
-/// span of a bring-up may be.
-///
-/// A client that polls a lifecycle issues its next call one round trip later, and a
-/// round trip to an emulator on the same machine is a few milliseconds — so a span
-/// longer than this is one the client's first re-read misses, which costs it a whole
-/// poll interval (an AWS-sized one is seconds to tens of seconds) for that
-/// transition alone. Written here rather than taken from the service, so raising a
-/// span past what a client's re-read can absorb fails this row.
-const CLIENT_REREAD_GAP: Duration = Duration::from_millis(10);
+use crate::kafka_harness::{
+    hold_until, pct, ClusterRequest, Emulator, Owed, CLIENT_CALL_SEQUENCE, CLIENT_POLL_INTERVAL,
+    HELD_WINDOW,
+};
 
 /// How far ahead a row writes a stored due instant to HOLD a transition in flight:
 /// the shared window of the harness's own hold helper.
 const HELD: Duration = HELD_WINDOW;
 
-/// RULE: every span a bring-up crosses is non-zero and inside the gap a client's
-/// next call falls in.
+/// RULE: every span a bring-up crosses outlasts the calls a client makes while it
+/// is in flight, and fits inside that client's poll interval — the two bounds the
+/// harness states once ([`CLIENT_CALL_SEQUENCE`], [`CLIENT_POLL_INTERVAL`]).
 #[test]
-fn every_span_a_bring_up_crosses_fits_inside_a_clients_next_call() {
+fn every_span_a_bring_up_crosses_is_observable_and_inside_a_poll_interval() {
     // One row per transition of the bring-up, each naming the span it takes.
     let rows: &[(&str, Duration)] = &[
         ("a cluster's activation", CLUSTER_ACTIVATION_DELAY),
@@ -67,15 +61,16 @@ fn every_span_a_bring_up_crosses_fits_inside_a_clients_next_call() {
     ];
     for (case, span) in rows {
         assert!(
-            *span > Duration::ZERO,
-            "case {case:?}: a clock-owed span must be non-zero, so the call that starts the \
-             transition and a read in the same breath still report the transient value, got \
-             {span:?}"
+            *span >= CLIENT_CALL_SEQUENCE,
+            "case {case:?}: expected a span of at least {CLIENT_CALL_SEQUENCE:?}, so the \
+             transient value stays observable across the calls a client makes while the \
+             transition is in flight, got {span:?}"
         );
         assert!(
-            *span <= CLIENT_REREAD_GAP,
-            "case {case:?}: expected a span of at most {CLIENT_REREAD_GAP:?}, so a client's \
-             first re-read reports the terminal value, got {span:?}"
+            *span <= CLIENT_POLL_INTERVAL,
+            "case {case:?}: expected a span of at most {CLIENT_POLL_INTERVAL:?}, so a client \
+             polling at an AWS-sized cadence reads the terminal value on its next poll, got \
+             {span:?}"
         );
     }
 }
