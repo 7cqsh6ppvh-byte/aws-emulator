@@ -6,18 +6,27 @@
 //!
 //! `Upload$url` is documented as "the presigned Amazon S3 URL that was used to store a
 //! file using a PUT request": the content of an upload is stored by a plain HTTP `PUT`
-//! against the published URL, which carries no `X-Amz-Target`, names no modelled operation
-//! and is followed with no credential of its own. Nothing in the generated routing table
-//! can name it, so it is reached through the two seams an emulated data plane uses:
+//! against the published URL, which carries no `X-Amz-Target` and names no modelled
+//! operation. Nothing in the generated routing table can name it, so it is reached through
+//! the two seams an emulated data plane uses:
 //!
 //! * [`crate::service::EmulatedService::can_handle`] also claims a request whose path is a
 //!   content locator of an upload this store holds — the workspace's reserved data-plane
 //!   path namespace plus this plane's own segment, read back with
 //!   [`crate::state::upload_content_resource_id`] — so the router does not answer
 //!   `UnknownService` for a URL this service handed out;
-//! * [`smithy_server_runtime::Service::override_routing_error`] serves it, and the router
-//!   reaches that seam BEFORE authentication — which is what lets the published URL be
-//!   followed unsigned, as a presigned URL is.
+//! * [`smithy_server_runtime::Service::override_operation`] names [`UploadContentPlane`]
+//!   for it, which is one author-written [`smithy_server_runtime::ErasedOperation`].
+//!
+//! That second seam is what puts this plane BEHIND the emulator's own authentication: the
+//! router resolves the operation first and verifies the request against the schemes that
+//! operation declares before running it, so a `PUT` of an upload's content is verified
+//! exactly as a request to a modelled operation is. [`UploadContentPlane::auth_schemes`]
+//! names this service's own SigV4 scheme, because a request to a locator names no modelled
+//! operation to take the schemes from. What a caller presents is the signature in the URL
+//! `CreateUpload` handed it, which that call query-signed through the emulator's own signer
+//! — so the published URL is followed with no credential of the caller's own, as a
+//! presigned URL is, and a locator nobody was handed is not writable by guessing it.
 //!
 //! # What is served
 //!
@@ -46,8 +55,65 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_types::body::SdkBody;
+use std::sync::Arc;
 
 use crate::state::{ProcessingOutcome, UploadContentFormat};
+
+/// The auth scheme a request to this plane is verified under: this service's own, as the
+/// model declares it for every operation of it (`smithy_query(query="service_info")`:
+/// `authSchemes` `sigv4`). Naming it is what makes the router verify the signature the
+/// published URL carries before this plane runs.
+const SIGV4_SCHEME: &str = "aws.auth#sigv4";
+
+/// The upload content plane, as one operation the router can authenticate and run.
+///
+/// Holds the SAME shared engine the generated entry threads into every operation, so the
+/// plane reads and writes the one store the modelled operations do.
+pub struct UploadContentPlane<Eng> {
+    engine: Arc<Eng>,
+}
+
+impl<Eng: Send + Sync + 'static> UploadContentPlane<Eng> {
+    /// Construct from the shared engine, like every operation in this crate.
+    pub fn new(engine: Arc<Eng>) -> Self {
+        Self { engine }
+    }
+
+    /// The upload resource id `path` names, when `path` is a content locator this service
+    /// publishes — and so a request this plane serves rather than one the routing table
+    /// resolves.
+    pub fn target(path: &str) -> Option<&str> {
+        crate::state::upload_content_resource_id(path)
+    }
+}
+
+impl<Eng: Send + Sync + 'static> ::smithy_server_runtime::ErasedOperation
+    for UploadContentPlane<Eng>
+{
+    fn auth_schemes(&self) -> Option<&'static [&'static str]> {
+        Some(&[SIGV4_SCHEME])
+    }
+
+    fn run<'r>(
+        &'r self,
+        _svc: &'r dyn ::smithy_server_runtime::Service,
+        req: &'r RtRequest,
+        _ctx: &'r ::smithy_server_runtime::OperationContext<'r>,
+    ) -> ::smithy_server_runtime::BoxFuture<'r, RtResponse> {
+        ::std::boxed::Box::pin(async move {
+            // The workspace's one reader of a request URI's path (`service_common`) is what
+            // the locator is read from, so an absolute-form request line and an origin-form
+            // one resolve identically here.
+            let path = ::service_common::request_path(req.uri());
+            match Self::target(path) {
+                Some(resource_id) => serve(&*self.engine, req, resource_id),
+                // Unreachable: the service names this operation only for a path
+                // [`UploadContentPlane::target`] admits.
+                None => refusal(404, "NoSuchKey", NO_SUCH_UPLOAD_MESSAGE),
+            }
+        })
+    }
+}
 
 /// The media type a refusal of this plane is stated in.
 const ERROR_CONTENT_TYPE: &str = "application/json";
@@ -108,7 +174,7 @@ fn declared_length(req: &RtRequest) -> Option<u64> {
 /// `resource_id` is the upload resource id the path named; whether it still names an
 /// upload is resolved against the store here, under one lock, so a locator whose upload
 /// was deleted is refused rather than served.
-pub fn serve<Eng: Send + Sync + 'static>(
+fn serve<Eng: Send + Sync + 'static>(
     engine: &Eng,
     req: &RtRequest,
     resource_id: &str,

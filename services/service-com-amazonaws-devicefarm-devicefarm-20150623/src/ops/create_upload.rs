@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // recomputes them per response.
         let arn = store.mint_upload_arn(&region, &input.project_arn);
         let record = crate::state::UploadRecord {
-            url: crate::state::upload_content_url(&content_host(ctx, &region), &arn),
+            url: content_url(ctx, &region, &arn),
             arn: arn.clone(),
             project_arn: input.project_arn,
             name: input.name,
@@ -244,9 +244,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The response is built from the record the store now HOLDS, through the entry the
         // insert hands back, so it can never report a value the store does not have. A
-        // minted ARN the store already holds would mean the sequence repeated, which it
-        // cannot; that is an internal invariant breach, never someone else's upload
-        // returned under a 200.
+        // minted ARN the store already holds cannot occur: the mint keeps only an id no
+        // upload the store holds is published under. That is an internal invariant breach,
+        // never someone else's upload returned under a 200.
         let upload = match store.uploads.entry(arn) {
             ::std::collections::btree_map::Entry::Vacant(slot) => slot.insert(record).to_upload(),
             ::std::collections::btree_map::Entry::Occupied(_) => {
@@ -267,32 +267,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The endpoint host the locator this upload's content is stored against names: the one
-/// THIS REQUEST reached, read through the workspace's one reader of data-plane addressing
-/// (`service_common::data_plane_addressing::reached_endpoint_host`), which takes the
-/// addressed host only when it is shaped like a host and otherwise names this service's
-/// published endpoint in the request's own region.
+/// Where the content of the upload `arn` names is stored against it, as the modelled `url`
+/// member reports it: the locator this service serves
+/// ([`crate::state::upload_content_path`]) on this emulator's own endpoint, query-signed
+/// through the emulator's signer for `region` — which is what the member documents ("the
+/// presigned Amazon S3 URL that was used to store a file using a PUT request").
 ///
-/// A URL an operation announces has to resolve back to where the caller is already talking,
-/// and only a host-SHAPED value is taken, so no caller gets a string of its own into the
-/// `url` this service reports and stores.
-fn content_host(ctx: &smithy_server_runtime::OperationContext<'_>, region: &str) -> String {
-    let parts = ctx.parts();
-    let host = parts
-        .headers
-        .get(::http::header::HOST)
-        .and_then(|value| value.to_str().ok());
-    ::service_common::data_plane_addressing::reached_endpoint_host(
-        &parts.uri.to_string(),
-        host,
-        DEVICEFARM_ENDPOINT_PREFIX,
-        region,
+/// Signing is also what puts the content plane behind the emulator's own authentication: the
+/// plane that serves the locator is an operation the router authenticates
+/// ([`crate::service`]), and the signature it verifies is the one THIS call signed into the
+/// URL, so a caller follows the published URL with no credential of its own while nobody who
+/// was never handed it can write an upload's content.
+///
+/// `None` only for a locator that cannot be signed at all — the path and the validity are
+/// this service's own, so no request can cause it — which the optional member reports as the
+/// absent URL it is rather than as a locator that leads nowhere.
+fn content_url(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    arn: &str,
+) -> Option<String> {
+    let path = crate::state::upload_content_path(arn)?;
+    let signed = ::smithy_server_runtime::SignedUrlRequest::new(
+        ::http::Method::PUT,
+        ctx.identity().signing_name(),
+        &path,
     )
+    .region(region);
+    match ctx.url_signer().sign(signed, UPLOAD_URL_VALIDITY) {
+        Ok(url) => Some(url.as_str().to_string()),
+        Err(error) => {
+            ::tracing::warn!(%error, "the upload content locator could not be signed");
+            None
+        }
+    }
 }
 
-/// This service's endpoint prefix, which is the host a published URL names for a request
-/// that reached the emulator without naming a host of its own.
+/// How long the published locator stays usable.
 ///
-/// From the model's own wire identity (`smithy_query(query="service_info")`:
-/// `awsService.endpointPrefix`).
-const DEVICEFARM_ENDPOINT_PREFIX: &str = "devicefarm";
+/// Neither the model nor AWS documents how long a Device Farm upload URL is valid, so this
+/// span is the emulator's OWN: long enough for a caller to store the content of the upload
+/// it has just registered, and short enough that the URL is plainly a temporary grant rather
+/// than a standing one.
+const UPLOAD_URL_VALIDITY: ::std::time::Duration = ::std::time::Duration::from_secs(60 * 60);

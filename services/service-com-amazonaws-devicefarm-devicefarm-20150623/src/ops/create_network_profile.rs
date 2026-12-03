@@ -251,9 +251,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The response is built from the record the store now HOLDS, through the entry the
         // insert hands back, so it can never report a value the store does not have. A
-        // minted ARN the store already holds would mean the sequence repeated, which it
-        // cannot; that is an internal invariant breach, never someone else's profile
-        // returned under a 200.
+        // minted ARN the store already holds cannot occur: the mint keeps only an id no
+        // profile the store holds is named by. That is an internal invariant breach, never
+        // someone else's profile returned under a 200.
         let network_profile = match store.network_profiles.entry(arn) {
             ::std::collections::btree_map::Entry::Vacant(slot) => {
                 slot.insert(record).to_network_profile()

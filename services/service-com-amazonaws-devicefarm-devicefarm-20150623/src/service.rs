@@ -43,10 +43,12 @@
 //! ## The upload content plane
 //!
 //! `CreateUpload` publishes a locator the caller stores the upload's content against
-//! (`Upload$url`). That store is a plain HTTP `PUT` naming no modelled operation, so it is
-//! served here, through [`Service::can_handle`] (which also claims a request whose path is
-//! a content locator of an upload this store holds) and
-//! [`Service::override_routing_error`] (which serves the `PUT`). See [`upload_plane`].
+//! (`Upload$url`), query-signed through the emulator's own signer. That store is a plain
+//! HTTP `PUT` naming no modelled operation, so it is served here, through
+//! [`Service::can_handle`] (which also claims a request whose path is a content locator of
+//! an upload this store holds) and [`Service::override_operation`] (which names the plane's
+//! own operation, so the router verifies the signature the published URL carries before the
+//! plane runs). See [`upload_plane`].
 
 mod upload_plane;
 
@@ -64,10 +66,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
-    /// Held here because the upload content plane is served from
-    /// [`Service::override_routing_error`], which is not an operation and so has no
-    /// `self.engine` of its own; it must read and write the one store the operations use.
+    /// Held here because [`Service::can_handle`] claims a content locator only for an
+    /// upload the store HOLDS, and that seam has no `self.engine` of its own.
     engine: Arc<Eng>,
+    /// The upload content plane, as the one author-written operation this service names
+    /// from [`Service::override_operation`]. It reads and writes the same shared store
+    /// every modelled operation does.
+    upload_plane: upload_plane::UploadContentPlane<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -77,6 +82,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            upload_plane: upload_plane::UploadContentPlane::new(Arc::clone(&engine)),
             engine,
         }
     }
@@ -130,8 +136,17 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // A request to a content locator this service published is exactly that case by
+        // construction — the path is not in the model — so it is named here rather than
+        // served from `override_routing_error`: the router authenticates the operation it
+        // resolves, so the signature the published URL carries is verified before the
+        // plane runs. See the module docs.
+        // The workspace's one reader of a request URI's path (`service_common`) is what
+        // the locator is read from, so an absolute-form request line and an origin-form
+        // one resolve identically here.
+        let path = ::service_common::request_path(req.uri());
+        upload_plane::UploadContentPlane::<Eng>::target(path)
+            .map(|_locator| &self.upload_plane as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -158,18 +173,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501). Return `Some(resp)` to
         // word that routing failure in your own envelope instead.
-        // A request to a content locator this service published is exactly that case by
-        // construction — the path is not in the model — so this is where the documented
-        // store of an upload's content is received. Whether the locator still names an
-        // upload is the plane's own judgement, so a locator whose upload was deleted is
-        // refused by this service rather than reported as a routing failure. Every other
-        // request that named no operation keeps the framework's default.
-        // The workspace's one reader of a request URI's path (`service_common`) is what
-        // the locator is read from, so an absolute-form request line and an origin-form
-        // one resolve identically here.
-        let path = ::service_common::request_path(req.uri());
-        let resource_id = crate::state::upload_content_resource_id(path)?;
-        Some(upload_plane::serve(&*self.engine, req, resource_id))
+        // The upload content plane is NOT served here: it is an operation this service
+        // names from `override_operation`, so the router authenticates it. A request that
+        // named no operation keeps the framework's default.
+        let _ = req;
+        None
     }
 
     fn override_framework_error(

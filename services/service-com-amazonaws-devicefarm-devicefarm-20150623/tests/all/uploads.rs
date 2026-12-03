@@ -39,6 +39,24 @@ use crate::projects::{arn_of, error_code, foreign_arn, Emulator, EMULATOR_HOST, 
 /// How often a case asks again for an upload whose processing is still running.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
+/// The emulator's own base URL, which every URL a handler hands out names. The harness
+/// here serves on no port, so it is the runtime's unserved base.
+const EMULATOR_BASE_URL: &str = ::smithy_server_runtime::UNSERVED_URL_BASE;
+
+/// The query fields a SigV4 query-presigned URL carries, as SigV4 spells them.
+///
+/// `Upload$url` is documented as a presigned URL, and the signature in it is what the
+/// content plane verifies: it is what lets the published locator be followed with no
+/// credential of the caller's own, and what makes a locator nobody was handed unusable.
+const PRESIGNED_QUERY_FIELDS: [&str; 6] = [
+    "X-Amz-Algorithm",
+    "X-Amz-Credential",
+    "X-Amz-Date",
+    "X-Amz-Expires",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Signature",
+];
+
 /// A zip container carrying `entries`, written by the same crate the service reads it back
 /// with.
 fn zip_of(entries: &[(&str, Vec<u8>)]) -> Vec<u8> {
@@ -291,11 +309,18 @@ async fn uploaded_content_is_processed_against_the_format_its_type_names() {
             .unwrap_or_else(|| panic!("case {:?}: expected a content URL, got {created}", row.case))
             .to_string();
         assert!(
-            url.starts_with(&format!("https://{EMULATOR_HOST}/_aws/")),
-            "case {:?}: expected a locator on the endpoint the request reached, under the \
-             emulator's reserved data-plane path namespace, got {url:?}",
+            url.starts_with(&format!("{EMULATOR_BASE_URL}/_aws/")),
+            "case {:?}: expected a locator on this emulator's own base URL, under the \
+             reserved data-plane path namespace, got {url:?}",
             row.case
         );
+        for field in PRESIGNED_QUERY_FIELDS {
+            assert!(
+                url.contains(&format!("{field}=")),
+                "case {:?}: expected the presigned locator to carry {field}, got {url:?}",
+                row.case
+            );
+        }
         // The round trip: GetUpload reports the persisted record, byte for byte.
         let read_back = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
         assert_eq!(

@@ -14,6 +14,13 @@
 //! The wire harness here ([`Emulator`] and the small helpers beside it) is this crate's
 //! one test harness: a sibling suite under `tests/all/` reaches it as
 //! `crate::projects::<item>`.
+//!
+//! Two rules about the values the service MINTS are pinned here as well, because the
+//! helpers that mint them are shared by every resource this service holds rather than
+//! owned by one operation: a minted resource id is a GUID, distinct per resource
+//! ([`minted_resource_ids_are_guids_distinct_per_resource`]), and a minted instant is
+//! reported at millisecond resolution by every operation that reports it
+//! ([`minted_timestamps_are_reported_at_millisecond_resolution`]).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -931,4 +938,332 @@ async fn list_projects_refuses_a_token_it_never_issued() {
         "case a token naming a deleted project: expected the page {:?}, got {listed:?}",
         &arns[2..]
     );
+}
+
+/// The lengths of the five hyphen-separated hexadecimal groups a GUID is written in,
+/// `8-4-4-4-12`.
+///
+/// Device Farm names every resource it mints by a GUID in that form — the form its own ARN
+/// documentation examples are written in — and that id is the handle a client hands back to
+/// every later call, so it has to be a token a client can persist, index and re-parse as
+/// the GUID it is. Spelled out here as a literal: this suite is what pins the form, so it
+/// may not ask the implementation what it is.
+const GUID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// Whether `text` is one GUID: five hyphen-separated groups of LOWERCASE hexadecimal with
+/// the lengths [`GUID_GROUP_LENGTHS`] names, and nothing besides.
+fn is_guid(text: &str) -> bool {
+    let mut groups = text.split('-');
+    GUID_GROUP_LENGTHS.iter().all(|length| {
+        groups.next().is_some_and(|group| {
+            group.len() == *length
+                && group
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        })
+    }) && groups.next().is_none()
+}
+
+/// Every resource id this service mints is a GUID, distinct per resource, and a resource
+/// that lives inside a project carries its project's id ahead of its own.
+///
+/// The rows span the resource types the service mints — the one top-level type and all
+/// three project-scoped ones — because the id's form belongs to the service rather than to
+/// any one operation; each row is minted twice, so the ids are asserted distinct as well as
+/// well formed, and each minted resource is read back through its own reader to prove the
+/// ARN the create reported is the one the store holds.
+#[tokio::test]
+async fn minted_resource_ids_are_guids_distinct_per_resource() {
+    let emu = Emulator::new();
+
+    // The project every project-scoped row below is minted in. Its own id is a GUID too:
+    // a child's ARN embeds it, so the whole ARN is only well formed if this one is.
+    let owner = emu.create(&json!({ "name": "minted-identity" })).await;
+    let owner_arn = arn_of(&owner);
+    let owner_id = resource_id(&owner_arn);
+    assert!(
+        is_guid(&owner_id),
+        "case the owning project: expected a GUID resource id, got {owner_id:?}"
+    );
+
+    // (case, resource type as the ARN spells it, minting operation, input, the output
+    // member the resource arrives in, its reader, whether the id embeds the project's)
+    let cases: Vec<(&str, &str, &str, Value, &str, &str, bool)> = vec![
+        (
+            "a project",
+            "project",
+            "CreateProject",
+            json!({ "name": "minted-{index}" }),
+            "project",
+            "GetProject",
+            false,
+        ),
+        (
+            "a device pool",
+            "devicepool",
+            "CreateDevicePool",
+            json!({
+                "projectArn": owner_arn,
+                "name": "minted-{index}",
+                "rules": [{ "attribute": "PLATFORM", "operator": "EQUALS", "value": "\"ANDROID\"" }]
+            }),
+            "devicePool",
+            "GetDevicePool",
+            true,
+        ),
+        (
+            "a network profile",
+            "networkprofile",
+            "CreateNetworkProfile",
+            json!({ "projectArn": owner_arn, "name": "minted-{index}" }),
+            "networkProfile",
+            "GetNetworkProfile",
+            true,
+        ),
+        (
+            "an upload",
+            "upload",
+            "CreateUpload",
+            json!({ "projectArn": owner_arn, "name": "minted-{index}.apk", "type": "ANDROID_APP" }),
+            "upload",
+            "GetUpload",
+            true,
+        ),
+    ];
+
+    let mut minted: BTreeSet<String> = BTreeSet::new();
+    let mut mints = 0_usize;
+    for (case, resource_type, operation, input, member, reader, scoped) in &cases {
+        // Twice per row: two resources of one type share no id, whatever else they share.
+        // `{index}` in a row's name is what tells the two apart; an upload's name has to
+        // keep its documented extension last, so the index goes where the row puts it.
+        for index in 0..2 {
+            let mut body = input.clone();
+            body["name"] = json!(input["name"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("{index}", &index.to_string()));
+            let (status, response) = emu.call(operation, REGION, &body).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} #{index}: expected {operation} to answer 200, got {status:?} with \
+                 {response}"
+            );
+
+            let resource = response[*member].clone();
+            let arn = arn_of(&resource);
+            let expected_prefix = format!(
+                "arn:aws:devicefarm:{}:{}:{resource_type}:",
+                REGION.unwrap_or(DEFAULT_REGION),
+                engine::EMULATOR_ACCOUNT_ID
+            );
+            assert!(
+                arn.starts_with(&expected_prefix),
+                "case {case:?} #{index}: expected an ARN starting {expected_prefix:?}, got {arn:?}"
+            );
+
+            let id = resource_id(&arn);
+            let own_id = if *scoped {
+                let mut segments = id.split('/');
+                let project_id = segments.next().unwrap_or_default().to_string();
+                let own = segments.next().unwrap_or_default().to_string();
+                assert_eq!(
+                    segments.next(), None,
+                    "case {case:?} #{index}: expected the id as <project-id>/<own-id>, got {id:?}"
+                );
+                assert_eq!(
+                    project_id, owner_id,
+                    "case {case:?} #{index}: expected the owning project's id {owner_id:?} ahead \
+                     of the resource's own, got {project_id:?}"
+                );
+                own
+            } else {
+                id.clone()
+            };
+            assert!(
+                is_guid(&own_id),
+                "case {case:?} #{index}: expected a GUID resource id, got {own_id:?}"
+            );
+            minted.insert(own_id);
+            mints += 1;
+
+            // The round trip: the ARN the create reported names the stored resource.
+            let (status, response) = emu.call(reader, REGION, &json!({ "arn": arn })).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?} #{index}: expected {reader} to answer 200, got {status:?} with \
+                 {response}"
+            );
+            assert_eq!(
+                response[*member], resource,
+                "case {case:?} #{index}: expected {reader} to return {resource}, got {}",
+                response[*member]
+            );
+        }
+    }
+
+    assert_eq!(
+        minted.len(),
+        mints,
+        "case every minted id: expected {mints} distinct ids, got {minted:?}"
+    );
+}
+
+/// The most fractional digits an epoch-seconds timestamp carries: Device Farm speaks
+/// awsJson1_1 and none of its `DateTime` members declares a `@timestampFormat`, so every
+/// one of them goes on the wire as an epoch-seconds JSON number, and the finest resolution
+/// AWS reports there is the millisecond.
+const MAX_TIMESTAMP_FRACTIONAL_DIGITS: usize = 3;
+
+/// How far from a whole millisecond an epoch-seconds number may land. A 64-bit float
+/// resolves a millisecond at epoch-second magnitude far more finely than this, so a value
+/// outside the slack carries sub-millisecond precision of its own rather than rounding from
+/// the serializer.
+const WHOLE_MILLISECOND_SLACK: f64 = 1e-3;
+
+/// Every timestamp this service mints is reported at millisecond resolution, by each
+/// operation that reports it.
+///
+/// The rows span the two record types that carry a minted instant and every reader of each
+/// — the create's own answer, the single-resource read and the list — because the instant
+/// comes from one helper the whole service mints through, so the resolution is the
+/// service's and not any one operation's.
+#[tokio::test]
+async fn minted_timestamps_are_reported_at_millisecond_resolution() {
+    let emu = Emulator::new();
+
+    let project = emu.create(&json!({ "name": "minted-timestamps" })).await;
+    let project_arn = arn_of(&project);
+    let (status, response) = emu
+        .call(
+            "CreateUpload",
+            REGION,
+            &json!({
+                "projectArn": project_arn,
+                "name": "minted-timestamps.apk",
+                "type": "ANDROID_APP"
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case the upload under test: expected CreateUpload to answer 200, got {status:?} with \
+         {response}"
+    );
+    let upload = response["upload"].clone();
+    let upload_arn = arn_of(&upload);
+
+    // (case, the reported timestamp, the instant it has to agree with)
+    let mut reported: Vec<(String, Value, Value)> = vec![
+        (
+            "CreateProject project.created".to_string(),
+            project["created"].clone(),
+            project["created"].clone(),
+        ),
+        (
+            "CreateUpload upload.created".to_string(),
+            upload["created"].clone(),
+            upload["created"].clone(),
+        ),
+    ];
+
+    // (case, reader, input, the member the single record arrives in, the instant every
+    // reported value has to agree with)
+    let single_readers: Vec<(&str, &str, Value, &str, Value)> = vec![
+        (
+            "GetProject project.created",
+            "GetProject",
+            json!({ "arn": project_arn }),
+            "project",
+            project["created"].clone(),
+        ),
+        (
+            "GetUpload upload.created",
+            "GetUpload",
+            json!({ "arn": upload_arn }),
+            "upload",
+            upload["created"].clone(),
+        ),
+    ];
+    for (case, reader, input, member, expected) in &single_readers {
+        let (status, response) = emu.call(reader, REGION, input).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {reader} to answer 200, got {status:?} with {response}"
+        );
+        reported.push((
+            (*case).to_string(),
+            response[*member]["created"].clone(),
+            expected.clone(),
+        ));
+    }
+
+    // (case, reader, input, the list the records arrive in, the instant every reported
+    // value has to agree with)
+    let list_readers: Vec<(&str, &str, Value, &str, Value)> = vec![
+        (
+            "ListProjects project.created",
+            "ListProjects",
+            json!({}),
+            "projects",
+            project["created"].clone(),
+        ),
+        (
+            "ListUploads upload.created",
+            "ListUploads",
+            json!({ "arn": project_arn }),
+            "uploads",
+            upload["created"].clone(),
+        ),
+    ];
+    for (case, reader, input, list, expected) in &list_readers {
+        let (status, response) = emu.call(reader, REGION, input).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {reader} to answer 200, got {status:?} with {response}"
+        );
+        let records = response[*list]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: {reader} returned no list: {response}"))
+            .clone();
+        assert!(
+            !records.is_empty(),
+            "case {case:?}: expected {reader} to report the record under test, got {response}"
+        );
+        for record in &records {
+            reported.push((
+                (*case).to_string(),
+                record["created"].clone(),
+                expected.clone(),
+            ));
+        }
+    }
+
+    for (case, value, expected) in &reported {
+        let secs = value.as_f64().unwrap_or_else(|| {
+            panic!("case {case:?}: expected an epoch-seconds number, got {value}")
+        });
+        assert!(
+            secs > 0.0,
+            "case {case:?}: expected an instant after the epoch, got {value}"
+        );
+        let rendered = value.to_string();
+        let fractional_digits = rendered.split_once('.').map_or(0, |(_, part)| part.len());
+        assert!(
+            fractional_digits <= MAX_TIMESTAMP_FRACTIONAL_DIGITS,
+            "case {case:?}: expected at most {MAX_TIMESTAMP_FRACTIONAL_DIGITS} fractional \
+             digits, got {rendered} with {fractional_digits}"
+        );
+        let millis = secs * 1000.0;
+        assert!(
+            (millis - millis.round()).abs() < WHOLE_MILLISECOND_SLACK,
+            "case {case:?}: expected a whole number of milliseconds, got {rendered}"
+        );
+        // The instant is stored once: every reader reports the SAME value, so the
+        // resolution is the record's and not each response's own rounding.
+        assert_eq!(
+            value, expected,
+            "case {case:?}: expected the stored instant {expected}, got {value}"
+        );
+    }
 }

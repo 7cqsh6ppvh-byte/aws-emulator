@@ -35,6 +35,9 @@ aws-sdk-ec2 = { version = "1", default-features = false }
 # `aws-types`: the request id EC2 answered the read with, which the relayed refusal names
 # the call it reports by.
 aws-types = { version = "1", default-features = false }
+# Draws the GUID every Device Farm resource id this service mints is (`state::new_resource_id`),
+# so neither the bit layout nor the hyphenated rendering of a UUID is written here.
+uuid = { version = "1", features = ["v4"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

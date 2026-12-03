@@ -409,100 +409,100 @@ pub struct ComAmazonawsDevicefarmDevicefarm20150623State {
     pub device_pools: BTreeMap<String, DevicePoolRecord>,
     /// Keyed by upload ARN, for the same reasons as `projects`.
     pub uploads: BTreeMap<String, UploadRecord>,
-    /// The sequence the next minted project id comes from. Private, and only ever
-    /// advanced by [`Self::mint_project_arn`], so no two projects can share an id and a
-    /// released id is never handed out again.
-    next_project_id: u64,
-    /// The sequence the next minted network-profile id comes from, with the same
-    /// guarantee as `next_project_id`.
-    next_network_profile_id: u64,
-    /// The sequence the next minted device-pool id comes from, with the same guarantee as
-    /// `next_project_id`.
-    next_device_pool_id: u64,
-    /// The sequence the next minted upload id comes from, with the same guarantee as
-    /// `next_project_id`.
-    next_upload_id: u64,
 }
 
 impl ComAmazonawsDevicefarmDevicefarm20150623State {
-    /// Mint a fresh, unique project ARN in `region`, advancing the store's sequence.
+    /// Mint a fresh, unique project ARN in `region`.
     ///
-    /// The resource portion is `project:<id>`, the form a Device Farm project ARN takes;
-    /// the account segment and the ARN frame come from the core's `emulator_arn`. The id
-    /// itself is opaque to a client — the model constrains a project ARN only to
-    /// `^arn:aws:devicefarm:.+$` (length 32..1011) — so the store's own never-reused
-    /// sequence supplies it, which is what makes a minted ARN unique without any outside
-    /// source of identity. The ARN is stored on the record and never recomputed.
+    /// The resource portion is `project:<id>`, the form a Device Farm project ARN takes,
+    /// with `<id>` a GUID ([`new_resource_id`]); the account segment and the ARN frame come
+    /// from the core's `emulator_arn`. The drawn id is kept only if the store holds no
+    /// project under the ARN it yields, so two projects can never share one. The ARN is
+    /// stored on the record and never recomputed.
     pub fn mint_project_arn(&mut self, region: &str) -> String {
-        self.next_project_id = self.next_project_id.wrapping_add(1);
-        ::emulator_server::emulator_arn(
-            "devicefarm",
-            region,
-            &format!(
-                "{PROJECT_RESOURCE_TYPE}:{:016x}-{}",
-                self.next_project_id, RESOURCE_ID_SUFFIX
-            ),
-        )
+        loop {
+            let arn = ::emulator_server::emulator_arn(
+                "devicefarm",
+                region,
+                &format!("{PROJECT_RESOURCE_TYPE}:{}", new_resource_id()),
+            );
+            if !self.projects.contains_key(&arn) {
+                return arn;
+            }
+        }
     }
 
-    /// Mint a fresh, unique network-profile ARN in `region` under `project_arn`,
-    /// advancing the store's sequence.
+    /// Mint a fresh, unique network-profile ARN in `region` under `project_arn`.
     ///
     /// A Device Farm resource that lives inside a project carries both ids:
     /// `networkprofile:<project-id>/<profile-id>`, so the owning project is readable off
     /// the ARN exactly as it is in the service's own ARNs. The project id is the one the
-    /// project ARN already holds, and the profile id comes from the store's never-reused
-    /// sequence. The ARN is stored on the record and never recomputed.
+    /// project ARN already holds, and the profile's own id is a freshly drawn GUID
+    /// ([`new_resource_id`]) the store holds no profile under. The ARN is stored on the
+    /// record and never recomputed.
     pub fn mint_network_profile_arn(&mut self, region: &str, project_arn: &str) -> String {
-        self.next_network_profile_id = self.next_network_profile_id.wrapping_add(1);
-        project_child_arn(
-            region,
-            project_arn,
-            NETWORK_PROFILE_RESOURCE_TYPE,
-            self.next_network_profile_id,
-        )
+        loop {
+            let arn = project_child_arn(
+                region,
+                project_arn,
+                NETWORK_PROFILE_RESOURCE_TYPE,
+                &new_resource_id(),
+            );
+            if !self.network_profiles.contains_key(&arn) {
+                return arn;
+            }
+        }
     }
 
-    /// Mint a fresh, unique device-pool ARN in `region` under `project_arn`, advancing the
-    /// store's sequence.
+    /// Mint a fresh, unique device-pool ARN in `region` under `project_arn`.
     ///
     /// A device pool is a resource that lives inside a project, so its ARN carries both
     /// ids (`devicepool:<project-id>/<pool-id>`) exactly as a network profile's does. The
     /// ARN is stored on the record and never recomputed.
     pub fn mint_device_pool_arn(&mut self, region: &str, project_arn: &str) -> String {
-        self.next_device_pool_id = self.next_device_pool_id.wrapping_add(1);
-        project_child_arn(
-            region,
-            project_arn,
-            DEVICE_POOL_RESOURCE_TYPE,
-            self.next_device_pool_id,
-        )
+        loop {
+            let arn = project_child_arn(
+                region,
+                project_arn,
+                DEVICE_POOL_RESOURCE_TYPE,
+                &new_resource_id(),
+            );
+            if !self.device_pools.contains_key(&arn) {
+                return arn;
+            }
+        }
     }
 
-    /// Mint a fresh, unique upload ARN in `region` under `project_arn`, advancing the
-    /// store's sequence.
+    /// Mint a fresh, unique upload ARN in `region` under `project_arn`.
     ///
     /// An upload lives inside a project, so its ARN carries both ids
-    /// (`upload:<project-id>/<upload-id>`) exactly as a network profile's does. The ARN is
-    /// stored on the record and never recomputed.
+    /// (`upload:<project-id>/<upload-id>`) exactly as a network profile's does. The upload's
+    /// own id is a freshly drawn GUID ([`new_resource_id`]) no upload the store holds is
+    /// published under — the content locator a response publishes names the upload by that
+    /// pair alone ([`upload_content_path`]), so the pair has to name at most one upload
+    /// however many regions the store holds uploads in. The ARN is stored on the record and
+    /// never recomputed.
     pub fn mint_upload_arn(&mut self, region: &str, project_arn: &str) -> String {
-        self.next_upload_id = self.next_upload_id.wrapping_add(1);
         let project_id = devicefarm_resource_id(project_arn, PROJECT_RESOURCE_TYPE).unwrap_or("");
-        ::emulator_server::emulator_arn(
-            "devicefarm",
-            region,
-            &format!(
-                "{UPLOAD_RESOURCE_TYPE}:{project_id}/{:016x}-{}",
-                self.next_upload_id, RESOURCE_ID_SUFFIX
-            ),
-        )
+        loop {
+            let resource_id = format!("{project_id}/{}", new_resource_id());
+            if self.holds_upload_of_resource_id(&resource_id) {
+                continue;
+            }
+            return ::emulator_server::emulator_arn(
+                "devicefarm",
+                region,
+                &format!("{UPLOAD_RESOURCE_TYPE}:{resource_id}"),
+            );
+        }
     }
 
     /// The upload whose published content locator carries `resource_id`
     /// (`<project-id>/<upload-id>`), for writing.
     ///
-    /// A resource id comes from the store's own never-reused sequence, so it names at most
-    /// one upload however many regions the store holds uploads in.
+    /// An upload's id is drawn so that no two uploads the store holds share one
+    /// ([`Self::mint_upload_arn`]), so a resource id names at most one upload however many
+    /// regions the store holds uploads in.
     pub fn upload_of_resource_id_mut(&mut self, resource_id: &str) -> Option<&mut UploadRecord> {
         self.uploads.values_mut().find(|record| {
             devicefarm_resource_id(&record.arn, UPLOAD_RESOURCE_TYPE) == Some(resource_id)
@@ -525,18 +525,29 @@ impl ComAmazonawsDevicefarmDevicefarm20150623State {
 /// field, `<type>:<project-id>/<resource-id>`, so the owning project is readable off the
 /// ARN exactly as it is in the service's own ARNs. The account segment and the ARN frame
 /// come from the core's `emulator_arn`.
-fn project_child_arn(region: &str, project_arn: &str, resource_type: &str, id: u64) -> String {
+fn project_child_arn(region: &str, project_arn: &str, resource_type: &str, id: &str) -> String {
     let project_id = devicefarm_resource_id(project_arn, PROJECT_RESOURCE_TYPE).unwrap_or("");
     ::emulator_server::emulator_arn(
         "devicefarm",
         region,
-        &format!("{resource_type}:{project_id}/{id:016x}-{RESOURCE_ID_SUFFIX}"),
+        &format!("{resource_type}:{project_id}/{id}"),
     )
 }
 
-/// The fixed tail every minted resource id carries, so an ARN is recognisable as one this
-/// emulator minted and comfortably clears the modelled minimum ARN length of 32.
-const RESOURCE_ID_SUFFIX: &str = "emulated";
+/// A fresh resource id of the form a Device Farm ARN carries in its resource field: a GUID,
+/// written as lowercase hexadecimal in the hyphenated `8-4-4-4-12` groups.
+///
+/// The model constrains an ARN member only to `^arn:aws:devicefarm:.+$` (length 32..1011),
+/// so the id's form is the service's rather than the model's: Device Farm names a project,
+/// a device pool, a network profile and an upload alike by a GUID, which is the form the
+/// model's own ARN doc examples are written in. Drawn as a version-4 UUID by the maintained
+/// `uuid` crate, so the id carries 122 bits of its own and discloses nothing of the store
+/// that minted it — a client may persist, index or re-parse it exactly as it does a real
+/// one. Its uniqueness is still the store's judgement: every caller keeps a drawn id only
+/// when the store holds no resource of that type under it.
+fn new_resource_id() -> String {
+    ::uuid::Uuid::new_v4().hyphenated().to_string()
+}
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
@@ -696,9 +707,8 @@ pub fn is_upload_arn(arn: &str) -> bool {
     is_devicefarm_arn_of_type(arn, UPLOAD_RESOURCE_TYPE)
 }
 
-/// Where the content of the upload `arn` names is stored against it, as the modelled `url`
-/// member reports it — on `host`, the endpoint the creating request reached
-/// (`service_common::data_plane_addressing::reached_endpoint_host`).
+/// The path the content of the upload `arn` names is stored against it, which the modelled
+/// `url` member reports once it has been SIGNED (`crate::ops::create_upload`).
 ///
 /// AWS answers a presigned Amazon S3 URL here. This emulator has no object data plane, so
 /// the locator names THIS upload on this emulator's own endpoint, under the workspace's
@@ -706,16 +716,20 @@ pub fn is_upload_arn(arn: &str) -> bool {
 /// service SERVES it (`crate::service`): the content a caller stores against the locator is
 /// what the upload's processing then reads, so the URL the response publishes can actually
 /// be used.
-pub fn upload_content_url(host: &str, arn: &str) -> Option<String> {
+///
+/// Only the PATH lives here. The endpoint it is published on, the signature a caller
+/// presents with it and the expiry it carries are the emulator's signer's, so the published
+/// URL is presigned exactly as the member documents.
+pub fn upload_content_path(arn: &str) -> Option<String> {
     let resource_id = devicefarm_resource_id(arn, UPLOAD_RESOURCE_TYPE)?;
     Some(format!(
-        "https://{host}/{namespace}/{UPLOAD_CONTENT_PLANE}/{resource_id}",
+        "/{namespace}/{UPLOAD_CONTENT_PLANE}/{resource_id}",
         namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
     ))
 }
 
 /// The upload resource id a request path names, when the path is a content locator this
-/// service publishes ([`upload_content_url`]).
+/// service publishes ([`upload_content_path`]).
 ///
 /// The path is read back through the workspace's one reader of data-plane addressing, so
 /// the namespace and the plane segment are judged exactly as every other plane judges
@@ -844,6 +858,12 @@ pub fn upload_name_refusal(name: &str, upload_type: &str) -> Option<String> {
 /// Lives here, beside the other helpers more than one handler needs, because
 /// `src/ops/mod.rs` is generated and cannot carry a hand-written module.
 ///
+/// The instant is taken at MILLISECOND resolution: Device Farm speaks `awsJson1_1` and its
+/// timestamp members carry no `@timestampFormat`, so every one of them goes on the wire as
+/// an epoch-seconds number, and the finest resolution AWS reports there is the millisecond.
+/// Keeping the host clock's sub-millisecond digits would publish a value no consumer of the
+/// service's timestamps can represent or round-trip.
+///
 /// A clock before the Unix epoch yields the epoch rather than a panic: a handler must
 /// never panic, and the emulator's own creation times are what this feeds.
 pub fn now() -> ::aws_smithy_types::DateTime {
@@ -852,6 +872,10 @@ pub fn now() -> ::aws_smithy_types::DateTime {
         .unwrap_or_default();
     ::aws_smithy_types::DateTime::from_secs_and_nanos(
         i64::try_from(since_epoch.as_secs()).unwrap_or(i64::MAX),
-        since_epoch.subsec_nanos(),
+        since_epoch.subsec_millis() * NANOS_PER_MILLISECOND,
     )
 }
+
+/// How many nanoseconds a millisecond holds — the factor that takes the clock's
+/// millisecond reading back to the nanoseconds a modelled timestamp is built from.
+const NANOS_PER_MILLISECOND: u32 = 1_000_000;

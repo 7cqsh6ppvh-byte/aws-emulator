@@ -239,9 +239,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The pool the response reports is the one built from this record, and where the
         // project holds it the record is what the store keeps: it is written through the
         // entry the insert hands back, so a kept pool can never be reported with a value
-        // the store does not have. A minted ARN the store already holds would mean the
-        // sequence repeated, which it cannot; that is an internal invariant breach, never
-        // someone else's pool returned under a 200.
+        // the store does not have. A minted ARN the store already holds cannot occur: the
+        // mint keeps only an id no pool the store holds is named by. That is an internal
+        // invariant breach, never someone else's pool returned under a 200.
         let device_pool = if project_holds_the_pool {
             match store.device_pools.entry(arn) {
                 ::std::collections::btree_map::Entry::Vacant(slot) => {
