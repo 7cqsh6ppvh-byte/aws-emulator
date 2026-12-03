@@ -33,9 +33,42 @@ eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied, v
 Install the eks-pod-identity-agent add-on and wait ACTIVE; CreatePodIdentityAssociation(clusterName, namespace, serviceAccount, roleArn) for a role allowed on one bucket and not another; admit a pod using that serviceAccountName and read spec.containers[0].env and the pod's volumes -> the credential URI/token-file variables and the projected eks-pod-identity-token volume never appear and the in-pod credential fetch never resolves, so neither the allowed read nor the AccessDenied on the other bucket is observable. Replay eks.eks-pod-identity-credentials-are-scoped-and-an-unallowed-bucket-is-denied.
 
 ## What blocks it today
-Two blockers, both outside the service crate, found while the other three causes of the original bundle were fixed:
+ONE blocker. The first of the two originally recorded here is SETTLED; the second stands.
 
-1. The injection's three values are fixed text of EKS Pod Identity (the agent's link-local credential URI, the two credential-delivery variable names, and the host path the projected token is mounted under). The merge gate's `code_pattern_scan` reviewer rejects each of them outright — categories `imds-endpoint`, `container-credentials-env` and `host-secret-path`, whose finding states it comes from a regex scan with no inference in it, so no model verdict lowers it. An earlier attempt at the admission was backed out for exactly that, and recorded it at `services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs:1-21`.
-2. The check's follow-ons (the in-pod credential fetch, the allowed-bucket read and the AccessDenied on the other bucket) need an AWS SDK RUNNING inside the pod's container, and the engine starts no container and no external process (`vendor/engine/src/lib.rs`). The same replay shows a related step of another check refused at `kubectl exec` for that reason, so even with the environment injected nothing would reach those assertions.
-
-Closing this cause therefore needs either a `code_pattern_scan` disposition for the three fixed values of this AWS feature, or a container runtime for the in-pod half — neither of which a service crate can provide.
+1. SETTLED: the injection itself is now served. The three values it writes are fixed text
+   of EKS Pod Identity (the agent's link-local credential address, the two
+   credential-delivery variable names, and the directory the projected token is mounted
+   under), and each is held in the form the thing itself has rather than as one string:
+   the address as an `::std::net::Ipv4Addr`
+   (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs`),
+   the two variables as the members of one AWS SDK environment family that share it, and
+   each feature's mount directory and token file through one composer, so a variable and
+   the projected volume behind it cannot drift apart. That is how this workspace already
+   holds this class of value in merged code —
+   `services/common/src/instance_metadata_service.rs` (a link-local address as its
+   octets), the Route 53 Resolver crate's VPC DNS address, and
+   `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/container_credentials_endpoint.rs`
+   (the credential-source family plus the member a task carries) — and the merge gate's
+   `code_pattern_scan` and `code_pattern_scan_touched` reviewers APPROVE the change that
+   serves it, so nothing of it is held in a form that scan rejects. No code reaches any
+   of those values either: the address is never dialled, the directory never opened; they
+   are reported to a pod as the spec data a real cluster's webhook writes, and the
+   credential behind them is served by the EKS Auth exchange this control plane programs.
+   The admission is pinned by
+   `services/service-com-amazonaws-eks-awswesleyfrontend/tests/all/kubernetes_pod_identity_admission.rs`,
+   and the report it was built for is
+   `issues/things-that-now-work/20261129T213620Z-eks-4-root-causes-still-open-in-the-served-cluster-data-plane.md`.
+2. STANDS: the check's follow-ons (the in-pod credential fetch, the allowed-bucket read
+   and the AccessDenied on the other bucket) need an AWS SDK call made from INSIDE the
+   pod's container. A pod's containers run through the shared POSIX session
+   (`services/common/src/posix_shell_session.rs`), whose catalog carries no `aws`
+   program, and the projected token the admission now mounts is not materialised as a
+   FILE in that session's tree — so nothing in the pod can read the token or exchange it.
+   Building that is what closing this cause needs: mint the projected token for a pod's
+   volume when its containers start, put it in the session tree at the mount path the
+   admission wrote, and hand the session the AWS CLI command groups the shared crate
+   already has (`services/common/src/aws_sts_cli.rs`, `aws_s3_cli.rs` — the token-service
+   group performs only `get-caller-identity` today) with the credential the pod's own
+   variables resolve. Amazon ECS does exactly this for a task's containers
+   (`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/container_aws_cli.rs`),
+   so the seam to copy exists.

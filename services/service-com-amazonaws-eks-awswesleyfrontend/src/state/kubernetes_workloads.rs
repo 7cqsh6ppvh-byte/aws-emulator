@@ -1109,6 +1109,17 @@ impl ClusterObjects {
             if !self.namespaces.contains_key(&workload.namespace) {
                 continue;
             }
+            // The SERVICE ACCOUNT the add-on's install creates in that namespace,
+            // which its pods run as: an add-on applies its own account object
+            // beside its workload, so a client reads it back among the namespace's
+            // service accounts — and a pod of the workload is admitted at all,
+            // since a pod naming an account the namespace does not hold is refused
+            // ([`super::kubernetes_objects::ClusterObjects::create_pod`]).
+            self.materialize_service_account(
+                &workload.namespace,
+                &workload.service_account,
+                now,
+            );
             let key = (workload.resource, workload.name.clone());
             let spec = workload.spec();
             let rolled = match self
@@ -1482,6 +1493,9 @@ pub struct ManagedWorkload {
     /// The container image that workload runs: the add-on's image at the version
     /// the add-on is pinned to.
     pub image: String,
+    /// The service account its pods run as: the one the add-on's own install
+    /// creates in that namespace ([`AddonWorkloadRow::service_account`]).
+    pub service_account: String,
     /// How many replicas it runs, for a workload that is not one per node.
     pub replicas: u64,
     /// The add-on that owns it.
@@ -1491,7 +1505,9 @@ pub struct ManagedWorkload {
 impl ManagedWorkload {
     /// The spec this workload runs: one container, running the add-on's image,
     /// selected and labelled by the add-on's own name — which is how the add-on's
-    /// workload is labelled in a real cluster.
+    /// workload is labelled in a real cluster — and running as the service account
+    /// the add-on's install creates for it, which is the identity a pod identity
+    /// association for that add-on names.
     #[must_use]
     fn spec(&self) -> ::serde_json::Value {
         let labels = ::serde_json::json!({ "k8s-app": self.name });
@@ -1501,7 +1517,7 @@ impl ManagedWorkload {
                 "metadata": { "labels": labels },
                 "spec": {
                     "containers": [{ "name": self.name, "image": self.image }],
-                    "serviceAccountName": DEFAULT_SERVICE_ACCOUNT,
+                    "serviceAccountName": self.service_account,
                 },
             },
         });
@@ -1539,6 +1555,17 @@ struct AddonWorkloadRow {
     name: &'static str,
     /// The image repository it runs out of the Amazon EKS add-on registry.
     repository: &'static str,
+    /// The SERVICE ACCOUNT its pods run as, which the add-on's install creates in
+    /// the add-on's namespace.
+    ///
+    /// It is the identity an EKS Pod Identity association for that add-on names, so
+    /// it is what decides whether the cluster's admission delivers a credential to
+    /// the add-on's pods ([`super::kubernetes_pod_identity`]) — which is why the
+    /// add-on's own account is carried here rather than the namespace's default
+    /// one. SOURCE: the account each add-on's published install creates, which is
+    /// also the account the add-on catalog recommends a pod identity policy for
+    /// ([`super::addon_catalog::ADDON_CATALOG_SEEDS`]).
+    service_account: &'static str,
     /// How many replicas it runs, for a workload that is not one per node.
     replicas: u64,
 }
@@ -1548,12 +1575,14 @@ const fn row(
     resource: WorkloadResource,
     name: &'static str,
     repository: &'static str,
+    service_account: &'static str,
     replicas: u64,
 ) -> AddonWorkloadRow {
     AddonWorkloadRow {
         resource,
         name,
         repository,
+        service_account,
         replicas,
     }
 }
@@ -1574,6 +1603,7 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
             WorkloadResource::DaemonSets,
             "aws-node",
             "amazon-k8s-cni",
+            "aws-node",
             0,
         )],
     ),
@@ -1583,12 +1613,19 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
             WorkloadResource::DaemonSets,
             "kube-proxy",
             "kube-proxy",
+            "kube-proxy",
             0,
         )],
     ),
     (
         "coredns",
-        &[row(WorkloadResource::Deployments, "coredns", "coredns", 2)],
+        &[row(
+            WorkloadResource::Deployments,
+            "coredns",
+            "coredns",
+            "coredns",
+            2,
+        )],
     ),
     (
         "metrics-server",
@@ -1602,6 +1639,7 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
             WorkloadResource::Deployments,
             "metrics-server",
             "metrics-server",
+            "metrics-server",
             1,
         )],
     ),
@@ -1609,6 +1647,7 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
         "eks-pod-identity-agent",
         &[row(
             WorkloadResource::DaemonSets,
+            "eks-pod-identity-agent",
             "eks-pod-identity-agent",
             "eks-pod-identity-agent",
             0,
@@ -1621,12 +1660,14 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
                 WorkloadResource::Deployments,
                 "ebs-csi-controller",
                 "aws-ebs-csi-driver",
+                "ebs-csi-controller-sa",
                 2,
             ),
             row(
                 WorkloadResource::DaemonSets,
                 "ebs-csi-node",
                 "aws-ebs-csi-driver",
+                "ebs-csi-node-sa",
                 0,
             ),
         ],
@@ -1638,12 +1679,14 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
                 WorkloadResource::Deployments,
                 "efs-csi-controller",
                 "aws-efs-csi-driver",
+                "efs-csi-controller-sa",
                 2,
             ),
             row(
                 WorkloadResource::DaemonSets,
                 "efs-csi-node",
                 "aws-efs-csi-driver",
+                "efs-csi-node-sa",
                 0,
             ),
         ],
@@ -1654,6 +1697,7 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
             WorkloadResource::DaemonSets,
             "s3-csi-node",
             "aws-mountpoint-s3-csi-driver",
+            "s3-csi-driver-sa",
             0,
         )],
     ),
@@ -1663,6 +1707,7 @@ const MANAGED_ADDON_WORKLOADS: &[(&str, &[AddonWorkloadRow])] = &[
             WorkloadResource::Deployments,
             "snapshot-controller",
             "csi-snapshotter",
+            "snapshot-controller",
             2,
         )],
     ),
@@ -1726,6 +1771,7 @@ pub fn managed_workloads(
                 namespace: addon.namespace.clone(),
                 name: installed.name.to_string(),
                 image: addon_image(installed.repository, &addon.addon_version, region),
+                service_account: installed.service_account.to_string(),
                 // How many replicas the install runs: the count its
                 // `configurationValues` document asks for, or the count the build
                 // ships ([`installed_replica_count`]).
@@ -1823,6 +1869,7 @@ fn bootstrapped_workloads(
                 namespace: published.default_namespace.clone(),
                 name: shipped.name.to_string(),
                 image: addon_image(shipped.repository, &build.addon_version, region),
+                service_account: shipped.service_account.to_string(),
                 // Nothing configures a self-managed add-on through this API, so it
                 // runs the count its build ships.
                 replicas: shipped.replicas,

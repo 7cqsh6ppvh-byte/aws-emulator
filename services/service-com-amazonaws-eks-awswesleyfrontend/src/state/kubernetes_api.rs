@@ -1779,8 +1779,16 @@ fn settled(
 ) -> Result<super::kubernetes_fargate::ClusterCapacity, ApiRefusal> {
     let capacity = store.cluster_capacity(&key.0, &key.1);
     let managed = workloads::managed_workloads(store, &key.0, &key.1, now);
+    // What this cluster's mutating admission writes onto a pod it admits, read from
+    // the control plane's own records — the associations it holds and whether the
+    // add-on that delivers their credentials is applied
+    // ([`super::kubernetes_pod_identity`]) — before the objects are borrowed to
+    // create any pod.
+    let admission =
+        super::kubernetes_pod_identity::PodIdentityAdmission::of(store, &key.0, &key.1, &managed);
     let network = store.service_network(&key.0, &key.1);
     let objects = &mut plane_mut(store, key)?.objects;
+    objects.pod_identity = admission;
     objects.materialize_due_transitions(now, &capacity);
     objects.materialize_managed_workloads(&managed, now);
     // The autoscalers DECIDE before the workloads are converged, because what each

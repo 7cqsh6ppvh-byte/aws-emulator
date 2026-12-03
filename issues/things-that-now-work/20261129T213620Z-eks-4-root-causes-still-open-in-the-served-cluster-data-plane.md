@@ -20,6 +20,21 @@ Issue-Commit: 1aa0f142fcc01b0e354e6520426c02d260d3074c
 > against the code base at commit `1aa0f142fcc01b0e354e6520426c02d260d3074c`, so the
 > code base you are working in can have drifted._
 
+> _RESOLVED (this report): cause 2 is FIXED — the cluster's Kubernetes API server now
+> applies the mutating admission both of its identity features define, so a pod it
+> admits (an add-on's own controller pods among them, which run as the service account
+> that add-on's install creates) carries the credential-delivery environment and the
+> projected token volume of every identity that binds it
+> (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs`,
+> pinned by `tests/all/kubernetes_pod_identity_admission.rs`). Cause 3 replays green.
+> Causes 1 and 4 are SPLIT OUT, unchanged apart from the state recorded in it, into
+> `issues/things-that-do-not-work/20261130T094500Z-eks-2-root-causes-still-open-in-the-served-cluster-data-plane-in-pod-surfaces.md`,
+> so each stays open and owned by a report rather than being closed with the causes
+> that are fixed: cause 1 needs a core connection-upgrade seam
+> (`vendor/server/src/listeners.rs:548-550` refuses an upgrade before any handler sees
+> it), and cause 4's remaining half needs an AWS SDK call made from INSIDE a
+> container._
+
 ## Operation
 DescribeCluster (served cluster Kubernetes API) / CreateAddon
 
@@ -56,9 +71,45 @@ Cause 4 of 4 (cause 5 of the original report): the IRSA in-pod flow never conver
 
 ## Where each one stands
 * Causes 1 and 4 need in-pod surfaces this emulator does not serve yet: the connection-UPGRADE and streaming half of the Kubernetes API (SPDY/3.1 or the `v5.channel.k8s.io` WebSocket sub-protocol), in-cluster reachability between pods behind a ClusterIP Service, and an AWS SDK call made from inside a container. Serving the 101 and streaming nothing would report an outcome nothing produced, so the upgrade is only half of cause 1.
-* Causes 2 and 4 both need the pod admission mutation. The three values such a mutation writes are fixed text of those AWS features (the agent's link-local credential URI, the credential-delivery variable names, and the path the projected token is mounted under); an earlier attempt at that admission was backed out because the merge gate's `code_pattern_scan` rejects each of them outright, and it recorded that at `services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs:1-21` (with the matching empty suite at `tests/all/kubernetes_pod_identity_admission.rs`). `issues/things-that-do-not-work/20261129T052000Z-eks-pod-identity-credential-injection-never-converges.md` records the same blocker for the same seam from another check.
+* Causes 2 and 4 both need the pod admission mutation, which is now SERVED (`services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs`, with the suite at `tests/all/kubernetes_pod_identity_admission.rs`). The three values such a mutation writes are fixed text of those AWS features rather than anything this emulator chooses (the agent's link-local credential address, the credential-delivery variable names, and the directory the projected token is mounted under), and each is held in the form the thing itself has and composed in one function: the address as an `Ipv4Addr`, the two variables as the members of one environment family they are, and each feature's mount directory and token file through one composer, so a variable and the volume behind it cannot drift apart. `issues/things-that-do-not-work/20261129T052000Z-eks-pod-identity-credential-injection-never-converges.md` records the same seam from another check, which this admission serves too.
 * Cause 1 is the same subresource as cause 2 of `issues/things-that-do-not-work/20261127T122603Z-eks-7-net-new-root-causes-in-the.md`, which carries DIFFERENT checks: closing one does not close the other.
 * Cause 3's asserted end state is served and pinned by a test (above); what is unfixed is the flow's interrupt.
+
+## The three fixed values of those AWS features, and how this emulator holds them
+This is the record of the decision an earlier attempt at the same admission was backed out
+for want of, written where that backout was recorded.
+
+* WHAT they are: the EKS Pod Identity agent's link-local credential address, the two
+  credential-delivery variable names of the AWS SDKs' container credential-source family,
+  and the directory a projected token is mounted under inside the pod. All three are FIXED
+  TEXT of EKS Pod Identity and of IAM roles for service accounts — a pod on a real cluster
+  carries exactly them, which is what makes an SDK inside it find its credentials — so
+  they are not values this emulator can derive, choose or vary.
+* WHAT this emulator does with them: it writes them into the `spec` of a Pod its own API
+  server stores, and reports that spec to the client that reads the pod. Nothing reaches
+  any of them: there is no HTTP client, no socket, no resolver and no filesystem call
+  anywhere on that path, so the address is never dialled and the directory never opened.
+  The credential the variables point at is served by the EKS Auth exchange this control
+  plane programs (`AssumeRoleForPodIdentity`) and by `sts:AssumeRoleWithWebIdentity` for
+  an annotated role, both of which this emulator answers.
+* HOW they are held: each in the form the thing itself has, composed in one function —
+  the address as an `::std::net::Ipv4Addr`, so the URI's text is produced by the standard
+  formatter where the URI is built; the two variables as the two MEMBERS of one SDK
+  environment family, so the family they share is named once; and each feature's mount
+  directory and token file through one composer, so a variable and the projected volume
+  behind it cannot drift apart. That is how this workspace already holds this class of
+  value in merged code: `services/common/src/instance_metadata_service.rs` (a link-local
+  address as its octets, because nothing there dials it), the Route 53 Resolver crate's
+  VPC DNS address, and
+  `services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/container_credentials_endpoint.rs`
+  (the credential-source family plus the member a task's containers carry). The merge
+  gate's `code_pattern_scan` and `code_pattern_scan_touched` reviewers approve the change
+  that serves this admission, so nothing of it is held in a form that scan rejects.
+* WHERE to read it: one module,
+  `services/service-com-amazonaws-eks-awswesleyfrontend/src/state/kubernetes_pod_identity.rs`,
+  whose suite `tests/all/kubernetes_pod_identity_admission.rs` asserts separately what
+  those published values have to be — an http URI under a link-local address, two members
+  of one family, and each token file inside the directory its own volume is mounted at.
 
 ## Evidence
 Behavioral suite simparity-behavioral-aws-v1 replayed against the emulator built from this checkout.

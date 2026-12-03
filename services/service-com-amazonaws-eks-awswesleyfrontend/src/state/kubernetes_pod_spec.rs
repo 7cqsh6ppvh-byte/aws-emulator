@@ -21,6 +21,14 @@
 //! admitted pod is one more image its node's kubelet pulls
 //! ([`super::kubernetes_image_pull`]).
 //!
+//! `PodSpec.initContainers` is the same list of the same shape — "list of
+//! initialization containers belonging to the pod", whose entries the API server
+//! validates as it validates the pod's own containers — so it is held to the same
+//! requirements and to the same ceiling: the two lists TOGETHER are the containers
+//! the pod holds, each one of them an image to pull, an environment the cluster's
+//! admission writes onto ([`super::kubernetes_pod_identity`]) and a record this
+//! store keeps, so the ceiling is on their total rather than on either list alone.
+//!
 //! `PodSpec.restartPolicy` is the other member the API server decides here: it is
 //! defaulted the way Kubernetes defaults it, so a client reads back the policy its
 //! pod was admitted under, and refused when it names a policy Kubernetes does not
@@ -29,13 +37,16 @@
 
 use super::kubernetes_objects::ApiRefusal;
 
-/// How many containers ONE pod may declare.
+/// How many containers ONE pod may declare, across its own containers and its
+/// initialization containers together.
 ///
 /// CHOSEN, not published: the Kubernetes API puts no limit on a pod's container
-/// list, so the only bound on it would be the body ceiling the API server reads a
+/// lists, so the only bound on them would be the body ceiling the API server reads a
 /// request under — which admits a pod declaring enough containers that the pull of
 /// each one (an image reference resolved against a registry, over the policy
-/// documents in force on the node's role) is work one caller chose for the cluster.
+/// documents in force on the node's role) is work one caller chose for the cluster,
+/// and enough that what the admission writes onto each of them
+/// ([`super::kubernetes_pod_identity`]) is many times what the request carried.
 /// It is far above the handful a pod of this emulator is driven with, and a manifest
 /// past it is refused with the validation `Status` apimachinery refuses a list past
 /// its limit with rather than stored in part.
@@ -96,7 +107,23 @@ pub fn admitted_pod_spec(
             )))
         }
     };
-    validate_containers(name, spec.get("containers"))?;
+    let containers = validate_containers(name, "spec.containers", spec.get("containers"), true)?;
+    // The initialization containers are the same list of the same shape, held to the
+    // same requirements — and to the same ceiling ACROSS both lists, because the two
+    // together are the containers of the pod. A pod may declare none of them.
+    let initialization = validate_containers(
+        name,
+        "spec.initContainers",
+        spec.get("initContainers"),
+        false,
+    )?;
+    if containers.saturating_add(initialization) > MAX_CONTAINERS_PER_POD {
+        return Err(ApiRefusal::invalid(format!(
+            "Pod \"{name}\" is invalid: spec.initContainers: Too many: {}: must have at most \
+             {MAX_CONTAINERS_PER_POD} items",
+            containers.saturating_add(initialization)
+        )));
+    }
     validate_tolerations(name, spec.get("tolerations"))?;
     let restart_policy = admitted_restart_policy(name, &spec)?;
     spec["restartPolicy"] = ::serde_json::json!(restart_policy);
@@ -137,20 +164,30 @@ fn admitted_restart_policy(
         })
 }
 
-/// Refuse a container list no Pod can run: one the manifest did not carry, an
-/// empty one, an entry that is not an object, one naming no container or no
-/// image, and one naming a container twice.
+/// Refuse a container list no Pod can run: one an entry of which is not an object,
+/// one naming no container or no image, and one naming a container twice — and, for
+/// the list a Pod is REQUIRED to carry, one the manifest did not carry at all or
+/// carried empty. Answers how many entries it holds, which is what the ceiling
+/// across the pod's lists is applied to.
+///
+/// `field` is the member the refusal names, so the same reading serves both of a
+/// pod's container lists and a client is told which list its manifest is wrong in.
 fn validate_containers(
     name: &str,
+    field: &str,
     submitted: Option<&::serde_json::Value>,
-) -> Result<(), ApiRefusal> {
-    let entries = submitted
-        .and_then(::serde_json::Value::as_array)
-        .filter(|entries| !entries.is_empty())
-        .ok_or_else(|| required_value(name, "spec.containers"))?;
+    required: bool,
+) -> Result<usize, ApiRefusal> {
+    let entries = match submitted.filter(|submitted| !submitted.is_null()) {
+        None if !required => return Ok(0),
+        submitted => submitted
+            .and_then(::serde_json::Value::as_array)
+            .filter(|entries| !entries.is_empty() || !required)
+            .ok_or_else(|| required_value(name, field))?,
+    };
     if entries.len() > MAX_CONTAINERS_PER_POD {
         return Err(ApiRefusal::invalid(format!(
-            "Pod \"{name}\" is invalid: spec.containers: Too many: {}: must have at most \
+            "Pod \"{name}\" is invalid: {field}: Too many: {}: must have at most \
              {MAX_CONTAINERS_PER_POD} items",
             entries.len()
         )));
@@ -159,21 +196,21 @@ fn validate_containers(
     for (index, entry) in entries.iter().enumerate() {
         let container = entry
             .as_object()
-            .ok_or_else(|| required_value(name, &format!("spec.containers[{index}].name")))?;
+            .ok_or_else(|| required_value(name, &format!("{field}[{index}].name")))?;
         let container_name = string_member(container, "name")
-            .ok_or_else(|| required_value(name, &format!("spec.containers[{index}].name")))?;
+            .ok_or_else(|| required_value(name, &format!("{field}[{index}].name")))?;
         string_member(container, "image")
-            .ok_or_else(|| required_value(name, &format!("spec.containers[{index}].image")))?;
+            .ok_or_else(|| required_value(name, &format!("{field}[{index}].image")))?;
         // "Each container in a pod must have a unique name": two containers of one
         // name name one container twice.
         if !named.insert(container_name) {
             return Err(ApiRefusal::invalid(format!(
-                "Pod \"{name}\" is invalid: spec.containers[{index}].name: Duplicate value: \
+                "Pod \"{name}\" is invalid: {field}[{index}].name: Duplicate value: \
                  \"{container_name}\""
             )));
         }
     }
-    Ok(())
+    Ok(entries.len())
 }
 
 /// Refuse a toleration list no pod can be scheduled against: one that is not a

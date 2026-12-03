@@ -177,6 +177,14 @@ pub struct ClusterObjects {
     /// ([`super::kubernetes_resource_versions`]). One counter per cluster, so no
     /// two objects of it carry one revision.
     pub versions: ResourceVersions,
+    /// What this cluster's MUTATING ADMISSION writes onto a pod it admits: the
+    /// identities its EKS Pod Identity associations bind and whether the agent that
+    /// delivers their credentials runs here
+    /// ([`super::kubernetes_pod_identity`]). It is the cluster's own configuration,
+    /// so the pass that settles everything the cluster is owed writes it here
+    /// before any pod of it is created, and [`Self::create_pod`] reads exactly
+    /// that.
+    pub pod_identity: super::kubernetes_pod_identity::PodIdentityAdmission,
 }
 
 /// One namespace and the objects inside it.
@@ -1057,6 +1065,10 @@ impl ClusterObjects {
             released_addresses: Vec::new(),
             fargate_nodes: BTreeMap::new(),
             versions,
+            // Written by the pass that settles what the cluster is owed, off the
+            // control plane's own records: a cluster whose records name neither
+            // identity feature admits every pod unmutated.
+            pod_identity: super::kubernetes_pod_identity::PodIdentityAdmission::default(),
         }
     }
 
@@ -1222,6 +1234,41 @@ impl ClusterObjects {
         self.service_account_json(namespace, &name)
     }
 
+    /// The service account `name` of `namespace`, created if the namespace does not
+    /// hold it yet — what APPLYING a manifest that declares an account does, as an
+    /// add-on's install does for the account its workload runs as
+    /// ([`Self::materialize_managed_workloads`]).
+    ///
+    /// Idempotent and quiet: an account the namespace already holds is left exactly
+    /// as it stands — including the annotations a client put on it — so converging
+    /// again changes nothing a client reads, and a namespace already holding as many
+    /// accounts as it may ([`MAX_SERVICE_ACCOUNTS_PER_NAMESPACE`]) gains none.
+    pub(super) fn materialize_service_account(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        now: SystemTime,
+    ) {
+        let resource_version = self.versions.next();
+        let Some(held) = self.namespaces.get_mut(namespace) else {
+            return;
+        };
+        if held.service_accounts.contains_key(name)
+            || held.service_accounts.len() >= MAX_SERVICE_ACCOUNTS_PER_NAMESPACE
+        {
+            return;
+        }
+        held.service_accounts.insert(
+            name.to_string(),
+            ServiceAccountObject {
+                uid: new_object_uid(),
+                created_at: now,
+                resource_version,
+                metadata: ObjectMetadata::default(),
+            },
+        );
+    }
+
     /// `GET /api/v1/namespaces/{namespace}/serviceaccounts/{name}`.
     pub fn service_account_json(
         &self,
@@ -1362,7 +1409,23 @@ impl ClusterObjects {
         // which the API server refuses — with the service account it resolved to
         // filled in under both members Kubernetes reports it under. Nothing is
         // stored until it has been admitted, so a refused create writes nothing.
-        let spec = admitted_pod_spec(&name, manifest, &service_account_name)?;
+        let mut spec = admitted_pod_spec(&name, manifest, &service_account_name)?;
+        // And then MUTATED, the way the cluster's own admission webhooks mutate a
+        // pod as it is created: a pod running as an identity one of this cluster's
+        // identity features binds carries that feature's credential-delivery
+        // environment and its projected token volume
+        // ([`super::kubernetes_pod_identity`]). WHICH role an annotated service
+        // account names is read off the account object this pod resolved to, so a
+        // pod of an unannotated account is mutated by nothing.
+        let annotations = self
+            .namespace(namespace)?
+            .service_accounts
+            .get(&service_account_name)
+            .map(|account| account.metadata.annotations.clone())
+            .unwrap_or_default();
+        self.pod_identity
+            .mutate(&mut spec, namespace, &service_account_name, &annotations);
+        let spec = spec;
         let metadata = ObjectMetadata::from_manifest("Pod", &name, manifest)?;
         // The quotas in force on the namespace, which decide whether there is room
         // for what this pod asks for ([`super::kubernetes_resource_quotas`]): a pod
