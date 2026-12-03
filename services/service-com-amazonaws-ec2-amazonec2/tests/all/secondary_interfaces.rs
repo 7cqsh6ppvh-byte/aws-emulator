@@ -267,6 +267,8 @@ fn create_network_and_subnet(guard: &mut Ec2State, ordinal: usize) -> (String, S
             state: SECONDARY_SUBNET_STATE_CREATE_COMPLETE.to_string(),
             state_reason: None,
             tags: Vec::new(),
+            ipv6_cidr_blocks: Vec::new(),
+            create_complete_at: None,
         })
         .expect("the seeded store is far below its secondary subnet ceiling");
     (network_id, subnet_id)

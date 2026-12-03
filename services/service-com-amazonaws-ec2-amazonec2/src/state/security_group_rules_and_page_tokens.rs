@@ -560,6 +560,61 @@ pub fn canonical_secondary_network_ipv4_cidr(value: &str) -> Result<String, Cidr
     Ok(canonical)
 }
 
+/// The smallest IPv4 prefix length a SECONDARY SUBNET CIDR block may have: "For an IPv4 CIDR
+/// block, the allowed size is between /28 netmask and /12 netmask" (`CreateSecondarySubnet`),
+/// also stated on the member itself — "The allowed size for the CIDR block is between /28
+/// netmask and /12 netmask" (`CreateSecondarySubnetRequest$Ipv4CidrBlock`). Named separately
+/// from the secondary NETWORK's bounds because it comes from a different sentence and the two
+/// could move apart.
+pub const MIN_SECONDARY_SUBNET_IPV4_PREFIX: u8 = 12;
+
+/// The largest IPv4 prefix length a secondary subnet CIDR block may have (see
+/// [`MIN_SECONDARY_SUBNET_IPV4_PREFIX`]).
+pub const MAX_SECONDARY_SUBNET_IPV4_PREFIX: u8 = 28;
+
+/// The smallest IPv6 prefix length a SECONDARY SUBNET CIDR block may have: "For an IPv6 CIDR
+/// block, the allowed size is between /44 netmask and /64 netmask" (`CreateSecondarySubnet`),
+/// also stated on the member itself — "The CIDR block size must be between /44 and /64"
+/// (`CreateSecondarySubnetRequest$Ipv6CidrBlock`). Unlike an ordinary subnet's IPv6 block,
+/// whose size is fixed at one value ([`SUBNET_IPV6_PREFIX_LENGTH`]), this one is a range.
+pub const MIN_SECONDARY_SUBNET_IPV6_PREFIX: u8 = 44;
+
+/// The largest IPv6 prefix length a secondary subnet CIDR block may have (see
+/// [`MIN_SECONDARY_SUBNET_IPV6_PREFIX`]).
+pub const MAX_SECONDARY_SUBNET_IPV6_PREFIX: u8 = 64;
+
+/// A requested IPv4 SECONDARY SUBNET CIDR block in the canonical form AWS stores it in: the
+/// same canonicalisation as a VPC's, a subnet's and a secondary network's block, held to the
+/// secondary subnet block size
+/// ([`MIN_SECONDARY_SUBNET_IPV4_PREFIX`]..=[`MAX_SECONDARY_SUBNET_IPV4_PREFIX`]).
+pub fn canonical_secondary_subnet_ipv4_cidr(value: &str) -> Result<String, CidrProblem> {
+    let canonical = canonical_ipv4_cidr(value)?;
+    let (_, prefix_length) = split_ipv4_cidr(&canonical).ok_or(CidrProblem::Malformed)?;
+    if !(MIN_SECONDARY_SUBNET_IPV4_PREFIX..=MAX_SECONDARY_SUBNET_IPV4_PREFIX)
+        .contains(&prefix_length)
+    {
+        return Err(CidrProblem::PrefixLength);
+    }
+    Ok(canonical)
+}
+
+/// A requested IPv6 SECONDARY SUBNET CIDR block in the canonical form AWS stores it in: the
+/// same canonicalisation every IPv6 block of this crate goes through
+/// ([`canonical_ipv6_cidr`]), held to the published secondary subnet IPv6 block size
+/// ([`MIN_SECONDARY_SUBNET_IPV6_PREFIX`]..=[`MAX_SECONDARY_SUBNET_IPV6_PREFIX`]). It is the
+/// IPv6 counterpart of [`canonical_secondary_subnet_ipv4_cidr`], so the two families differ
+/// only in the published size.
+pub fn canonical_secondary_subnet_ipv6_cidr(value: &str) -> Result<String, CidrProblem> {
+    let canonical = canonical_ipv6_cidr(value)?;
+    let (_, prefix_length) = split_ipv6_cidr(&canonical).ok_or(CidrProblem::Malformed)?;
+    if !(MIN_SECONDARY_SUBNET_IPV6_PREFIX..=MAX_SECONDARY_SUBNET_IPV6_PREFIX)
+        .contains(&prefix_length)
+    {
+        return Err(CidrProblem::PrefixLength);
+    }
+    Ok(canonical)
+}
+
 /// `value` as an IPv4 CIDR block with its host bits cleared, with NO rule on the prefix
 /// length: the one reader [`canonical_vpc_ipv4_cidr`], [`canonical_subnet_ipv4_cidr`] and
 /// [`canonical_secondary_network_ipv4_cidr`] put their own published block size on top of.

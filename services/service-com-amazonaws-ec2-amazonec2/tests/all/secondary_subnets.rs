@@ -227,6 +227,11 @@ fn seed(engine: &engine::InMemoryEngine) -> Seeded {
             state: fixture.state.to_string(),
             state_reason: fixture.state_reason.map(str::to_string),
             tags: fixture.tags,
+            // The members only a `virtual-edge` subnet carries, and the clock-owed move only
+            // a subnet a create minted owes: these fixtures are written in their final
+            // state, so neither applies.
+            ipv6_cidr_blocks: Vec::new(),
+            create_complete_at: None,
         })
         .expect("the seeded store is far below its secondary subnet ceiling");
         let associations = guard
@@ -376,6 +381,8 @@ async fn every_stored_secondary_subnet_is_reported_and_a_later_write_is_visible(
             state: SECONDARY_SUBNET_STATE_CREATE_COMPLETE.to_string(),
             state_reason: None,
             tags: vec![tag("Name", "late")],
+            ipv6_cidr_blocks: Vec::new(),
+            create_complete_at: None,
         })
         .expect("the seeded store is far below its secondary subnet ceiling")
     };
@@ -646,6 +653,8 @@ async fn every_modelled_subnet_state_selects_the_subnet_stored_in_it() {
                 state: (*state).to_string(),
                 state_reason: None,
                 tags: Vec::new(),
+                ipv6_cidr_blocks: Vec::new(),
+                create_complete_at: None,
             })
             .expect("the seeded store is far below its secondary subnet ceiling");
             by_subnet_state.push((state, id));
@@ -692,6 +701,8 @@ async fn every_modelled_association_state_selects_the_subnet_whose_block_is_in_i
                 state: SECONDARY_SUBNET_STATE_CREATE_COMPLETE.to_string(),
                 state_reason: None,
                 tags: Vec::new(),
+                ipv6_cidr_blocks: Vec::new(),
+                create_complete_at: None,
             })
             .expect("the seeded store is far below its secondary subnet ceiling");
             by_association_state.push((state, id));

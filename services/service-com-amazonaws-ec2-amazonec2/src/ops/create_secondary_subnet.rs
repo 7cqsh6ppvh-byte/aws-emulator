@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateSecondarySubnet
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateSecondarySubnet`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateSecondarySubnet::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: stores one secondary subnet of the secondary network the request names, with
+//! the CIDR blocks of either family the network's type takes, and answers it as
+//! [`crate::state`] now holds it — `create-in-progress`, with `create-complete` owed by the
+//! clock. This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -51,20 +46,26 @@
 //!
 //! Creates a secondary subnet in a secondary network. A secondary subnet CIDR block must
 //! not overlap with the CIDR block of an existing secondary subnet in the secondary
-//! network. After you create a secondary subnet, you can't change its CIDR block. The
-//! allowed size for a secondary subnet CIDR block is between /28 netmask (16 IP addresses)
-//! and /12 netmask (1,048,576 IP addresses). Amazon reserves the first four IP addresses
-//! and the last IP address in each secondary subnet for internal use.
+//! network. After you create a secondary subnet, you can't change its CIDR block. For an
+//! IPv4 CIDR block, the allowed size is between /28 netmask and /12 netmask. For an IPv6
+//! CIDR block, the allowed size is between /44 netmask and /64 netmask. Amazon Web Services
+//! reserves IP addresses in each secondary subnet for internal use. In an rdma secondary
+//! subnet, Amazon Web Services reserves the first four IP addresses and the last IP address.
+//! In a virtual-edge secondary subnet, Amazon Web Services reserves the first five IP
+//! addresses and the last IP address.
 //!
 //! ## Input
 //!
 //! * `AvailabilityZone` (AvailabilityZoneName) — The Availability Zone for the secondary
-//!   subnet. You cannot specify both AvailabilityZone and AvailabilityZoneId in the same
-//!   request.
+//!   subnet. You must specify either AvailabilityZone or AvailabilityZoneId, but not both.
+//!   For a secondary subnet in a virtual-edge secondary network, specify the Availability
+//!   Zone that you specified when you created the secondary network.
 //! * `AvailabilityZoneId` (AvailabilityZoneId) — The ID of the Availability Zone for the
-//!   secondary subnet. This option is preferred over AvailabilityZone as it provides a
-//!   consistent identifier across Amazon Web Services accounts. You cannot specify both
-//!   AvailabilityZone and AvailabilityZoneId in the same request.
+//!   secondary subnet. You must specify either AvailabilityZone or AvailabilityZoneId, but
+//!   not both. For a secondary subnet in a virtual-edge secondary network, specify the
+//!   Availability Zone that you specified when you created the secondary network. This
+//!   option is preferred over AvailabilityZone because it provides a consistent identifier
+//!   across Amazon Web Services accounts.
 //! * `ClientToken` (String, @idempotencyToken) — Unique, case-sensitive identifier that you
 //!   provide to ensure the idempotency of the request. For more information, see Ensure
 //!   Idempotency.
@@ -72,8 +73,10 @@
 //!   without actually making the request, and provides an error response. If you have the
 //!   required permissions, the error response is DryRunOperation. Otherwise, it is
 //!   UnauthorizedOperation.
-//! * `Ipv4CidrBlock` (String) **required** — The IPv4 CIDR block for the secondary subnet.
-//!   The CIDR block size must be between /12 and /28.
+//! * `Ipv4CidrBlock` (String) — The IPv4 CIDR block for the secondary subnet. The allowed
+//!   size for the CIDR block is between /28 netmask and /12 netmask.
+//! * `Ipv6CidrBlock` (String) — The IPv6 CIDR block for the secondary subnet. The CIDR block
+//!   size must be between /44 and /64. Supported only for virtual-edge secondary networks.
 //! * `SecondaryNetworkId` (SecondaryNetworkId) **required** — The ID of the secondary network
 //!   in which to create the secondary subnet.
 //! * `TagSpecifications` (TagSpecificationList) — The tags to assign to the secondary subnet.
@@ -154,18 +157,444 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateSecondarySubnet` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateSecondarySubnetErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateSecondarySubnet"))
+        use crate::state;
+        use std::time::Instant;
+
+        let region = state::request_region(ctx.parts());
+
+        // "Unique, case-sensitive identifier that you provide to ensure the idempotency of
+        // the request" (`ClientToken`), held to the published constraint every client token
+        // of this crate is held to ([`state::MAX_CLIENT_TOKEN_CHARS`]) because the token is
+        // KEPT: it names the subnet it created for as long as this process runs.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {} characters",
+                state::MAX_CLIENT_TOKEN_CHARS
+            )));
+        }
+
+        // "The tags to assign to the secondary subnet" (`TagSpecifications`) — "you must
+        // specify the resource type to tag, otherwise the request will fail"
+        // (`TagSpecification`), and the only type this action tags is the subnet it creates.
+        // The payload's own bounds are the ones every create in this crate holds its tags
+        // to, so they are applied by the one shared reader.
+        let tags: Vec<Tag> = state::tags_from_specifications(
+            input.tag_specifications.as_deref(),
+            state::SECONDARY_SUBNET_RESOURCE,
+            Self::NAME,
+        )?;
+
+        // "For an IPv4 CIDR block, the allowed size is between /28 netmask and /12 netmask.
+        // For an IPv6 CIDR block, the allowed size is between /44 netmask and /64 netmask"
+        // (`CreateSecondarySubnet`): one block per family, canonicalised the one way this
+        // crate canonicalises a block of that family and held to that family's published
+        // size. WHICH rule a block fails decides the code — a value that is no block at all
+        // is a parameter value this service could not read, while a block of a size the
+        // resource does not permit is the resource's own RANGE class — so a caller that has
+        // to widen the block it asked for can tell that from a typo.
+        let ipv4_cidr_block = match input
+            .ipv4_cidr_block
+            .as_deref()
+            .filter(|requested| !requested.is_empty())
+        {
+            None => None,
+            Some(requested) => Some(canonical_block(
+                requested,
+                "ipv4CidrBlock",
+                state::canonical_secondary_subnet_ipv4_cidr(requested),
+                state::MIN_SECONDARY_SUBNET_IPV4_PREFIX,
+                state::MAX_SECONDARY_SUBNET_IPV4_PREFIX,
+            )?),
+        };
+        let ipv6_cidr_block = match input
+            .ipv6_cidr_block
+            .as_deref()
+            .filter(|requested| !requested.is_empty())
+        {
+            None => None,
+            Some(requested) => Some(canonical_block(
+                requested,
+                "ipv6CidrBlock",
+                state::canonical_secondary_subnet_ipv6_cidr(requested),
+                state::MIN_SECONDARY_SUBNET_IPV6_PREFIX,
+                state::MAX_SECONDARY_SUBNET_IPV6_PREFIX,
+            )?),
+        };
+        // A secondary subnet IS a range of addresses — every one this store holds reports the
+        // associations of the family it was created with — so a request that names no block
+        // of either family names no subnet to create.
+        if ipv4_cidr_block.is_none() && ipv6_cidr_block.is_none() {
+            return Err(state::missing_parameter(
+                "Either 'ipv4CidrBlock' or 'ipv6CidrBlock' must be specified",
+            ));
+        }
+
+        // "The Availability Zone for the secondary subnet. You must specify either
+        // `AvailabilityZone` or `AvailabilityZoneId`, but not both" (`AvailabilityZone` /
+        // `AvailabilityZoneId`): ONE zone, named from either side, resolved against the ones
+        // the Region has so a subnet never reports a zone `DescribeAvailabilityZones` does
+        // not list — and BOTH sides of it are reported, whichever side the request named.
+        let zones = state::availability_zones_in_region(&region);
+        let zone = match (
+            input.availability_zone.as_deref(),
+            input.availability_zone_id.as_deref(),
+        ) {
+            (None, None) => {
+                return Err(state::missing_parameter(
+                    "Either availabilityZone or availabilityZoneId must be specified",
+                ))
+            }
+            (Some(_), Some(_)) => {
+                return Err(state::invalid_parameter_combination(
+                    "Either availabilityZone or availabilityZoneId may be specified, not both",
+                ))
+            }
+            // ONE lookup for both spellings of a zone, and one sentence for a zone the Region
+            // does not have — the crate's own ([`state::availability_zone_of_region`]), which
+            // every operation that places a resource in a caller-named zone resolves it
+            // through, so neither the search nor the refusal is written a second time here.
+            (Some(zone_name), None) => state::availability_zone_of_region(
+                &zones,
+                &region,
+                "availabilityZone",
+                zone_name,
+                |zone| zone.zone_name.as_str(),
+            )?
+            .clone(),
+            (None, Some(zone_id)) => state::availability_zone_of_region(
+                &zones,
+                &region,
+                "availabilityZoneId",
+                zone_id,
+                |zone| zone.zone_id.as_str(),
+            )?
+            .clone(),
+        };
+
+        let subnets = state::require_service_state(&*self.engine)?;
+        let mut store = subnets.lock();
+        // Which secondary subnets the network holds, and which state the network is in, are
+        // questions about the CURRENT store, so the moves the clock already owed are applied
+        // before either is asked: a move that fell due a second ago was owed at that instant
+        // whether or not anybody called, so materialising it changes nothing a later caller
+        // would have seen.
+        store.materialize_due_transitions();
+        let now = Instant::now();
+
+        // "Creates a secondary subnet in a secondary network" (`CreateSecondarySubnet`): the
+        // network id is read for its FORM first and only then looked up, which is the order
+        // EC2 answers the two questions in ([`state::require_known_secondary_network`]).
+        state::require_known_secondary_network(&store, &input.secondary_network_id)?;
+        let Some(network) = store.secondary_networks.get(&input.secondary_network_id) else {
+            return Err(state::internal_error(format!(
+                "the secondary network '{}' resolved a moment ago could not be read",
+                input.secondary_network_id
+            )));
+        };
+        // A subnet is created in a network that is THERE to create it in: a network that has
+        // not finished being created does not hold subnets yet, and one a delete has been
+        // accepted for is on its way out, so neither is a network this create can run
+        // against. The resource is there and its STATE is what refuses the call, which is the
+        // class this resource answers through one wording site
+        // ([`state::secondary_network_not_modifiable`], shared with its own delete).
+        if network.state_at(now) != state::SECONDARY_NETWORK_STATE_CREATE_COMPLETE {
+            return Err(state::secondary_network_not_modifiable(
+                &input.secondary_network_id,
+            ));
+        }
+        // "The type of the secondary network" (`SecondarySubnet$SecondaryNetworkType`) is the
+        // type of the network the subnet is IN, not something the request chooses, so it is
+        // read off that network — which is also what decides the members this subnet may
+        // carry.
+        let secondary_network_type = network.view.r#type.clone().unwrap_or_default();
+        let network_zone = network.view.availability_zone.clone();
+        // The blocks the network itself holds: "information about the IPv4 CIDR blocks
+        // associated with the secondary network … returned only for `rdma` secondary
+        // networks" (`SecondaryNetwork$Ipv4CidrBlockAssociations`), so a network of any other
+        // type has none for a subnet's block to sit inside.
+        let network_blocks: Vec<String> = network
+            .view
+            .ipv4_cidr_block_associations
+            .iter()
+            .flatten()
+            .filter_map(|association| association.cidr_block.clone())
+            .collect();
+
+        // "The IPv6 CIDR block for the secondary subnet … Supported only for `virtual-edge`
+        // secondary networks" (`Ipv6CidrBlock`): a block of that family beside a network of
+        // any other type names a pair of parameters that cannot hold together.
+        if ipv6_cidr_block.is_some()
+            && secondary_network_type != state::SECONDARY_NETWORK_TYPE_VIRTUAL_EDGE
+        {
+            return Err(state::invalid_parameter_combination(format!(
+                "Ipv6CidrBlock is not supported for {secondary_network_type} secondary networks"
+            )));
+        }
+        // "For a secondary subnet in a `virtual-edge` secondary network, specify the
+        // Availability Zone that you specified when you created the secondary network"
+        // (`AvailabilityZone` / `AvailabilityZoneId`). A network that runs in one zone is the
+        // only kind that has one to match ("supported only for `virtual-edge` secondary
+        // networks", `CreateSecondaryNetworkRequest$AvailabilityZone`), so the zone of the
+        // network is what this is read against rather than its type.
+        if let Some(network_zone) = network_zone.as_deref() {
+            if network_zone != zone.zone_name {
+                return Err(state::invalid_parameter_combination(format!(
+                    "The secondary network '{network_id}' runs in Availability Zone \
+                     '{network_zone}', so its secondary subnets must be in that zone",
+                    network_id = input.secondary_network_id,
+                )));
+            }
+        }
+
+        // A secondary subnet is a range OF its network's range: its block has to sit inside
+        // one of the blocks the network holds, the way an ordinary subnet's block sits inside
+        // its VPC's. A block outside it names no part of that network, which is the same
+        // RANGE class a block of an unpermitted size is in — one code and one sentence for
+        // both, as for an ordinary subnet ([`state::invalid_secondary_subnet_range`]). A
+        // network that holds no block of the family — every type but `rdma` — bounds nothing,
+        // so there is nothing for the block to be outside of.
+        if !network_blocks.is_empty() {
+            if let Some(requested) = ipv4_cidr_block.as_deref() {
+                let within = network_blocks
+                    .iter()
+                    .any(|held| state::ipv4_cidr_block_contains(held, requested));
+                if !within {
+                    return Err(state::invalid_secondary_subnet_not_within_network(requested));
+                }
+            }
+        }
+
+        // Idempotency: one token names the one subnet it created, so a replay reports that
+        // subnet and creates nothing. Read here, answered below the DryRun check, because a
+        // replay stores nothing and so passes neither the conflict rule — its own block is
+        // the one it would conflict with — nor the ceilings a fresh create has to clear.
+        let replayed = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.secondary_subnet_client_tokens.get(token).cloned());
+
+        if replayed.is_none() {
+            // "A secondary subnet CIDR block must not overlap with the CIDR block of an
+            // existing secondary subnet in the secondary network" (`CreateSecondarySubnet`)
+            // — the conflict is per secondary NETWORK, so the same block in another network
+            // is not one, and a block whose association is no longer in force occupies no
+            // range to conflict with.
+            for requested in [ipv4_cidr_block.as_deref(), ipv6_cidr_block.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                let conflicts = store
+                    .secondary_subnets
+                    .values()
+                    .filter(|subnet| {
+                        subnet.secondary_network_id.as_deref()
+                            == Some(input.secondary_network_id.as_str())
+                    })
+                    .flat_map(held_cidr_blocks)
+                    // ONE reader for both families: two blocks of different families share
+                    // no address, so the family of the pair decides itself.
+                    .any(|held| state::cidr_blocks_overlap(&held, requested));
+                if conflicts {
+                    // The block the REQUEST asked for, which is what the caller has to
+                    // change — the canonical form above is what the store compares and keeps.
+                    return Err(state::invalid_secondary_subnet_conflict(requested));
+                }
+            }
+        }
+
+        // The record this create would store, built the one way this crate builds a secondary
+        // subnet: every id, the ARN and the owning account are derived by
+        // `insert_secondary_subnet`, which also charges the bytes the check below reserves. A
+        // subnet AWS hands back is `create-in-progress` with its CIDR blocks `associating`
+        // and reaches `create-complete` with them `associated` without anyone asking — the
+        // same clock-owed span, off the same monotonic clock, as the network's own move.
+        let spec = state::SecondarySubnetSpec {
+            secondary_network_id: input.secondary_network_id.clone(),
+            secondary_network_type,
+            availability_zone: zone.zone_name.clone(),
+            availability_zone_id: zone.zone_id.clone(),
+            region,
+            ipv4_cidr_blocks: ipv4_cidr_block.into_iter().map(associating).collect(),
+            ipv6_cidr_blocks: ipv6_cidr_block.into_iter().map(associating).collect(),
+            state: state::SECONDARY_SUBNET_STATE_CREATE_IN_PROGRESS.to_string(),
+            // "The reason for the current state of the secondary subnet"
+            // (`SecondarySubnet$StateReason`): a subnet that is being created as asked has
+            // nothing to explain, and no operation of this emulator fails one.
+            state_reason: None,
+            tags,
+            create_complete_at: Some(now + state::TRANSITION_DELAY),
+        };
+        // The caller-chosen bytes this create would retain for the process's lifetime: the
+        // record's own, counted by the ONE definition of that charge, plus the client token
+        // the token map keeps. A COUNT ceiling admits gigabytes on its own, because each
+        // record holds strings the caller chose the length of, so both are asked below.
+        let payload_bytes = state::secondary_subnet_payload_bytes(&spec)
+            .saturating_add(input.client_token.as_deref().map_or(0, str::len));
+
+        // A count ceiling first, then the byte budget, for that reason.
+        if replayed.is_none() && !store.has_secondary_subnet_capacity() {
+            return Err(secondary_subnet_store_full());
+        }
+        if replayed.is_none() && store.would_exceed_stored_bytes(payload_bytes) {
+            return Err(crate::scaffolded::Scaffolded::tag_limit_exceeded(format!(
+                "This emulator holds {held} of at most {max} bytes of caller-supplied \
+                 data, so it cannot store {payload_bytes} more",
+                held = store.stored_bytes(),
+                max = state::MAX_STORED_BYTES,
+            )));
+        }
+
+        // DryRun sits AFTER every parameter has been validated and BEFORE the first write:
+        // the flag asks whether the request WOULD have worked, so one that would have been
+        // refused is refused with that reason instead, and one that would have succeeded
+        // leaves state untouched.
+        if input.dry_run == Some(true) {
+            return Err(state::dry_run_operation());
+        }
+
+        if let Some(secondary_subnet_id) = replayed {
+            return store
+                .secondary_subnets
+                .get(&secondary_subnet_id)
+                .cloned()
+                .map(|secondary_subnet| CreateSecondarySubnetOutput {
+                    secondary_subnet: Some(secondary_subnet),
+                    client_token: input.client_token.clone(),
+                })
+                .ok_or_else(|| {
+                    state::internal_error(format!(
+                        "a client token names secondary subnet '{secondary_subnet_id}', \
+                         which is not stored"
+                    ))
+                });
+        }
+
+        let Some(secondary_subnet_id) = store.insert_secondary_subnet(spec) else {
+            return Err(secondary_subnet_store_full());
+        };
+        if let Some(token) = input.client_token.clone() {
+            // The token's own bytes, charged against the budget the check above reserved
+            // them in, so nothing a caller chose the length of is stored uncharged.
+            store.add_stored_bytes(token.len());
+            store
+                .secondary_subnet_client_tokens
+                .insert(token, secondary_subnet_id.clone());
+        }
+
+        // Read the response back OUT of the store, so the caller sees what a later
+        // `DescribeSecondarySubnets` will see rather than the request object. "Only returned
+        // if a client token was provided in the request"
+        // (`CreateSecondarySubnetResult$ClientToken`).
+        store
+            .secondary_subnets
+            .get(&secondary_subnet_id)
+            .cloned()
+            .map(|secondary_subnet| CreateSecondarySubnetOutput {
+                secondary_subnet: Some(secondary_subnet),
+                client_token: input.client_token,
+            })
+            .ok_or_else(|| {
+                state::internal_error(format!(
+                    "the newly created secondary subnet '{secondary_subnet_id}' \
+                     could not be read back"
+                ))
+            })
     }
+}
+
+/// Refuse a create this emulator has no room for: the store's own ceiling on the secondary
+/// subnets it holds ([`crate::state::MAX_STORED_SECONDARY_SUBNETS`]), asked before the write
+/// and answered again by the writer, so one wording serves both.
+fn secondary_subnet_store_full<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::state::secondary_subnet_limit_exceeded(format!(
+        "This emulator holds {} secondary subnets, which is as many as it stores",
+        crate::state::MAX_STORED_SECONDARY_SUBNETS
+    ))
+}
+
+/// The canonical form of a requested CIDR block, or the refusal its family's published size
+/// rules give it.
+///
+/// ONE wording site for both families: `canonical` is the family's own canonicaliser
+/// ([`crate::state::canonical_secondary_subnet_ipv4_cidr`] or its IPv6 twin), `member` the
+/// member the block came from as the model spells it, and `min`/`max` that family's published
+/// sizes. A value that is no block at all keeps the parameter-value code, while a block of a
+/// size the resource does not permit gets the resource's own RANGE code: the two are
+/// different repairs, so a caller can tell "widen the block" from "that is not a block".
+fn canonical_block<E>(
+    requested: &str,
+    member: &str,
+    canonical: Result<String, crate::state::CidrProblem>,
+    min: u8,
+    max: u8,
+) -> Result<String, crate::scaffolded::Scaffolded<E>> {
+    match canonical {
+        Ok(canonical) => Ok(canonical),
+        Err(crate::state::CidrProblem::Malformed) => {
+            Err(crate::state::invalid_parameter_value(format!(
+                "Value ({requested}) for parameter {member} is invalid. \
+                 This is not a valid CIDR block."
+            )))
+        }
+        Err(crate::state::CidrProblem::PrefixLength) => Err(
+            crate::state::invalid_secondary_subnet_range(requested, min, max),
+        ),
+    }
+}
+
+/// One requested CIDR block as the association a create stores it as: `associating`, the
+/// state a block of a `create-in-progress` secondary subnet sits in until that subnet's
+/// creation finishes.
+fn associating(cidr_block: String) -> crate::state::SecondarySubnetCidrSpec {
+    crate::state::SecondarySubnetCidrSpec {
+        cidr_block,
+        state: crate::state::SECONDARY_SUBNET_CIDR_STATE_ASSOCIATING.to_string(),
+        // "The reason for the current state of the CIDR block association"
+        // (`SecondarySubnetIpv4CidrBlockAssociation$StateReason`): a block being associated
+        // as asked has nothing to explain.
+        state_reason: None,
+    }
+}
+
+/// The CIDR blocks `secondary_subnet` still OCCUPIES, of either family.
+///
+/// What "the CIDR block of an existing secondary subnet" (`CreateSecondarySubnet`) means for
+/// the conflict rule: a block whose association is in force, or on its way into or out of
+/// force, holds its range — while one that has been disassociated, or whose association
+/// failed, holds none, so the range it used to name is free for another subnet to take.
+fn held_cidr_blocks(secondary_subnet: &SecondarySubnet) -> Vec<String> {
+    let ipv4 = secondary_subnet
+        .ipv4_cidr_block_associations
+        .iter()
+        .flatten()
+        .filter(|association| association_holds_its_range(association.state.as_deref()))
+        .filter_map(|association| association.cidr_block.clone());
+    let ipv6 = secondary_subnet
+        .ipv6_cidr_block_associations
+        .iter()
+        .flatten()
+        .filter(|association| association_holds_its_range(association.state.as_deref()))
+        .filter_map(|association| association.ipv6_cidr_block.clone());
+    ipv4.chain(ipv6).collect()
+}
+
+/// Does an association in `state` hold the range of its block?
+///
+/// The states of `SecondarySubnetCidrBlockAssociationState`
+/// (`smithy_query(query="shape",shape="SecondarySubnetCidrBlockAssociationState")`) that mean
+/// the block is NOT there: `disassociated`, where the association has been taken apart, and
+/// `association-failed`, where it was never made. Every other state — `associating`,
+/// `associated`, `disassociating`, `disassociation-failed` — is a block whose range is taken.
+fn association_holds_its_range(state: Option<&str>) -> bool {
+    !matches!(
+        state,
+        Some(
+            crate::state::SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATED
+                | crate::state::SECONDARY_SUBNET_CIDR_STATE_ASSOCIATION_FAILED
+        )
+    )
 }

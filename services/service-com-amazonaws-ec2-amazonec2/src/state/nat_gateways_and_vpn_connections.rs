@@ -151,6 +151,101 @@ pub const SECONDARY_SUBNET_STATE_CREATE_COMPLETE: &str = "create-complete";
 /// the generated [`crate::ops::types::SECONDARY_SUBNET_CIDR_BLOCK_ASSOCIATION_STATE_VALUES`].
 pub const SECONDARY_SUBNET_CIDR_STATE_ASSOCIATED: &str = "associated";
 
+/// A secondary subnet AWS has not finished creating: `SecondarySubnetState`'s
+/// `create-in-progress` member, the non-terminal state a create answers with — the same
+/// arrangement, on the same clock, as a secondary network's own
+/// [`SECONDARY_NETWORK_STATE_CREATE_IN_PROGRESS`].
+pub const SECONDARY_SUBNET_STATE_CREATE_IN_PROGRESS: &str = "create-in-progress";
+
+/// A CIDR block whose association with its secondary subnet is still being made:
+/// `SecondarySubnetCidrBlockAssociationState`'s `associating` member, where the blocks of a
+/// `create-in-progress` secondary subnet sit until its creation finishes.
+pub const SECONDARY_SUBNET_CIDR_STATE_ASSOCIATING: &str = "associating";
+
+/// A CIDR block whose association with its secondary subnet was never made:
+/// `SecondarySubnetCidrBlockAssociationState`'s `association-failed` member. Such a block
+/// holds no range, which is what the conflict rule of a create reads it for.
+pub const SECONDARY_SUBNET_CIDR_STATE_ASSOCIATION_FAILED: &str = "association-failed";
+
+/// EC2's error code for a secondary subnet CIDR block of a size the resource does not
+/// permit, in the `Invalid<Resource>.Range` spelling [`INVALID_SECONDARY_NETWORK_RANGE`] and
+/// [`INVALID_SUBNET_RANGE`] carry: a value that is no address block at all keeps
+/// [`INVALID_PARAMETER_VALUE`], so a caller that has to WIDEN the block it asked for can tell
+/// that from a value this service could not read as a block at all.
+pub const INVALID_SECONDARY_SUBNET_RANGE: &str = "InvalidSecondarySubnet.Range";
+
+/// Refuse a secondary subnet CIDR block the subnet's range rules do not admit: HTTP 400
+/// [`INVALID_SECONDARY_SUBNET_RANGE`], whichever of those rules it fails — a block of a size
+/// outside the one its family publishes
+/// ([`MIN_SECONDARY_SUBNET_IPV4_PREFIX`]..=[`MAX_SECONDARY_SUBNET_IPV4_PREFIX`] for an IPv4
+/// block, [`MIN_SECONDARY_SUBNET_IPV6_PREFIX`]..=[`MAX_SECONDARY_SUBNET_IPV6_PREFIX`] for an
+/// IPv6 one), and a block outside the block of the secondary network it would sit in.
+///
+/// ONE wording site for that code, and ONE sentence whichever rule the block failed, the way
+/// [`invalid_subnet_range`] is for an ordinary subnet: AWS answers this class with the block
+/// from the REQUEST in quotes and then the published sizes of the family it belongs to — the
+/// wording a recorded refusal of the same class one resource up (a secondary NETWORK's own
+/// out-of-range block) pins — and WHICH rule was missed is what the error code stands for.
+/// Everything but the block and the two sizes is fixed text.
+pub fn invalid_secondary_subnet_range<E>(cidr_block: &str, min: u8, max: u8) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_SECONDARY_SUBNET_RANGE,
+        400,
+        format!(
+            "The CIDR block '{cidr_block}' is invalid. Secondary subnet CIDR blocks must be \
+             between /{min} and /{max}."
+        ),
+    )
+}
+
+/// Refuse a secondary subnet CIDR block the subnet's range rules do not admit: HTTP 400
+/// [`INVALID_SECONDARY_SUBNET_RANGE`] — a block outside the block of the secondary network it
+/// would sit in.
+///
+/// A secondary subnet is a range OF its network's range — "the range must be within the CIDR
+/// block of the secondary network" (`CreateVirtualEdgeNetworkRouteServerPeer`), which is also
+/// what makes two subnets of one network able to overlap at all
+/// ([`invalid_secondary_subnet_conflict`]) — so a block outside it names no part of that
+/// network.
+///
+/// The SENTENCE states the rule the request failed, in the voice the recorded refusal of this
+/// class one resource up states its own rule in ("The CIDR block '<cidr>' is invalid.
+/// Secondary network CIDR blocks must be between /12 and /28.") and in the words the model
+/// states this rule in; the block from the REQUEST is its only variable part. The published
+/// block SIZE is the other range rule, which states itself the same way
+/// ([`invalid_secondary_subnet_range`]).
+pub fn invalid_secondary_subnet_not_within_network<E>(cidr_block: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_SECONDARY_SUBNET_RANGE,
+        400,
+        format!(
+            "The CIDR block '{cidr_block}' is invalid. Secondary subnet CIDR blocks must be \
+             within the CIDR block of the secondary network."
+        ),
+    )
+}
+
+/// EC2's error code for a secondary subnet CIDR block that overlaps one already held by a
+/// secondary subnet of the same secondary network: "A secondary subnet CIDR block must not
+/// overlap with the CIDR block of an existing secondary subnet in the secondary network"
+/// (`CreateSecondarySubnet`) — the same class, and so the same `Invalid<Resource>.Conflict`
+/// spelling, as [`INVALID_SUBNET_CONFLICT`] one resource family over.
+pub const INVALID_SECONDARY_SUBNET_CONFLICT: &str = "InvalidSecondarySubnet.Conflict";
+
+/// Refuse a secondary subnet CIDR block that overlaps one already in the secondary network:
+/// HTTP 400 [`INVALID_SECONDARY_SUBNET_CONFLICT`].
+///
+/// The message names the block the REQUEST asked for and nothing else, for the reason
+/// [`invalid_subnet_conflict`] gives: the id of the secondary subnet that already holds an
+/// overlapping block is state of the account the refusal does not report.
+pub fn invalid_secondary_subnet_conflict<E>(cidr_block: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_SECONDARY_SUBNET_CONFLICT,
+        400,
+        format!("The CIDR '{cidr_block}' conflicts with another secondary subnet"),
+    )
+}
+
 /// A secondary subnet AWS has been asked to delete and has not finished deleting:
 /// `SecondarySubnetState`'s `delete-in-progress` member, the non-terminal state
 /// `DeleteSecondarySubnet` answers with.
@@ -173,7 +268,7 @@ pub const SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATING: &str = "disassociating";
 /// `SecondarySubnetCidrBlockAssociationState`'s `disassociated` member.
 pub const SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATED: &str = "disassociated";
 
-/// One IPv4 CIDR block of a secondary subnet, as the writer of one asks for it.
+/// One CIDR block of a secondary subnet, of either family, as the writer of one asks for it.
 ///
 /// The association id is NOT here: it is minted by
 /// [`ComAmazonawsEc2Amazonec2State::insert_secondary_subnet`], the way every other stored
@@ -218,6 +313,14 @@ pub struct SecondarySubnetSpec {
     pub region: String,
     /// The IPv4 CIDR blocks associated with the subnet, in the order they are reported.
     pub ipv4_cidr_blocks: Vec<SecondarySubnetCidrSpec>,
+    /// The IPv6 CIDR blocks associated with the subnet, in the order they are reported.
+    ///
+    /// "This value is returned only for secondary subnets in `virtual-edge` secondary
+    /// networks" (`SecondarySubnet$Ipv6CidrBlockAssociations`), and such a block is taken by
+    /// the create alone ("supported only for `virtual-edge` secondary networks",
+    /// `CreateSecondarySubnetRequest$Ipv6CidrBlock`), so it is EMPTY for a subnet of any
+    /// other network type — which is what makes the member absent from the report.
+    pub ipv6_cidr_blocks: Vec<SecondarySubnetCidrSpec>,
     /// The subnet's state, as the model's `SecondarySubnetState` enum spells it — see
     /// [`SECONDARY_SUBNET_STATE_CREATE_COMPLETE`].
     pub state: String,
@@ -226,6 +329,15 @@ pub struct SecondarySubnetSpec {
     pub state_reason: Option<String>,
     /// "The tags assigned to the secondary subnet" (`SecondarySubnet$Tags`).
     pub tags: Vec<Tag>,
+    /// When this subnet's [`SECONDARY_SUBNET_STATE_CREATE_IN_PROGRESS`] ->
+    /// [`SECONDARY_SUBNET_STATE_CREATE_COMPLETE`] move falls due, and `None` for a subnet a
+    /// writer stores in a state the clock owes nothing out of.
+    ///
+    /// Monotonic ([`Instant`]), for the same reason as
+    /// [`SecondaryNetworkRecord::create_complete_at`]: it is only ever compared against the
+    /// clock and never reported, so a wall-clock adjustment cannot move a subnet back to
+    /// `create-in-progress`.
+    pub create_complete_at: Option<Instant>,
 }
 
 impl ComAmazonawsEc2Amazonec2State {
@@ -245,17 +357,26 @@ impl ComAmazonawsEc2Amazonec2State {
     ///
     /// Everything the service itself owns is derived here rather than taken from the
     /// caller — the subnet's id, the ARN built from it, the owning account, and the
-    /// association id of each IPv4 CIDR block — so two writers cannot report the same
+    /// association id of each CIDR block — so two writers cannot report the same
     /// secondary subnet differently. Like [`Self::insert_subnet`], the caller-chosen bytes
     /// the record holds are charged against the store's byte budget here — by
     /// [`secondary_subnet_payload_bytes`], which is the one definition of that charge and
     /// already carries the fixed per-record overhead, so a tag-free subnet is not free
     /// against the budget either — and the ceiling is checked BEFORE any id is minted, so a
     /// refused write consumes nothing at all.
+    ///
+    /// A subnet whose spec names a [`SecondarySubnetSpec::create_complete_at`] is handed to
+    /// the clock as it is stored: that instant is recorded beside the record and
+    /// [`Self::materialize_due_secondary_subnet_creations`] applies the move it owes, so no
+    /// writer sleeps for it.
     pub fn insert_secondary_subnet(&mut self, spec: SecondarySubnetSpec) -> Option<String> {
         if !self.has_secondary_subnet_capacity() {
             return None;
         }
+        // The charge is read off the SPEC, before any of it is moved into the record: it is
+        // the one definition of what this write costs, so the number a create reserved
+        // against the budget and the number charged here are the same one.
+        let payload_bytes = secondary_subnet_payload_bytes(&spec);
         let secondary_subnet_id = self.next_id(SECONDARY_SUBNET_ID_PREFIX);
         let mut ipv4_cidr_block_associations = Vec::with_capacity(spec.ipv4_cidr_blocks.len());
         for block in spec.ipv4_cidr_blocks {
@@ -267,6 +388,25 @@ impl ComAmazonawsEc2Amazonec2State {
                 state_reason: block.state_reason,
             });
         }
+        // "This value is returned only for secondary subnets in `virtual-edge` secondary
+        // networks" (`SecondarySubnet$Ipv6CidrBlockAssociations`): a subnet with no IPv6
+        // block reports no `Ipv6CidrBlockAssociations` member at all, which is what `None`
+        // renders as, rather than an empty set.
+        let ipv6_cidr_block_associations = if spec.ipv6_cidr_blocks.is_empty() {
+            None
+        } else {
+            let mut associations = Vec::with_capacity(spec.ipv6_cidr_blocks.len());
+            for block in spec.ipv6_cidr_blocks {
+                let association_id = self.next_id(SECONDARY_SUBNET_CIDR_ASSOCIATION_ID_PREFIX);
+                associations.push(SecondarySubnetIpv6CidrBlockAssociation {
+                    association_id: Some(association_id),
+                    ipv6_cidr_block: Some(block.cidr_block),
+                    state: Some(block.state),
+                    state_reason: block.state_reason,
+                });
+            }
+            Some(associations)
+        };
         let secondary_subnet = SecondarySubnet {
             secondary_subnet_id: Some(secondary_subnet_id.clone()),
             secondary_subnet_arn: Some(::engine::emulator_arn(
@@ -283,22 +423,51 @@ impl ComAmazonawsEc2Amazonec2State {
             state: Some(spec.state),
             state_reason: spec.state_reason,
             tags: Some(spec.tags),
-            // "Information about the IPv6 CIDR blocks associated with the secondary subnet.
-            // This value is returned ONLY FOR SECONDARY SUBNETS IN `virtual-edge` SECONDARY
-            // NETWORKS" (`SecondarySubnet$Ipv6CidrBlockAssociations`), and such a block is
-            // taken by the create alone ("the IPv6 CIDR block for the secondary subnet …
-            // supported only for `virtual-edge` secondary networks",
-            // `CreateSecondarySubnetRequest$Ipv6CidrBlock`) — so a subnet this store holds
-            // has none until that create takes one.
-            ipv6_cidr_block_associations: None,
+            ipv6_cidr_block_associations,
         };
         // `secondary_subnet_payload_bytes` is the ONE definition of this charge and
         // already carries the fixed per-record overhead, so the call site adds nothing to
         // it: a removal path gives back exactly this number.
-        self.add_stored_bytes(secondary_subnet_payload_bytes(&secondary_subnet));
+        self.add_stored_bytes(payload_bytes);
         self.secondary_subnets
             .insert(secondary_subnet_id.clone(), secondary_subnet);
+        if let Some(create_complete_at) = spec.create_complete_at {
+            self.secondary_subnet_create_complete_at
+                .insert(secondary_subnet_id.clone(), create_complete_at);
+        }
         Some(secondary_subnet_id)
+    }
+
+    /// Apply the creations of secondary subnets the clock already owes: a subnet a
+    /// `CreateSecondarySubnet` answered [`SECONDARY_SUBNET_STATE_CREATE_IN_PROGRESS`] reached
+    /// [`SECONDARY_SUBNET_STATE_CREATE_COMPLETE`], with each of its CIDR block associations
+    /// [`SECONDARY_SUBNET_CIDR_STATE_ASSOCIATED`], at the instant that call recorded for it —
+    /// whether or not anybody called again.
+    ///
+    /// Called by [`Self::materialize_due_transitions`], the one place this store's clock-owed
+    /// moves are applied, so every operation that materialises them gets this one too. The
+    /// move is applied only to a subnet still in the state it was left in: a delete that
+    /// overtook the creation took its due instant away
+    /// ([`Self::begin_secondary_subnet_deletion`]), so a subnet on its way down cannot be
+    /// moved back up by a creation whose instant has since passed.
+    pub(super) fn materialize_due_secondary_subnet_creations(&mut self, now: Instant) {
+        let secondary_subnets = &mut self.secondary_subnets;
+        self.secondary_subnet_create_complete_at
+            .retain(|secondary_subnet_id, due_at| {
+                if now < *due_at {
+                    return true;
+                }
+                if let Some(subnet) = secondary_subnets.get_mut(secondary_subnet_id) {
+                    if subnet.state.as_deref() == Some(SECONDARY_SUBNET_STATE_CREATE_IN_PROGRESS) {
+                        subnet.state = Some(SECONDARY_SUBNET_STATE_CREATE_COMPLETE.to_string());
+                        for state in secondary_subnet_cidr_association_states(subnet) {
+                            *state = Some(SECONDARY_SUBNET_CIDR_STATE_ASSOCIATED.to_string());
+                        }
+                    }
+                }
+                // The transition is applied once; nothing is owed on this subnet any more.
+                false
+            });
     }
 
     /// What still depends on the secondary subnet `secondary_subnet_id`, as the ids of the
@@ -321,6 +490,33 @@ impl ComAmazonawsEc2Amazonec2State {
             .collect();
         found.sort();
         found
+    }
+
+    /// Whether anything still depends on the secondary network `secondary_network_id`.
+    ///
+    /// "You must delete all secondary subnets in the secondary network before you can delete
+    /// the secondary network" (`DeleteSecondaryNetwork`): a secondary subnet created IN the
+    /// network holds a place in it the way a secondary interface holds a place in a subnet
+    /// ([`Self::secondary_subnet_dependencies`]). WHICH subnets those are is not part of the
+    /// message AWS builds for that refusal, so this answers the question the refusal asks and
+    /// collects nothing.
+    ///
+    /// A subnet whose own deletion has already been ASKED for holds no place any more: the
+    /// caller deleted it, and it stays in the store only because a subnet in either delete
+    /// state is still reported ([`SECONDARY_SUBNET_STATE_DELETE_COMPLETE`]). So a caller that
+    /// deletes every subnet of a network can then delete the network, without waiting for the
+    /// clock to finish the subnets' own moves.
+    pub fn has_secondary_network_dependencies(&self, secondary_network_id: &str) -> bool {
+        self.secondary_subnets.values().any(|subnet| {
+            subnet.secondary_network_id.as_deref() == Some(secondary_network_id)
+                && !matches!(
+                    subnet.state.as_deref(),
+                    Some(
+                        SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS
+                            | SECONDARY_SUBNET_STATE_DELETE_COMPLETE
+                    )
+                )
+        })
     }
 
     /// Start deleting the secondary subnet `secondary_subnet_id`, and answer it as the store
@@ -354,12 +550,17 @@ impl ComAmazonawsEc2Amazonec2State {
         );
         if !deleting {
             subnet.state = Some(SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS.to_string());
-            for association in subnet.ipv4_cidr_block_associations.iter_mut().flatten() {
-                association.state = Some(SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATING.to_string());
+            for state in secondary_subnet_cidr_association_states(subnet) {
+                *state = Some(SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATING.to_string());
             }
             let subnet = subnet.clone();
             self.secondary_subnet_delete_complete_at
                 .insert(secondary_subnet_id.to_string(), delete_complete_at);
+            // Going down is the only move this subnet has left, so the creation's own move
+            // is no longer owed: a delete that overtook a `create-in-progress` subnet must
+            // not see it report `create-complete` once that instant passes.
+            self.secondary_subnet_create_complete_at
+                .remove(secondary_subnet_id);
             return Some(subnet);
         }
         Some(subnet.clone())
@@ -367,7 +568,7 @@ impl ComAmazonawsEc2Amazonec2State {
 
     /// Apply the deletions of secondary subnets the clock already owes: a subnet a
     /// `DeleteSecondarySubnet` left [`SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS`] reached
-    /// [`SECONDARY_SUBNET_STATE_DELETE_COMPLETE`], with each of its IPv4 CIDR block
+    /// [`SECONDARY_SUBNET_STATE_DELETE_COMPLETE`], with each of its CIDR block
     /// associations [`SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATED`], at the instant that call
     /// recorded for it — whether or not anybody called again.
     ///
@@ -383,10 +584,8 @@ impl ComAmazonawsEc2Amazonec2State {
                 if let Some(subnet) = secondary_subnets.get_mut(secondary_subnet_id) {
                     if subnet.state.as_deref() == Some(SECONDARY_SUBNET_STATE_DELETE_IN_PROGRESS) {
                         subnet.state = Some(SECONDARY_SUBNET_STATE_DELETE_COMPLETE.to_string());
-                        for association in
-                            subnet.ipv4_cidr_block_associations.iter_mut().flatten()
-                        {
-                            association.state =
+                        for state in secondary_subnet_cidr_association_states(subnet) {
+                            *state =
                                 Some(SECONDARY_SUBNET_CIDR_STATE_DISASSOCIATED.to_string());
                         }
                     }
@@ -395,6 +594,28 @@ impl ComAmazonawsEc2Amazonec2State {
                 false
             });
     }
+}
+
+/// The `State` member of every CIDR block association of `secondary_subnet`, of BOTH
+/// families, so a move that is owed to the subnet's blocks is written once rather than once
+/// per family — the model gives an IPv4 and an IPv6 association the same
+/// `SecondarySubnetCidrBlockAssociationState`, and every move this store owes them moves
+/// both.
+fn secondary_subnet_cidr_association_states(
+    secondary_subnet: &mut SecondarySubnet,
+) -> impl Iterator<Item = &mut Option<String>> {
+    secondary_subnet
+        .ipv4_cidr_block_associations
+        .iter_mut()
+        .flatten()
+        .map(|association| &mut association.state)
+        .chain(
+            secondary_subnet
+                .ipv6_cidr_block_associations
+                .iter_mut()
+                .flatten()
+                .map(|association| &mut association.state),
+        )
 }
 
 /// How many secondary subnets this emulator stores before a write of another is refused.
@@ -413,37 +634,34 @@ pub fn secondary_subnet_limit_exceeded<E>(message: impl Into<String>) -> Scaffol
 }
 
 /// The bytes one stored secondary subnet is charged: its tags, the CIDR block of each
-/// association, and the state reasons, plus [`STORED_RECORD_OVERHEAD_BYTES`] for the
-/// record itself.
+/// association of either family, and the state reasons, plus
+/// [`STORED_RECORD_OVERHEAD_BYTES`] for the record itself.
 /// The ids, the ARN, the owning account, the states and the network type are derived by
 /// this module or bounded by the model, so they are fixed-size.
 ///
-/// The fixed overhead is what makes a subnet written with no tags, no IPv4 CIDR block and
+/// The fixed overhead is what makes a subnet written with no tags, no CIDR block and
 /// no state reason cost something: a count ceiling alone leaves a zero-payload record free
 /// against [`MAX_STORED_BYTES`], so repeated writes would advance no budget at all.
+///
+/// Read off the SPEC rather than the stored record, so a create can ask what its write will
+/// cost BEFORE making it and refuse instead of overshooting the budget
+/// ([`ComAmazonawsEc2Amazonec2State::would_exceed_stored_bytes`]).
 ///
 /// The ONE definition of that charge, the way [`vpc_endpoint_connection_payload_bytes`] is
 /// for a VPC endpoint connection: a writer charges exactly it, and a removal path must give
 /// back the same number.
-pub fn secondary_subnet_payload_bytes(secondary_subnet: &SecondarySubnet) -> usize {
-    let association_bytes: usize = secondary_subnet
-        .ipv4_cidr_block_associations
+pub fn secondary_subnet_payload_bytes(spec: &SecondarySubnetSpec) -> usize {
+    let association_bytes: usize = spec
+        .ipv4_cidr_blocks
         .iter()
-        .flatten()
-        .map(|association| {
-            association.cidr_block.as_deref().unwrap_or_default().len()
-                + association.state_reason.as_deref().unwrap_or_default().len()
+        .chain(spec.ipv6_cidr_blocks.iter())
+        .map(|block| {
+            block.cidr_block.len() + block.state_reason.as_deref().unwrap_or_default().len()
         })
         .sum();
-    tag_list_bytes(secondary_subnet.tags.as_deref().unwrap_or_default())
+    tag_list_bytes(&spec.tags)
         .saturating_add(association_bytes)
-        .saturating_add(
-            secondary_subnet
-                .state_reason
-                .as_deref()
-                .unwrap_or_default()
-                .len(),
-        )
+        .saturating_add(spec.state_reason.as_deref().unwrap_or_default().len())
         .saturating_add(STORED_RECORD_OVERHEAD_BYTES)
 }
 

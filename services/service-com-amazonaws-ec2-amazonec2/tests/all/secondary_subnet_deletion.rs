@@ -157,6 +157,11 @@ fn seed_subnet(engine: &engine::InMemoryEngine, ordinal: u8, fixture: &SubnetFix
             state: fixture.state.to_string(),
             state_reason: fixture.state_reason.map(str::to_string),
             tags: fixture.tags.clone(),
+            // The members only a `virtual-edge` subnet carries, and the clock-owed move only
+            // a subnet a create minted owes: these fixtures are written in their final
+            // state, so neither applies.
+            ipv6_cidr_blocks: Vec::new(),
+            create_complete_at: None,
         })
         .expect("the seeded store is far below its secondary subnet ceiling")
 }

@@ -646,8 +646,11 @@ impl ComAmazonawsEc2Amazonec2State {
     /// association) reaching `create-complete`.
     ///
     /// So is the end of a secondary subnet's deletion — a `delete-in-progress` secondary
-    /// subnet reaching `delete-complete` with its IPv4 CIDR block associations
-    /// `disassociated` ([`Self::materialize_due_secondary_subnet_deletions`]).
+    /// subnet reaching `delete-complete` with its CIDR block associations
+    /// `disassociated` ([`Self::materialize_due_secondary_subnet_deletions`]) — and the end
+    /// of its creation, a `create-in-progress` secondary subnet reaching `create-complete`
+    /// with those associations `associated`
+    /// ([`Self::materialize_due_secondary_subnet_creations`]).
     ///
     /// An `active` import image task becoming `completed` with the AMI it created is one of
     /// them too; it is documented on [`Self::complete_due_import_image_tasks`], which this
@@ -1671,8 +1674,14 @@ impl ComAmazonawsEc2Amazonec2State {
         // give back to the byte budget.
         self.route_server_associations
             .retain(|_, record| !record.disassociation_settled_at(now));
+        // A secondary subnet comes up the way a secondary network does:
+        // `CreateSecondarySubnet` answers it in the non-terminal `create-in-progress` state
+        // with its CIDR blocks `associating`, so the clock owes it `create-complete` with
+        // those blocks `associated` one TRANSITION_DELAY later whether or not anybody calls
+        // again.
+        self.materialize_due_secondary_subnet_creations(now);
         // A secondary subnet goes down the same way: `DeleteSecondarySubnet` answers it in
-        // the non-terminal `delete-in-progress` state with its IPv4 CIDR blocks
+        // the non-terminal `delete-in-progress` state with its CIDR blocks
         // `disassociating`, so the clock owes it `delete-complete` with those blocks
         // `disassociated` one TRANSITION_DELAY later whether or not anybody calls again.
         self.materialize_due_secondary_subnet_deletions(now);

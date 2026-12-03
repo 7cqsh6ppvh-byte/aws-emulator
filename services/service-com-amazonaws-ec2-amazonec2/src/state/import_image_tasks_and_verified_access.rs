@@ -1315,6 +1315,31 @@ pub fn invalid_secondary_network_id_not_found<E>(
     )
 }
 
+/// EC2's error code for a request whose named resource is THERE but in a state no such
+/// request runs from.
+///
+/// The code a recorded repeat of a secondary network's own delete pins, so it is the one this
+/// resource answers whenever its STATE is what refuses a call.
+pub const INVALID_STATE: &str = "InvalidState";
+
+/// Refuse a request against a secondary network that is not in a state it can be made
+/// against: HTTP 400 [`INVALID_STATE`].
+///
+/// ONE wording site for that class, shared by every operation of this resource: a delete of a
+/// network already going down, and a create of a subnet in a network that has not finished
+/// being created or has started being deleted. The sentence a recorded repeat of the delete
+/// pins states that the resource is there and its state is what refuses the call, WITHOUT
+/// naming the state it is in — so one sentence serves every state that refuses one.
+pub fn secondary_network_not_modifiable<E>(
+    secondary_network_id: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        INVALID_STATE,
+        400,
+        format!("The secondary network '{secondary_network_id}' is not in a modifiable state."),
+    )
+}
+
 /// Refuse a create that would take the store past [`MAX_SECONDARY_NETWORKS`]: HTTP 400
 /// [`SECONDARY_NETWORK_LIMIT_EXCEEDED`].
 pub fn secondary_network_limit_exceeded<E>(

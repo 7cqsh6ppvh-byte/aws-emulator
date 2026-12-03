@@ -3336,6 +3336,22 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`Self::materialize_due_secondary_subnet_deletions`]); a subnet nobody has asked to
     /// delete has no entry here, and an applied move leaves none behind.
     pub secondary_subnet_delete_complete_at: BTreeMap<String, Instant>,
+    /// When each secondary subnet a `CreateSecondarySubnet` started building finishes being
+    /// created, by `SecondarySubnetId` — the creation counterpart of
+    /// [`Self::secondary_subnet_delete_complete_at`], beside the subnet store for the same
+    /// reason. `CreateSecondarySubnet` answers the subnet in the non-terminal
+    /// `create-in-progress` state, so the clock owes it `create-complete`
+    /// [`TRANSITION_DELAY`] later ([`Self::insert_secondary_subnet`], applied by
+    /// [`Self::materialize_due_secondary_subnet_creations`]); a subnet a writer stored in a
+    /// state the clock owes nothing out of has no entry here, and an applied move leaves
+    /// none behind.
+    pub secondary_subnet_create_complete_at: BTreeMap<String, Instant>,
+    /// The secondary subnet each `CreateSecondarySubnet` client token created, by that
+    /// token: "Unique, case-sensitive identifier that you provide to ensure the idempotency
+    /// of the request" (`CreateSecondarySubnetRequest$ClientToken`), so a replay of one
+    /// request reports the subnet it created rather than creating a second one — the same
+    /// arrangement as [`Self::secondary_network_client_tokens`].
+    pub secondary_subnet_client_tokens: BTreeMap<String, String>,
     /// Every secondary interface the account holds, by `SecondaryInterfaceId`, as the
     /// modelled [`SecondaryInterface`] shape itself — see the module docs. Ordered by id,
     /// which is the order `DescribeSecondaryInterfaces` reports and pages over.
@@ -4538,6 +4554,8 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             bundle_tasks: BTreeMap::new(),
             secondary_subnets: BTreeMap::new(),
             secondary_subnet_delete_complete_at: BTreeMap::new(),
+            secondary_subnet_create_complete_at: BTreeMap::new(),
+            secondary_subnet_client_tokens: BTreeMap::new(),
             secondary_interfaces: BTreeMap::new(),
             capacity_reservation_billing_requests: BTreeMap::new(),
             vpc_endpoint_connection_moves: BTreeMap::new(),

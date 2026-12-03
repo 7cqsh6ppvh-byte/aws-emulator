@@ -1593,6 +1593,15 @@
 //! place a record is built, so the id, the ARN, the owning account and the id of each
 //! IPv4 CIDR block association are decided once however many writers there are.
 //!
+//! A subnet `CreateSecondarySubnet` has just minted is `create-in-progress` with its CIDR
+//! block associations `associating`: the instant that move falls due sits in
+//! [`ComAmazonawsEc2Amazonec2State::secondary_subnet_create_complete_at`], on the same
+//! monotonic clock and the same [`TRANSITION_DELAY`] as a secondary network's own, and
+//! [`ComAmazonawsEc2Amazonec2State::materialize_due_transitions`] applies it. The subnet one
+//! `ClientToken` created is kept in
+//! [`ComAmazonawsEc2Amazonec2State::secondary_subnet_client_tokens`], so a replay of one
+//! request reports that subnet instead of creating a second one.
+//!
 //! A subnet `DeleteSecondarySubnet` has started taking down stays in that store, because a
 //! subnet in either delete state is still reported; the instant its `delete-in-progress` ->
 //! `delete-complete` move falls due sits in
@@ -2016,7 +2025,8 @@ use crate::ops::types::{
     RunInstancesOutput, SecondaryInterface, SecondaryInterfaceAttachment,
     SecondaryInterfaceIpv4Address, SecondaryNetwork,
     SecondaryNetworkIpv4CidrBlockAssociation, SecondarySubnet,
-    SecondarySubnetIpv4CidrBlockAssociation, SecurityGroup, ServiceConfiguration,
+    SecondarySubnetIpv4CidrBlockAssociation, SecondarySubnetIpv6CidrBlockAssociation,
+    SecurityGroup, ServiceConfiguration,
     ServiceDetail, ServiceTypeDetail,
 
     SnapshotTaskDetail, SpotDatafeedSubscription, SpotPlacementScore, StateReason,

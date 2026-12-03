@@ -194,25 +194,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     | state::SECONDARY_NETWORK_STATE_DELETE_COMPLETE
             )
         ) {
-            return Err(crate::scaffolded::Scaffolded::service_error(
-                // The code and the sentence a recorded repeat of this delete pins: the
-                // resource is there and its STATE is what refuses the call, which the
-                // sentence states without naming the state it is in.
-                "InvalidState",
-                400,
-                format!(
-                    "The secondary network '{network_id}' is not in a modifiable state.",
-                    network_id = input.secondary_network_id,
-                ),
+            // The code and the sentence a recorded repeat of this delete pins: the resource
+            // is there and its STATE is what refuses the call, which the sentence states
+            // without naming the state it is in. ONE wording site for that class
+            // ([`state::secondary_network_not_modifiable`]), shared with the create of a
+            // subnet in a network no subnet can be created in.
+            return Err(state::secondary_network_not_modifiable(
+                &input.secondary_network_id,
             ));
         }
 
         // "You must delete all secondary subnets in the secondary network before you can
-        // delete the secondary network" (`DeleteSecondaryNetwork`). Nothing in this emulator
-        // stores a secondary subnet yet — `CreateSecondarySubnet` is still a scaffold
-        // answering 501 — so no network of this store can hold one and the precondition
-        // holds for every network it does hold. The operation that starts storing secondary
-        // subnets is the one that has to refuse here.
+        // delete the secondary network" (`DeleteSecondaryNetwork`) — the same dependency
+        // refusal `DeleteSecondarySubnet` answers for a subnet something still holds a place
+        // in. A subnet whose own delete has been ACCEPTED is one the caller has already
+        // deleted: it is on its way out (or gone) and stays in the store only because a
+        // subnet in either delete state is still reported, so it holds no place in the
+        // network any more.
+        if store.has_secondary_network_dependencies(&input.secondary_network_id) {
+            // The refusal names the NETWORK THE REQUEST NAMED and nothing else: which
+            // resource still holds a place in it is not part of the message AWS builds for
+            // this error class.
+            return Err(state::dependency_violation(format!(
+                "The secondary network '{network_id}' has dependencies and cannot be deleted.",
+                network_id = input.secondary_network_id,
+            )));
+        }
 
         // DryRun sits AFTER every parameter has been validated and the named network
         // resolved, and BEFORE the write: the flag asks whether the request WOULD have

@@ -81,6 +81,8 @@ fn stores() -> Vec<Store> {
                     state: SECONDARY_SUBNET_STATE_CREATE_COMPLETE.to_string(),
                     state_reason: None,
                     tags: Vec::new(),
+                    ipv6_cidr_blocks: Vec::new(),
+                    create_complete_at: None,
                 })
             },
             len: |store| store.secondary_subnets.len(),
