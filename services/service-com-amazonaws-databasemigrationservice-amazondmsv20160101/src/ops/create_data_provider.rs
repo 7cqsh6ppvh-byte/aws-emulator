@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateDataProvider
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateDataProvider`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateDataProvider::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reads the `Engine` against the catalog its member doc publishes, mints the
+//! data provider's ARN, and persists the provider in [`crate::state`] so
+//! `DescribeDataProviders` reports the same record. The notes below are the scaffold's,
+//! kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -80,6 +75,11 @@
 //!   already exists.
 //! * `ResourceQuotaExceededFault` (HTTP 400) — The quota for this resource quota has been
 //!   exceeded.
+//!
+//! `Settings` is stored as the request wrote it. The member is documented only as "the
+//! settings in JSON format for a data provider", and the model expresses no relation
+//! between the union member a request picks and the `Engine` it names, so there is no such
+//! rule to enforce here; a later reading reports the settings the create was given.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -155,18 +155,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateDataProvider` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateDataProviderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateDataProvider"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(store_unavailable());
+        };
+
+        // A provider's name is one of the two handles a `DataProviderIdentifier` resolves
+        // ("the name or Amazon Resource Name (ARN) of the data provider",
+        // `DataProviderDescriptorDefinition$DataProviderIdentifier`), so it has to be
+        // written as an identifier: "Identifiers must begin with a letter and must contain
+        // only ASCII letters, digits, and hyphens. They can't end with a hyphen, or contain
+        // two consecutive hyphens" (`CreateMigrationProject$InstanceProfileIdentifier`,
+        // where this model publishes the grammar; `DataProvider$Description` repeats it for
+        // this resource). The doc gives no maximum length for the name.
+        if let Some(name) = &input.data_provider_name {
+            if let Some(refusal) = crate::state::identifier_refusal("DataProviderName", name, None)
+            {
+                return Err(crate::scaffolded::Scaffolded::validation(refusal));
+            }
+        }
+
+        // `Engine` has to name one of the database engines its member doc publishes; the
+        // model's plain `String` expresses no catalog, so the value is read against the one
+        // in `crate::state`.
+        if let Some(refusal) = crate::state::data_provider_engine_refusal("Engine", &input.engine) {
+            return Err(crate::scaffolded::Scaffolded::invalid_parameter_value(refusal));
+        }
+
+        let region = crate::state::request_region(ctx);
+        let now = ::std::time::SystemTime::now();
+
+        let mut store = state.lock();
+        store.settle(now);
+
+        // A name names ONE provider of the account — it is what a later
+        // `DataProviderIdentifier` resolves — so a second provider cannot take one another
+        // already holds.
+        if let Some(name) = &input.data_provider_name {
+            if let Some(existing) = store
+                .data_providers
+                .values()
+                .find(|record| record.named_by(name))
+            {
+                return Err(CreateDataProviderErrorModeled::ResourceAlreadyExistsFault(
+                    ResourceAlreadyExistsFault {
+                        message: Some(crate::state::data_provider_name_in_use_message(
+                            name,
+                            &existing.arn,
+                        )),
+                        resource_arn: Some(existing.arn.clone()),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // The emulator keeps every provider in memory for the life of the process and this
+        // is the only operation that adds one, so the store keeps a ceiling on itself.
+        if store.data_providers.len() >= crate::state::MAX_DATA_PROVIDERS {
+            return Err(CreateDataProviderErrorModeled::ResourceQuotaExceededFault(
+                ResourceQuotaExceededFault {
+                    message: Some(format!(
+                        "this emulator already holds the maximum of {} data providers",
+                        crate::state::MAX_DATA_PROVIDERS
+                    )),
+                },
+            )
+            .into());
+        }
+
+        let resource_id = store.mint_resource_id(crate::state::DATA_PROVIDER_RESOURCE_TYPE);
+        let arn = crate::state::dms_arn(
+            &region,
+            crate::state::DATA_PROVIDER_RESOURCE_TYPE,
+            &resource_id,
+        );
+        let sequence = store.next_sequence();
+
+        let record = crate::state::DataProviderRecord {
+            arn: arn.clone(),
+            name: input.data_provider_name,
+            description: input.description,
+            engine: input.engine,
+            // The doc publishes no default for `Virtual`, so the provider reports what the
+            // request asked for and nothing where it asked for nothing.
+            is_virtual: input.r#virtual,
+            settings: input.settings,
+            create_time: now,
+            // A tag reports the ARN of the resource it was attached to
+            // (`Tag$ResourceArn`), which for these is the provider's own.
+            tags: crate::state::tags_for(&arn, input.tags),
+            sequence,
+        };
+
+        // DMS provisions nothing for a data provider — the modelled shape declares no
+        // status member — so it is created complete: there is no transient status the clock
+        // owes a transition out of.
+        let data_provider = record.to_shape();
+        store.data_providers.insert(arn, record);
+
+        Ok(CreateDataProviderOutput {
+            data_provider: Some(data_provider),
+        })
     }
+}
+
+/// The DMS model declares no server-side fault, and this emulator always mounts the
+/// in-memory engine, so the unreachable "no store" branch is answered with the dependency
+/// error the operation does model rather than a 501, which would claim the operation is
+/// unimplemented.
+fn store_unavailable() -> CreateDataProviderError {
+    CreateDataProviderErrorModeled::FailedDependencyFault(FailedDependencyFault {
+        message: Some(
+            "the dms emulator is mounted on an engine that holds no state for it".to_string(),
+        ),
+    })
+    .into()
 }

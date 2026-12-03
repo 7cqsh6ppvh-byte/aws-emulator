@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeDataProviders
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeDataProviders`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeDataProviders::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED: reports the data providers [`crate::state`] holds, narrowed by the one
+//! filter name the `Filters` member doc publishes and paged by `MaxRecords` and `Marker`,
+//! so a created provider reads back exactly as its create answered. The notes below are
+//! the scaffold's, kept for the next reader.
 //!
 //! ## Shape of an operation
 //!
@@ -157,18 +152,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeDataProviders` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeDataProvidersErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeDataProviders"))
+        // Reporting only: every answer comes from the store, so `ctx` carries nothing this
+        // operation needs. DMS provisions nothing for a data provider — the modelled shape
+        // declares no status member — so there is no transition the clock owes one and this
+        // read settles nothing.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DescribeDataProvidersErrorModeled::FailedDependencyFault(
+                FailedDependencyFault {
+                    message: Some(
+                        "the dms emulator is mounted on an engine that holds no state for it"
+                            .to_string(),
+                    ),
+                },
+            )
+            .into());
+        };
+
+        let filters = input.filters.unwrap_or_default();
+        crate::state::check_filter_names(&filters, DOCUMENTED_FILTERS)?;
+        let size = crate::state::page_size(input.max_records)
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        let store = state.lock();
+        let matching: Vec<&crate::state::DataProviderRecord> = store
+            .ordered_data_providers()
+            .into_iter()
+            .filter(|record| matches_filters(record, &filters))
+            .collect();
+
+        // Narrowing to nothing is an EMPTY answer, not a refusal: the providers the account
+        // holds that the filters select — none of them, here — is the whole answer, and the
+        // modelled `ResourceNotFoundFault` is not raised for it.
+        let (page, marker) =
+            crate::state::paginate(&matching, input.marker.as_ref(), size, |record| {
+                record.arn.as_str()
+            })
+            .map_err(crate::scaffolded::Scaffolded::validation)?;
+
+        Ok(DescribeDataProvidersOutput {
+            data_providers: Some(
+                matching[page]
+                    .iter()
+                    .map(|record| record.to_shape())
+                    .collect(),
+            ),
+            marker,
+        })
     }
+}
+
+/// The filter names the `Filters` member doc publishes: "The following filter names are
+/// supported: data-provider-identifier – The data provider name or ARN."
+const DOCUMENTED_FILTERS: &[&str] = &["data-provider-identifier"];
+
+/// Whether `record` satisfies every filter the request carries: each filter narrows the
+/// answer to the providers whose matching attribute is one of that filter's values.
+///
+/// `data-provider-identifier` is "the data provider name or ARN", so a value is compared
+/// against both handles — the one reading of that identifier
+/// ([`crate::state::DataProviderRecord::named_by`]).
+fn matches_filters(record: &crate::state::DataProviderRecord, filters: &[Filter]) -> bool {
+    filters.iter().all(|filter| match filter.name.as_str() {
+        "data-provider-identifier" => filter.values.iter().any(|value| record.named_by(value)),
+        // `crate::state::check_filter_names` has already refused every other name.
+        _ => true,
+    })
 }

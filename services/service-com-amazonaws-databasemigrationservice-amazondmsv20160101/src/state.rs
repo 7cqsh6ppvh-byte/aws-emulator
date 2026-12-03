@@ -23,6 +23,10 @@ pub mod arn_members;
 /// with.
 pub mod filters;
 
+/// The data providers the account holds: the data store a schema-conversion workload reads
+/// or writes, which `CreateDataProvider` persists and `DescribeDataProviders` reports.
+pub mod data_providers;
+
 /// Folding the engine settings a `ModifyEndpoint` request supplied onto the ones an
 /// endpoint already holds, which is what `ExactSettings` selects between.
 pub mod endpoint_settings;
@@ -49,6 +53,10 @@ pub mod task_settings;
 pub use arn_members::{
     check_arn_member, invalid_arn_value_message, replication_task_not_found_message, ARN_VENDOR,
     REPLICATION_TASK_ARN_MEMBER,
+};
+pub use data_providers::{
+    data_provider_engine_refusal, data_provider_name_in_use_message, DataProviderRecord,
+    DATA_PROVIDER_ENGINES, DATA_PROVIDER_RESOURCE_TYPE, MAX_DATA_PROVIDERS,
 };
 pub use filters::{check_filter_names, unrecognized_filter_name_message};
 pub use instance_profiles::{
@@ -1148,6 +1156,11 @@ pub struct ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// reports them, so every operation that resolves an `InstanceProfileIdentifier` reads
     /// the one place profiles are held.
     pub instance_profiles: BTreeMap<String, InstanceProfileRecord>,
+    /// Every data provider this emulator holds, keyed by ARN. `CreateDataProvider` is the
+    /// operation that persists one and `DescribeDataProviders` the one that reports them,
+    /// so every operation that resolves a `DataProviderIdentifier` reads the one place
+    /// providers are held.
+    pub data_providers: BTreeMap<String, DataProviderRecord>,
     /// Every replication task this emulator holds, keyed by ARN.
     pub replication_tasks: BTreeMap<String, ReplicationTaskRecord>,
     /// `ReplicationTaskIdentifier` -> ARN, so a duplicate create is refused.
@@ -1316,6 +1329,17 @@ impl ComAmazonawsDatabasemigrationserviceAmazondmsv20160101State {
     /// same order, which is what a paged describe resumes against.
     pub fn ordered_instance_profiles(&self) -> Vec<&InstanceProfileRecord> {
         let mut records: Vec<&InstanceProfileRecord> = self.instance_profiles.values().collect();
+        records.sort_by_key(|record| record.sequence);
+        records
+    }
+
+    /// The data providers this emulator holds, oldest first.
+    ///
+    /// A data provider carries a creation sequence for the same reason an instance profile
+    /// does: two readings of an unchanged account have to list the same providers in the
+    /// same order, which is what a paged describe resumes against.
+    pub fn ordered_data_providers(&self) -> Vec<&DataProviderRecord> {
+        let mut records: Vec<&DataProviderRecord> = self.data_providers.values().collect();
         records.sort_by_key(|record| record.sequence);
         records
     }
