@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
 
+use crate::s3tables_table_bucket_physical_id::{encoded, s3tables_get};
 use crate::stack_lifecycle::{create_stack, router, xml_text, ACCOUNT_ID, REGION};
 use crate::stack_tag_propagation::{tag_members, LOGICAL_ID_TAG, STACK_ID_TAG, STACK_NAME_TAG};
 
@@ -50,38 +51,19 @@ fn bucket_arn(name: &str) -> String {
     format!("arn:aws:s3tables:{REGION}:{ACCOUNT_ID}:bucket/{name}")
 }
 
-/// A value for an httpLabel that carries an ARN: its `:` and `/` travel escaped, or the
-/// request addresses another route.
-fn encoded(value: &str) -> String {
-    value.replace('%', "%25").replace(':', "%3A").replace('/', "%2F")
-}
-
 /// `s3tables ListTagsForResource` (`GET /tag/{resourceArn}`) over that service's own wire, as
 /// the tag map it answers with.
 ///
-/// Amazon S3 Tables speaks `restJson1`, so this is the one reader here that is not the
-/// harness's XML one; it is written out for the reason [`crate::harness::cloudfront`] is —
-/// the suite that reads a declared resource back needs that service's own wire.
+/// Amazon S3 Tables speaks `restJson1`, so the request is that service's own rather than the
+/// harness's XML one — built by the shared reader of this target
+/// ([`crate::s3tables_table_bucket_physical_id::s3tables_get`]), which the suite that reads a
+/// table bucket back through `GetTableBucket` drives its reads through too.
 async fn listed_tags(
     case: &str,
     router: &MultiServiceRouter,
     resource_arn: &str,
 ) -> BTreeMap<String, String> {
-    let host = format!("s3tables.{REGION}.amazonaws.com");
-    let authorization = format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/s3tables/aws4_request, \
-         SignedHeaders=host, Signature=0123456789abcdef"
-    );
-    let request = http::Request::builder()
-        .method("GET")
-        .uri(format!("https://{host}/tag/{}", encoded(resource_arn)))
-        .header("host", host.clone())
-        .header("authorization", authorization)
-        .body(bytes::Bytes::new())
-        .expect("a well-formed Amazon S3 Tables request");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let body = String::from_utf8_lossy(&response.into_body()).to_string();
+    let (status, body) = s3tables_get(router, &format!("/tag/{}", encoded(resource_arn))).await;
     assert_eq!(
         status, 200,
         "case {case:?}: ListTagsForResource({resource_arn}) must answer 200, got {status} \
