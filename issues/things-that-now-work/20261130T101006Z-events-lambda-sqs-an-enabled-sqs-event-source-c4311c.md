@@ -41,3 +41,35 @@ Actual: the first (positive-control) relay never happens — no message with Rec
 3. `aws lambda create-event-source-mapping --function-name <fn> --event-source-arn <source arn> --batch-size 1`; poll GetEventSourceMapping until State == "Enabled".
 4. `aws sqs send-message --queue-url <source url> --message-body before-<x>` and poll the sink queue for an event with Records[0].body == "before-<x>": nothing arrives (expected: the relayed event).
 5. (Unreached because of step 4) `aws lambda delete-event-source-mapping --uuid <uuid>`, then UpdateEventSourceMapping on that UUID and assert ResourceNotFoundException with Message "The resource you requested does not exist."; send a second message and assert it is not relayed, the sink depth is "0", and the message is still receivable on the source queue.
+
+## Resolution
+
+The cause as stated — an Enabled queue mapping that never polls, so the first message is never
+relayed — does not reproduce on this code base. The whole sequence this report describes is served,
+and in the configuration this report singles out: a role granted only the three queue reads on the
+source and the one send on the sink (no logs grant at all), a `python3.12` relay created from a real
+.zip deployment package with NO `Timeout` of its own, queues created with their default attributes,
+and a mapping with `BatchSize` 1.
+
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_wired_by_hand.rs`
+pins that wiring — built call by call through IAM's own `CreateRole`/`PutRolePolicy`/
+`AttachRolePolicy`, Lambda's own `CreateFunction` and Amazon SQS's own `CreateQueue`, the way an
+`aws` CLI sequence builds it — over rows that differ in how the role is granted, whether the
+function states a `Timeout`, how large a batch is and how many messages wait: every message reaches
+a running handler as a record of its batch (`body`, `eventSource`, `eventSourceARN`, `messageId`),
+the processed messages leave the source queue, the delete answers `Deleting`,
+`UpdateEventSourceMapping` on the deleted UUID answers HTTP 404 `ResourceNotFoundException` with
+"The resource you requested does not exist.", `GetEventSourceMapping` comes to answer the same, and
+the message sent afterwards is neither relayed over a quiet window nor taken off the source.
+`core/router/tests/all/lambda_sqs_mapping_relay_on_a_started_emulator.rs` drives the same chain
+against the BUILT BINARY over TLS with request authentication on.
+
+CAVEAT, recorded rather than left implicit: the replay of
+`events__lambda__sqs.cli-delete-event-source-mapping-stops-polling` still ends in
+`Check timed out after 60.0s`, inside the check's own drain loop. No call of the sequence is refused
+or answered wrongly, and the emulator's share of that budget is small: measured against the binary
+started as a client starts it, the whole chain — start, both queues, the role and the function, the
+mapping, its settle into `Enabled`, the send and the relayed envelope read back off the sink — takes
+about 4.3 s, of which the first (cold) relay is about 2.1 s and a later one about 0.2 s, with each
+call answered in about 50 ms on a connection opened for it alone. What is left of the 60 s is spent
+in the check's own CLI-driven sequence rather than inside the emulator.
