@@ -32,7 +32,7 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DAXRole";
 const NODE_TYPE: &str = "dax.t3.small";
 
 /// A `CreateCluster` body with the required members filled in.
-fn create_cluster_body(name: &str, replication_factor: i64) -> Value {
+pub fn create_cluster_body(name: &str, replication_factor: i64) -> Value {
     json!({
         "ClusterName": name,
         "NodeType": NODE_TYPE,
@@ -43,7 +43,7 @@ fn create_cluster_body(name: &str, replication_factor: i64) -> Value {
 
 /// ONE `DescribeClusters` for `name`, and the cluster it reports: no loop, so what it
 /// answers is what the store holds at that instant.
-async fn read_now(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
+pub async fn read_now(router: &MultiServiceRouter, case: &str, name: &str) -> Value {
     let (status, body) = call(
         router,
         "DescribeClusters",
@@ -58,7 +58,7 @@ async fn read_now(router: &MultiServiceRouter, case: &str, name: &str) -> Value 
 }
 
 /// The `NodeStatus` values a cluster view reports, in the order the nodes are reported.
-fn node_statuses(cluster: &Value) -> Vec<String> {
+pub fn node_statuses(cluster: &Value) -> Vec<String> {
     cluster["Nodes"]
         .as_array()
         .map(|nodes| {
