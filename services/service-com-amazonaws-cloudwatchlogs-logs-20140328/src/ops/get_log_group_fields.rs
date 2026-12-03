@@ -186,16 +186,10 @@ const MAX_REPORTED_FIELDS: usize = 1_000;
 /// is bounded by this constant and not by how much log data the group holds.
 const MAX_TRACKED_FIELDS: usize = 4 * MAX_REPORTED_FIELDS;
 
-/// THE EMULATOR'S OWN CEILING on how many fields are taken from ONE event, the generated
-/// five included: one JSON message can name arbitrarily many keys, and each name costs an
-/// allocation carrying its whole dotted path.
-const MAX_FIELDS_PER_EVENT: usize = 200;
-
-/// THE EMULATOR'S OWN CEILING on how deep the flattening descends, so a field name's
-/// length is bounded here rather than inherited from whatever nesting the JSON parser
-/// happens to admit. A member nested deeper than this is reported under the path reached at
-/// the limit.
-const MAX_FIELD_DEPTH: usize = 8;
+// How many fields are taken from ONE event, the generated five included: the DISCOVERY
+// stage's own ceiling, because it is that stage the fields past the generated ones are
+// reported from.
+use crate::state::insights::discovery::MAX_FIELDS_PER_EVENT;
 
 /// THE EMULATOR'S OWN CEILING on how many events one request searches: the group's streams
 /// and their windows would otherwise multiply out to everything ever ingested. The NEWEST
@@ -212,68 +206,25 @@ const MAX_SEARCHED_BYTES: usize = 4 * 1024 * 1024;
 /// somewhere to land instead of running the whole window first.
 const SEARCH_YIELD_INTERVAL: usize = 256;
 
-/// The fields one stored log event carries: the generated five, plus — when the event's
-/// message is a JSON object — the keys CloudWatch Logs discovers in it, up to
+/// The fields one stored log event carries: the generated five, plus the fields DISCOVERED
+/// in the event's message ([`crate::state::insights::discovery`]) — the keys of the JSON
+/// object it carries and the figures a platform line of an invocation states — up to
 /// [`MAX_FIELDS_PER_EVENT`] names in all.
+///
+/// The discovery is the one a QUERY reads the same event's fields through, so a field this
+/// operation reports a percentage for is a field a query can read, and one it does not report
+/// is not.
 fn fields_of(message: &str) -> BTreeSet<String> {
     let mut fields: BTreeSet<String> = GENERATED_FIELDS
         .iter()
         .map(|name| (*name).to_string())
         .collect();
-    // Only a JSON OBJECT is a structured log event: a message that is bare text (or a
-    // bare JSON scalar or array, which names no keys) is discoverable as `@message`
-    // alone.
-    if let Ok(::serde_json::Value::Object(members)) =
-        ::serde_json::from_str::<::serde_json::Value>(message)
-    {
-        for (key, value) in &members {
-            if fields.len() >= MAX_FIELDS_PER_EVENT {
-                break;
-            }
-            collect_json_fields(key, value, 1, &mut fields);
-        }
-    }
+    let discovered = crate::state::insights::discovery::discovered_fields(
+        message,
+        MAX_FIELDS_PER_EVENT.saturating_sub(fields.len()),
+    );
+    fields.extend(discovered.into_keys());
     fields
-}
-
-/// Flatten one JSON member into the field names it contributes, under the name `path` it
-/// is reached by: a nested object contributes `parent.child`, a list contributes
-/// `parent.0`, and a scalar (or `null`) contributes its own path. A container contributes
-/// no name of its own, so an empty object or list adds nothing.
-///
-/// Both ceilings are applied BEFORE a name is allocated: the walk stops descending at
-/// [`MAX_FIELD_DEPTH`] — where the container is reported under the path reached there,
-/// which bounds a name's length — and stops emitting at [`MAX_FIELDS_PER_EVENT`] names.
-fn collect_json_fields(
-    path: &str,
-    value: &::serde_json::Value,
-    depth: usize,
-    into: &mut BTreeSet<String>,
-) {
-    if into.len() >= MAX_FIELDS_PER_EVENT {
-        return;
-    }
-    match value {
-        ::serde_json::Value::Object(members) if depth < MAX_FIELD_DEPTH => {
-            for (key, member) in members {
-                if into.len() >= MAX_FIELDS_PER_EVENT {
-                    break;
-                }
-                collect_json_fields(&format!("{path}.{key}"), member, depth + 1, into);
-            }
-        }
-        ::serde_json::Value::Array(items) if depth < MAX_FIELD_DEPTH => {
-            for (index, item) in items.iter().enumerate() {
-                if into.len() >= MAX_FIELDS_PER_EVENT {
-                    break;
-                }
-                collect_json_fields(&format!("{path}.{index}"), item, depth + 1, into);
-            }
-        }
-        _ => {
-            into.insert(path.to_string());
-        }
-    }
 }
 
 /// "The percentage of log events queried that contained the field", as the `Percentage`

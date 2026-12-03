@@ -143,6 +143,17 @@ impl From<CreateFunctionUrlConfigErrorModeled> for CreateFunctionUrlConfigError 
     }
 }
 
+/// This operation's WHOLE sentence for a `FunctionName`/`Qualifier` it cannot resolve to a
+/// function.
+///
+/// It states that the function is not there and nothing of the request: not the name the
+/// caller sent, and not the ARN this service resolved it to — unlike the sentence the function
+/// operations of the earlier Lambda API dates carry, which appends that ARN
+/// (`crate::state::resolve_function`'s `Function not found: <arn>`). It is the sentence the
+/// whole function-URL family of this API date answers for an absent function, which
+/// `crate::ops::list_function_url_configs` carries for the read of them.
+const FUNCTION_DOES_NOT_EXIST: &str = "Function does not exist";
+
 /// The `CreateFunctionUrlConfig` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -255,11 +266,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
             }
-            crate::state::ResolveFailure::NotFound(message) => {
+            crate::state::ResolveFailure::NotFound(_) => {
                 CreateFunctionUrlConfigErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
                         r#type: None,
-                        message: Some(message),
+                        // A Region this endpoint does not serve is a fact about the REQUEST
+                        // and keeps its own refusal; everything else this operation could not
+                        // resolve is a function that is not there, worded the way the
+                        // function-URL family words it ([`FUNCTION_DOES_NOT_EXIST`]).
+                        message: Some(
+                            crate::state::unreachable_region_message(
+                                &input.function_name,
+                                &region,
+                            )
+                            .unwrap_or_else(|| FUNCTION_DOES_NOT_EXIST.to_string()),
+                        ),
                     },
                 )
             }
@@ -274,9 +295,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateFunctionUrlConfigErrorModeled::ResourceConflictException(
                 ResourceConflictException {
                     r#type: None,
+                    // The wording this refusal carries: what the create was for, named by the
+                    // ARN of the configuration it was asked on, and then the reason it was
+                    // refused — that ARN being the message's only variable part.
                     message: Some(format!(
-                        "Failed to create function URL config for {resource}. \
-                         FunctionUrlConfig exists for this Lambda function."
+                        "Failed to create function url config for [functionArn = {resource}]. \
+                         Error message:  FunctionUrlConfig exists for this Lambda function"
                     )),
                 },
             )
