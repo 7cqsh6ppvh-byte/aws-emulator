@@ -85,7 +85,7 @@ async fn cloudwatch_ok(router: &MultiServiceRouter, operation: &str, body: Value
 /// Create the CloudWatch alarm `name` and force it into `state`, the way a caller does:
 /// `PutMetricAlarm` then `SetAlarmState`. Creating an alarm twice re-states it, so a row
 /// may name one alarm in two lists.
-async fn given_alarm(router: &MultiServiceRouter, name: &str, state: &str) {
+pub(crate) async fn given_alarm(router: &MultiServiceRouter, name: &str, state: &str) {
     cloudwatch_ok(
         router,
         "PutMetricAlarm",

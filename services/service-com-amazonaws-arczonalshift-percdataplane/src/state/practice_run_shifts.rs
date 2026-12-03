@@ -58,48 +58,62 @@ pub const PRACTICE_RUN_EXPIRY_WINDOW: Duration = Duration::from_secs(60);
 /// The message ARC answers when a blocking alarm of the resource's practice run
 /// configuration is in the `ALARM` state.
 ///
-/// One sentence for the whole class, like every other refusal of this service: it
-/// names neither the alarm nor the resource the caller already named, and has no
-/// variable part — one sounding alarm blocks a run exactly as ten do.
+/// ARC words a refusal to start a practice run as ONE clause: the action it cannot take
+/// — "Cannot start practice run", the same opening as the refusal of a cancel aimed at
+/// another kind of shift ([`UNSUPPORTED_PRACTICE_CANCEL_SHIFT_TYPE_MESSAGE`]) — followed
+/// by the condition that stands in the way, named as the blocker's own
+/// `ConflictExceptionReason` names it. For `PracticeBlockingAlarmsRed` that is "when
+/// blocking alarms are red": the same sentence for the whole class, naming neither the
+/// alarm nor the resource the caller already named, with no variable part at all — one
+/// sounding alarm blocks a run exactly as ten do, for every resource and every caller.
+///
+/// This sentence and the blocked-dates one ([`PRACTICE_IN_BLOCKED_DATES_MESSAGE`]) are
+/// the two the service has been OBSERVED answering; the three below them are worded on
+/// the same two clauses, changing only the member each is about, and are the one part of
+/// this group still unconfirmed — an observed answer of its own corrects any of them.
 pub const PRACTICE_BLOCKING_ALARMS_RED_MESSAGE: &str =
-    "Cannot start a practice run because a blocking alarm for the requested resource is in \
-     the ALARM state.";
+    "Cannot start practice run when blocking alarms are red";
 
 /// The `ConflictExceptionReason` the model names for that blocker
 /// (`smithy_query(query="shape", shape="ConflictExceptionReason")`).
 pub const PRACTICE_BLOCKING_ALARMS_RED_REASON: &str = "PracticeBlockingAlarmsRed";
 
 /// The message ARC answers when an outcome alarm of the resource's practice run
-/// configuration is in the `ALARM` state.
+/// configuration is in the `ALARM` state: the alarm clause above, about the OTHER list
+/// of alarms a configuration names, which is the only thing that differs between the two
+/// blockers. Unconfirmed, as the first sentence above says.
 pub const PRACTICE_OUTCOME_ALARMS_RED_MESSAGE: &str =
-    "Cannot start a practice run because an outcome alarm for the requested resource is in \
-     the ALARM state.";
+    "Cannot start practice run when outcome alarms are red";
 
 /// The `ConflictExceptionReason` the model names for that blocker.
 pub const PRACTICE_OUTCOME_ALARMS_RED_REASON: &str = "PracticeOutcomeAlarmsRed";
 
-/// The message ARC answers when the day the request is made on is one of the
-/// resource's blocked dates.
+/// The message ARC answers when the day the request is made on is one of the resource's
+/// blocked dates (`PracticeInBlockedDates`): the second of the two sentences the service
+/// has been observed answering. The day it fell on, the dates the configuration holds and
+/// the resource all stay out of it.
 pub const PRACTICE_IN_BLOCKED_DATES_MESSAGE: &str =
-    "Cannot start a practice run because today is a blocked date for the requested resource.";
+    "Cannot start practice run during blocked dates";
 
 /// The `ConflictExceptionReason` the model names for that blocker.
 pub const PRACTICE_IN_BLOCKED_DATES_REASON: &str = "PracticeInBlockedDates";
 
-/// The message ARC answers when the instant the request is made at falls in one of
-/// the resource's blocked windows.
+/// The message ARC answers when the instant the request is made at falls in one of the
+/// resource's blocked windows: the blocked-dates clause above, about the other half of
+/// the calendar a configuration blocks a run with. Unconfirmed, as the first sentence of
+/// this group says.
 pub const PRACTICE_IN_BLOCKED_WINDOWS_MESSAGE: &str =
-    "Cannot start a practice run because the current time is in a blocked window for the \
-     requested resource.";
+    "Cannot start practice run during blocked windows";
 
 /// The `ConflictExceptionReason` the model names for that blocker.
 pub const PRACTICE_IN_BLOCKED_WINDOWS_REASON: &str = "PracticeInBlockedWindows";
 
-/// The message ARC answers when the resource names allowed windows and the instant
-/// the request is made at falls in none of them.
+/// The message ARC answers when the resource names allowed windows and the instant the
+/// request is made at falls in none of them: the same opening, ending in the condition
+/// `PracticeOutsideAllowedWindows` names — a run outside the windows the configuration
+/// allows one in. Unconfirmed, as the first sentence of this group says.
 pub const PRACTICE_OUTSIDE_ALLOWED_WINDOWS_MESSAGE: &str =
-    "Cannot start a practice run because the current time is outside the allowed windows for \
-     the requested resource.";
+    "Cannot start practice run outside allowed windows";
 
 /// The `ConflictExceptionReason` the model names for that blocker.
 pub const PRACTICE_OUTSIDE_ALLOWED_WINDOWS_REASON: &str = "PracticeOutsideAllowedWindows";

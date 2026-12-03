@@ -128,7 +128,7 @@ fn now_utc() -> chrono::DateTime<chrono::Utc> {
 
 /// The calendar date (UTC) `days` days from now, in the `YYYY-MM-DD` format
 /// `blockedDates` documents.
-fn date_in(days: i64) -> String {
+pub(crate) fn date_in(days: i64) -> String {
     (now_utc() + chrono::Duration::days(days))
         .format("%Y-%m-%d")
         .to_string()
@@ -137,7 +137,7 @@ fn date_in(days: i64) -> String {
 /// The day token (`Mon`..`Sun`) a window entry names the day `days` days from now by, as
 /// the member's `@pattern` writes it
 /// (`smithy_query(query="shape", shape="BlockedWindows")`).
-fn day_token(days: i64) -> String {
+pub(crate) fn day_token(days: i64) -> String {
     (now_utc() + chrono::Duration::days(days))
         .format("%a")
         .to_string()
@@ -150,7 +150,7 @@ fn day_token(days: i64) -> String {
 /// same day, so the final minute of a day (`23:59:00` onwards) falls in no window a caller
 /// can write at all. The table over [`window_contains`] below covers that edge with
 /// instants of its own rather than with the clock.
-fn window_covering_now() -> Option<String> {
+pub(crate) fn window_covering_now() -> Option<String> {
     use chrono::Timelike;
 
     let now = now_utc();
@@ -172,7 +172,7 @@ fn window_covering_now() -> Option<String> {
 
 /// A window of a single day that covers NO instant of today: the whole of a day three days
 /// out, which is neither today nor the same day of the week.
-fn window_on_another_day() -> String {
+pub(crate) fn window_on_another_day() -> String {
     let day = day_token(3);
     format!("{day}:00:00-{day}:23:59")
 }
