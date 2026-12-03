@@ -93,6 +93,22 @@ impl BotRecord {
     }
 }
 
+/// How many bots one network holds, in each status the API counts them by.
+///
+/// The three numbers `GetBotsCountResponse` reports: the bots waiting for their
+/// first sign-in, the bots that have signed in, and how many the network holds in
+/// all. Shared, so a tally and the listing it summarises cannot disagree about
+/// which bots a network has.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct BotsTally {
+    /// Bots in [`BOT_STATUS_PENDING`].
+    pub pending: i32,
+    /// Bots in [`BOT_STATUS_ACTIVE`].
+    pub active: i32,
+    /// Every bot the network holds, whatever its status.
+    pub total: i32,
+}
+
 impl super::ComAmazonawsWickrWickradminapiState {
     /// Mint the next unused `botId`, or `None` once the id space is exhausted.
     ///
@@ -166,6 +182,31 @@ impl super::ComAmazonawsWickrWickradminapiState {
             .get(network_id)?
             .values()
             .find(|bot| bot.username == username)
+    }
+
+    /// How many bots `network_id` holds, in each status the API counts them by.
+    ///
+    /// Derived from the bots stored under the network on every read and never
+    /// cached, so the tally answers from the very records a read and a listing
+    /// answer from: a bot created since the last call is counted, and one deleted
+    /// since then is not.
+    pub fn bots_tally(&self, network_id: &str) -> BotsTally {
+        let Some(bots) = self.bots.get(network_id) else {
+            // A network holding no bots at all is counted, not refused: there is
+            // nothing of it to report but three zeros.
+            return BotsTally::default();
+        };
+        let in_status = |status: i32| {
+            super::clamp_to_i32(bots.values().filter(|bot| bot.status == status).count())
+        };
+        BotsTally {
+            pending: in_status(BOT_STATUS_PENDING),
+            active: in_status(BOT_STATUS_ACTIVE),
+            // Every bot the network holds. `BotStatus` declares PENDING and ACTIVE
+            // and no other value, so the two counts above partition the same set
+            // and sum to this one.
+            total: super::clamp_to_i32(bots.len()),
+        }
     }
 
     /// How many bots of `network_id` are members of `group_id`.

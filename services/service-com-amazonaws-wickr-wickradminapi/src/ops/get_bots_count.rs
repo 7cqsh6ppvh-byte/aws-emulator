@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetBotsCount
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetBotsCount`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetBotsCount::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Counts the bots stored under the network the `networkId` label names, by the
+//! status each of them is in. A read: the tally is derived from the records every
+//! other bot operation answers from, so nothing about a network changes because its
+//! bots were counted.
 //!
 //! ## Shape of an operation
 //!
@@ -166,18 +162,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetBotsCount` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetBotsCountErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetBotsCount"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetBotsCountErrorModeled::InternalServerError(InternalServerError {
+                message: "the Wickr network store is unavailable".to_string(),
+            })
+        })?;
+
+        let store = state.lock();
+        // Bots exist only inside a network, so a `networkId` behind which there is no
+        // network — one this store never minted, or one whose network has been
+        // deleted — has no bots to count and is answered as the resource that "doesn't
+        // exist or has been deleted" rather than as a tally of zero, exactly as the
+        // listing of the same bots is.
+        if !store.networks.contains_key(&input.network_id) {
+            return Err(
+                GetBotsCountErrorModeled::ResourceNotFoundError(ResourceNotFoundError {
+                    message: Some(crate::state::NETWORK_GONE_MESSAGE.to_string()),
+                })
+                .into(),
+            );
+        }
+
+        // Counted from the stored records themselves, so the tally is whatever the
+        // network holds at this instant: every bot created since the last call is in
+        // it, and no bot deleted since then is.
+        let tally = store.bots_tally(&input.network_id);
+        Ok(GetBotsCountOutput {
+            pending: tally.pending,
+            active: tally.active,
+            total: tally.total,
+        })
     }
 }
