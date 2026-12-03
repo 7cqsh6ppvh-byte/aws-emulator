@@ -412,9 +412,9 @@ struct AddressedCall {
 /// Every operation of this service that is ADDRESSED to an app instance, to one of its
 /// users or to one of its bots, built over the three ARNs given.
 ///
-/// `DescribeAppInstanceBot` is not here: its model declares the 404 `NotFoundException`,
-/// so it reports an ARN that never named a bot through THAT shape rather than through the
-/// 400 unknown-ARN refusal the rows below expect of the second half of the table; the suite
+/// `DescribeAppInstanceBot` is not here: it REFUSES every bot ARN it resolves no bot under
+/// with the permanent 403, so it reports no absence at all and would not answer the 400
+/// unknown-ARN refusal the rows below expect of the second half of the table; the suite
 /// that owns the bot rule covers it (`app_instance_bot_description`).
 /// `DescribeAppInstanceAdmin` is out for another reason: the grant it addresses is the
 /// resource it resolves, so it answers the permanent refusal for any pair of ARNs it

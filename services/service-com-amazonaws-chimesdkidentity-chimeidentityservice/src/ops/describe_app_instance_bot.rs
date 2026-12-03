@@ -153,42 +153,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A reporting operation: it reads the stored bot and writes nothing.
         //
-        // An `AppInstanceBotArn` this service holds no bot for is answered with the
-        // absence class THIS operation's model declares for it. The model attaches the
-        // 404 `NotFoundException` — "One or more of the resources in the request does not
-        // exist in the system." — to this read, so a bot this service does not hold is
-        // reported as absent through that shape, instead of the
-        // `BadRequestException`/`NotFound` substitute the operations of this service that
-        // declare no 404 shape have to use.
+        // Resolving the `AppInstanceBotArn` is an ACCESS decision on this read, not a
+        // lookup that reports absence: an ARN this service holds no bot under is a read
+        // this caller may not make, so it earns the modelled permanent 403 refusal
+        // carrying the service's one forbidden sentence
+        // ([`crate::state::FORBIDDEN_REQUEST_MESSAGE`]) and discloses nothing — neither
+        // that the ARN names no bot nor the ARN itself. Every way the ARN can fail to
+        // resolve is therefore the SAME answer, byte for byte: a bot id the live parent
+        // never minted, a bot deleted from it, a bot cascaded away with an `AppInstance`
+        // this service deleted, another account's or region's ARN, or an ARN naming
+        // another kind of resource altogether — so this handler does not consult
+        // [`crate::state::UnresolvedArn`](crate::state::UnresolvedArn) at all.
         //
-        // The one arm that is NOT an absence keeps the permanent refusal: an ARN at or
-        // under an `AppInstance` this service DELETED, whose requests this caller may no
-        // longer make ([`crate::state::UnresolvedArn`](crate::state::UnresolvedArn)).
+        // This read therefore never reports absence, neither through the 404 its model
+        // declares nor through the `BadRequestException`/`NotFound` sentence the
+        // operations of this service that resolve an ARN through
+        // [`crate::state::unresolved_arn_refusal`] serve: declaring an error shape is
+        // permission to serve it, not a requirement, and this operation's refusal of an
+        // unresolvable bot ARN is the permanent one.
         let Some(record) = state.bot(&input.app_instance_bot_arn) else {
-            return Err(match state.unresolved_arn(&input.app_instance_bot_arn) {
-                // The `AppInstance` this bot hung off has been deleted, taking the bot
-                // with it, so nothing is left to serve a read of that ARN: the answer is
-                // the modelled permanent refusal.
-                crate::state::UnresolvedArn::DeletedAppInstance => {
-                    DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
-                        code: Some("Forbidden".to_string()),
-                        message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
-                    })
-                    .into()
-                }
-                // No bot of a live `AppInstance` carries this ARN, which is exactly the
-                // absence the modelled 404 reports.
-                crate::state::UnresolvedArn::NeverExisted => {
-                    DescribeAppInstanceBotErrorModeled::NotFoundException(NotFoundException {
-                        code: Some("NotFound".to_string()),
-                        message: Some(format!(
-                            "AppInstanceBot {} does not exist",
-                            input.app_instance_bot_arn
-                        )),
-                    })
-                    .into()
-                }
-            });
+            return Err(
+                DescribeAppInstanceBotErrorModeled::ForbiddenException(ForbiddenException {
+                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
+                    message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
+                })
+                .into(),
+            );
         };
 
         Ok(DescribeAppInstanceBotOutput {

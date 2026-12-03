@@ -24,10 +24,13 @@
 //!   absent resource. The operations that resolve an ARN through this rule declare no 404
 //!   shape, so that refusal is the modelled `BadRequestException` identified by the
 //!   `NotFound` code, and the sentence names the resource the ARN was addressed AS
-//!   ([`AddressedResource`]) — the one part of it that differs between call sites. (The one
-//!   operation of this service whose model DOES declare a 404, `DescribeAppInstanceBot`,
-//!   reports the same absence through that shape instead, so it is not one of the two this
-//!   class names.)
+//!   ([`AddressedResource`]) — the one part of it that differs between call sites.
+//!
+//! Not every operation reports absence at all, so not every operation resolves an ARN
+//! through this rule: a read whose refusal discloses nothing about the addressed resource
+//! (`DescribeAppInstanceBot`, `DescribeAppInstanceAdmin`) answers the permanent refusal for
+//! an ARN it resolves nothing under, whichever of the two causes above holds, and so has no
+//! absence arm to decide.
 //!
 //! Reads only: whichever way it answers, nothing is written.
 

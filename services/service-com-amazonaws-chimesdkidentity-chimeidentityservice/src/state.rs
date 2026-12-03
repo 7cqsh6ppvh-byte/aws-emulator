@@ -72,6 +72,7 @@ pub use tagging_arn::{
 
 pub use unresolved_arn::{
     unresolved_arn_refusal, unresolved_refusal, AddressedResource, UnresolvedRefusal,
+    FORBIDDEN_CODE,
 };
 
 /// The region used for a minted ARN when the request carries no SigV4 credential

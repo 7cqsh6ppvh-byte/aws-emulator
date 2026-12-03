@@ -183,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(
                 DescribeAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
-                    code: Some("Forbidden".to_string()),
+                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
                     message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
                 })
                 .into(),
@@ -206,7 +206,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .cloned()
             .ok_or_else(|| {
                 DescribeAppInstanceAdminErrorModeled::ForbiddenException(ForbiddenException {
-                    code: Some("Forbidden".to_string()),
+                    code: Some(crate::state::FORBIDDEN_CODE.to_string()),
                     message: Some(crate::state::FORBIDDEN_REQUEST_MESSAGE.to_string()),
                 })
             })?;
