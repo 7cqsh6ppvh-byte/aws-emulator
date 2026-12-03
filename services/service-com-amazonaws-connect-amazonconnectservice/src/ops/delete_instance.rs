@@ -192,9 +192,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The addressed resource of this operation IS the instance, so the refusal is
                 // worded by what this account knows of the identifier, exactly as the
                 // instance read words it: an identifier an earlier delete retired names the
-                // instance that is gone, and one this account was never given takes the
-                // service's fixed not-found sentence.
-                store.missing_instance_refusal(&input.instance_id),
+                // instance that is gone, in the same sentence the read states it in, and one
+                // this account was never given takes the service's fixed not-found sentence.
+                store.missing_instance_refusal(
+                    &input.instance_id,
+                    crate::state::RetiredInstanceSentence::IdentifierBeforeWords,
+                ),
             )
             .into());
         }

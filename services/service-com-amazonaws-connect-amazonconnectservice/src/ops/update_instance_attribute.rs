@@ -21,6 +21,13 @@
 //! `crate::state::instance_attribute_type_refusal` builds — the same refusal the read
 //! side of this plane states for it.
 //!
+//! The addressed resource of this operation IS the instance whose toggle it sets, so an
+//! `InstanceId` that resolves to nothing is worded by
+//! `crate::state::ComAmazonawsConnectAmazonconnectserviceState::missing_instance_refusal`,
+//! in the sentence THIS operation states for an identifier a delete retired
+//! (`crate::state::RetiredInstanceSentence::IdentifierAfterWords`) — not the one the
+//! instance record's own read and delete state.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -240,16 +247,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut store = state.lock();
 
-        // The toggle belongs to an instance, so there is nothing to set until that
-        // instance exists — including an identifier that named one until a delete
-        // retired it.
-        let instance = store.instances.get_mut(&input.instance_id).ok_or_else(|| {
-            UpdateInstanceAttributeErrorModeled::ResourceNotFoundException(
-                crate::state::resource_not_found(),
-            )
-        })?;
-
-        instance.set_instance_attribute(&input.attribute_type, &input.value);
+        // The addressed resource of this operation IS the instance whose toggle it sets,
+        // not a resource inside one, so there is nothing to set until that instance exists
+        // and the refusal is worded by what this account knows of the identifier
+        // (`missing_instance_refusal`): an identifier that named an instance until a delete
+        // retired it names that instance, in the sentence THIS operation states it in
+        // (`IdentifierAfterWords`, which is not the one the instance read states), and one
+        // this account was never given takes the service's fixed not-found sentence.
+        // Resolving the instance is a read of the WHOLE store — wording the refusal consults
+        // the retirement record beside the instances — so it is asked, and refused, before
+        // the toggle's write borrows the instance it found.
+        if !store.instances.contains_key(&input.instance_id) {
+            return Err(
+                UpdateInstanceAttributeErrorModeled::ResourceNotFoundException(
+                    store.missing_instance_refusal(
+                        &input.instance_id,
+                        crate::state::RetiredInstanceSentence::IdentifierAfterWords,
+                    ),
+                )
+                .into(),
+            );
+        }
+        // The instance resolved just above, so this is the same lookup for writing.
+        if let Some(instance) = store.instances.get_mut(&input.instance_id) {
+            instance.set_instance_attribute(&input.attribute_type, &input.value);
+        }
 
         // The modelled output is empty: the stored value is what
         // `DescribeInstanceAttribute` answers with. The request's `ClientToken` needs no

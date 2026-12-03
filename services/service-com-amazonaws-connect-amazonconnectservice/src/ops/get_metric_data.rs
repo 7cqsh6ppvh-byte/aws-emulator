@@ -269,9 +269,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exists — including an identifier that named one until a delete retired it, which is
         // reported in its own words.
         let instance = store.instances.get(&input.instance_id).ok_or_else(|| {
-            GetMetricDataErrorModeled::ResourceNotFoundException(
-                store.missing_instance_refusal(&input.instance_id),
-            )
+            GetMetricDataErrorModeled::ResourceNotFoundException(store.missing_instance_refusal(
+                &input.instance_id,
+                crate::state::RetiredInstanceSentence::IdentifierBeforeWords,
+            ))
         })?;
 
         // Reporting only: every result and every value is derived from what is already stored

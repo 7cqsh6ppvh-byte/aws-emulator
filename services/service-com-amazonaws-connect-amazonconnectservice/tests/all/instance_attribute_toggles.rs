@@ -14,7 +14,8 @@
 //! * the `INBOUND_CALLS` and `OUTBOUND_CALLS` toggles ARE the instance's own call-
 //!   direction flags, so setting one is what `DescribeInstance` then reports;
 //! * an `InstanceId` that names no instance — including one a delete retired — is
-//!   refused with the modelled `ResourceNotFoundException` (HTTP 404), never a 501;
+//!   refused with the modelled `ResourceNotFoundException` (HTTP 404), never a 501, in
+//!   the sentence the asked operation words it with;
 //! * a `Value` that is not one of the two booleans a toggle takes is refused with HTTP
 //!   400 and stores nothing.
 
@@ -23,9 +24,16 @@ use service_com_amazonaws_connect_amazonconnectservice::ops::types::INSTANCE_ATT
 
 use super::harness::{connect_managed, Answer, Connect};
 
-/// This service's one not-found sentence, written out here rather than read off the
-/// implementation so the suite pins the text itself.
+/// This service's not-found sentence for an identifier this account never held, written
+/// out here rather than read off the implementation so the suite pins the text itself.
 const RESOURCE_NOT_FOUND: &str = "Resource not found";
+
+/// The sentence `UpdateInstanceAttribute` words a 404 with for an instance this account
+/// held until a delete retired it. Its one variable part is the `InstanceId` the request
+/// carried; `retired_instance_sentences` is the suite that spans the rule.
+fn update_instance_not_found(instance_id: &str) -> String {
+    format!("Instance not found: {instance_id}")
+}
 
 /// What Connect answers a parameter whose value it does not accept with: the member is
 /// named, the rejected value is not.
@@ -344,7 +352,7 @@ async fn the_call_direction_toggles_are_the_instances_own_flags() {
 
 /// RULE: there is nothing to set and nothing to report on an instance this account does
 /// not hold, whichever toggle is named — including an identifier that named one until
-/// `DeleteInstance` retired it.
+/// `DeleteInstance` retired it, which the mutation names in its own sentence.
 ///
 /// The rows differ along WHY the instance is absent, with a live instance standing beside
 /// them so no row can pass merely because the store is empty.
@@ -366,34 +374,45 @@ async fn an_absent_instance_sets_and_reports_nothing() {
         deleted.status, deleted.body
     );
 
-    let rows: Vec<(&str, String)> = vec![
+    // (the case, the identifier the request carries, whether this account held it until a
+    // delete retired it — which is what the mutation's sentence turns on)
+    let rows: Vec<(&str, String, bool)> = vec![
         (
             "an identifier of the minted form that holds nothing",
             "7f3c9b21-0d4e-4a86-9c15-2b6f8e5d1a30".to_string(),
+            false,
         ),
-        ("a name, not an identifier", "support".to_string()),
-        ("an identifier a delete retired", retired_id.clone()),
+        ("a name, not an identifier", "support".to_string(), false),
+        ("an identifier a delete retired", retired_id.clone(), true),
     ];
 
-    for (case, instance_id) in rows {
+    for (case, instance_id, retired) in rows {
         assert_ne!(
             instance_id, live_id,
             "case {case:?}: the row has to name an instance the store does not hold"
         );
         for attribute_type in INSTANCE_ATTRIBUTE_TYPE_VALUES {
+            // The mutation names a retired instance; the read of one toggle keeps this
+            // service's fixed sentence, which is what each operation was recorded stating.
             let answers = [
                 (
                     "UpdateInstanceAttribute",
                     connect
                         .set_attribute(&instance_id, attribute_type, json!({ "Value": ENABLED }))
                         .await,
+                    if retired {
+                        update_instance_not_found(&instance_id)
+                    } else {
+                        RESOURCE_NOT_FOUND.to_string()
+                    },
                 ),
                 (
                     "DescribeInstanceAttribute",
                     connect.attribute(&instance_id, attribute_type).await,
+                    RESOURCE_NOT_FOUND.to_string(),
                 ),
             ];
-            for (operation, answer) in answers {
+            for (operation, answer, expected) in answers {
                 assert_eq!(
                     answer.status, 404,
                     "case {case:?}/{attribute_type}/{operation}: expected HTTP 404, got {} {}",
@@ -407,9 +426,9 @@ async fn an_absent_instance_sets_and_reports_nothing() {
                 );
                 let actual = message_of(&answer.body);
                 assert_eq!(
-                    actual, RESOURCE_NOT_FOUND,
+                    actual, expected,
                     "case {case:?}/{attribute_type}/{operation}: expected message \
-                     {RESOURCE_NOT_FOUND:?}, got {actual:?}"
+                     {expected:?}, got {actual:?}"
                 );
             }
         }

@@ -15,8 +15,9 @@
 //! * a resource that does not exist: the one fixed sentence [`resource_not_found`] for a
 //!   resource INSIDE an instance, for one in the phone-number inventory, and for an
 //!   instance identifier this account never held, and [`instance_not_found`] — which
-//!   names the instance the request addressed — for an operation whose addressed resource
-//!   IS an instance whose identifier a delete RETIRED
+//!   names the instance the request addressed, in the one of the two
+//!   [`RetiredInstanceSentence`] forms the addressing operation states — for an operation
+//!   whose addressed resource IS an instance whose identifier a delete RETIRED
 //!   ([`super::ComAmazonawsConnectAmazonconnectserviceState::missing_instance_refusal`]
 //!   is the one place that choice is made); plus the two sentences the operations whose
 //!   failures carry the lowercase wire member state — the error shape's own documented
@@ -63,7 +64,8 @@ use super::ComAmazonawsConnectAmazonconnectserviceState;
 /// claimed, and an instance identifier this account was never given, all state it, and none
 /// of them quotes the identifier the request carried. Only an identifier an instance of this
 /// account really held, until a delete retired it, is answered by naming that instance
-/// ([`instance_not_found`]).
+/// ([`instance_not_found`]), in the sentence the addressing operation states
+/// ([`RetiredInstanceSentence`]).
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "Resource not found";
 
 /// Connect's refusal for a request that names a resource this account does not hold.
@@ -81,38 +83,75 @@ pub fn resource_not_found() -> ResourceNotFoundException {
     }
 }
 
+/// Which sentence an operation names a RETIRED instance in, since the operations that
+/// address an instance do not all word it the same way.
+///
+/// Both sentences name the kind and carry one variable part — the `InstanceId` the REQUEST
+/// carried — and which one an operation states follows the operation, so each of this
+/// service's instance-addressing operations picks the form recorded for it and the two
+/// templates are written once, here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetiredInstanceSentence {
+    /// `Instance <instanceId> not found`: the identifier comes before the words, which is
+    /// how the operations addressing the instance RECORD itself state it —
+    /// `DescribeInstance`, `DeleteInstance` and the instance-scoped metric reports.
+    IdentifierBeforeWords,
+    /// `Instance not found: <instanceId>`: the identifier follows the words, which is how
+    /// the instance-attribute mutation `UpdateInstanceAttribute` states it.
+    IdentifierAfterWords,
+}
+
+impl RetiredInstanceSentence {
+    /// The sentence itself, with `instance_id` in its one variable part.
+    fn message(self, instance_id: &str) -> String {
+        match self {
+            Self::IdentifierBeforeWords => format!("Instance {instance_id} not found"),
+            Self::IdentifierAfterWords => format!("Instance not found: {instance_id}"),
+        }
+    }
+}
+
 /// Connect's refusal for an operation whose ADDRESSED RESOURCE IS AN INSTANCE whose
-/// identifier this account held until a delete RETIRED it: `Instance <instanceId> not found`.
+/// identifier this account held until a delete RETIRED it, in the sentence `sentence` is
+/// the form of.
 ///
 /// The identifier did name an instance of this account, so the refusal says WHICH instance is
-/// gone: the sentence names the kind and carries one variable part, the `InstanceId` the
-/// REQUEST carried. An identifier the account was NEVER given is a different class and takes
+/// gone. An identifier the account was NEVER given is a different class and takes
 /// the fixed [`resource_not_found`] sentence, as does an operation that resolved the instance
 /// and then failed to resolve a resource INSIDE it — there the instance is the container
 /// rather than the addressed resource. Callers reach the choice between the two through
 /// [`ComAmazonawsConnectAmazonconnectserviceState::missing_instance_refusal`] rather than
 /// picking a sentence themselves.
-pub fn instance_not_found(instance_id: &str) -> ResourceNotFoundException {
+pub fn instance_not_found(
+    instance_id: &str,
+    sentence: RetiredInstanceSentence,
+) -> ResourceNotFoundException {
     ResourceNotFoundException {
-        message: Some(format!("Instance {instance_id} not found")),
+        message: Some(sentence.message(instance_id)),
     }
 }
 
 impl ComAmazonawsConnectAmazonconnectserviceState {
     /// The modelled 404 an operation whose ADDRESSED RESOURCE IS AN INSTANCE raises for an
     /// `InstanceId` that resolved to no instance, worded by what this account knows about
-    /// that identifier.
+    /// that identifier and, when it knows the identifier, in the sentence `sentence` is the
+    /// form of.
     ///
     /// One function, so every such operation applies ONE rule: an identifier this account
     /// held until a `DeleteInstance` retired it names the instance that is gone
-    /// ([`instance_not_found`]), and an identifier this account was never given — anything
-    /// the store never minted, and anything retired longer ago than the store remembers
+    /// ([`instance_not_found`], in that operation's own [`RetiredInstanceSentence`]), and an
+    /// identifier this account was never given — anything the store never minted, and
+    /// anything retired longer ago than the store remembers
     /// ([`super::RETIRED_INSTANCE_RECORD`]) — is the resource it never had, in the
     /// service's fixed not-found sentence ([`resource_not_found`]), which quotes nothing
-    /// the request carried.
-    pub fn missing_instance_refusal(&self, instance_id: &str) -> ResourceNotFoundException {
+    /// the request carried whichever operation states it.
+    pub fn missing_instance_refusal(
+        &self,
+        instance_id: &str,
+        sentence: RetiredInstanceSentence,
+    ) -> ResourceNotFoundException {
         if self.is_retired_instance(instance_id) {
-            instance_not_found(instance_id)
+            instance_not_found(instance_id, sentence)
         } else {
             resource_not_found()
         }
@@ -506,8 +545,8 @@ mod tests {
     use super::*;
 
     /// The not-found sentence for a resource this account never held is fixed: it is the
-    /// same string whatever was asked for. The sentence for a RETIRED instance names that
-    /// instance.
+    /// same string whatever was asked for. Each sentence for a RETIRED instance names that
+    /// instance, in its own form.
     #[test]
     fn the_not_found_messages_name_only_an_instance() {
         assert_eq!(
@@ -519,56 +558,74 @@ mod tests {
             "support",
             &"i".repeat(INSTANCE_ID_MAX_LENGTH),
         ] {
-            let expected = format!("Instance {instance_id} not found");
-            let actual = instance_not_found(instance_id).message;
-            assert_eq!(
-                actual.as_deref(),
-                Some(expected.as_str()),
-                "case {instance_id:?}: expected {expected:?}, got {actual:?}"
-            );
+            for (sentence, expected) in [
+                (
+                    RetiredInstanceSentence::IdentifierBeforeWords,
+                    format!("Instance {instance_id} not found"),
+                ),
+                (
+                    RetiredInstanceSentence::IdentifierAfterWords,
+                    format!("Instance not found: {instance_id}"),
+                ),
+            ] {
+                let actual = instance_not_found(instance_id, sentence).message;
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(expected.as_str()),
+                    "case {instance_id:?} in {sentence:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
         }
     }
 
-    /// Which of the two sentences an instance-addressing operation states follows what the
-    /// store knows about the identifier: an identifier it retired names that instance, and
-    /// every identifier it never held takes the fixed sentence.
+    /// Which sentence an instance-addressing operation states follows what the store knows
+    /// about the identifier, and then which form that operation words a retired instance
+    /// in: an identifier the store retired names that instance in the operation's form, and
+    /// every identifier it never held takes the one fixed sentence whichever operation asks.
     #[test]
     fn the_instance_refusal_follows_what_the_store_knows_of_the_identifier() {
         let retired = "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
         let mut store = ComAmazonawsConnectAmazonconnectserviceState::default();
         store.retire_instance(retired);
 
-        let cases: Vec<(&str, String, Option<String>)> = vec![
-            (
-                "the identifier a delete retired",
-                retired.to_string(),
-                Some(format!("Instance {retired} not found")),
-            ),
+        let cases: Vec<(&str, String, bool)> = vec![
+            ("the identifier a delete retired", retired.to_string(), true),
             (
                 "another identifier of the minted form",
                 "7f3c9b21-0d4e-4a86-9c15-2b6f8e5d1a30".to_string(),
-                None,
+                false,
             ),
             (
                 "the retired identifier in upper case",
                 retired.to_ascii_uppercase(),
-                None,
+                false,
             ),
-            ("a name, not an identifier", "support".to_string(), None),
+            ("a name, not an identifier", "support".to_string(), false),
             (
                 "the longest identifier the model admits",
                 "i".repeat(INSTANCE_ID_MAX_LENGTH),
-                None,
+                false,
             ),
         ];
-        for (case, instance_id, named) in cases {
-            let expected = named.unwrap_or_else(|| RESOURCE_NOT_FOUND_MESSAGE.to_string());
-            let actual = store.missing_instance_refusal(&instance_id).message;
-            assert_eq!(
-                actual.as_deref(),
-                Some(expected.as_str()),
-                "case {case:?}: expected {expected:?}, got {actual:?}"
-            );
+        for (case, instance_id, is_retired) in cases {
+            for sentence in [
+                RetiredInstanceSentence::IdentifierBeforeWords,
+                RetiredInstanceSentence::IdentifierAfterWords,
+            ] {
+                let expected = if is_retired {
+                    sentence.message(&instance_id)
+                } else {
+                    RESOURCE_NOT_FOUND_MESSAGE.to_string()
+                };
+                let actual = store
+                    .missing_instance_refusal(&instance_id, sentence)
+                    .message;
+                assert_eq!(
+                    actual.as_deref(),
+                    Some(expected.as_str()),
+                    "case {case:?} in {sentence:?}: expected {expected:?}, got {actual:?}"
+                );
+            }
         }
     }
 

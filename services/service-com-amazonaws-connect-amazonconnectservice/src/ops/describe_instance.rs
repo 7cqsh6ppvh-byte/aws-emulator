@@ -173,14 +173,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The addressed resource of this operation IS the instance, so the refusal is worded
         // by what this account knows of the identifier (`missing_instance_refusal`): an
-        // identifier a delete retired names the instance that is gone, and one this account
-        // was never given is the service's fixed not-found sentence, which quotes nothing the
-        // request carried.
+        // identifier a delete retired names the instance that is gone, in the sentence this
+        // operation states it in, and one this account was never given is the service's fixed
+        // not-found sentence, which quotes nothing the request carried.
         let instance = match store.instances.get(&input.instance_id) {
             Some(instance) => instance,
             None => {
                 return Err(DescribeInstanceErrorModeled::ResourceNotFoundException(
-                    store.missing_instance_refusal(&input.instance_id),
+                    store.missing_instance_refusal(
+                        &input.instance_id,
+                        crate::state::RetiredInstanceSentence::IdentifierBeforeWords,
+                    ),
                 )
                 .into())
             }
