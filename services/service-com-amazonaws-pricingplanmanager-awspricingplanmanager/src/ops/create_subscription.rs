@@ -244,9 +244,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused any value the model does not declare; this arm only guards against a
         // value that got past it.
         let approval_mode = match approval_mode.as_deref() {
-            // "When approvalMode is set to IMMEDIATE or is not specified, the
-            // subscription is activated immediately." — CreateSubscription's doc.
-            None => ApprovalMode::Immediate,
+            // The member's own doc states the default this request asks for, and states
+            // it per tier: "For paid tier plans, this defaults to MANUAL if not
+            // specified. For the FREE plan tier, only IMMEDIATE is supported, and it is
+            // the default." So a paid tier created without the member is held for
+            // ApprovePaidSubscription, and only the free tier is activated at once.
+            None => ApprovalMode::default_for_plan_tier(&plan_tier),
             Some(value) => match ApprovalMode::parse(value) {
                 Some(mode) => mode,
                 None => {

@@ -193,9 +193,13 @@ const ROWS: &[Row] = &[
         mutation: Mutation::CancelChange("FREE"),
     },
     Row {
+        // The free tier's own default is `IMMEDIATE`, so a row that states no
+        // `approvalMode` at all is one the create activates and a later write can still
+        // move; a paid tier with the member absent is held for approval instead, which is
+        // the `Mutation::Approve` row above.
         label: "another plan family, under no approval mode of its own",
         family: "Route53",
-        tier: "BUSINESS",
+        tier: "FREE",
         approval: None,
         held: &["zone"],
         mutation: Mutation::Update,
@@ -232,8 +236,10 @@ async fn the_token_the_listing_published_is_the_one_if_match_is_weighed_against(
 
         // Minting the record is its first write and putting it into service a second, which
         // a paid subscription held for `ApprovePaidSubscription` has not taken yet; the free
-        // tier is "always activated immediately regardless of approval mode".
-        let activated_by_the_create = row.tier == FREE_PLAN_TIER || row.approval != Some("MANUAL");
+        // tier is "always activated immediately regardless of approval mode", while a paid
+        // tier that states no `approvalMode` "defaults to MANUAL" and so waits.
+        let activated_by_the_create =
+            row.tier == FREE_PLAN_TIER || row.approval == Some("IMMEDIATE");
         let mut revision = if activated_by_the_create {
             FIRST_REVISION + 1
         } else {

@@ -202,8 +202,11 @@ async fn stock(router: &MultiServiceRouter, row: &Row) -> (String, u64) {
 
     // Minting is the record's first write; putting it into service is a second one, which
     // a paid tier held for `ApprovePaidSubscription` has not taken yet. The free tier is
-    // "always activated immediately regardless of approval mode".
-    let activated_by_the_create = row.tier == FREE_PLAN_TIER || row.approval != Some("MANUAL");
+    // "always activated immediately regardless of approval mode"; a paid tier is
+    // activated by the create only when it asked for `IMMEDIATE`, since an absent
+    // `approvalMode` "defaults to MANUAL" on a paid tier.
+    let activated_by_the_create =
+        row.tier == FREE_PLAN_TIER || row.approval == Some("IMMEDIATE");
     let mut revision = if activated_by_the_create {
         FIRST_REVISION + 1
     } else {

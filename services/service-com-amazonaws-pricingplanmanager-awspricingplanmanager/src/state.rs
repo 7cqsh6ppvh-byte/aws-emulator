@@ -192,6 +192,21 @@ pub enum ApprovalMode {
 }
 
 impl ApprovalMode {
+    /// The mode a request that states no `approvalMode` asks for, which the member's own
+    /// doc makes a function of the tier the request buys: "For paid tier plans, this
+    /// defaults to `MANUAL` if not specified. For the `FREE` plan tier, only `IMMEDIATE`
+    /// is supported, and it is the default"
+    /// (`smithy_query(query="doc", shape="CreateSubscriptionInput", member="approvalMode")`).
+    /// Every tier other than the free one is a paid tier, including one the service docs
+    /// do not publish, so the default is `MANUAL` for all of them.
+    pub fn default_for_plan_tier(plan_tier: &str) -> Self {
+        if is_free_plan_tier(plan_tier) {
+            Self::Immediate
+        } else {
+            Self::Manual
+        }
+    }
+
     /// Parse a wire value from [`APPROVAL_MODE_VALUES`]; `None` for anything else.
     pub fn parse(value: &str) -> Option<Self> {
         let parsed = match value {
@@ -477,8 +492,8 @@ impl SubscriptionRecord {
     /// Creating a subscription that is not held for approval does two things to the
     /// record: it mints it, and it activates it so the flat-rate coverage takes effect
     /// ("Free-tier subscriptions are always activated immediately regardless of approval
-    /// mode"; "When `approvalMode` is set to `IMMEDIATE` or is not specified, the
-    /// subscription is activated immediately"). Both are writes, so an active
+    /// mode"; "When `approvalMode` is set to `IMMEDIATE` ... the subscription is activated
+    /// immediately"). Both are writes, so an active
     /// subscription's first published revision is one past a mint, while a subscription
     /// waiting for `ApprovePaidSubscription` has taken the mint only and that approval is
     /// what advances it.

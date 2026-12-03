@@ -71,9 +71,10 @@ async fn a_created_subscription_reads_back_unchanged() {
         expected_status: &'static str,
     }
 
-    // `approvalMode` unset or IMMEDIATE activates immediately; MANUAL on a paid tier
-    // holds the subscription for approval; the FREE tier is always activated
-    // immediately "regardless of approval mode".
+    // IMMEDIATE activates immediately; MANUAL on a paid tier holds the subscription for
+    // approval, and so does a paid tier that states no `approvalMode`, which "defaults
+    // to MANUAL if not specified"; the FREE tier is always activated immediately
+    // "regardless of approval mode", and IMMEDIATE is its default.
     let cases = [
         Case {
             family: "CloudFront",
@@ -89,7 +90,7 @@ async fn a_created_subscription_reads_back_unchanged() {
             usage_level: Some("DEFAULT"),
             resources: 3,
             approval: None,
-            expected_status: "ACTIVE",
+            expected_status: "PENDING_APPROVAL",
         },
         Case {
             family: "CloudFront",
@@ -596,7 +597,9 @@ async fn cancel_schedules_for_an_active_subscription_and_deletes_a_pending_one()
 
     let cases = [
         Case { approval: Some("IMMEDIATE"), tier: "PRO", deleted: false },
-        Case { approval: None, tier: "BUSINESS", deleted: false },
+        // A paid tier that states no `approvalMode` defaults to MANUAL, so this row is
+        // held for approval and a cancellation deletes it outright.
+        Case { approval: None, tier: "BUSINESS", deleted: true },
         Case { approval: Some("MANUAL"), tier: "FREE", deleted: false },
         Case { approval: Some("MANUAL"), tier: "PRO", deleted: true },
         Case { approval: Some("MANUAL"), tier: "PREMIUM", deleted: true },
