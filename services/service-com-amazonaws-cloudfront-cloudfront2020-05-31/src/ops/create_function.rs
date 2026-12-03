@@ -208,9 +208,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // store by the ARN that store's own create minted, so the check is against the
         // stored ARN rather than against the request alone. `CreateFunction` models no
         // `InconsistentQuantities`, so every such reason is reported as the
-        // `InvalidArgument` it does model, through the ONE check an update applies too.
+        // `InvalidArgument` it does model, through the ONE check an update applies too. That
+        // check answers the whole MESSAGE the refusal carries, because a condition CloudFront
+        // states a sentence of its own for (too many key value store associations for one
+        // function) carries that sentence and nothing else.
         if let Some(message) = store.function_config_unusable(&input.function_config) {
-            return Err(invalid_argument(message).into());
+            return Err(CreateFunctionErrorModeled::InvalidArgument(InvalidArgument {
+                message: Some(message),
+            })
+            .into());
         }
 
         // "A function with the same name already exists in this Amazon Web Services
@@ -295,9 +301,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 ///
 /// One constructor rather than the shape at each use site: every refusal below that is
 /// not a name conflict, a size or a count is the same error with a different reason, and
-/// the sentence a client reads names the error it was given.
+/// the sentence a client reads names the error it was given — worded through the one place
+/// this crate writes that prose (`crate::state::invalid_argument_message`).
 fn invalid_argument(reason: impl ::std::fmt::Display) -> CreateFunctionErrorModeled {
     CreateFunctionErrorModeled::InvalidArgument(InvalidArgument {
-        message: Some(format!("An argument is invalid: {reason}")),
+        message: Some(crate::state::invalid_argument_message(reason)),
     })
 }

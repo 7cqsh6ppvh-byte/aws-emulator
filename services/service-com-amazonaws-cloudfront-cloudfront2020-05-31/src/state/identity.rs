@@ -965,14 +965,30 @@ pub const MISSING_TENANT_PARAMETER_MESSAGE: &str =
     "A parameter referenced in the multi-tenant distribution configuration is missing. \
      Specify the parameter and try again.";
 
+/// The message a refusal CloudFront states no fixed sentence of its own for carries: the
+/// modelled `InvalidArgument` prose ("An argument is invalid.") followed by the constraint the
+/// request broke.
+///
+/// The ONE place that prose is written in this crate, so every refusal worded this way reads
+/// alike: the tenant parameter list below, a real-time log configuration
+/// ([`super::invalid_realtime_log_config`]), a function configuration
+/// ([`super::ComAmazonawsCloudfrontCloudfront20200531State::function_config_unusable`]) and the
+/// function operations' own constructors all build their message here. A condition CloudFront
+/// DOES state a sentence for carries that sentence instead and never comes through here (the
+/// per-function key value store quota is one:
+/// [`super::TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE`]).
+pub fn invalid_argument_message(reason: impl ::std::fmt::Display) -> String {
+    format!("An argument is invalid: {reason}")
+}
+
 /// The modelled `InvalidArgument` (HTTP 400) for a submitted parameter list that describes no
 /// list of values at all — one name twice, or a name the distribution defines nothing for —
 /// worded as the model documents the shape ("An argument is invalid.") followed by the
 /// constraint the request broke, which is how this crate words that family of refusal
-/// ([`invalid_realtime_log_config`] words its own the same way).
+/// ([`invalid_argument_message`] writes that sentence for all of them).
 fn invalid_tenant_parameters(reason: String) -> crate::ops::types::InvalidArgument {
     crate::ops::types::InvalidArgument {
-        message: Some(format!("An argument is invalid: {reason}")),
+        message: Some(invalid_argument_message(reason)),
     }
 }
 

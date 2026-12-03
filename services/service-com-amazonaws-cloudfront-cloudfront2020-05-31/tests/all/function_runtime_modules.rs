@@ -819,9 +819,20 @@ async fn a_run_reads_the_store_as_the_data_plane_holds_it_now() {    let router 
 
 /// The key value store data plane answers every host a client resolves for it — including the
 /// account-id-prefixed one the SDK's endpoint resolution derives from the `KvsARN` the control
-/// plane handed out.
+/// plane handed out — on EVERY operation that plane binds.
+///
+/// The address a client dials for this plane is the one the service announced: the SDK's
+/// endpoint rules build it out of the `KvsARN` CloudFront minted, prepending that ARN's account
+/// id to whatever endpoint authority the client was pointed at. So the account id the control
+/// plane puts in the ARN has to be a DNS label, and every one of the six operations the data
+/// plane binds — `DescribeKeyValueStore`, `GetKey`, `PutKey`, `ListKeys`, `UpdateKeys` and
+/// `DeleteKey` (`smithy_query(query="digest")` on the key value store model) — has to be
+/// answered at that address and no other, since every one of them takes the same `KvsARN` and
+/// resolves the same host.
+///
+/// The rows span the authorities a client is pointed at, each with and without that prefix.
 #[tokio::test]
-async fn the_data_plane_answers_on_the_account_id_prefixed_host() {
+async fn the_data_plane_answers_every_operation_on_the_account_id_prefixed_host() {
     let router = emulator();
     let kvs_arn = create_key_value_store(&router, "module_host_store").await;
     put_key(
@@ -833,6 +844,15 @@ async fn the_data_plane_answers_on_the_account_id_prefixed_host() {
         SEEDED_VALUE,
     )
     .await;
+
+    // The account id the SDK takes out of the ARN and prepends has to be a DNS label for the
+    // address the rules build to be a host at all.
+    let account = kvs_arn.split(':').nth(4).unwrap_or_default();
+    assert!(
+        account.len() == 12 && account.bytes().all(|byte| byte.is_ascii_digit()),
+        "the minted ARN must carry the 12-digit account id the endpoint rules make a DNS label \
+         of, got {account:?} in {kvs_arn}"
+    );
 
     // The rows span the host forms a client reaches this data plane under: the endpoint address
     // itself, that address with the ARN's account id prepended as a DNS label (the form an SDK
@@ -850,7 +870,9 @@ async fn the_data_plane_answers_on_the_account_id_prefixed_host() {
             account_prefixed_host(published),
         ),
     ];
-    for (case, host) in rows {
+    for (index, (case, host)) in rows.into_iter().enumerate() {
+        // DescribeKeyValueStore: the store's own metadata, and the version every mutating call
+        // of this plane spends.
         let described = describe_store(&router, &host, &kvs_arn).await;
         assert_eq!(
             described.status, 200,
@@ -869,15 +891,13 @@ async fn the_data_plane_answers_on_the_account_id_prefixed_host() {
             "case {case}: the answer must report the pair the data plane holds, got {}",
             described.raw
         );
+
+        // GetKey: the value the seeding write stored.
         let read = data_plane(
             &router,
             &host,
             "GET",
-            &format!(
-                "/key-value-stores/{}/keys/{}",
-                segment(&kvs_arn),
-                segment(SEEDED_KEY)
-            ),
+            &key_path(&kvs_arn, SEEDED_KEY),
             None,
             "",
         )
@@ -893,7 +913,123 @@ async fn the_data_plane_answers_on_the_account_id_prefixed_host() {
             "case {case}: GetKey must answer the stored value, got {}",
             read.raw
         );
+
+        // PutKey: a pair of this row's own, written under the version the describe reported.
+        let key = format!("host-row-{index}");
+        let put = data_plane(
+            &router,
+            &host,
+            "PUT",
+            &key_path(&kvs_arn, &key),
+            Some(&described.etag),
+            &::serde_json::json!({ "Value": host }).to_string(),
+        )
+        .await;
+        assert_eq!(
+            put.status, 200,
+            "case {case}: PutKey must be answered on {host}, got {} {}",
+            put.status, put.raw
+        );
+        assert_eq!(
+            put.body.get("ItemCount").and_then(Json::as_i64),
+            Some(2),
+            "case {case}: PutKey must report the pairs the store now holds, got {}",
+            put.raw
+        );
+
+        // ListKeys: the pair this row wrote is enumerated beside the seeded one.
+        let listed = data_plane(
+            &router,
+            &host,
+            "GET",
+            &format!("/key-value-stores/{}/keys", segment(&kvs_arn)),
+            None,
+            "",
+        )
+        .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {case}: ListKeys must be answered on {host}, got {} {}",
+            listed.status, listed.raw
+        );
+        let keys: Vec<String> = listed
+            .body
+            .get("Items")
+            .and_then(Json::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.get("Key").and_then(Json::as_str))
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            keys.contains(&key) && keys.iter().any(|held| held == SEEDED_KEY),
+            "case {case}: ListKeys must enumerate the pairs the store holds, got {keys:?}"
+        );
+
+        // UpdateKeys: one batch that writes a pair and deletes the one this row put, answered
+        // at the same address and leaving the store at the count it started from.
+        let batched = format!("host-batch-{index}");
+        let updated = data_plane(
+            &router,
+            &host,
+            "POST",
+            &format!("/key-value-stores/{}/keys", segment(&kvs_arn)),
+            Some(&put.etag),
+            &::serde_json::json!({
+                "Puts": [{ "Key": batched, "Value": "batched" }],
+                "Deletes": [{ "Key": key }],
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(
+            updated.status, 200,
+            "case {case}: UpdateKeys must be answered on {host}, got {} {}",
+            updated.status, updated.raw
+        );
+        assert_eq!(
+            updated.body.get("ItemCount").and_then(Json::as_i64),
+            Some(2),
+            "case {case}: UpdateKeys must report the pairs the batch left, got {}",
+            updated.raw
+        );
+
+        // DeleteKey: the pair the batch wrote is removed, so the store is back to the seeded
+        // pair alone and the next row starts where this one did.
+        let deleted = data_plane(
+            &router,
+            &host,
+            "DELETE",
+            &key_path(&kvs_arn, &batched),
+            Some(&updated.etag),
+            "",
+        )
+        .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {case}: DeleteKey must be answered on {host}, got {} {}",
+            deleted.status, deleted.raw
+        );
+        assert_eq!(
+            deleted.body.get("ItemCount").and_then(Json::as_i64),
+            Some(1),
+            "case {case}: DeleteKey must report the pairs left, got {}",
+            deleted.raw
+        );
     }
+}
+
+/// `/key-value-stores/{KvsARN}/keys/{Key}` with both labels percent-encoded as an SDK sends
+/// them.
+fn key_path(arn: &str, key: &str) -> String {
+    format!(
+        "/key-value-stores/{}/keys/{}",
+        segment(arn),
+        segment(key)
+    )
 }
 
 /// The import every reading row opens with, asserted so the constant above is the shape the

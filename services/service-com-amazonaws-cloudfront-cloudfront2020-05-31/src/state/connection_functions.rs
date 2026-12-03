@@ -318,8 +318,8 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         Some(summary)
     }
 
-    /// The reason `config` describes no connection function this service can hold, or `None`
-    /// when it describes one.
+    /// The MESSAGE the modelled `InvalidArgument` carries for a `config` that describes no
+    /// connection function this service can hold, or `None` when it describes one.
     ///
     /// ONE check for every payload that carries a connection function's `FunctionConfig` — a
     /// create and an update both store a whole configuration, so both refuse the same
@@ -329,28 +329,31 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   ([`super::function_config_quantity_mismatch`]);
     /// * more key value store associations than one function may carry
     ///   ([`MAX_KEY_VALUE_STORE_ASSOCIATIONS`]), which is checked BEFORE the stores are
-    ///   looked up so a request naming more is refused before anything is scanned;
+    ///   looked up so a request naming more is refused before anything is scanned, and which
+    ///   CloudFront words itself over the member the configuration carries them in
+    ///   ([`super::TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE`]) — the same quota and the
+    ///   same sentence a CloudFront function's own configuration is refused with, since the
+    ///   shape and the member are the same;
     /// * an association naming a key value store this service does not hold — the ARN is
     ///   compared against the STORED ARN of a key value store
     ///   ([`Self::key_value_store_by_arn`]), never taken on trust from the request.
     ///
-    /// The caller reports the reason as the `InvalidArgument` its operation models for an
-    /// argument the service cannot use.
+    /// A whole message rather than a reason fragment, for the reason the function path's own
+    /// check states: the caller puts what it is handed on the wire unchanged.
     pub fn connection_function_config_unusable(&self, config: &FunctionConfig) -> Option<String> {
-        if let Some(message) = super::function_config_quantity_mismatch(config) {
-            return Some(message);
+        if let Some(reason) = super::function_config_quantity_mismatch(config) {
+            return Some(super::invalid_argument_message(reason));
         }
 
         let associated = super::functions::associated_key_value_store_arns(config).count();
         if associated > MAX_KEY_VALUE_STORE_ASSOCIATIONS {
-            return Some(format!(
-                "the configuration associates {associated} key value stores with the connection \
-                 function but at most {MAX_KEY_VALUE_STORE_ASSOCIATIONS} may be associated"
-            ));
+            return Some(super::TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE.to_string());
         }
         for arn in super::functions::associated_key_value_store_arns(config) {
             if self.key_value_store_by_arn(arn).is_none() {
-                return Some(format!("the key value store {arn} does not exist"));
+                return Some(super::invalid_argument_message(format!(
+                    "the key value store {arn} does not exist"
+                )));
             }
         }
 

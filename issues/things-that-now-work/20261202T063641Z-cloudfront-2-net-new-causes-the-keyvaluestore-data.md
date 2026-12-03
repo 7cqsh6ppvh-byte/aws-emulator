@@ -1,13 +1,34 @@
 Issue-Severity: HIGH
 Issue-Corpus: simparity-behavioral-aws-v1
 Issue-Corpus-Kind: behavioral
-Issue-Trace-Ids: cloudfront.cf-keyvaluestore-put-key-visible-to-function-at-edge cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected
+Issue-Trace-Ids: cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected
 Issue-Shape-Id: com.amazonaws.cloudfront#Cloudfront2020_05_31
-Issue-Key: cloudfront.cf-keyvaluestore-put-key-visible-to-function-at-edge|run#10|EgressRefused|before = kvs.describe_key_value_store(KvsARN=kvs_arn)
 Issue-Key: cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected|run#28|AssertionError|assert reason == expected_reason, (
 Issue-Commit: 29545458f980dde1ec91918ea033bfe6de1a23d0
 
-# CloudFront: 2 net-new causes — the KeyValueStore data plane is announced on an account-id-prefixed host the emulator does not serve, and the >1-KeyValueStoreAssociation refusal words InvalidArgument its own way
+# CloudFront: the >1-KeyValueStoreAssociation refusal words InvalidArgument its own way (cause 2 of this bundle; cause 1 is split out and still open)
+
+## Resolution
+
+Cause 2 — the refusal's wording — is FIXED: `CreateFunction`, `UpdateFunction`,
+`CreateConnectionFunction` and `UpdateConnectionFunction` now refuse a configuration past the
+published one-key-value-store-per-function quota with the 400 `InvalidArgument` carrying
+CloudFront's own fixed sentence naming the member, `The parameter KeyValueStoreAssociations is
+invalid; too many KeyValueStore associations per Function.`
+(`services/service-com-amazonaws-cloudfront-cloudfront2020-05-31/src/state/functions.rs`,
+`src/state/connection_functions.rs`, covered by
+`tests/all/key_value_store_association_quota.rs`). The trace
+`cloudfront.deploy-cloudfront-2-function-second-kvs-association-rejected` gets past that
+assertion and now diverges later, on CloudFormation's rollback of a refused resource minting a
+fresh function version token — a CloudFormation rollback-scope question for every service it
+provisions, left to its own record.
+
+Cause 1 — the key value store DATA-PLANE ADDRESS and the check
+`cloudfront.cf-keyvaluestore-put-key-visible-to-function-at-edge` — is NOT fixed and is NOT
+closed: it is split out, with its trace id and its key, into
+`issues/things-that-do-not-work/20261202T063641Z-cloudfront-keyvaluestore-the-data-plane-host-a-client-derives-resolves-nowhere.md`,
+which records why no emulator-side change reaches it. Cause 1's account below is kept for
+context; the split record is the one that tracks it.
 
 > _Note: this issue was identified against the code base at commit `29545458f980dde1ec91918ea033bfe6de1a23d0`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 

@@ -320,8 +320,8 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         })
     }
 
-    /// The reason `config` describes no function this service can hold, or `None` when it
-    /// describes one.
+    /// The MESSAGE the modelled `InvalidArgument` carries for a `config` that describes no
+    /// function this service can hold, or `None` when it describes one.
     ///
     /// ONE check for every payload that carries a `FunctionConfig` — a create and an
     /// update both store a whole configuration, so both refuse the same configurations:
@@ -329,16 +329,20 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     /// * a list wrapper whose `Quantity` disagrees with its `Items`
     ///   ([`function_config_quantity_mismatch`]);
     /// * more key value store associations than a function may carry
-    ///   ([`MAX_KEY_VALUE_STORE_ASSOCIATIONS`]);
+    ///   ([`MAX_KEY_VALUE_STORE_ASSOCIATIONS`]), which CloudFront words itself
+    ///   ([`TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE`]);
     /// * an association naming a key value store this service does not hold — the ARN is
     ///   compared against the STORED ARN of a key value store, never taken on trust from
     ///   the request.
     ///
-    /// The caller reports the reason as the `InvalidArgument` its operation models for an
-    /// unusable argument.
+    /// A whole message rather than a reason fragment, because a condition the service
+    /// states a sentence of its OWN for carries that sentence and nothing else: the
+    /// caller puts what it is handed on the wire unchanged, and a condition this crate
+    /// words itself is the one that reads as the modelled prose plus its constraint
+    /// ([`super::invalid_argument_message`]).
     pub fn function_config_unusable(&self, config: &FunctionConfig) -> Option<String> {
-        if let Some(message) = function_config_quantity_mismatch(config) {
-            return Some(message);
+        if let Some(reason) = function_config_quantity_mismatch(config) {
+            return Some(super::invalid_argument_message(reason));
         }
 
         let associations = config
@@ -348,16 +352,13 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
                 associations.items.as_deref().unwrap_or_default()
             });
         if associations.len() > MAX_KEY_VALUE_STORE_ASSOCIATIONS {
-            return Some(format!(
-                "the configuration associates {} key value stores with the function but at \
-                 most {} may be associated",
-                associations.len(),
-                MAX_KEY_VALUE_STORE_ASSOCIATIONS
-            ));
+            return Some(TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE.to_string());
         }
         for arn in associated_key_value_store_arns(config) {
             if self.key_value_store_by_arn(arn).is_none() {
-                return Some(format!("the key value store {arn} does not exist"));
+                return Some(super::invalid_argument_message(format!(
+                    "the key value store {arn} does not exist"
+                )));
             }
         }
 
@@ -731,6 +732,22 @@ pub fn invalid_function_association_message(function_arn: &str) -> String {
          or is not published."
     )
 }
+
+/// The message a configuration associating more key value stores than one function may
+/// carry ([`MAX_KEY_VALUE_STORE_ASSOCIATIONS`]) is refused with, on the wire.
+///
+/// FIXED text in whole, which is why it is a constant rather than a sentence built per
+/// request ([`super::MISSING_TENANT_PARAMETER_MESSAGE`] is the other refusal of this crate
+/// that interpolates nothing): CloudFront words a parameter it cannot use as "The parameter
+/// <member> is invalid; <reason>." — the same form [`invalid_function_association_message`]
+/// carries for an unusable function association — and here the member it names is
+/// `FunctionConfig`'s `KeyValueStoreAssociations` ("the configuration for the key value store
+/// associations"), with no count, no store ARN and no limit taken from the request. The
+/// condition is served as the `InvalidArgument` (HTTP 400) every function-writing operation
+/// models for an argument CloudFront cannot use.
+pub const TOO_MANY_KEY_VALUE_STORE_ASSOCIATIONS_MESSAGE: &str =
+    "The parameter KeyValueStoreAssociations is invalid; too many KeyValueStore associations \
+     per Function.";
 
 /// The message for a function configuration whose `KeyValueStoreAssociations.Quantity`
 /// disagrees with the length of its `Items`, or `None` when the two agree.

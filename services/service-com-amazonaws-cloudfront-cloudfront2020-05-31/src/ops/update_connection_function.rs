@@ -229,13 +229,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The same configuration check the create path applies: a whole `FunctionConfig` is
         // stored by either call, so a configuration describing no connection function this
-        // service can hold is refused with the modelled `InvalidArgument` on both.
-        if let Some(reason) =
+        // service can hold is refused with the modelled `InvalidArgument` on both — carrying
+        // the message that check words, which for a condition CloudFront states a sentence of
+        // its own for is that sentence alone.
+        if let Some(message) =
             store.connection_function_config_unusable(&input.connection_function_config)
         {
             return Err(UpdateConnectionFunctionErrorModeled::InvalidArgument(
                 InvalidArgument {
-                    message: Some(format!("An argument is invalid: {reason}")),
+                    message: Some(message),
                 },
             )
             .into());

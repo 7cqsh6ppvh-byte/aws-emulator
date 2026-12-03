@@ -202,11 +202,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // may carry, or an association naming a key value store this service does not hold —
         // describes no connection function at all. The ONE rule for a connection function's
         // `FunctionConfig`, shared with `UpdateConnectionFunction`, which stores a whole
-        // configuration too.
-        if let Some(reason) =
+        // configuration too. The check answers the whole MESSAGE the refusal carries: a
+        // condition CloudFront states a sentence of its own for (too many key value store
+        // associations for one function) carries that sentence and nothing else.
+        if let Some(message) =
             store.connection_function_config_unusable(&input.connection_function_config)
         {
-            return Err(invalid_argument(reason).into());
+            return Err(CreateConnectionFunctionErrorModeled::InvalidArgument(
+                InvalidArgument {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // "The entity already exists. You must provide a unique entity": a name identifies
@@ -281,14 +288,3 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The modelled `InvalidArgument` ("An argument is invalid") for a request this operation
-/// refuses, carrying `reason`.
-///
-/// One constructor rather than the shape at each use site: every refusal above that is not
-/// a name conflict, a size or a count is the same error with a different reason, and the
-/// sentence a client reads names the error it was given.
-fn invalid_argument(reason: impl ::std::fmt::Display) -> CreateConnectionFunctionErrorModeled {
-    CreateConnectionFunctionErrorModeled::InvalidArgument(InvalidArgument {
-        message: Some(format!("An argument is invalid: {reason}")),
-    })
-}

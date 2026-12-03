@@ -594,10 +594,12 @@ pub const REALTIME_LOG_CONFIG_NAME_REQUIRED: &str =
 
 /// The modelled `InvalidArgument` (HTTP 400) for a real-time log configuration that breaks
 /// one of the rules [`realtime_log_config_refusal`] states, worded as the model documents
-/// the shape ("An argument is invalid.") followed by the constraint the request broke.
+/// the shape ("An argument is invalid.") followed by the constraint the request broke —
+/// through the one place this crate writes that prose
+/// ([`super::invalid_argument_message`]).
 pub fn invalid_realtime_log_config(reason: &str) -> InvalidArgument {
     InvalidArgument {
-        message: Some(format!("An argument is invalid: {reason}")),
+        message: Some(super::invalid_argument_message(reason)),
     }
 }
 
