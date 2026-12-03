@@ -1203,6 +1203,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // same breath: a resource this update CREATES under a name another stack owns
             // fails in CloudFormation's own words ([`crate::state::physical_name`]).
             let managed = store.managed_physical_names(&request_region);
+            // ...and the HOOKS this Region has activated, read in the same breath: a resource
+            // this update creates or changes is judged by them before anything is asked of
+            // the service that owns it ([`crate::state::provisioning::hooks`]).
+            let hooks = store.activated_hooks(&request_region);
             let stack = store
                 .resolve_mut(&request_region, &input.stack_name)
                 .filter(|stack| stack.is_live())
@@ -1454,6 +1458,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 previous_resources,
                 crate::state::provisioning::StackProvenance {
                     managed_names: managed,
+                    hooks,
                     // This deployment CHANGES resources the stack already has, so a resource
                     // whose change its provider refuses is put back the way it was. Where
                     // the stack RESTS in `UPDATE_FAILED` there is no rollback of the stack's

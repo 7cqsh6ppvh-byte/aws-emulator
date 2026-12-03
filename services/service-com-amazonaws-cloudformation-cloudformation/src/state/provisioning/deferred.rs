@@ -117,11 +117,15 @@ async fn resume_pass(
     let resumptions: Vec<Resumption> = {
         let mut store = state.lock();
         let now = SystemTime::now();
+        // The Hooks this Region has activated, read before the stacks are walked: a resource
+        // this pass creates is judged by them exactly as one the deployment's own walk
+        // created is ([`super::hooks`]).
+        let hooks = store.activated_hooks(region);
         store
             .stacks
             .iter_mut()
             .filter(|stack| stack.region == region && scope.covers(stack))
-            .filter_map(|stack| resumption_of(stack, now))
+            .filter_map(|stack| resumption_of(stack, now, &hooks))
             .collect()
     };
     let progressed = resumptions
@@ -249,6 +253,7 @@ async fn resume_pass(
 fn resumption_of(
     stack: &mut super::super::StoredStack,
     now: SystemTime,
+    hooks: &[super::hooks::ActivatedHook],
 ) -> Option<Resumption> {
     let withheld: Vec<super::super::stabilising::StabilisationBarrier> = stack
         .open_stabilisations()
@@ -347,6 +352,10 @@ fn resumption_of(
     Some(Resumption {
         stack_id: stack.stack_id.clone(),
         provenance: super::StackProvenance {
+            // The Hooks this pass's own creates are judged by: a resource the deployment
+            // WITHHELD is created here, so the Hooks that target it are invoked here
+            // ([`super::StackProvenance::hooks`]).
+            hooks: hooks.to_vec(),
             // What is STILL unresolved after the re-resolution just above: a resource whose
             // read has landed is created by this pass, and one whose dependency has not
             // published it yet is withheld again rather than created without the member that

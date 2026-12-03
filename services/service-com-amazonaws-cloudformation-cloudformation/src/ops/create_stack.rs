@@ -1165,6 +1165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // ([`crate::state::physical_name`]).
             let provenance = crate::state::provisioning::StackProvenance {
                 managed_names: store.managed_physical_names(&region),
+                // ...and the HOOKS this Region has activated, which the resources this
+                // deployment creates are judged by before anything is asked of the services
+                // that own them ([`crate::state::provisioning::hooks`]).
+                hooks: store.activated_hooks(&region),
                 // ...and which of those declarations reads an attribute nothing publishes yet,
                 // so the walk does not create one of them with the member that read left out
                 // ([`crate::state::provisioning::StackProvenance::reads_unpublished_attributes`]).

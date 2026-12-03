@@ -337,6 +337,8 @@ impl Denial {
             // ([`super::detailed_status`]).
             detailed_status: None,
             resource_properties: None,
+            // A transition of the resource, not a Hook invocation against it.
+            hook: None,
         };
         if !rolled_back {
             return vec![failed];

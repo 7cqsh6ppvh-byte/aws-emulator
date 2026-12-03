@@ -468,6 +468,9 @@ pub(in crate::state) mod step_functions_versions_and_aliases;
 /// request CloudFormation sends it on every stack operation touching the resource, and the
 /// answer the provider PUTs to the `ResponseURL` the request carries.
 pub mod custom_resource;
+/// HOOKS: the Hooks this account and Region has activated, which resource action of which
+/// stack each one is invoked for, and the verdict its handler gives that action ([`hooks`]).
+pub mod hooks;
 /// `AWS::CloudFormation::WaitConditionHandle`: the pre-signed write target such a resource
 /// IS, which CloudFormation itself mints as the handle's physical id, and the signal document
 /// a client PUTs to it ([`wait_condition_handle`]).
@@ -492,9 +495,14 @@ mod outstanding_teardown;
 /// in force ([`replacement_cleanup`]).
 mod replacement_cleanup;
 
-/// Where each of this algorithm's questions is PUT to the module that owns a resource type
-/// ([`Owner`]'s own methods, moved out so adding a type's arms does not grow this file).
+/// WHO owns a resource type, and where each of this algorithm's questions is PUT to the
+/// module that owns it ([`Owner`], its own methods and the type-to-owner lookup
+/// [`owner_for`], in a file of their own so adding a type's arms does not grow this one).
 mod owner;
+// Re-exported as far as the one reading outside this module needs it and no further: the type
+// a provisioning question is asked of is this service's state's own
+// ([`crate::state::change_plan`] asks which types have an owner at all).
+pub(in crate::state) use owner::*;
 
 /// The MODEL VALIDATION a resource provider runs on the declaration it is handed before it
 /// calls the service that owns the type, and the schema validator's own sentence for a
@@ -987,6 +995,21 @@ pub struct StackProvenance {
     /// Read off the stack with the store locked ([`super::StoredStack::provenance`]), like
     /// every other member here, so the walk judges the waits the operation really opened.
     pub gated_by_signals: BTreeSet<String>,
+    /// The Hooks this account and Region has ACTIVATED, which this deployment's resources are
+    /// judged by ([`hooks::ActivatedHook`]).
+    ///
+    /// A Hook is a record of the account and Region rather than part of the template being
+    /// deployed, so it is read off the store under the lock
+    /// ([`super::ComAmazonawsCloudformationCloudformationState::activated_hooks`]) exactly as
+    /// [`Self::managed_names`] is: the walk itself holds none, so the Hooks it is held to are
+    /// the ones activated when the deployment began.
+    ///
+    /// Set by the operations that deploy a template a client SUBMITTED (`CreateStack`,
+    /// `UpdateStack`, `ExecuteChangeSet`, and the pass that resumes a withheld resource of one
+    /// of those deployments). EMPTY for a deployment that puts RECORDS back — a rollback, a
+    /// resumption, a revert — which asks for no resource action a Hook judges: what those
+    /// deploy is the configuration the stack's resources already had.
+    pub hooks: Vec<hooks::ActivatedHook>,
     /// Whether this deployment PUTS BACK a configuration the stack's resources already
     /// carried — the rollback of a failed operation, the resumption of one, the revert of a
     /// failed update — rather than deploying a configuration a client submitted.
@@ -1128,6 +1151,13 @@ pub struct ResourceTransition {
     /// resource" — the properties document the template declares for it, which is what the
     /// deployment asked the owning service for.
     pub resource_properties: Option<String>,
+    /// The HOOK INVOCATION this record reports, for an event that reports one rather than a
+    /// transition of the resource ([`hooks::HookInvocation`]): a Hook is invoked AGAINST a
+    /// resource, so both records of each invocation are recorded on that resource's event
+    /// stream, carrying the resource's in-progress status and the Hook members.
+    ///
+    /// `None` for every event that reports what the deployment itself did to the resource.
+    pub hook: Option<hooks::HookInvocation>,
 }
 
 impl ResourceTransition {
@@ -1146,6 +1176,7 @@ impl ResourceTransition {
             reason: None,
             detailed_status: None,
             resource_properties: resource.properties_blob(),
+            hook: None,
         }
     }
 
@@ -1228,6 +1259,7 @@ impl ResourceTransition {
             reason,
             detailed_status: None,
             resource_properties: resource.properties_blob(),
+            hook: None,
         }
     }
 
@@ -1529,378 +1561,6 @@ impl ActualConfiguration {
             None => Self::Gone,
         }
     }
-}
-
-/// WHO owns a template resource type — the one question this algorithm asks before it
-/// creates, updates, re-tags or deletes a resource, and the only thing it needs to know
-/// about a type.
-///
-/// Most types' per-type half lives in [`super::provisioner`]'s own catalogue
-/// ([`Self::Builtin`]). A type added since that file passed the length a change to this
-/// repository may touch brings its own module instead ([`Self::LambdaFunction`], whose arm
-/// is [`lambda_function`]), and this is where the two meet: every call below is the same
-/// question put to whichever module owns the type, so the algorithm itself is unchanged by
-/// where an arm lives.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Owner {
-    /// A type whose create, update and delete arms are entries of
-    /// [`provisioner_for`](super::provisioner::provisioner_for)'s catalogue.
-    Builtin(Provisioner),
-    /// `AWS::DynamoDB::Table`, whose arms are [`dynamodb_table`]'s.
-    DynamodbTable,
-    /// `AWS::DynamoDB::GlobalTable`, whose arms are [`dynamodb_table::global_table`]'s: the
-    /// same table with the replicas of its group, created by the same service's calls.
-    DynamodbGlobalTable,
-    /// One of the inline-policy types [`iam_policy`] embeds in IAM (`AWS::IAM::Policy` and
-    /// the per-entity `AWS::IAM::RolePolicy`, `UserPolicy` and `GroupPolicy`). Which of them
-    /// it is travels with the owner, so the algorithm resolves the type once.
-    IamPolicy(iam_policy::Kind),
-    /// `AWS::Lambda::Alias`, whose arms are [`lambda_alias`]'s.
-    LambdaAlias,
-    /// `AWS::Lambda::EventInvokeConfig`, whose arms are
-    /// [`lambda_event_invoke_config`]'s.
-    LambdaEventInvokeConfig,
-    /// `AWS::Lambda::EventSourceMapping`, whose arms are
-    /// [`lambda_event_source_mapping`]'s.
-    LambdaEventSourceMapping,
-    /// `AWS::Lambda::Function`, whose arms are [`lambda_function`]'s.
-    LambdaFunction,
-    /// `AWS::Lambda::LayerVersion`, whose arms are [`lambda_layer_version`]'s.
-    LambdaLayerVersion,
-    /// `AWS::Lambda::Permission`, whose arms are [`lambda_permission`]'s.
-    LambdaPermission,
-    /// `AWS::Lambda::Version`, whose arms are [`lambda_version`]'s.
-    LambdaVersion,
-    /// One of the three Amazon CloudWatch Logs types [`logs_resources`] creates: the log
-    /// group, the stream inside one, and the metric filter on one. Which of them it is
-    /// travels with the owner, so the algorithm resolves the type once.
-    LogsResource(logs_resources::Kind),
-    /// `AWS::IoT::Authorizer`, whose arms are [`iot_authorizer`]'s.
-    IotAuthorizer,
-    /// One of the two AWS IoT types [`iot_provisioning_resources`] creates: the
-    /// fleet-provisioning template, and the role alias a device assumes credentials through.
-    /// Which of them it is travels with the owner, so the algorithm resolves the type once.
-    IotProvisioningResource(iot_provisioning_resources::Kind),
-    /// `AWS::IoT::Thing`, whose arms are [`iot_thing`]'s: the record of the AWS IoT thing
-    /// registry every later control-plane call about the device resolves by name.
-    IotThing,
-    /// `AWS::IoT::TopicRule`, whose arms are [`iot_topic_rule`]'s.
-    IotTopicRule,
-    /// One of the Amazon EC2 VPC-network types [`ec2_vpc_network`] creates: the route table,
-    /// the subnet association that puts a subnet on one, the VPC endpoint reached through it,
-    /// the internet and virtual private gateways, the attachment that puts one of those on a
-    /// VPC, and the Elastic IP address. Which of them it is travels with the owner, so the
-    /// algorithm resolves the type once and every call below is about that same resource.
-    Ec2VpcNetwork(ec2_vpc_network::Kind),
-    /// One of the three Amazon VPC IPAM types [`ec2_ipam`] creates in Amazon EC2: the IPAM, a
-    /// scope of one, and a pool in a scope. Which of them it is travels with the owner, as it
-    /// does for the types above.
-    Ec2Ipam(ec2_ipam::Kind),
-    /// One of the Amazon EC2 TRANSIT GATEWAY types [`ec2_transit_gateway`] creates in Amazon
-    /// EC2: the gateway, an additional route table of one, and the attachment that joins a VPC
-    /// to one (declared as either of the two types that spell it). Which of them it is travels
-    /// with the owner, as it does for the types above.
-    Ec2TransitGateway(ec2_transit_gateway::Kind),
-    /// One of the Amazon EC2 network-PLUMBING types [`ec2_network_plumbing`] creates in Amazon
-    /// EC2: the DHCP options set and the association that puts one on a VPC, the network ACL, an
-    /// entry of one and the association that puts one on a subnet, the customer gateway and the
-    /// customer-managed prefix list. Which of them it is travels with the owner, as it does for
-    /// the types above.
-    Ec2NetworkPlumbing(ec2_network_plumbing::Kind),
-    /// `AWS::ECS::TaskDefinition`, whose arms are [`ecs_task_definition`]'s: the revision
-    /// Amazon ECS registers for the resource, whose ARN — revision and all — is the identity
-    /// that service assigned it.
-    EcsTaskDefinition,
-    /// `AWS::EC2::Instance`, whose arms are [`ec2_instance`]'s: the instance Amazon EC2
-    /// launches for the resource, which is a resource of that service's own rather than part
-    /// of the VPC network above.
-    Ec2Instance,
-    /// `AWS::EC2::FlowLog`, whose arms are [`ec2_flow_log`]'s: the flow log Amazon EC2 turns on
-    /// for the monitored resource the declaration names, which publishes its records to the
-    /// destination that declaration names.
-    Ec2FlowLog,
-    /// `AWS::EC2::SpotFleet`, whose arms are [`ec2_spot_fleet`]'s: the Spot Fleet request
-    /// Amazon EC2 makes for the resource, which holds the capacity the declaration asked for.
-    Ec2SpotFleet,
-    /// One of the three Amazon Cognito Identity types [`cognito_identity_pool`] creates: the
-    /// identity pool, the role attachment that binds the pool's IAM roles to it, and the
-    /// principal-tag attribute map of one of its providers. Which of them it is travels with
-    /// the owner, as for the Amazon EC2 types above.
-    CognitoIdentityPool(cognito_identity_pool::Kind),
-    /// One of the three Amazon Cognito user-pool types [`cognito_user_pool`] creates: the
-    /// pool, the app client that signs in against it, and the third-party identity provider
-    /// it federates with. Which of them it is travels with the owner, as for the types above.
-    CognitoUserPool(cognito_user_pool::Kind),
-    /// `AWS::CloudFormation::Stack`, whose arms are [`nested_stack`]'s: the owning service is
-    /// CloudFormation itself, so a nested stack is created by the same `CreateStack` a
-    /// client calls.
-    NestedStack,
-    /// `AWS::ECR::PullThroughCacheRule`, whose arms are [`ecr_pull_through_cache_rule`]'s: the
-    /// rule Amazon ECR's own `CreatePullThroughCacheRule` registers under the prefix the stack
-    /// decided — the prefix this type's `Ref` returns — and `DeletePullThroughCacheRule` takes
-    /// off, with `UpdatePullThroughCacheRule` applying the two properties a rule may take anew.
-    EcrPullThroughCacheRule,
-    /// `AWS::SecretsManager::RotationSchedule`, whose arms are
-    /// [`secretsmanager_rotation_schedule`]'s.
-    SecretsManagerRotationSchedule,
-    /// `AWS::SecretsManager::ResourcePolicy`, whose arms are
-    /// [`secretsmanager_resource_policy`]'s.
-    SecretsManagerResourcePolicy,
-    /// `AWS::SecretsManager::Secret`, whose arms are [`secretsmanager_secret`]'s.
-    SecretsManagerSecret,
-    /// `AWS::StepFunctions::StateMachine`, whose arms are
-    /// [`step_functions_state_machine`]'s.
-    StepFunctionsStateMachine,
-    /// One of the two Step Functions types [`step_functions_versions_and_aliases`] creates
-    /// beside a state machine: the published VERSION of one, and the ALIAS that routes traffic
-    /// to versions. Which of them it is travels with the owner, as it does for the types
-    /// above.
-    StepFunctionsVersionOrAlias(step_functions_versions_and_aliases::Kind),
-    /// One of the `AWS::ApiGateway::*` types of that service's REST control plane, which
-    /// [`apigateway_rest_api`] creates in Amazon API Gateway: the api, a resource of it, a
-    /// method on that resource, a deployment of them, the stage that serves it, and the four
-    /// that govern who reaches that stage — an authorizer, an api key, a usage plan and the
-    /// association that puts a key in a plan. Which of them it is travels with the owner, as
-    /// it does for the Amazon EC2 types above.
-    ApiGatewayRestApi(apigateway_rest_api::Kind),
-    /// One of the five `AWS::ElasticLoadBalancingV2::*` types [`elastic_load_balancing`]
-    /// creates in Elastic Load Balancing: the load balancer, a target group, a listener on
-    /// the load balancer, a rule of that listener and the trust store its listeners
-    /// authenticate client certificates against. Which of them it is travels with the
-    /// owner, as it does for the types above.
-    ElasticLoadBalancing(elastic_load_balancing::Kind),
-    /// `AWS::ElasticLoadBalancingV2::ListenerCertificate`, whose arms are
-    /// [`elbv2_listener_certificate`]'s: the resource is no resource of Elastic Load Balancing's
-    /// own but one or more ENTRIES of the certificate list of the listener it names, which
-    /// `AddListenerCertificates` adds and `RemoveListenerCertificates` removes.
-    ElbListenerCertificate,
-    /// One of the four `AWS::AppConfig::*` types [`appconfig_resources`] creates in AWS
-    /// AppConfig: the application, an environment of it, a configuration profile of it and the
-    /// deployment strategy a rollout follows. Which of them it is travels with the owner, as
-    /// it does for the types above.
-    AppConfigResource(appconfig_resources::Kind),
-    /// One of the two `AWS::AppConfig::*` types [`appconfig_rollout`] creates in AWS AppConfig
-    /// beyond that estate: the hosted configuration version a profile serves, and the deployment
-    /// that rolls one of its versions into an environment. Which of them it is travels with the
-    /// owner, as it does for the types above.
-    AppConfigRollout(appconfig_rollout::Kind),
-    /// One of the six `AWS::AppSync::*` types [`appsync_resources`] creates in AWS AppSync:
-    /// the GraphQL API, the schema it serves, a data source it reads through, a resolver on
-    /// one of its fields, a pipeline function and an API key. Which of them it is travels with
-    /// the owner, as it does for the types above.
-    AppSyncResource(appsync_resources::Kind),
-    /// One of the two Amazon CloudFront types [`cloudfront_resources`] creates: the
-    /// distribution, and the origin access control its origins reach a private bucket with.
-    /// Which of them it is travels with the owner, as it does for the types above.
-    CloudFrontResource(cloudfront_resources::Kind),
-    /// One of the two `AWS::ApplicationAutoScaling::*` types
-    /// [`application_auto_scaling`] registers in Application Auto Scaling: the scalable
-    /// target, and the scaling policy that steers one. Which of them it is travels with the
-    /// owner, as it does for the types above.
-    ApplicationAutoScaling(application_auto_scaling::Kind),
-    /// One of the two AppSync custom-domain types [`appsync_domain_names`] creates in
-    /// AppSync: the custom domain, and the mapping that makes a declared API answer on it.
-    /// Which of them it is travels with the owner, as it does for the types above.
-    AppSyncDomainName(appsync_domain_names::Kind),
-    /// One of the three `AWS::AppSync::*` types [`appsync_event_and_merged_apis`] creates in
-    /// AppSync beyond a GraphQL API's own estate: the Event API, a channel namespace of one,
-    /// and the link of a source API into a Merged API. Which of them it is travels with the
-    /// owner, as it does for the types above.
-    AppSyncEventOrMergedApi(appsync_event_and_merged_apis::Kind),
-    /// One of the five `AWS::ServiceDiscovery::*` types [`service_discovery`] creates in AWS
-    /// Cloud Map: an HTTP, a public DNS or a private DNS namespace, a service of one, and an
-    /// instance registered in a service. Which of them it is travels with the owner, as it
-    /// does for the types above.
-    ServiceDiscovery(service_discovery::Kind),
-    /// One of the five Amazon Athena types [`athena_resources`] creates: the workgroup a
-    /// stack's queries run in, the data catalog they are routed through, the query it saves
-    /// in that workgroup, the statement it prepares for that workgroup's queries and the
-    /// capacity reservation they run on. Which of them it is
-    /// travels with the owner, as it does for the types above.
-    Athena(athena_resources::Kind),
-    /// One of the three `AWS::MediaConvert::*` types [`mediaconvert_resources`] creates in AWS
-    /// Elemental MediaConvert: the queue a stack's jobs run in, the job template they are
-    /// created from, and the preset an output is written with. Which of them it is travels with
-    /// the owner, as it does for the types above.
-    MediaConvert(mediaconvert_resources::Kind),
-    /// `AWS::SSM::PatchBaseline`, whose arms are [`ssm_patch_baseline`]'s: the patch baseline
-    /// Systems Manager mints for the resource, together with the patch groups the declaration
-    /// registers it for.
-    SsmPatchBaseline,
-    /// One of the three `AWS::SageMaker::*` Studio types [`sagemaker_studio`] creates in the
-    /// Amazon SageMaker AI control plane: the domain, a user profile of one, and a shared space
-    /// in one. Which of them it is travels with the owner, so the algorithm resolves the type
-    /// once.
-    SageMakerStudio(sagemaker_studio::Kind),
-    /// One of the three `AWS::EFS::*` types [`efs_resources`] creates in Amazon EFS: the file
-    /// system, an access point of one, and the mount target a VPC's subnet reaches it through.
-    /// Which of them it is travels with the owner, so the algorithm resolves the type once.
-    EfsResource(efs_resources::Kind),
-    /// `AWS::RUM::AppMonitor`, whose arms are [`rum_app_monitor`]'s: the app monitor
-    /// CloudWatch RUM's own `CreateAppMonitor` makes under the name the stack decided, whose
-    /// `Id` that service mints, and which `DeleteAppMonitor` takes away.
-    RumAppMonitor,
-    /// One of the four `AWS::S3Files::*` types [`s3files_resources`] creates in the S3 Files
-    /// control plane: the file system, an access point of one, the resource policy on one, and
-    /// the mount target a VPC's subnet reaches it through. Which of them it is travels with
-    /// the owner, so the algorithm resolves the type once.
-    S3FilesResource(s3files_resources::Kind),
-}
-
-/// The owner of a template resource type, or `None` for a type this emulator leaves
-/// declared-only.
-pub(super) fn owner_for(resource_type: &str) -> Option<Owner> {
-    if resource_type == dynamodb_table::DYNAMODB_TABLE {
-        return Some(Owner::DynamodbTable);
-    }
-    if resource_type == dynamodb_table::global_table::DYNAMODB_GLOBAL_TABLE {
-        return Some(Owner::DynamodbGlobalTable);
-    }
-    if let Some(kind) = iam_policy::kind_of(resource_type) {
-        return Some(Owner::IamPolicy(kind));
-    }
-    if resource_type == lambda_alias::LAMBDA_ALIAS {
-        return Some(Owner::LambdaAlias);
-    }
-    if resource_type == lambda_event_invoke_config::LAMBDA_EVENT_INVOKE_CONFIG {
-        return Some(Owner::LambdaEventInvokeConfig);
-    }
-    if resource_type == lambda_event_source_mapping::LAMBDA_EVENT_SOURCE_MAPPING {
-        return Some(Owner::LambdaEventSourceMapping);
-    }
-    if resource_type == lambda_function::LAMBDA_FUNCTION {
-        return Some(Owner::LambdaFunction);
-    }
-    if resource_type == lambda_layer_version::LAMBDA_LAYER_VERSION {
-        return Some(Owner::LambdaLayerVersion);
-    }
-    if resource_type == lambda_permission::LAMBDA_PERMISSION {
-        return Some(Owner::LambdaPermission);
-    }
-    if resource_type == lambda_version::LAMBDA_VERSION {
-        return Some(Owner::LambdaVersion);
-    }
-    if let Some(kind) = logs_resources::kind_of(resource_type) {
-        return Some(Owner::LogsResource(kind));
-    }
-    if resource_type == iot_authorizer::IOT_AUTHORIZER {
-        return Some(Owner::IotAuthorizer);
-    }
-    if let Some(kind) = iot_provisioning_resources::kind_of(resource_type) {
-        return Some(Owner::IotProvisioningResource(kind));
-    }
-    if resource_type == iot_thing::IOT_THING {
-        return Some(Owner::IotThing);
-    }
-    if resource_type == iot_topic_rule::IOT_TOPIC_RULE {
-        return Some(Owner::IotTopicRule);
-    }
-    if let Some(kind) = ec2_vpc_network::kind_of(resource_type) {
-        return Some(Owner::Ec2VpcNetwork(kind));
-    }
-    if let Some(kind) = ec2_ipam::kind_of(resource_type) {
-        return Some(Owner::Ec2Ipam(kind));
-    }
-    if let Some(kind) = ec2_transit_gateway::kind_of(resource_type) {
-        return Some(Owner::Ec2TransitGateway(kind));
-    }
-    if let Some(kind) = ec2_network_plumbing::kind_of(resource_type) {
-        return Some(Owner::Ec2NetworkPlumbing(kind));
-    }
-    if resource_type == ec2_instance::EC2_INSTANCE {
-        return Some(Owner::Ec2Instance);
-    }
-    if resource_type == ec2_flow_log::EC2_FLOW_LOG {
-        return Some(Owner::Ec2FlowLog);
-    }
-    if resource_type == ec2_spot_fleet::EC2_SPOT_FLEET {
-        return Some(Owner::Ec2SpotFleet);
-    }
-    if resource_type == super::template::ECS_TASK_DEFINITION {
-        return Some(Owner::EcsTaskDefinition);
-    }
-    if let Some(kind) = cognito_identity_pool::kind_of(resource_type) {
-        return Some(Owner::CognitoIdentityPool(kind));
-    }
-    if let Some(kind) = cognito_user_pool::kind_of(resource_type) {
-        return Some(Owner::CognitoUserPool(kind));
-    }
-    if resource_type == nested_stack::CLOUDFORMATION_STACK {
-        return Some(Owner::NestedStack);
-    }
-    if resource_type == ecr_pull_through_cache_rule::ECR_PULL_THROUGH_CACHE_RULE {
-        return Some(Owner::EcrPullThroughCacheRule);
-    }
-    if resource_type == secretsmanager_rotation_schedule::SECRETSMANAGER_ROTATION_SCHEDULE {
-        return Some(Owner::SecretsManagerRotationSchedule);
-    }
-    if resource_type == secretsmanager_resource_policy::SECRETSMANAGER_RESOURCE_POLICY {
-        return Some(Owner::SecretsManagerResourcePolicy);
-    }
-    if resource_type == secretsmanager_secret::SECRETSMANAGER_SECRET {
-        return Some(Owner::SecretsManagerSecret);
-    }
-    if resource_type == step_functions_state_machine::STEP_FUNCTIONS_STATE_MACHINE {
-        return Some(Owner::StepFunctionsStateMachine);
-    }
-    if let Some(kind) = step_functions_versions_and_aliases::kind_of(resource_type) {
-        return Some(Owner::StepFunctionsVersionOrAlias(kind));
-    }
-    if let Some(kind) = apigateway_rest_api::kind_of(resource_type) {
-        return Some(Owner::ApiGatewayRestApi(kind));
-    }
-    if let Some(kind) = application_auto_scaling::kind_of(resource_type) {
-        return Some(Owner::ApplicationAutoScaling(kind));
-    }
-    if let Some(kind) = appconfig_resources::kind_of(resource_type) {
-        return Some(Owner::AppConfigResource(kind));
-    }
-    if let Some(kind) = appconfig_rollout::kind_of(resource_type) {
-        return Some(Owner::AppConfigRollout(kind));
-    }
-    if let Some(kind) = appsync_resources::kind_of(resource_type) {
-        return Some(Owner::AppSyncResource(kind));
-    }
-    if let Some(kind) = elastic_load_balancing::kind_of(resource_type) {
-        return Some(Owner::ElasticLoadBalancing(kind));
-    }
-    if resource_type == elbv2_listener_certificate::ELB_LISTENER_CERTIFICATE {
-        return Some(Owner::ElbListenerCertificate);
-    }
-    if let Some(kind) = cloudfront_resources::kind_of(resource_type) {
-        return Some(Owner::CloudFrontResource(kind));
-    }
-    if let Some(kind) = appsync_domain_names::kind_of(resource_type) {
-        return Some(Owner::AppSyncDomainName(kind));
-    }
-    if let Some(kind) = appsync_event_and_merged_apis::kind_of(resource_type) {
-        return Some(Owner::AppSyncEventOrMergedApi(kind));
-    }
-    if let Some(kind) = service_discovery::kind_of(resource_type) {
-        return Some(Owner::ServiceDiscovery(kind));
-    }
-    if let Some(kind) = athena_resources::kind_of(resource_type) {
-        return Some(Owner::Athena(kind));
-    }
-    if let Some(kind) = mediaconvert_resources::kind_of(resource_type) {
-        return Some(Owner::MediaConvert(kind));
-    }
-    if resource_type == ssm_patch_baseline::SSM_PATCH_BASELINE {
-        return Some(Owner::SsmPatchBaseline);
-    }
-    if let Some(kind) = efs_resources::kind_of(resource_type) {
-        return Some(Owner::EfsResource(kind));
-    }
-    if let Some(kind) = s3files_resources::kind_of(resource_type) {
-        return Some(Owner::S3FilesResource(kind));
-    }
-    if let Some(kind) = sagemaker_studio::kind_of(resource_type) {
-        return Some(Owner::SageMakerStudio(kind));
-    }
-    if resource_type == rum_app_monitor::RUM_APP_MONITOR {
-        return Some(Owner::RumAppMonitor);
-    }
-    provisioner_for(resource_type).map(Owner::Builtin)
 }
 
 /// Ask the services that own a Region's still-creating and still-deleting resources whether
@@ -3562,6 +3222,33 @@ pub async fn reconcile(
             reporting.in_progress,
             reporting.opening_reason,
         ));
+        // ...and every HOOK of this Region that targets the CREATE of this resource at
+        // PRE_PROVISION is invoked HERE: "PRE_PROVISION" is before the resource is
+        // provisioned, so the Hook's verdict is in before anything is asked of the service
+        // that owns the type — which is what lets a FAIL-mode Hook veto the resource, leaving
+        // nothing created anywhere for it ([`hooks::ran_before_create`], which records both
+        // events of each invocation it makes). A resource no Hook refuses goes on exactly as
+        // it did before.
+        if let Some(refused) = Box::pin(hooks::ran_before_create(
+            ctx,
+            region,
+            stack,
+            &resource,
+            &deployed_properties,
+            reporting.in_progress,
+            &mut outcome.transitions,
+        ))
+        .await
+        {
+            failed.push((resource.logical_id.clone(), reporting.action));
+            outcome.transitions.push(ResourceTransition::failed(
+                &resource,
+                reporting.failed,
+                refused,
+            ));
+            outcome.resources.push(resource);
+            continue;
+        }
         // ...and for a type whose replacement must be DELETE-BEFORE-CREATE, the resource it
         // replaces is taken down right after that opening transition, BEFORE the create: the
         // owning service cannot hold both at once — a subnet has exactly one route-table

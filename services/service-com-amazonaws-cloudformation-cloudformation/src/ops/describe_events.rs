@@ -95,18 +95,18 @@ const QUERY_CRITERIA_REQUIRED: &str =
 
 /// The `EventType` values this service reports (from the model's `EventType` enum).
 ///
-/// Four of the five: the stack's own status changes, the per-resource progress of an
-/// operation's walk, a resource transition the service that owns the resource refused, and a
+/// All five: the stack's own status changes, the per-resource progress of an
+/// operation's walk, a resource transition the service that owns the resource refused, a
 /// PRE-DEPLOYMENT validation the operation's plan did not pass ("Failures from
-/// CloudFormation Early Validations", `crate::state::early_validation`).
-/// `HOOK_INVOCATION_ERROR` ("Failures from CloudFormation Hook") is absent because nothing
-/// here invokes a Hook, so no event of that kind is ever recorded — rather than being
-/// reported for work nothing performed.
+/// CloudFormation Early Validations", `crate::state::early_validation`), and
+/// `HOOK_INVOCATION_ERROR` ("Failures from CloudFormation Hook") — the invocation of a Hook
+/// that did not pass its target ([`crate::state::provisioning::hooks`]).
 mod event_type {
     pub const STACK_EVENT: &str = "STACK_EVENT";
     pub const PROGRESS_EVENT: &str = "PROGRESS_EVENT";
     pub const PROVISIONING_ERROR: &str = "PROVISIONING_ERROR";
     pub const VALIDATION_ERROR: &str = "VALIDATION_ERROR";
+    pub const HOOK_INVOCATION_ERROR: &str = "HOOK_INVOCATION_ERROR";
 }
 
 /// `OperationEvent$ValidationFailureMode` for one: the member targets the failure-mode enum
@@ -133,6 +133,21 @@ fn is_failed_event(stored: &StoredEvent) -> bool {
         .resource_status
         .ends_with(crate::state::FAILED_SUFFIX)
         || stored.validation.is_some()
+        || reports_a_failed_hook(stored)
+}
+
+/// Whether this event reports the invocation of a Hook that did NOT pass its target: the Hook
+/// completed and failed validation, or it could not be run at all
+/// ([`crate::state::hook_results::hook_status`]).
+///
+/// Such an invocation is a failure of the operation — a `FAIL`-mode Hook stops provisioning
+/// the target — so it is both one of the events `EventFilter$FailedEvents` selects and the
+/// one kind of event the model's `HOOK_INVOCATION_ERROR` reports.
+fn reports_a_failed_hook(stored: &StoredEvent) -> bool {
+    stored.hook.as_ref().is_some_and(|hook| {
+        hook.status == crate::state::hook_results::hook_status::COMPLETE_FAILED
+            || hook.status == crate::state::hook_results::hook_status::FAILED
+    })
 }
 
 /// The `EventType` one recorded event carries.
@@ -140,6 +155,10 @@ fn event_type_of(stored: &StoredEvent) -> &'static str {
     if stored.validation.is_some() {
         // "Validation errors - Failures from CloudFormation Early Validations."
         event_type::VALIDATION_ERROR
+    } else if reports_a_failed_hook(stored) {
+        // "Hook invocation errors - Failures from CloudFormation Hook": an invocation that
+        // did not pass its target.
+        event_type::HOOK_INVOCATION_ERROR
     } else if is_stack_event(stored) {
         // The stack's own status changes: the operation opening, and how it ended.
         event_type::STACK_EVENT
@@ -159,8 +178,10 @@ fn event_type_of(stored: &StoredEvent) -> &'static str {
 /// An event reporting a PRE-DEPLOYMENT VALIDATION failure fills the validation members
 /// instead of the resource-status ones: nothing was done to the resource, so it has no status
 /// to report, and what the event says is which validation failed on it and why. The Hook
-/// members are absent for the reason [`event_type`] gives — nothing here invokes a Hook.
+/// members are the invocation the event reports, for an event that reports one
+/// ([`crate::state::StoredEvent::hook`]).
 fn operation_event_view(stored: &StoredEvent, operation: Option<&StoredOperation>) -> OperationEvent {
+    let hook = stored.hook.as_ref();
     OperationEvent {
         event_id: Some(stored.event_id.clone()),
         stack_id: Some(stored.stack_id.clone()),
@@ -186,11 +207,11 @@ fn operation_event_view(stored: &StoredEvent, operation: Option<&StoredOperation
         resource_status_reason: stored.resource_status_reason.clone(),
         resource_properties: stored.resource_properties.clone(),
         client_request_token: stored.client_request_token.clone(),
-        hook_type: None,
-        hook_status: None,
-        hook_status_reason: None,
-        hook_invocation_point: None,
-        hook_failure_mode: None,
+        hook_type: hook.map(|hook| hook.hook_type.clone()),
+        hook_status: hook.map(|hook| hook.status.clone()),
+        hook_status_reason: hook.and_then(|hook| hook.status_reason.clone()),
+        hook_invocation_point: hook.map(|hook| hook.invocation_point.clone()),
+        hook_failure_mode: hook.map(|hook| hook.failure_mode.clone()),
         detailed_status: crate::state::detailed_status_of(stored).map(str::to_string),
         // "Specifies how validation failures are handled": a validation that FAILED the
         // change set is one whose failure was handled by failing — the `FAIL` of the

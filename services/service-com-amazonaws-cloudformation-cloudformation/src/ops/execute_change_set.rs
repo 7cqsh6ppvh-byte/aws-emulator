@@ -359,6 +359,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // same breath: a resource this execution CREATES under a name another stack owns
             // fails in CloudFormation's own words ([`crate::state::physical_name`]).
             let managed = store.managed_physical_names(&request_region);
+            // ...and the HOOKS this Region has activated, read in the same breath: a resource
+            // this execution creates or changes is judged by them before anything is asked of
+            // the service that owns it ([`crate::state::provisioning::hooks`]).
+            let hooks = store.activated_hooks(&request_region);
 
             // A change set named beside a stack is addressed WITHIN that stack, so the stack
             // is resolved first: a request naming one this Region holds none of is refused
@@ -850,6 +854,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let provenance = crate::state::provisioning::StackProvenance {
                 managed_names: managed,
+                hooks,
                 // Executing a change set deploys a template over the resources the stack
                 // already has, so a resource whose change its provider refuses is put back
                 // the way it was — by this deployment where the stack RESTS in the failed

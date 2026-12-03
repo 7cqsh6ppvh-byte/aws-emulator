@@ -67,9 +67,14 @@ const NO_STATUS_REASON: &str = "";
 /// Whether a recorded event owes the bus a publication: one that reports a TRANSITION does,
 /// and one that reports a pre-deployment validation failure — about a resource nothing was
 /// done to, carrying no resource status — does not.
+///
+/// Neither does one that reports a HOOK INVOCATION against a resource
+/// ([`super::StoredEvent::hook`]): the event carries the status the resource's own action is
+/// already in progress under, and nothing about the resource changed because a Hook ran, so
+/// publishing it would report a status change that did not happen.
 #[must_use]
 pub fn owed_by(event: &super::StoredEvent) -> bool {
-    event.validation.is_none() && !event.resource_status.is_empty()
+    event.validation.is_none() && event.hook.is_none() && !event.resource_status.is_empty()
 }
 
 /// ONE claimed event: the Region it is published in, the stack it is about, WHAT kind of
@@ -290,6 +295,7 @@ mod tests {
             detailed_status: None,
             resource_properties: None,
             client_request_token: token.map(ToString::to_string),
+            hook: None,
             validation: None,
             failed_validation: false,
             owed_notification: None,

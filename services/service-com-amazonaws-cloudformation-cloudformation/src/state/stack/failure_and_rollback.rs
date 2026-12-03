@@ -407,6 +407,7 @@ impl StoredStack {
                     reason: event.reason.clone(),
                     detailed_status: event.detailed_status,
                     resource_properties: event.resource_properties.clone(),
+                    hook: event.hook.clone(),
                 })
             })
             .collect()

@@ -106,6 +106,10 @@ pub struct PlannedEvent {
     pub detailed_status: Option<&'static str>,
     /// `StackEvent$ResourceProperties`.
     pub resource_properties: Option<String>,
+    /// The HOOK INVOCATION this event reports, for one that reports an invocation against the
+    /// resource rather than a transition of it
+    /// ([`super::provisioning::hooks::HookInvocation`]); `None` for every other.
+    pub hook: Option<super::provisioning::hooks::HookInvocation>,
     /// Whether this event has been recorded on the stack's log already: the walk's events
     /// are recorded as the clock reaches them, so each one is written exactly once.
     pub recorded: bool,
@@ -120,6 +124,7 @@ impl PlannedEvent {
             reason: transition.reason.clone(),
             detailed_status: transition.detailed_status,
             resource_properties: transition.resource_properties.clone(),
+            hook: transition.hook.clone(),
             recorded: false,
         }
     }

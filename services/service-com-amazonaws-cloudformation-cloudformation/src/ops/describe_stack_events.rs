@@ -71,15 +71,19 @@ use crate::state::StoredEvent;
 
 /// One recorded event as the modelled `StackEvent` shape.
 ///
-/// The hook members are absent because nothing in this emulator produces them: no hooks
-/// run. `ResourceProperties` ("BLOB of the properties used to create the resource") is the
-/// properties document of the resource the event is about, which the stack's own events do
-/// not carry: a stack is not a resource the template declared properties for.
+/// The hook members are the invocation the event reports, for an event that reports one
+/// ([`crate::state::StoredEvent::hook`]): a Hook is invoked against a resource of a stack
+/// operation, and both halves of each invocation are recorded on that resource's event
+/// stream. An event that reports a transition of the resource carries none of them.
+/// `ResourceProperties` ("BLOB of the properties used to create the
+/// resource") is the properties document of the resource the event is about, which the stack's
+/// own events do not carry: a stack is not a resource the template declared properties for.
 ///
 /// `DetailedStatus` is the one decision every reader of an event shares
 /// ([`crate::state::detailed_status_of`]): `VALIDATION_FAILED` on the event of an operation
 /// a pre-deployment validation failed, whose `ResourceStatusReason` is what failed it.
 fn stack_event_view(stored: &StoredEvent) -> StackEvent {
+    let hook = stored.hook.as_ref();
     StackEvent {
         stack_id: stored.stack_id.clone(),
         event_id: stored.event_id.clone(),
@@ -93,12 +97,12 @@ fn stack_event_view(stored: &StoredEvent) -> StackEvent {
         resource_status_reason: stored.resource_status_reason.clone(),
         resource_properties: stored.resource_properties.clone(),
         client_request_token: stored.client_request_token.clone(),
-        hook_type: None,
-        hook_status: None,
-        hook_status_reason: None,
-        hook_invocation_point: None,
-        hook_invocation_id: None,
-        hook_failure_mode: None,
+        hook_type: hook.map(|hook| hook.hook_type.clone()),
+        hook_status: hook.map(|hook| hook.status.clone()),
+        hook_status_reason: hook.and_then(|hook| hook.status_reason.clone()),
+        hook_invocation_point: hook.map(|hook| hook.invocation_point.clone()),
+        hook_invocation_id: hook.map(|hook| hook.invocation_id.clone()),
+        hook_failure_mode: hook.map(|hook| hook.failure_mode.clone()),
         detailed_status: crate::state::detailed_status_of(stored).map(str::to_string),
     }
 }

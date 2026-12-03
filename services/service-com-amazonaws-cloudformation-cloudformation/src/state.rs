@@ -2004,6 +2004,15 @@ pub struct StoredEvent {
     /// `StackEvent$ResourceProperties`: "BLOB of the properties used to create the
     /// resource" — carried by a resource-level event, absent on the stack's own.
     pub resource_properties: Option<String>,
+    /// The HOOK INVOCATION this event reports, for an event that reports one
+    /// ([`provisioning::hooks::HookInvocation`]): a Hook is invoked AGAINST a resource of a
+    /// stack operation, so each invocation records two events on that resource — one as the
+    /// Hook is invoked and one when it has answered — each carrying the Hook members
+    /// `DescribeStackEvents` and `DescribeEvents` serialise from here.
+    ///
+    /// `None` for every event that reports a resource or stack TRANSITION, which is what the
+    /// resource status and reason beside it report.
+    pub hook: Option<provisioning::hooks::HookInvocation>,
     pub client_request_token: Option<String>,
     /// The validation failure this event reports, for an event that is one
     /// ([`StoredValidationFailure`]); `None` for every event that reports a resource or

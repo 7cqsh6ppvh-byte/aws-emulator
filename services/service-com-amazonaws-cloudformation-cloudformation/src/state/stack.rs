@@ -22,6 +22,10 @@ mod failure_and_rollback;
 /// length the build holds every file to.
 mod deletion_view;
 
+/// The events a HOOK INVOCATION against one of this stack's resources records
+/// ([`hook_events`]), in its own file for the same reason.
+mod hook_events;
+
 /// One stack, as this emulator persists it.
 #[derive(Debug, Clone)]
 pub struct StoredStack {
@@ -1473,6 +1477,9 @@ impl StoredStack {
             detailed_status,
             resource_properties,
             client_request_token,
+            // A transition of the resource, not a Hook invocation against it
+            // ([`hook_events`]).
+            hook: None,
             // A transition, not a validation result ([`Self::record_validation_failure`]).
             validation: None,
             // ...and one no pre-deployment validation failed: a failure of that stage is
@@ -1516,6 +1523,7 @@ impl StoredStack {
             resource_status: String::new(),
             resource_status_reason: None,
             detailed_status: None,
+            hook: None,
             resource_properties: None,
             client_request_token,
             validation: Some(validation),
@@ -1763,6 +1771,23 @@ impl StoredStack {
             let reason = event.reason.clone();
             let detailed_status = event.detailed_status;
             let resource_properties = event.resource_properties.clone();
+            let hook = event.hook.clone();
+            // An event of a HOOK INVOCATION against the resource reports the invocation
+            // rather than a transition of it, so it is recorded with the Hook members it
+            // carries ([`hook_events`]).
+            if let Some(invocation) = hook {
+                self.record_hook_event(
+                    at,
+                    &logical_id,
+                    &resource_type,
+                    &status,
+                    resource_properties,
+                    invocation,
+                    walk.operation_id.clone(),
+                    walk.client_request_token.clone(),
+                );
+                continue;
+            }
             self.record_resource_event(
                 at,
                 &logical_id,
@@ -2546,6 +2571,8 @@ impl StoredStack {
                 detailed_status: None,
                 // The stack is not a resource the template declared properties for.
                 resource_properties: None,
+                // ...and a phase of the stack is no Hook invocation either.
+                hook: None,
             },
         );
         self.cleanup_phase_reported_for = operation_id;
@@ -3982,6 +4009,12 @@ impl StoredStack {
             // ([`provisioning::StackProvenance::managed_names`]), and a deployment that
             // re-creates only this stack's own resources leaves it empty.
             managed_names: super::physical_name::ManagedNames::default(),
+            // ...and the Hooks the account has activated are the store's to read for the same
+            // reason: a stack holds no record of the Hooks another stack declared, so the
+            // operation that deploys a template a client SUBMITTED fills them in
+            // ([`provisioning::StackProvenance::hooks`]), and a deployment that puts records
+            // back — which asks for no resource action a Hook judges — leaves them empty.
+            hooks: Vec::new(),
             // What the deployment in flight declares each resource waits for, which is what
             // says whether a resource can be created yet
             // ([`provisioning::StackProvenance::dependencies`]).
