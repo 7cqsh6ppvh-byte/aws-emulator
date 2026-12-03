@@ -281,6 +281,13 @@ pub fn record_rollback(
         // revision reads it: a rollback moves the alias back by re-pointing it,
         // rather than by undoing anything.
         let declared_shift = lambda_traffic_shift::declared_shift(&compute_platform, &revision);
+        // And why that revision declares none, read beside it exactly as a
+        // client's own deployment of it reads it, so a rollback left with nothing
+        // to shift reports the same cause a client's deployment would.
+        let app_spec_rejection = (compute_platform == lambda_traffic_shift::COMPUTE_PLATFORM_LAMBDA
+            && declared_shift.is_none())
+            .then(|| lambda_traffic_shift::rejection_in_revision(&revision))
+            .flatten();
         // The lifecycle event hooks the revision it REDEPLOYS declares, read
         // exactly as a client's own deployment of that revision reads them: a
         // rollback runs the lifecycle events of the revision it puts back.
@@ -350,6 +357,7 @@ pub fn record_rollback(
             termination_wait_millis,
             instance_termination_wait_time_started: false,
             lambda_traffic_shift: declared_shift,
+            app_spec_rejection,
             awaits_revision_fetch,
             // The rollback performs its own shift; it has nothing of its own to
             // put back.

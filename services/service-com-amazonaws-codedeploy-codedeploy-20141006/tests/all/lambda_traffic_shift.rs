@@ -12,6 +12,9 @@
 use serde_json::{json, Value};
 
 use crate::codedeploy_lifecycle::{terminal_deployment, Emulator};
+use crate::lambda_appspec_rejection_message::{
+    no_resources_app_spec_message, unparseable_app_spec_message, APP_SPEC_FAILURE_PREFIX,
+};
 
 /// The service role every deployment group here is created with; CodeDeploy only
 /// stores it.
@@ -193,14 +196,6 @@ fn raw_string_revision(content: &str) -> Value {
     json!({"revisionType": "String", "string": {"content": content}})
 }
 
-/// AWS's fixed sentence for the `INVALID_LAMBDA_CONFIGURATION` error code, spelled
-/// out here as a client matching on it reads it: it names neither the deployment
-/// nor the content it was handed, and says that the AppSpec file is what could not
-/// be read — which is how a client tells this cause from the others that share the
-/// code.
-const INVALID_LAMBDA_CONFIGURATION_MESSAGE: &str = "The deployment failed because the AppSpec \
-     file that specifies the AWS Lambda deployment configuration is missing or has an invalid \
-     format";
 
 /// Create a deployment of `revision` and answer its minted id.
 async fn deploy(emulator: &Emulator, application: &str, group: &str, revision: Value) -> String {
@@ -380,13 +375,17 @@ async fn a_revision_that_declares_no_shift_moves_no_alias() {
     // resource states no properties, content that is no document, and an AppSpec
     // naming the OTHER alias (which moves instead). Only the last declares a
     // shift, so only the last can succeed.
-    let cases: &[(&str, Value, &str, &str, &str)] = &[
+    // A failing row also states the message its own cause carries, which is what
+    // tells the causes sharing the one error code apart (see
+    // `crate::lambda_appspec_rejection_message`).
+    let cases: Vec<(&str, Value, &str, &str, &str, String)> = vec![
         (
             "an AppSpec that declares no resource",
             app_spec_revision("version: 0.0"),
             "1",
             "1",
             "Failed",
+            no_resources_app_spec_message(),
         ),
         (
             "an AppSpec of another compute platform",
@@ -396,6 +395,7 @@ async fn a_revision_that_declares_no_shift_moves_no_alias() {
             "1",
             "1",
             "Failed",
+            APP_SPEC_FAILURE_PREFIX.to_string(),
         ),
         (
             "an AppSpec whose Lambda resource states no properties",
@@ -405,13 +405,15 @@ async fn a_revision_that_declares_no_shift_moves_no_alias() {
             "1",
             "1",
             "Failed",
+            APP_SPEC_FAILURE_PREFIX.to_string(),
         ),
         (
             "content that is no document at all",
-            app_spec_revision("\tnot: a document\n"),
+            app_spec_revision("version: 0.0\nResources: [{\"broken\": {\"Type\": \nhooks - - :\n"),
             "1",
             "1",
             "Failed",
+            unparseable_app_spec_message(),
         ),
         (
             "an AppSpec naming the other alias",
@@ -419,10 +421,11 @@ async fn a_revision_that_declares_no_shift_moves_no_alias() {
             "1",
             "2",
             "Succeeded",
+            String::new(),
         ),
     ];
 
-    for (case, revision, live, canary, expected) in cases {
+    for (case, revision, live, canary, expected, message) in &cases {
         let deployment_id = deploy(&emulator, "undeclared", &group, revision.clone()).await;
         let info = terminal_deployment(&emulator, &deployment_id, case).await;
         assert_eq!(
@@ -438,8 +441,8 @@ async fn a_revision_that_declares_no_shift_moves_no_alias() {
             );
             assert_eq!(
                 info["errorInformation"]["message"].as_str(),
-                Some(INVALID_LAMBDA_CONFIGURATION_MESSAGE),
-                "case {case:?}: expected that failure's own sentence, got {:?}",
+                Some(message.as_str()),
+                "case {case:?}: expected that cause's own message {message:?}, got {:?}",
                 info["errorInformation"]["message"]
             );
         }

@@ -356,6 +356,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let declared_shift = requested_revision
             .as_ref()
             .and_then(crate::state::lambda_traffic_shift::declared_in_revision);
+        // And WHY it declares none, read here beside it and out of the same
+        // content: a deployment left with nothing to shift reports which step of
+        // reading that file left it with nothing, and that is read once — here —
+        // rather than by parsing caller-supplied content again later.
+        let revision_rejection = requested_revision
+            .as_ref()
+            .filter(|_| declared_shift.is_none())
+            .and_then(crate::state::lambda_traffic_shift::rejection_in_revision);
         // And the REPLACEMENT TASK SET it declares, read here for the same reason:
         // an Amazon ECS deployment's revision is the AppSpec too, and what it
         // declares is the task set the deployment installs. Whether the deployment
@@ -589,6 +597,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let lambda_traffic_shift = declared_shift.filter(|_| {
                 compute_platform == crate::state::lambda_traffic_shift::COMPUTE_PLATFORM_LAMBDA
             });
+            // And why it declares none, held beside it and for the same platform.
+            let app_spec_rejection = revision_rejection.filter(|_| {
+                compute_platform == crate::state::lambda_traffic_shift::COMPUTE_PLATFORM_LAMBDA
+            });
             // The lifecycle event hooks this deployment runs: the validation
             // functions its revision's AppSpec declares for the events its
             // compute platform runs through one. Each is invoked while the
@@ -657,6 +669,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 termination_wait_millis,
                 instance_termination_wait_time_started: false,
                 lambda_traffic_shift,
+                app_spec_rejection,
                 // Whether the deployment still has to FETCH its revision before it
                 // can perform anything: a revision that names an S3 object keeps
                 // the AppSpec in that object (`state::s3_revision`).

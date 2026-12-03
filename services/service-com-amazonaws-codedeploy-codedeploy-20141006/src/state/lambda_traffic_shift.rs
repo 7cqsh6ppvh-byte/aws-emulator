@@ -43,7 +43,8 @@ use super::{
 };
 
 pub use super::appspec::{
-    declared_in_revision, declared_shift, LambdaTrafficShift, COMPUTE_PLATFORM_LAMBDA,
+    declared_in_revision, declared_shift, rejection_in_revision, AppSpecRejection,
+    LambdaTrafficShift, COMPUTE_PLATFORM_LAMBDA,
 };
 
 /// The `ErrorCode` a deployment that could not carry out its Lambda traffic shift
@@ -58,19 +59,55 @@ pub const ERROR_CODE_INVALID_LAMBDA_FUNCTION: &str = "INVALID_LAMBDA_FUNCTION";
 /// (`smithy_query(query="shape",shape="ErrorCode")` carries it).
 pub const ERROR_CODE_INVALID_LAMBDA_CONFIGURATION: &str = "INVALID_LAMBDA_CONFIGURATION";
 
-/// The message that goes with [`ERROR_CODE_INVALID_LAMBDA_CONFIGURATION`]: the
-/// document the deployment was handed carries no Lambda deployment configuration
-/// it could read — it is not an AppSpec at all, or it is one that declares no
-/// Lambda function to shift traffic for.
+/// The opening statement of every [`ERROR_CODE_INVALID_LAMBDA_CONFIGURATION`]
+/// failure of a revision's own AppSpec content: the document the deployment was
+/// handed carries no Lambda deployment configuration it could read.
 ///
-/// A FIXED sentence, naming neither the deployment nor the content it was given:
-/// what a client has to change is the AppSpec it sent, and the whole of that is in
-/// the request it made. Other causes share this error code — a configuration whose
-/// values do not match the function's own state — and this sentence is what tells
-/// a client it was the FILE that could not be read.
-pub const INVALID_LAMBDA_CONFIGURATION_MESSAGE: &str =
+/// FIXED text naming neither the deployment nor the content it was given — what a
+/// client has to change is the AppSpec it sent, and the whole of that is in the
+/// request it made — and the first of the two parts such a message is composed
+/// of: this statement says the FILE was what could not be used, and the clause
+/// that follows it says which step of reading that file rejected it (see
+/// [`invalid_lambda_configuration_message`]).
+pub const INVALID_LAMBDA_CONFIGURATION_PREFIX: &str =
     "The deployment failed because the AppSpec file that specifies the AWS Lambda deployment \
-     configuration is missing or has an invalid format";
+     configuration is missing or has an invalid configuration.";
+
+/// The cause clause for content that is no document at all: nothing of the file
+/// was read, so its syntax is what a client has to fix.
+pub const APP_SPEC_UNPARSEABLE_CLAUSE: &str =
+    "The input AppSpec file is a not well-formed yaml. The template cannot be parsed.";
+
+/// The cause clause for a document that states no `Resources` section: the file
+/// parsed, and the section the deployed resources are declared in is what a
+/// client has to add.
+pub const APP_SPEC_NO_RESOURCES_CLAUSE: &str =
+    "A Resources section must be specified in the Lambda AppSpec file.";
+
+/// The message a deployment whose revision's AppSpec declared no traffic shift
+/// fails with: [`INVALID_LAMBDA_CONFIGURATION_PREFIX`] followed by the clause for
+/// the step of reading that file which rejected it.
+///
+/// Several causes share [`ERROR_CODE_INVALID_LAMBDA_CONFIGURATION`], so the
+/// message is the only thing that tells them apart: a client triaging a failed
+/// release reads it to learn whether the file's SYNTAX is broken (fix the YAML) or
+/// whether it parsed and declares no resources (add the section). Content that
+/// parses and does state that section fails on what the section declares rather
+/// than on a step of reading the file, and carries the shared statement alone.
+#[must_use]
+pub fn invalid_lambda_configuration_message(rejection: AppSpecRejection) -> String {
+    match rejection {
+        AppSpecRejection::Unparseable => {
+            format!("{INVALID_LAMBDA_CONFIGURATION_PREFIX} {APP_SPEC_UNPARSEABLE_CLAUSE}")
+        }
+        AppSpecRejection::NoResourcesSection => {
+            format!("{INVALID_LAMBDA_CONFIGURATION_PREFIX} {APP_SPEC_NO_RESOURCES_CLAUSE}")
+        }
+        AppSpecRejection::NoResourceDeclaration => {
+            INVALID_LAMBDA_CONFIGURATION_PREFIX.to_string()
+        }
+    }
+}
 
 /// The failure a deployment has come to because its revision declared no traffic
 /// shift for it to perform, or `None` when it has come to none.
@@ -83,7 +120,10 @@ pub const INVALID_LAMBDA_CONFIGURATION_MESSAGE: &str =
 /// all leave it with nothing to deploy. Such a deployment cannot reach a
 /// successful outcome, since nothing was shifted; it ends FAILED carrying this
 /// error information instead, from the one place a deployment's outcome is decided
-/// ([`ComAmazonawsCodedeployCodedeploy20141006State::advance_clock`]).
+/// ([`ComAmazonawsCodedeployCodedeploy20141006State::advance_clock`]), and WHICH
+/// step of reading the file left it with nothing is what the message says
+/// ([`invalid_lambda_configuration_message`]), read where the document itself was
+/// ([`rejection_in_revision`]).
 ///
 /// Three deployments are owed nothing here: one of another compute platform (an
 /// EC2/on-premises deployment installs the bundle on its instances and declares no
@@ -102,10 +142,10 @@ pub fn undeclared_shift_failure(deployment: &Deployment) -> Option<ErrorInformat
     {
         return None;
     }
-    super::appspec::revision_content(deployment.revision.as_ref()?)?;
+    let rejection = deployment.app_spec_rejection?;
     Some(ErrorInformation {
         code: Some(ERROR_CODE_INVALID_LAMBDA_CONFIGURATION.to_string()),
-        message: Some(INVALID_LAMBDA_CONFIGURATION_MESSAGE.to_string()),
+        message: Some(invalid_lambda_configuration_message(rejection)),
     })
 }
 

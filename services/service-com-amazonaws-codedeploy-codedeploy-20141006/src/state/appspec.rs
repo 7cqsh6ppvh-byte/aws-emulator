@@ -226,6 +226,75 @@ pub fn declared_in_app_spec(content: &str) -> Option<LambdaTrafficShift> {
     declaration_in_app_spec(content, LAMBDA_FUNCTION_RESOURCE_TYPE, lambda_shift_of)
 }
 
+/// WHICH step of reading an AppSpec the content failed at, for content that
+/// declared nothing a deployment could carry out.
+///
+/// An AppSpec is read in steps — the content is read as a document, that
+/// document's `Resources` section is found, and the resource declared in it is
+/// read — and a deployment that fails on the content reports which of those steps
+/// rejected it (see
+/// [`super::lambda_traffic_shift::invalid_lambda_configuration_message`]), since
+/// one error code covers all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppSpecRejection {
+    /// The content is no document at all: it could not be parsed, or it lies
+    /// outside the bounds this emulator parses one within, so nothing of it was
+    /// walked.
+    Unparseable,
+    /// The content IS a document, and it states no `Resources` section for the
+    /// resources a revision deploys to be declared in.
+    NoResourcesSection,
+    /// The content is a document that states a `Resources` section, which
+    /// declares no resource of the kind the deployment's platform deploys, or
+    /// declares one whose properties do not describe what it deploys.
+    NoResourceDeclaration,
+}
+
+/// Which step of reading an AppSpec `content` failed at; see
+/// [`AppSpecRejection`].
+///
+/// Asked only of content a deployment read nothing out of: content that declares
+/// what it deploys fails no step, and this never speaks for it.
+#[must_use]
+pub fn rejection_of_app_spec(content: &str) -> AppSpecRejection {
+    if !within_bounds(content) || !parses_within_depth(content) {
+        return AppSpecRejection::Unparseable;
+    }
+    let Ok(documents) = ::yaml_rust2::YamlLoader::load_from_str(content) else {
+        return AppSpecRejection::Unparseable;
+    };
+    if documents.iter().any(states_resources_section) {
+        AppSpecRejection::NoResourceDeclaration
+    } else {
+        AppSpecRejection::NoResourcesSection
+    }
+}
+
+/// Which step of reading its AppSpec a revision that declared NOTHING failed at,
+/// or `None` for a revision that keeps its document where this emulator does not
+/// read it.
+///
+/// Asked where the declaration itself is read — ONCE, when the deployment is
+/// recorded, off the store ([`declared_shift`] is that read) — and of a revision
+/// whose content declared nothing, so the failure such a deployment reports is
+/// fixed by the revision it was created with and no later request parses
+/// caller-supplied content again.
+#[must_use]
+pub fn rejection_in_revision(revision: &RevisionLocation) -> Option<AppSpecRejection> {
+    Some(rejection_of_app_spec(revision_content(revision)?))
+}
+
+/// Whether one document of a stream STATES the section the resources a revision
+/// deploys are declared in.
+///
+/// The key with no value states no section: such a document names it and declares
+/// nothing under it, which leaves a deployment the same nothing a document that
+/// never named it leaves.
+fn states_resources_section(document: &Yaml) -> bool {
+    mapping_get(document, RESOURCES_KEY)
+        .is_some_and(|resources| !matches!(resources, Yaml::Null | Yaml::BadValue))
+}
+
 /// The declaration of `resource_type` an AppSpec document carries, as `properties`
 /// reads it, or `None` for content that carries none — including content that is no
 /// YAML (or JSON, which YAML 1.2 is a superset of) document at all, and content

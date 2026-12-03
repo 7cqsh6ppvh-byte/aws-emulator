@@ -1666,6 +1666,16 @@ pub struct Deployment {
     /// when the deployment was recorded; `None` for a deployment whose revision
     /// declares none (see [`appspec::declared_shift`]).
     pub lambda_traffic_shift: Option<appspec::LambdaTrafficShift>,
+    /// WHY that revision declared no shift, read beside it out of the same
+    /// content and at the same instant; `None` for a revision that declared one
+    /// and for one that carries no document this emulator reads (see
+    /// [`appspec::rejection_in_revision`]).
+    ///
+    /// Held rather than re-read, exactly as the shift itself is: a deployment
+    /// that fails on its AppSpec reports WHICH step of reading that file rejected
+    /// it ([`lambda_traffic_shift::invalid_lambda_configuration_message`]), and no
+    /// later request parses caller-supplied content again to say so.
+    pub app_spec_rejection: Option<appspec::AppSpecRejection>,
     /// Whether this deployment still owes the FETCH of a revision that keeps its
     /// AppSpec outside the request — the `S3` revision form (see
     /// [`s3_revision`]). The fetch falls due when the deployment starts, and what
