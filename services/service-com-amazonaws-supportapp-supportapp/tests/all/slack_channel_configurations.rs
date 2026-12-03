@@ -100,6 +100,26 @@ pub(crate) struct Emulator {
 
 impl Emulator {
     pub(crate) fn new() -> Self {
+        let emulator = Self::as_mounted();
+        // Mounting the Organizations control plane establishes the organization the
+        // emulated account belongs to, so that store is cleared again right after: what
+        // these cases arrange — and refuse — is the membership itself, which
+        // [`Emulator::create_organization`] then establishes over the wire.
+        *emulator
+            .engine
+            .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
+            .lock() = Default::default();
+        emulator
+    }
+
+    /// Both services on one fresh engine, with their stores left exactly as MOUNTING
+    /// them leaves them: nothing is cleared and nothing is arranged.
+    ///
+    /// The membership the Organizations control plane records at mount is the one the
+    /// emulated account holds by default on the production router, so a suite whose rule
+    /// is about that default membership starts here rather than from the cleared store
+    /// [`Emulator::new`] hands back (see [`crate::joined_organization_membership`]).
+    pub(crate) fn as_mounted() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         // Signatures are not what these tests are about; the router still routes by the
@@ -111,13 +131,6 @@ impl Emulator {
                 engine.clone(),
             ),
         );
-        // Mounting the Organizations control plane establishes the organization the
-        // emulated account belongs to, so that store is cleared again right after: what
-        // these cases arrange — and refuse — is the membership itself, which
-        // [`Emulator::create_organization`] then establishes over the wire.
-        *engine
-            .state::<service_com_amazonaws_organizations_awsorganizationsv20161128::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State>()
-            .lock() = Default::default();
         Self { router, engine }
     }
 

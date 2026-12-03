@@ -155,6 +155,15 @@ pub struct OrganizationsStoreUnavailable;
 /// for one of its other member accounts. A store that cannot be reached at all is told
 /// apart from both, as [`OrganizationsStoreUnavailable`].
 ///
+/// Which organization holds the account is asked of that service's own accessor,
+/// `caller_organization`, and never of the individual slots it is recorded in: an account
+/// comes to belong to an organization either by creating one or by joining one another
+/// account manages, so a reader that names one slot answers "no organization" for a
+/// membership the store holds, and answers it differently from the Organizations
+/// operations that read the same state. This is the same rule the IAM read of
+/// [`authorization`] follows — the other service's collection rule is reached through
+/// that service's accessor, where it lives.
+///
 /// A one-directional, guard-free read of another service's store: it takes that store's
 /// lock, holds no other while it does and hands back a copied value, so it is called
 /// with NO guard of this service's own store held. Nothing is written — membership of an
@@ -168,16 +177,16 @@ pub fn caller_account_type<Eng: Send + Sync + 'static>(
         )
         .ok_or(OrganizationsStoreUnavailable)?;
     let organizations = organizations.lock();
-    let Some(organization) = organizations.organization.as_ref() else {
+    let Some(organization) = organizations.caller_organization() else {
         return Ok(None);
     };
-    let caller = ::engine::emulator_account_id();
-    if organization.master_account_id == caller {
+    // The role is the organization record's own: the account that manages it is the one
+    // the record names as its management account, and every other account the
+    // organization holds is a member of it.
+    if organization.master_account_id == ::engine::emulator_account_id() {
         Ok(Some(ACCOUNT_TYPE_MANAGEMENT))
-    } else if organizations.accounts.contains_key(caller) {
-        Ok(Some(ACCOUNT_TYPE_MEMBER))
     } else {
-        Ok(None)
+        Ok(Some(ACCOUNT_TYPE_MEMBER))
     }
 }
 
