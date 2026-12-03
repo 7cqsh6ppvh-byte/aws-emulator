@@ -68,7 +68,8 @@
 //! machine and `events:PutEvents` for an event bus — whose request also carries the
 //! members the target's own parameters for that kind state ([`deliver`]), and
 //! `ecs:RunTask` for a cluster, whose whole request its parameters are
-//! ([`super::ecs_run_task`]). A UNIVERSAL
+//! ([`super::ecs_run_task`]), and `sagemaker:StartPipelineExecution` for a pipeline, whose
+//! parameters are the started run's own ([`super::sagemaker_pipeline`]). A UNIVERSAL
 //! target names the CALL itself
 //! (`arn:aws:scheduler:::aws-sdk:<service>:<operation>`), and the invocation is that
 //! operation with the input as its own request ([`super::universal_target`]). The call
@@ -101,8 +102,8 @@
 //! the attempt made, the target call that failed, the invocation given up on and the
 //! dead-letter write ([`super::schedule_metrics`]).
 //!
-//! The remaining templated target kinds (the Kinesis stream and the
-//! SageMaker pipeline) are NOT invoked here: an occurrence whose target
+//! The one remaining templated target kind (the Kinesis stream) is NOT invoked here: an
+//! occurrence whose target
 //! kind this does not invoke is recorded as not attempted — never as delivered, and
 //! never as a failure of a call nothing made. The same holds for a universal target
 //! naming an operation this emulator makes no call for.
@@ -122,6 +123,10 @@ use super::ecs_run_task::{
     ECS_ARN_NAMESPACE, RUN_TASK_ACTION,
 };
 use super::event_bridge_target::{event_identity, names_event_bus, EventIdentity, EVENTS_ARN_NAMESPACE};
+use super::sagemaker_pipeline::{
+    names_pipeline, start_pipeline_execution, start_pipeline_execution_request,
+    SAGEMAKER_ARN_NAMESPACE, START_PIPELINE_EXECUTION_ACTION,
+};
 use super::schedule_metrics::{
     ScheduleMetrics, INVOCATIONS_FAILED_TO_BE_SENT_TO_DEAD_LETTER_COUNT,
     INVOCATIONS_SENT_TO_DEAD_LETTER_COUNT, INVOCATION_ATTEMPT_COUNT, INVOCATION_DROPPED_COUNT,
@@ -959,7 +964,14 @@ async fn attempt(
     // What is reported is the failed EVENT — the request the attempt carried to the
     // target's own API ([`failed_event`]) — rather than the bare payload the target
     // was to be handed.
-    let event = failed_event(callback, &pending.target, &pending.region, &body).await;
+    let event = failed_event(
+        callback,
+        &pending.target,
+        &pending.region,
+        &pending.execution_id,
+        &body,
+    )
+    .await;
     dead_letter(
         callback,
         metrics,
@@ -1069,7 +1081,17 @@ async fn perform(
         }
     }
     match called {
-        Called::Templated(_) => deliver(callback, region, &parsed, &pending.target, body).await,
+        Called::Templated(_) => {
+            deliver(
+                callback,
+                region,
+                &parsed,
+                &pending.target,
+                &pending.execution_id,
+                body,
+            )
+            .await
+        }
         Called::Universal(call) => call.invoke(callback, region).await,
     }
 }
@@ -1138,6 +1160,7 @@ fn invoking_action(target: &::service_common::arn::Arn<'_>) -> Option<&'static s
         STATES_ARN_NAMESPACE => Some(START_EXECUTION_ACTION),
         EVENTS_ARN_NAMESPACE if names_event_bus(target) => Some(PUT_EVENTS_ACTION),
         ECS_ARN_NAMESPACE if names_cluster(target) => Some(RUN_TASK_ACTION),
+        SAGEMAKER_ARN_NAMESPACE if names_pipeline(target) => Some(START_PIPELINE_EXECUTION_ACTION),
         _ => None,
     }
 }
@@ -1387,11 +1410,14 @@ const DETAIL_MEMBER: &str = "Detail";
 /// that replay does not state.
 ///
 /// `region` is the schedule's, for an ARN carrying no Region label of its own — the same
-/// fallback the invocation itself is made in ([`perform`]).
+/// fallback the invocation itself is made in ([`perform`]) — and `execution_id` names the
+/// invocation, which is a member of the request for the one kind whose call carries an
+/// idempotency token.
 async fn failed_event(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     target: &Target,
     region: &str,
+    execution_id: &str,
     payload: &str,
 ) -> String {
     let text = |value: &str| ::serde_json::Value::String(value.to_string());
@@ -1472,6 +1498,12 @@ async fn failed_event(
                 return payload.to_string();
             };
             return request.to_string();
+        }
+        SAGEMAKER_ARN_NAMESPACE if names_pipeline(&parsed) => {
+            // The same for a pipeline target: the failed event is the
+            // `StartPipelineExecution` the attempt carried, written once for both
+            // ([`super::sagemaker_pipeline::start_pipeline_execution_request`]).
+            return start_pipeline_execution_request(target, execution_id).to_string();
         }
         // A kind this emulator does not invoke, no call of which ever fails: nothing
         // is attempted for it, so nothing of it is dead-lettered either.
@@ -1638,11 +1670,17 @@ async fn dead_letter(
 
 /// Hand `body` to the target `target.arn` names, through the one API that target's
 /// service is invoked by, and answer what the call came to.
+///
+/// `execution_id` names the INVOCATION this attempt belongs to, for the one kind whose
+/// call carries an idempotency token: every attempt of one invocation carries the same
+/// one, so a second attempt does not start a second run
+/// ([`super::sagemaker_pipeline`]).
 async fn deliver(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
     parsed: &::service_common::arn::Arn<'_>,
     target: &Target,
+    execution_id: &str,
     body: &str,
 ) -> Attempt {
     let arn = target.arn.as_str();
@@ -1706,6 +1744,9 @@ async fn deliver(
         }
         ECS_ARN_NAMESPACE if names_cluster(parsed) => {
             run_task(callback, region, target, body).await
+        }
+        SAGEMAKER_ARN_NAMESPACE if names_pipeline(parsed) => {
+            start_pipeline_execution(callback, region, target, execution_id).await
         }
         vendor => Attempt::NotAttempted(format!(
             "this emulator does not invoke a target of {vendor}"

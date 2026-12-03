@@ -405,16 +405,24 @@ pub(crate) fn failure_of_entry(code: &str, message: &str, retryable: bool) -> Fa
 pub(crate) fn failure_of_answer(
     answered: &::service_com_amazonaws_sfn_awsstepfunctions::state::integration::Answered,
 ) -> Failure {
-    use ::service_common::error_type_locator::{shape_named, SHAPE_DISCRIMINATOR};
-
-    let status = answered.status();
-    let payload = answered.payload();
     // The class as the INVOKED service's own client would name it: the legacy query code
     // where that service answers one, and the error shape it named otherwise.
     let error_type = answered
         .query_error_code()
         .or_else(|| answered.error_type().map(ToString::to_string));
-    let error_type = error_type.as_deref();
+    failure_of_raw(answered.status(), error_type.as_deref(), answered.payload())
+}
+
+/// The same reading, over an answer a caller holds the three parts of rather than one of
+/// that type: the status, the error shape the answer named — the legacy query code where
+/// the answering service answers one — and the body.
+///
+/// The seam for an invocation made over the in-process transport WITHOUT that type: a
+/// templated target whose call is one signed request of its own
+/// ([`super::sagemaker_pipeline`]) reads its answer here, so one raw answer is read into a
+/// failure in one place however the call was made.
+pub(crate) fn failure_of_raw(status: u16, error_type: Option<&str>, payload: &[u8]) -> Failure {
+    use ::service_common::error_type_locator::{shape_named, SHAPE_DISCRIMINATOR};
 
     // The body as the document it carries, whichever of the two forms a refusal of one
     // of this emulator's services comes in: the JSON document itself, or the flat object

@@ -28,7 +28,9 @@
 //! [`event_bridge_target`]. A target naming an ECS CLUSTER is a templated ECS
 //! target, whose parameters carry one requirement across two members:
 //! [`ecs_target`], and whose occurrence RUNS the task those parameters describe:
-//! [`ecs_run_task`]. The SIZE of the payload a target is handed —
+//! [`ecs_run_task`]. A target naming a SageMaker PIPELINE is a templated SageMaker target,
+//! whose occurrence STARTS a run of that pipeline with the parameters it carries:
+//! [`sagemaker_pipeline`]. The SIZE of the payload a target is handed —
 //! `Target$Input`'s service maximum, which the model does not state — is
 //! [`target_input`].
 //!
@@ -53,6 +55,7 @@ mod ecs_target;
 mod event_bridge_target;
 mod kms_key;
 mod occurrence;
+mod sagemaker_pipeline;
 mod schedule_definition;
 mod server_defaults;
 mod target_arn;

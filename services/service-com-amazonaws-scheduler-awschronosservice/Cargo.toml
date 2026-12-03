@@ -133,6 +133,12 @@ service-com-amazonaws-kms-trentservice = { workspace = true }
 # and `DescribeTasks` report for that cluster, which is what the occurrence's `RunTask`
 # leaves behind.
 service-com-amazonaws-ecs-amazonec2containerservicev20141113 = { workspace = true }
+# Amazon SageMaker, mounted beside this one on that same engine: a schedule whose target is
+# a PIPELINE is asserted where a client observes the run — in what
+# `ListPipelineExecutions`, `DescribePipelineExecution` and
+# `ListPipelineParametersForExecution` report for that pipeline, which is what the
+# occurrence's `StartPipelineExecution` leaves behind.
+service-com-amazonaws-sagemaker-sagemaker = { workspace = true }
 # AWS Fault Injection Service, mounted beside this one on that same engine: a schedule
 # whose UNIVERSAL target names one of its operations is asserted where that service holds
 # the effect — the tags its own reader reports for the experiment template the call acts
