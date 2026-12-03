@@ -17,7 +17,7 @@ use std::time::SystemTime;
 
 use ::service_com_amazonaws_connectparticipant_amazonconnectparticipantservicelambda as participant;
 
-use super::integration_target::LAMBDA_VENDOR;
+use super::integration_target::function_region;
 use super::ChatContactRecord;
 
 /// The name a refusal of `StartContactMediaProcessing` spells the processor member by, as the
@@ -70,17 +70,13 @@ impl ChatContactRecord {
 }
 
 /// The Region the processor `processor_arn` is invoked in: the Region its own ARN names, and
-/// the Region the request was signed for when the ARN names none of its own.
-///
-/// Read through `service_common::arn::region_of`, so a Region field that is not a Region
-/// LABEL — one that could re-point or truncate an endpoint's authority — is reported as no
-/// Region at all and the request's own Region stands in. No text of a request can therefore
-/// steer where a processor is reached.
+/// the Region the request was signed for when the ARN names none of its own
+/// ([`super::integration_target::function_region`], the one reading every invoked integration
+/// target's Region is resolved through — so no text of a request can steer where a processor
+/// is reached).
 #[must_use]
 pub fn processor_region(processor_arn: &str, request_region: &str) -> String {
-    ::service_common::arn::region_of(processor_arn, LAMBDA_VENDOR)
-        .unwrap_or(request_region)
-        .to_string()
+    function_region(processor_arn, request_region)
 }
 
 /// The processor the Connect Participant Service is handed for one chat.

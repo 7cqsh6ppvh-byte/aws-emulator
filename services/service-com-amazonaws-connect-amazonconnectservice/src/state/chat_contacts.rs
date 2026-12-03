@@ -311,7 +311,8 @@ pub fn chat_duration(minutes: Option<i32>) -> Duration {
 /// What `instance` is configured with travels with it, because the operations that act on
 /// those rules are the participant service's while the configuration is this service's:
 /// which message content types the contact was started with, whether its files may be
-/// shared at all, and what the instance allows to be attached to a chat.
+/// shared at all, what the instance allows to be attached to a chat, and the scanner its
+/// attached files are held to.
 pub fn chat_session_for(
     record: &ChatContactRecord,
     instance: &InstanceRecord,
@@ -321,6 +322,7 @@ pub fn chat_session_for(
         attachments_shared: instance.chat_attachments_shared(),
         supported_messaging_content_types: record.supported_messaging_content_types.clone(),
         attached_file_limits: chat_attached_file_limits(instance),
+        file_scanner: super::chat_file_scanner_for(instance),
         ..participant::state::ChatSession::started(
             record.id.clone(),
             record.participant_id.clone(),
@@ -343,14 +345,14 @@ pub fn chat_attached_file_limits(
 }
 
 /// Publish what `instance` is configured with onto the chats of it the Connect
-/// Participant Service is serving: whether each may share attachments, and what may be
-/// attached to it.
+/// Participant Service is serving: whether each may share attachments, what may be
+/// attached to it, and the scanner an attached file of it is held to.
 ///
 /// The attachment operations are that service's, while the storage an attached file is
-/// kept in and the rules on what may be attached are configured HERE, so what a chat may
-/// do has to reach the session that service serves — including a chat already running when
-/// the configuration changes, which is why this is published rather than decided once at
-/// the start.
+/// kept in, the rules on what may be attached and the integration that scans a file are
+/// configured HERE, so what a chat may do has to reach the session that service serves —
+/// including a chat already running when the configuration changes, which is why this is
+/// published rather than decided once at the start.
 ///
 /// One pass over this instance's own chats, which [`CHAT_CONTACTS_PER_INSTANCE_QUOTA`]
 /// bounds, writing nothing for a chat whose session that service no longer holds.
@@ -360,10 +362,12 @@ pub fn publish_chat_file_configuration(
 ) {
     let shared = instance.chat_attachments_shared();
     let limits = chat_attached_file_limits(instance);
+    let scanner = super::chat_file_scanner_for(instance);
     for contact_id in instance.chat_contacts.keys() {
         if let Some(session) = sessions.sessions.get_mut(contact_id) {
             session.attachments_shared = shared;
             session.attached_file_limits = limits.clone();
+            session.file_scanner = scanner.clone();
         }
     }
 }

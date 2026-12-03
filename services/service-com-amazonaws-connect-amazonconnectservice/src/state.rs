@@ -72,9 +72,16 @@ pub use integration_associations::{
 /// `crate::state` like everything else here.
 mod integration_target;
 pub use integration_target::{
-    function_answer, grant_instance_invoke, integration_function, revoke_instance_invoke,
-    FunctionAnswer, CONNECT_SERVICE_PRINCIPAL, INVOKE_FUNCTION_ACTION,
+    function_answer, function_region, grant_instance_invoke, integration_function,
+    revoke_instance_invoke, FunctionAnswer, CONNECT_SERVICE_PRINCIPAL, INVOKE_FUNCTION_ACTION,
 };
+
+/// The file scanning an instance holds its chat files to: which integration association scans
+/// an attached file and what the service that CONFIRMS an upload is handed for it. Its own
+/// file because it is one concern of its own, and it is re-exported so a handler reaches it
+/// through `crate::state` like everything else here.
+mod file_scanning;
+pub use file_scanning::{chat_file_scanner_for, FILE_SCANNER_INTEGRATION_TYPE};
 
 /// The instance's feature toggles: what `UpdateInstanceAttribute` writes,
 /// `DescribeInstanceAttribute` reads back and `ListInstanceAttributes` enumerates. Its own

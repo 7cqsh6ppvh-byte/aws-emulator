@@ -2,13 +2,15 @@
 
 //! @op CompleteAttachmentUpload
 //!
-//! Confirms the upload `StartAttachmentUpload` published a target for: the attachment moves
-//! to `APPROVED`, which is the status `GetAttachment` serves a download URL for, and the
-//! file joins the conversation as an `ATTACHMENT` transcript item.
+//! Confirms the upload `StartAttachmentUpload` published a target for: the file is handed to
+//! the scanner the chat's instance has configured for it, the attachment settles to the
+//! verdict that scan came to — `APPROVED` for a chat held to no scan — and the file joins the
+//! conversation as an `ATTACHMENT` transcript item. `APPROVED` is the status `GetAttachment`
+//! serves a download URL for.
 //!
 //! The confirmation is of an upload that HAPPENED: the file must have arrived at the
 //! published target (the `uploaded` bytes `crate::service`'s attachment plane stores when
-//! the pre-signed `PUT` lands), and an attachment already confirmed is not one this call
+//! the pre-signed `PUT` lands), and an attachment already settled is not one this call
 //! completes. Either way the request names a parameter this service cannot act on, and it
 //! is refused with the modelled `ValidationException`.
 //!
@@ -158,7 +160,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let now = std::time::SystemTime::now();
 
         let Some(store) = crate::state::service_state(&*self.engine) else {
@@ -169,11 +170,124 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // Everything the confirmation is judged against is read under the lock, and the lock
+        // is then RELEASED: handing the file to the chat's scanner is a call into another
+        // service, and no lock of this store is held across it. Nothing is written in this
+        // pass, so the attachment is resolved again below, as it is NOW.
+        let (contact_id, attachment_id, key, content_type, scan) = {
+            let mut state = store.lock();
+            // Reclaim what the clock has already retired before anything is confirmed.
+            state.prune_expired(now);
+
+            let Some(session) = state.session_for_connection_token(&input.connection_token, now)
+            else {
+                return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    },
+                )
+                .into());
+            };
+            // A chat of an instance configured with no attachment storage shares no files, so
+            // there is no upload of one to confirm — the same refusal the upload itself gets.
+            if !session.attachments_shared {
+                return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
+                    },
+                )
+                .into());
+            }
+            let contact_id = session.contact_id.clone();
+            let has_transcript_room = session.has_room();
+            let scanner = session.file_scanner.clone();
+
+            // A repeated `ClientToken` is the same confirmation, so it is answered as the
+            // first one was rather than as a second confirmation of an attachment already
+            // uploaded. The replay has to name the SAME attachment: one token confirms one
+            // upload, and a request naming another attachment is another request whatever
+            // token it carries.
+            let key = crate::state::attachment_idempotency_key(
+                &contact_id,
+                Self::NAME,
+                &input.client_token,
+            );
+            let replayed = state
+                .replayed_attachment(&key)
+                .map(|attachment| attachment.id.clone());
+            if replayed.is_some_and(|id| input.attachment_ids.contains(&id)) {
+                return Ok(CompleteAttachmentUploadOutput::default());
+            }
+
+            // `AttachmentIdList` is modelled `len 1..1`, so the list the boundary validator
+            // let through names exactly one attachment.
+            let Some(attachment_id) = input.attachment_ids.first().cloned() else {
+                return Err(invalid_parameters());
+            };
+
+            // An id that names no attachment of this contact names nothing to confirm: one
+            // more request parameter this service cannot act on, refused with the same fixed
+            // sentence as the rest and carrying neither the id nor what the store holds for
+            // this chat.
+            let Some(attachment) = state.attachment_of_contact(&attachment_id, &contact_id) else {
+                return Err(invalid_parameters());
+            };
+            // One upload is confirmed once: an attachment whose upload has already settled —
+            // cleared or turned away — is not one whose upload this call completes, so the
+            // request names a parameter this service cannot act on.
+            if attachment.is_settled() {
+                return Err(invalid_parameters());
+            }
+            // This call "Allows you to confirm that the attachment has been uploaded using
+            // the pre-signed URL provided in StartAttachmentUpload", so the file having
+            // ARRIVED at that target is a precondition of the confirmation: an attachment the
+            // plane received no bytes for has nothing to confirm, and is refused rather than
+            // settled and put into the conversation.
+            if attachment.uploaded.is_none() {
+                return Err(invalid_parameters());
+            }
+            let content_type = attachment.content_type.clone();
+            // The file as the chat's scanner is handed it, read while the attachment is
+            // borrowed; `None` for a chat whose instance has no file scanning configured,
+            // which is a chat held to no scan.
+            let scanned = scanner.map(|scanner| (scanner, session.scanned_file(attachment)));
+
+            // The confirmed attachment joins the conversation, so it needs a transcript item;
+            // refused before anything is confirmed when this chat holds the item limit this
+            // emulator bounds a transcript at, exactly as `SendMessage` and `SendEvent` refuse
+            // a further item there.
+            if !has_transcript_room {
+                return Err(transcript_full());
+            }
+
+            (contact_id, attachment_id, key, content_type, scanned)
+        };
+
+        // The file is handed to the chat's scanner before it is shared, and the verdict THAT
+        // invocation came to is the status the attachment settles to; the attachment stays
+        // `IN_PROGRESS` for as long as the scan has not returned. A chat held to no scan
+        // settles its confirmed upload to `APPROVED`, as a confirmation always did.
+        let status = match &scan {
+            None => crate::state::ARTIFACT_STATUS_APPROVED,
+            Some((scanner, file)) => {
+                crate::state::scanned_status(crate::state::scan_file(ctx, scanner, file).await)
+            }
+        };
+
+        // The write, under the lock the hop above was not allowed to hold: what the store
+        // holds for this chat is read as it is NOW, so the checks the first pass made are made
+        // AGAIN here. Deciding them only once would let two confirmations racing on one
+        // attachment both settle it.
         let mut state = store.lock();
-        // Reclaim what the clock has already retired before anything is confirmed.
-        state.prune_expired(now);
-
-        let Some(session) = state.session_for_connection_token(&input.connection_token, now) else {
+        // The chat as it is NOW: the attachment joins the conversation, so the item limit is
+        // read again, before anything is settled. A session the clock has retired in the
+        // meantime no longer serves this caller at all.
+        let Some(has_room) = state
+            .sessions
+            .get(&contact_id)
+            .map(crate::state::ChatSession::has_room)
+        else {
             return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
@@ -181,102 +295,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // A chat of an instance configured with no attachment storage shares no files, so
-        // there is no upload of one to confirm — the same refusal the upload itself gets.
-        if !session.attachments_shared {
-            return Err(CompleteAttachmentUploadErrorModeled::AccessDeniedException(
-                AccessDeniedException {
-                    message: crate::state::ACCESS_DENIED_MESSAGE.to_string(),
-                },
-            )
-            .into());
+        if !has_room {
+            return Err(transcript_full());
         }
-        let contact_id = session.contact_id.clone();
-        let has_transcript_room = session.has_room();
-
-        // A repeated `ClientToken` is the same confirmation, so it is answered as the first
-        // one was rather than as a second confirmation of an attachment already uploaded.
-        // The replay has to name the SAME attachment: one token confirms one upload, and a
-        // request naming another attachment is another request whatever token it carries.
-        let key =
-            crate::state::attachment_idempotency_key(&contact_id, Self::NAME, &input.client_token);
-        let replayed = state
-            .replayed_attachment(&key)
-            .map(|attachment| attachment.id.clone());
-        if replayed.is_some_and(|id| input.attachment_ids.contains(&id)) {
-            return Ok(CompleteAttachmentUploadOutput::default());
-        }
-
-        // `AttachmentIdList` is modelled `len 1..1`, so the list the boundary validator let
-        // through names exactly one attachment.
-        let Some(attachment_id) = input.attachment_ids.first().cloned() else {
-            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
-                },
-            )
-            .into());
+        let Some(attachment) = state.attachment_of_contact_mut(&attachment_id, &contact_id) else {
+            return Err(invalid_parameters());
         };
-
-        // An id that names no attachment of this contact names nothing to confirm: one more
-        // request parameter this service cannot act on, refused with the same fixed sentence
-        // as the rest and carrying neither the id nor what the store holds for this chat.
-        let Some(attachment) = state.attachment_of_contact(&attachment_id, &contact_id) else {
-            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        };
-        // One upload is confirmed once: an attachment already confirmed is not one whose
-        // upload this call completes, so the request names a parameter this service cannot
-        // act on.
-        if attachment.is_approved() {
-            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
-                },
-            )
-            .into());
+        if attachment.is_settled() {
+            return Err(invalid_parameters());
         }
-        // This call "Allows you to confirm that the attachment has been uploaded using the
-        // pre-signed URL provided in StartAttachmentUpload", so the file having ARRIVED at
-        // that target is a precondition of the confirmation: an attachment the plane
-        // received no bytes for has nothing to confirm, and is refused rather than approved
-        // and put into the conversation.
-        if attachment.uploaded.is_none() {
-            return Err(CompleteAttachmentUploadErrorModeled::ValidationException(
-                ValidationException {
-                    message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
-                },
-            )
-            .into());
-        }
-        let content_type = attachment.content_type.clone();
-
-        // The confirmed attachment joins the conversation, so it needs a transcript item;
-        // refused before anything is confirmed when this chat holds the item limit this
-        // emulator bounds a transcript at, exactly as `SendMessage` and `SendEvent` refuse a
-        // further item there.
-        if !has_transcript_room {
-            return Err(CompleteAttachmentUploadErrorModeled::ThrottlingException(
-                ThrottlingException {
-                    message: format!(
-                        "this chat's transcript holds its {} item limit",
-                        crate::state::MAX_TRANSCRIPT_ITEMS
-                    ),
-                },
-            )
-            .into());
-        }
-
-        if let Some(attachment) = state.attachment_of_contact_mut(&attachment_id, &contact_id) {
-            attachment.status = crate::state::ARTIFACT_STATUS_APPROVED.to_string();
-        }
-        // The confirmed attachment joins the conversation: `GetTranscript` "Retrieves a
-        // transcript of the session, including details about any attachments", which it
-        // reports as the `Attachments` of an `ATTACHMENT` item.
+        attachment.status = status.to_string();
+        // The settled attachment joins the conversation whatever verdict it carries:
+        // `GetTranscript` "Retrieves a transcript of the session, including details about any
+        // attachments", which it reports as the `Attachments` of an `ATTACHMENT` item — the
+        // status included, which is how a client is told a file the scanner turned away is not
+        // one to offer.
         if let Some(session) = state.sessions.get_mut(&contact_id) {
             session.append_attachment(attachment_id.clone(), content_type, now);
         }
@@ -286,4 +319,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whole answer.
         Ok(CompleteAttachmentUploadOutput::default())
     }
+}
+
+/// The modelled `ValidationException` (HTTP 400) a request naming a parameter this service
+/// cannot act on is refused with: the fixed sentence this data plane words such a refusal
+/// with, carrying nothing of the request and nothing of what the store holds.
+///
+/// One function, so every parameter this confirmation cannot act on — an id that names no
+/// attachment of this chat, an upload already settled, one whose file never arrived — is
+/// refused in the same words, in both passes over the store.
+fn invalid_parameters() -> CompleteAttachmentUploadError {
+    CompleteAttachmentUploadErrorModeled::ValidationException(ValidationException {
+        message: crate::state::INVALID_REQUEST_PARAMETERS_MESSAGE.to_string(),
+    })
+    .into()
+}
+
+/// The refusal a chat already holding as many transcript items as this emulator keeps gets:
+/// the confirmed attachment needs an item of its own, exactly as `SendMessage` and `SendEvent`
+/// need one, and the bound is stated through the modelled error for work the service will not
+/// take now.
+fn transcript_full() -> CompleteAttachmentUploadError {
+    CompleteAttachmentUploadErrorModeled::ThrottlingException(ThrottlingException {
+        message: format!(
+            "this chat's transcript holds its {} item limit",
+            crate::state::MAX_TRANSCRIPT_ITEMS
+        ),
+    })
+    .into()
 }

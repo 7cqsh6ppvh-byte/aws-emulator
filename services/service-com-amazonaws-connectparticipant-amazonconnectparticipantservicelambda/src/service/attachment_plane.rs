@@ -201,7 +201,10 @@ fn upload<Eng: Send + Sync + 'static>(
     let Some(attachment) = state.attachment_of_contact_mut(attachment_id, contact_id) else {
         return refusal(404, "NoSuchKey", NO_SUCH_KEY_MESSAGE);
     };
-    if attachment.is_approved() {
+    // An upload already CONFIRMED takes no more bytes, whatever verdict the attachment then
+    // settled to: the target was minted for the one upload `CompleteAttachmentUpload` has
+    // already completed.
+    if attachment.is_settled() {
         return refusal(403, "AccessDenied", UPLOAD_COMPLETE_MESSAGE);
     }
     if std::time::SystemTime::now() >= attachment.upload_url_expiry {

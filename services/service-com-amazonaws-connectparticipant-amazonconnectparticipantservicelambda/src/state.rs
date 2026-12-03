@@ -22,6 +22,9 @@ use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use sha2::{Digest, Sha256};
 
+mod attachment_scanning;
+pub use attachment_scanning::*;
+
 mod attachments;
 pub use attachments::*;
 
@@ -342,6 +345,14 @@ pub struct ChatSession {
     /// input THIS service models names a processor, so that component writes this field and
     /// the operation that sends a message only reads it (`crate::state::process_message`).
     pub message_processor: Option<MessageProcessor>,
+    /// The scanner this chat's files are handed to before they are shared, when its instance
+    /// has file scanning configured.
+    ///
+    /// File scanning is configured where the INSTANCE is — the Amazon Connect service's
+    /// integration association of the file-scanner type — and no input THIS service models
+    /// names a scanner, so that component writes this field and the operation that confirms
+    /// an upload only reads it (`crate::state::scan_file`).
+    pub file_scanner: Option<FileScanner>,
     /// `GetTranscriptResponse$InitialContactId`.
     pub initial_contact_id: String,
     /// The participant every item this session sends is attributed to.
@@ -409,6 +420,10 @@ impl ChatSession {
             // started that processing, so a session a start registers processes none until
             // that is written.
             message_processor: None,
+            // A chat scans its files only where the component that configures its instance
+            // says so, so a session a start registers is held to no scan until that is
+            // written.
+            file_scanner: None,
             participant_id,
             participant_role: PARTICIPANT_ROLE_CUSTOMER.to_string(),
             display_name,

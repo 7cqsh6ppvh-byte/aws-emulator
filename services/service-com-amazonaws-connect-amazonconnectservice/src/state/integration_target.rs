@@ -52,6 +52,21 @@ pub fn integration_function(integration_arn: &str) -> Option<&str> {
         .then_some(integration_arn)
 }
 
+/// The Region the function `function_arn` is invoked in: the Region its own ARN names, and
+/// `fallback_region` when the ARN names none of its own.
+///
+/// Read through `service_common::arn::region_of`, so a Region field that is not a Region
+/// LABEL — one that could re-point or truncate an endpoint's authority — is reported as no
+/// Region at all and `fallback_region` stands in. No text of a request can therefore steer
+/// where a function is reached. One function, so every integration whose target is invoked —
+/// a message processor, a file scanner — resolves its Region alike.
+#[must_use]
+pub fn function_region(function_arn: &str, fallback_region: &str) -> String {
+    ::service_common::arn::region_of(function_arn, LAMBDA_VENDOR)
+        .unwrap_or(fallback_region)
+        .to_string()
+}
+
 /// What Lambda said about the function an integration names — the ONE reading of that
 /// answer, so every operation that resolves an integration target agrees on which answers
 /// establish what.

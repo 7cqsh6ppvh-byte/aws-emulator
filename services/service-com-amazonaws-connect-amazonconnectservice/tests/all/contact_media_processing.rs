@@ -71,7 +71,7 @@ impl Connect {
 
 /// A live instance with its default flows, and one chat started in it: `(InstanceId,
 /// ContactId)`.
-async fn instance_with_a_chat(connect: &Connect, alias: &str) -> (String, String) {
+pub(crate) async fn instance_with_a_chat(connect: &Connect, alias: &str) -> (String, String) {
     let (instance_id, _) = connect.create_instance(connect_managed(alias)).await;
     let flows = connect
         .send_answer(

@@ -223,6 +223,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
+        // The chat-session store is resolved BEFORE anything is written, so an association
+        // that has to be published to it cannot be stored here and lost there. LOCK ORDER:
+        // this service's store first and that one second (the order
+        // `crate::state::chat_session_state` documents), so it is only locked below.
+        let chats = crate::state::chat_session_state(&*self.engine)
+            .ok_or_else(chat_store_unavailable)?;
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
@@ -362,6 +368,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         instance
                             .integration_associations
                             .insert(association_id.clone(), record);
+                        // An integration that scans this instance's attached files acts where
+                        // an upload is CONFIRMED, which is the Connect Participant Service's
+                        // operation: what this instance is now configured with is written onto
+                        // the chats of it that service is serving — the ones already running
+                        // included — the way the instance's attachment storage is.
+                        crate::state::publish_chat_file_configuration(instance, &mut chats.lock());
                         None
                     }
                 }
@@ -454,6 +466,15 @@ fn associations_quota_exceeded() -> CreateIntegrationAssociationError {
 fn store_unavailable() -> CreateIntegrationAssociationError {
     CreateIntegrationAssociationErrorModeled::InternalServiceException(InternalServiceException {
         message: Some("the Amazon Connect store is unavailable".to_string()),
+    })
+    .into()
+}
+
+/// The same, for an engine that does not carry the chat-session store an association this
+/// instance's chats act on has to be published to.
+fn chat_store_unavailable() -> CreateIntegrationAssociationError {
+    CreateIntegrationAssociationErrorModeled::InternalServiceException(InternalServiceException {
+        message: Some("the chat-session store is unavailable".to_string()),
     })
     .into()
 }

@@ -8,8 +8,10 @@
 //! "Allows you to confirm that the attachment has been uploaded using the pre-signed URL
 //! provided in StartAttachmentUpload API", and `GetAttachment` "Provides a pre-signed URL
 //! for download of a completed attachment". So the record minted by the first call is
-//! [`ARTIFACT_STATUS_IN_PROGRESS`] and the second call is what moves it to
-//! [`ARTIFACT_STATUS_APPROVED`]; a download is served for the approved attachment alone.
+//! [`ARTIFACT_STATUS_IN_PROGRESS`] and the second call is what settles it, to the verdict
+//! the chat's configured scan of the file came to (`super::attachment_scanning`) and to
+//! [`ARTIFACT_STATUS_APPROVED`] for a chat held to no scan; a download is served for the
+//! approved attachment alone.
 //!
 //! Whether a chat may share attachments AT ALL is its instance's: a chat file is kept in
 //! the storage the Amazon Connect instance is configured with, so a chat of an instance
@@ -37,8 +39,14 @@ use super::*;
 pub const ARTIFACT_STATUS_IN_PROGRESS: &str = "IN_PROGRESS";
 
 /// `ArtifactStatus$APPROVED`: an attachment whose upload `CompleteAttachmentUpload` has
-/// confirmed. The only status a download URL is reported for.
+/// confirmed and whose file no configured scan turned away. The only status a download URL
+/// is reported for.
 pub const ARTIFACT_STATUS_APPROVED: &str = "APPROVED";
+
+/// `ArtifactStatus$REJECTED`: an attachment whose upload was confirmed and whose file the
+/// chat's configured scan did not clear (`super::scanned_status`). Terminal, like
+/// [`ARTIFACT_STATUS_APPROVED`], and no download is served for it.
+pub const ARTIFACT_STATUS_REJECTED: &str = "REJECTED";
 
 /// `ChatItemType$ATTACHMENT`, the transcript item a confirmed upload appends: an
 /// attachment is part of the conversation, which is why `Item` carries `Attachments`.
@@ -249,8 +257,9 @@ pub struct Attachment {
     /// `AttachmentSizeInBytes`, the size the upload declared, which is what `GetAttachment`
     /// reports and what the upload plane holds the arriving body to.
     pub size_in_bytes: i64,
-    /// `ArtifactStatus`: [`ARTIFACT_STATUS_IN_PROGRESS`] until the upload is confirmed,
-    /// then [`ARTIFACT_STATUS_APPROVED`].
+    /// `ArtifactStatus`: [`ARTIFACT_STATUS_IN_PROGRESS`] until the upload is confirmed and
+    /// the chat's configured scan of it has returned, then the terminal status that scan
+    /// settled it to ([`ARTIFACT_STATUS_APPROVED`] or [`ARTIFACT_STATUS_REJECTED`]).
     pub status: String,
     /// The pre-signed upload target reported for this attachment, stored so a repeated
     /// `ClientToken` is answered with the very target the first call published.
@@ -272,10 +281,22 @@ pub struct Attachment {
 }
 
 impl Attachment {
-    /// Whether this attachment's upload has been confirmed.
+    /// Whether this attachment's upload has been confirmed AND the file cleared: the one
+    /// status a download is served for.
     #[must_use]
     pub fn is_approved(&self) -> bool {
         self.status == ARTIFACT_STATUS_APPROVED
+    }
+
+    /// Whether this attachment's lifecycle is over: its upload was confirmed and whatever
+    /// scan the chat holds its files to has returned, so the status it carries is terminal.
+    ///
+    /// `ArtifactStatus` is a closed set of three, one of which ([`ARTIFACT_STATUS_IN_PROGRESS`])
+    /// is the status of an upload that has not settled, so everything else is settled — which
+    /// is what makes a further confirmation of it a confirmation of nothing.
+    #[must_use]
+    pub fn is_settled(&self) -> bool {
+        self.status != ARTIFACT_STATUS_IN_PROGRESS
     }
 
     /// Record that a pre-signed download URL valid until `expiry` has been reported for this
