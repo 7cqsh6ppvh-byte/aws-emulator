@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDeleteMemoryRecords
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDeleteMemoryRecords`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Removes long-term memory records a memory container holds, and reports one outcome per
+//! entry the request listed.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDeleteMemoryRecords::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! An entry addressing a record this container holds removes that record from this
+//! service's state (`crate::state`) — so `GetMemoryRecord` no longer reports it — and is
+//! reported under `successfulRecords`; an entry addressing a record the container does not
+//! hold, and an entry whose `namespace` is stated in a form this surface does not take
+//! (`crate::state::is_wrapped_namespace`), are reported under `failedRecords` with the id
+//! that entry named, and every other entry of the same request is still removed.
 //!
 //! ## Shape of an operation
 //!
@@ -161,18 +161,117 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDeleteMemoryRecords` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDeleteMemoryRecordsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // IAM decides FIRST, ahead of the service resolving anything the request named or
+        // removing a record: the resource this call addresses is the memory container the
+        // `memoryId` names, built from the request alone, so a caller no identity-based
+        // policy allows to delete this container's records is refused without being told
+        // whether it exists. It is a call of the MEMORY plane, so it is refused in that
+        // plane's own wording; it publishes NO value for the namespace condition key,
+        // because the request has no `namespace` member — each entry carries its own —
+        // and nothing is guessed for a key the request does not name.
+        crate::state::authorize_memory(
+            &*self.engine,
+            ctx,
+            Self::NAME,
+            &crate::state::memory_arn(
+                &crate::state::request_region(ctx.parts()),
+                &input.memory_id,
+            ),
+            crate::state::AddressedNamespace::NoNamespaceMember,
+        )
+        .map_err(BatchDeleteMemoryRecordsErrorModeled::AccessDeniedException)?;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchDeleteMemoryRecordsErrorModeled::ServiceException(ServiceException {
+                message: "the shared engine does not carry this service's state".to_string(),
+            })
+        })?;
+
+        // The container level is the OUTERMOST step of this path and is resolved against
+        // the CONTROL plane that owns it, before any record is addressed: a `memoryId`
+        // naming no container is refused whatever its entries say, in the sentence every
+        // call on a container's memory ITEMS words that level with. The inventory is read
+        // and released before this service's own store is taken.
+        crate::state::memory_item_container_resolved(&*self.engine, &input.memory_id).map_err(
+            |missing| match missing {
+                Some(message) => {
+                    BatchDeleteMemoryRecordsErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                }
+                None => BatchDeleteMemoryRecordsErrorModeled::ServiceException(ServiceException {
+                    message: "the shared engine does not carry the AgentCore resource inventory"
+                        .to_string(),
+                }),
+            },
+        )?;
+
+        let memory_id = crate::state::normalize_memory_id(&input.memory_id);
+        let now = ::std::time::SystemTime::now();
+        // A record a due extraction derived exists before this batch runs, so a caller can
+        // delete one; the strategies come from the CONTROL plane that owns them, read and
+        // released before this store is taken.
+        let strategies =
+            crate::state::memory_extraction_strategies(&*self.engine, &input.memory_id);
+        let mut store = state.lock();
+        store.settle_long_term_extraction(&memory_id, &strategies, now);
+        // A record expiry is a time-to-live, so records the clock has already run out on
+        // leave before this batch addresses anything: an entry naming one is answered as
+        // an entry naming a record the container does not hold, which is what it is.
+        store.expire_memory_records(now);
+
+        // Per-entry outcomes, in the order the request listed them: an entry naming a
+        // record this container holds removes it and is reported successful, and one this
+        // surface cannot take is reported failed WITHOUT refusing the call, which is what
+        // a batch with two outcome lists is for. A request whose every entry is refused
+        // still answers.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDeleteMemoryRecords"))
+        // An entry's `namespace` is not a lookup key: the model documents it as a value
+        // IAM condition key authorization reads, and the gate above published none for it,
+        // because the key is a value of the REQUEST and this request names no one namespace
+        // — each entry names its own. What this surface does read it for is its FORM: it
+        // takes a namespace only as a WRAPPED path, so an entry stating one in any other
+        // form is reported failed with that form requirement and nothing of it is removed.
+        // Each entry otherwise addresses ONE record by its `memoryRecordId`, so every
+        // record of this container no entry named stays.
+        let mut successful_records = Vec::with_capacity(input.records.len());
+        let mut failed_records = Vec::new();
+        for record in &input.records {
+            if let Some(namespace) = record
+                .namespace
+                .as_deref()
+                .filter(|namespace| !crate::state::is_wrapped_namespace(namespace))
+            {
+                failed_records.push(crate::state::memory_record_namespace_form_outcome(
+                    &record.memory_record_id,
+                    namespace,
+                ));
+                continue;
+            }
+            match store.remove_memory_record(&memory_id, &record.memory_record_id) {
+                Some(removed) => successful_records.push(MemoryRecordOutput {
+                    memory_record_id: removed.memory_record_id,
+                    status: crate::state::MEMORY_RECORD_STATUS_SUCCEEDED.to_string(),
+                    // `requestIdentifier` is "the client-provided identifier that was used
+                    // to track this record operation", and a delete entry carries no such
+                    // member at all (source: smithy_query query="shape"
+                    // shape="MemoryRecordDeleteInput"), so neither outcome list of a
+                    // delete is tracked by one: the identifier the batch that CREATED the
+                    // record carried tracked THAT operation, not this one.
+                    request_identifier: None,
+                    error_code: None,
+                    error_message: None,
+                }),
+                None => failed_records.push(crate::state::memory_record_not_found_outcome(
+                    &record.memory_record_id,
+                )),
+            }
+        }
+
+        Ok(BatchDeleteMemoryRecordsOutput {
+            successful_records,
+            failed_records,
+        })
     }
 }

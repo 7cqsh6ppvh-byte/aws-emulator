@@ -260,6 +260,11 @@ pub use memory_record_relevance::*;
 mod memory_record_updates;
 pub use memory_record_updates::*;
 
+/// The DELETE side of that same plane: the form a batch-delete entry's `namespace` has to
+/// be stated in, and the per-record outcome an entry that states another form earns.
+mod memory_record_deletes;
+pub use memory_record_deletes::*;
+
 /// The payments plane: [`PaymentSessionRecord`], the payment sessions
 /// `CreatePaymentSession` opens under a payment manager and every later read of one reports.
 mod payment_sessions;
