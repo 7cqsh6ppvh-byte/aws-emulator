@@ -460,6 +460,11 @@ fn perform_command(script: &str, scope: &Scope) -> Performed<PerformedCommand> {
         }
         files.files.insert(path.to_string(), contents.to_string());
     }
+    // Each stream is collected into the execution directory as the BYTES the command wrote
+    // to it, which are terminated by a newline only when the command's own last write to
+    // that stream was: the session answers that for each of its two streams, so what
+    // `read_string(stdout())` and `read_lines(stdout())` are carried out over is the text
+    // the command really left.
     files.files.insert(
         TASK_STDOUT_PATH.to_string(),
         stream_text(session.output(), session.output_ends_with_newline()),
