@@ -14,6 +14,9 @@
 //! > `tools/call` on such a tool performs THAT operation of that service, as a session of
 //! > the gateway's role, with the pinned values sent as the configuration fixed them, and
 //! > reports what the service answered: its result, or its refusal relayed as a tool error.
+//! > A call whose arguments the tool's own schema does not admit — a pinned parameter it
+//! > names, a member it leaves out — is refused by the gateway itself, before that service
+//! > is called at all.
 //!
 //! The rows span what the rule generalises over: which member states the selection and how
 //! many operations it names, whether a member is pinned, whether a required member is
@@ -53,13 +56,13 @@ use crate::gateway_mcp_endpoint::{mcp_message, split_url};
 
 /// The Region every request here is signed for, and so the Region of the workflow records
 /// the connector's tools reach.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The target's name, which every tool of it is qualified by.
-const TARGET: &str = "wf";
+pub(crate) const TARGET: &str = "wf";
 
 /// The `connectorId` of the built-in Step Functions connector.
-const CONNECTOR_ID: &str = "states";
+pub(crate) const CONNECTOR_ID: &str = "states";
 
 /// The name of the inline document a gateway role carries.
 const POLICY_NAME: &str = "gateway-connector";
@@ -107,7 +110,10 @@ const POLL: Duration = Duration::from_millis(25);
 const DEADLINE: Duration = Duration::from_secs(60);
 
 /// This service and the emulator's own Step Functions over one shared engine.
-struct Emulator {
+///
+/// The harness the suites about this connector share: `gateway_connector_argument_binding`
+/// drives the same two services over the same wire.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
     engine: Arc<engine::InMemoryEngine>,
 }
@@ -119,7 +125,7 @@ struct Answer {
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         // `default()` registers no authenticator: the suite exercises routing, the
         // handlers and the authorization decisions rather than this process's SigV4 keys.
@@ -164,7 +170,7 @@ impl Emulator {
 
     /// One Step Functions call over that service's own wire (`awsJson1_0`, `POST /` with
     /// `X-Amz-Target: AWSStepFunctions.<Operation>`), which must be served.
-    async fn workflow(&self, what: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn workflow(&self, what: &str, operation: &str, body: &Value) -> Value {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -209,7 +215,7 @@ impl Emulator {
     /// Record the role `name` as `iam:CreateRole` records it, with `document` in force on it
     /// as `iam:PutRolePolicy` puts one — `None` for a role carrying no document at all.
     /// Answers the role's ARN.
-    fn given_role(&self, name: &str, document: Option<&str>) -> String {
+    pub(crate) fn given_role(&self, name: &str, document: Option<&str>) -> String {
         let role_arn = format!(
             "arn:aws:iam::{}:role/{name}",
             ::engine::emulator_account_id()
@@ -249,7 +255,7 @@ impl Emulator {
     }
 
     /// Create an `MCP` gateway whose role is `role_arn`, and answer its `(id, url)`.
-    async fn given_gateway(&self, name: &str, role_arn: &str) -> (String, String) {
+    pub(crate) async fn given_gateway(&self, name: &str, role_arn: &str) -> (String, String) {
         let answer = self
             .control(
                 "POST",
@@ -275,7 +281,7 @@ impl Emulator {
 
     /// Create a connector target named `target` on `gateway_id`, with the connector
     /// configuration `connector`.
-    async fn given_target(&self, gateway_id: &str, target: &str, connector: Value) {
+    pub(crate) async fn given_target(&self, gateway_id: &str, target: &str, connector: Value) {
         let answer = self
             .control(
                 "POST",
@@ -296,7 +302,7 @@ impl Emulator {
     /// Make every clock-owed `CREATING` -> `READY` transition fall due, so the next request
     /// materialises `READY` without waiting it out on the wall clock. Writes only the due
     /// instant the emulator itself stores.
-    fn settle(&self) {
+    pub(crate) fn settle(&self) {
         let store = self.engine.state::<
             state::ComAmazonawsBedrockagentcorecontrolAmazonbedrockagentcorecontrolState,
         >();
@@ -311,7 +317,7 @@ impl Emulator {
     }
 
     /// The whole `tools/list` result of the gateway at `url`.
-    async fn tools(&self, case: &str, url: &str) -> Value {
+    pub(crate) async fn tools(&self, case: &str, url: &str) -> Value {
         let answer = self.mcp(case, url, &rpc(1, "tools/list", json!({}))).await;
         assert_eq!(
             answer.status, 200,
@@ -340,7 +346,13 @@ impl Emulator {
     }
 
     /// One `tools/call` on `tool` with `arguments`, and the `(isError, text)` of its result.
-    async fn tool_call(&self, case: &str, url: &str, tool: &str, arguments: Value) -> (bool, String) {
+    pub(crate) async fn tool_call(
+        &self,
+        case: &str,
+        url: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> (bool, String) {
         let answer = self
             .mcp(
                 case,
@@ -377,7 +389,7 @@ fn rpc(id: u64, method: &str, params: Value) -> Value {
 }
 
 /// A required string member of a response body.
-fn string_of(what: &str, body: &Value, member: &str) -> String {
+pub(crate) fn string_of(what: &str, body: &Value, member: &str) -> String {
     body.get(member)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
@@ -386,12 +398,12 @@ fn string_of(what: &str, body: &Value, member: &str) -> String {
 }
 
 /// The qualified name the target's tool `tool` is advertised under.
-fn qualified(tool: &str) -> String {
+pub(crate) fn qualified(tool: &str) -> String {
     format!("{TARGET}___{tool}")
 }
 
 /// An identity-based document allowing `actions` on every resource.
-fn allow(actions: &[&str]) -> String {
+pub(crate) fn allow(actions: &[&str]) -> String {
     json!({
         "Version": "2012-10-17",
         "Statement": [{"Effect": "Allow", "Action": actions, "Resource": "*"}],
@@ -409,7 +421,7 @@ fn activity_definition(activity_arn: &str) -> String {
 }
 
 /// The tool result's text as the JSON document the connected service answered.
-fn answered(case: &str, text: &str) -> Value {
+pub(crate) fn answered(case: &str, text: &str) -> Value {
     serde_json::from_str(text)
         .unwrap_or_else(|error| panic!("case {case:?}: expected JSON tool content, got {error} for {text:?}"))
 }
@@ -608,8 +620,8 @@ async fn a_connector_tools_schema_is_its_operations_unpinned_members() {
         "case {case:?}: expected the status filter's own value list, got {listed}"
     );
     assert_eq!(
-        listed["inputSchema"]["properties"]["maxResults"]["type"],
-        json!("integer"),
+        listed["inputSchema"]["properties"]["stateMachineArn"]["type"],
+        json!("string"),
         "case {case:?}: expected the member's modelled type, got {listed}"
     );
     assert_eq!(
@@ -672,10 +684,11 @@ async fn a_connector_tool_call_performs_the_operation_and_resumes_a_waiting_exec
         .await;
     emulator.settle();
 
-    // A call of the pinned tool starts an execution OF THE PINNED STATE MACHINE, whatever
-    // the agent said about the state machine: the pin is the target's.
+    // A call that names the PINNED member is refused before Step Functions is reached: the
+    // pin is the target's, so there is no execution to start — not on the state machine the
+    // agent named, and not on the pinned one either.
     let case = "a start naming another state machine";
-    let (failed, text) = emulator
+    let (refused, text) = emulator
         .tool_call(
             case,
             &url,
@@ -685,6 +698,39 @@ async fn a_connector_tool_call_performs_the_operation_and_resumes_a_waiting_exec
                 "stateMachineArn":
                     format!("arn:aws:states:{REGION}:000000000000:stateMachine:somewhere-else"),
             }),
+        )
+        .await;
+    assert!(
+        refused,
+        "case {case:?}: expected the call naming the pinned parameter to be refused, got {text}"
+    );
+    assert_eq!(
+        text,
+        "IllegalArgumentException - Invalid request parameters: cannot set parameter(s): \
+         [/stateMachineArn]",
+        "case {case:?}: expected the gateway's own refusal, got {text:?}"
+    );
+    let listed = emulator
+        .workflow(
+            "ListExecutions",
+            "ListExecutions",
+            &json!({"stateMachineArn": machine_arn}),
+        )
+        .await;
+    assert_eq!(
+        listed["executions"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: expected the refused call to have started nothing, got {listed}"
+    );
+
+    // The call the tool DOES offer starts an execution of the pinned state machine.
+    let case = "a start of the pinned state machine";
+    let (failed, text) = emulator
+        .tool_call(
+            case,
+            &url,
+            &qualified("StartExecution"),
+            json!({"input": json!({"order": 7}).to_string()}),
         )
         .await;
     assert!(

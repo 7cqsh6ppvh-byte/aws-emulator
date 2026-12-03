@@ -46,11 +46,12 @@ use super::request_caller::Caller;
 ///
 /// No trait of this service's model governs the text of an `AccessDeniedException`, so which
 /// refusals carry the pointer is recorded behaviour, and the recordings draw the line at the
-/// refusal whose decision turned on WHICH RESOURCES a grant about the very action asked for is
-/// scoped to: the pointer closes a refusal where a document in force SPELLS that action and no
-/// statement of those documents is about this request at all, because the sentence's reason —
-/// that no identity-based policy allows the action — is then not the whole story and the record
-/// of the decision is what says which resources the grant did cover. Three refusals state their
+/// refusal whose decision turned on WHICH RESOURCES OF A WORKFLOW a grant about the very
+/// action asked for is scoped to: the pointer closes a refusal where a document in force
+/// SPELLS that action, no statement of those documents is about this request at all, and the
+/// decision was taken on a workflow resource of the account — because the sentence's reason,
+/// that no identity-based policy allows the action, is then not the whole story and the record
+/// of the decision is what says which resources the grant did cover. Four refusals state their
 /// decision and stop there:
 ///
 /// * one no document in force says anything about the action for, where there is no statement
@@ -61,7 +62,10 @@ use super::request_caller::Caller;
 ///   request itself already says;
 /// * one decided against an ARN this very call would MINT rather than a resource the account
 ///   holds ([`AuthorizedResource::Minted`]), a create being authorized against the resource it
-///   is about to create.
+///   is about to create;
+/// * one decided against a RUN of a workflow rather than a workflow of the account
+///   ([`decided_on_one_run`]) — an execution, a synchronous Express execution or a Map Run —
+///   whichever action asked for it and whichever document was in force.
 ///
 /// `documents` are the identity-based documents in force on the caller and `request` the access
 /// request, both read once by the gate that decided the call. "A grant written about this very
@@ -74,11 +78,32 @@ pub(crate) fn points_at_its_detail(
     about: AuthorizedResource,
 ) -> bool {
     about == AuthorizedResource::Addressed
+        && !decided_on_one_run(request.resource)
         && ::service_common::iam_authorization::identity_names_action_exactly(
             documents,
             request.action,
         )
         && !::service_common::iam_authorization::identity_grant_covers_request(documents, request)
+}
+
+/// Whether the ARN a decision was taken on names ONE RUN of a workflow of this service, as
+/// against the workflow resources an account holds (a state machine, a version or alias of
+/// one, an activity) and the resources of every other service.
+///
+/// The three run resources are the ones this service mints per invocation of a workflow: an
+/// execution of a Standard workflow, the synchronous Express execution a sync start answers,
+/// and a Map Run within an execution ([`crate::state::EXECUTION_RESOURCE`],
+/// [`crate::state::EXPRESS_EXECUTION_RESOURCE`], [`crate::state::MAP_RUN_RESOURCE`]).
+fn decided_on_one_run(resource: &str) -> bool {
+    ::service_common::arn::parse(resource).is_some_and(|parsed| {
+        parsed.vendor == crate::state::ARN_SERVICE
+            && matches!(
+                parsed.resource_type(),
+                crate::state::EXECUTION_RESOURCE
+                    | crate::state::EXPRESS_EXECUTION_RESOURCE
+                    | crate::state::MAP_RUN_RESOURCE
+            )
+    })
 }
 
 /// What the ARN a decision of this gate was taken against IS.

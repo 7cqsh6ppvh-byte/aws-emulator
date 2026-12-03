@@ -884,8 +884,11 @@ async fn an_in_function_call_is_decided_against_the_functions_execution_role() {
                 };
                 // A refusal points at the detail of its decision exactly where the row's own
                 // document SPELLS the action the probe asked for — read off the row rather
-                // than restated, so a row that changes its grant changes the class with it.
-                let names_the_action = row.actions.contains(&probe.op.action());
+                // than restated, so a row that changes its grant changes the class with it —
+                // and where that decision was taken on a WORKFLOW rather than on one run of
+                // one (`refusal_points_at_its_authorization_detail.rs`).
+                let names_the_action = row.actions.contains(&probe.op.action())
+                    && !probe.op.addresses_an_execution();
                 assert_refused(
                     case,
                     &payload,

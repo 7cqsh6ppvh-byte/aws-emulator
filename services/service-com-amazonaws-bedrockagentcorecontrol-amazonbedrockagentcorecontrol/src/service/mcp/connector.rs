@@ -52,9 +52,24 @@
 //! wire protocol, with the operation named the way that protocol names it, and a request
 //! body carrying the members the tool advertises and the values the configuration pins.
 //!
-//! The PIN WINS: a member the configuration fixes is sent as the configuration fixed it, and
-//! an argument naming a member the tool does not advertise is not sent at all — so an agent
-//! cannot steer a call away from the resource its target pinned.
+//! A call is bound to that request only after it is checked against the tool's OWN
+//! advertised schema, before anything is called:
+//!
+//! * a pinned parameter is not a property of the tool's input, so a call that nevertheless
+//!   names one is REFUSED ([`ConnectorTool::pinned_parameters_set_by`]) — the pin is the
+//!   only control a target has over which resource an agent may reach, so an agent-supplied
+//!   value for it is a request the gateway will not perform rather than one it quietly
+//!   rewrites;
+//! * a value outside what the advertised property admits — another type, a string outside
+//!   its enumeration — is refused on the gateway's own schema
+//!   ([`ConnectorTool::schema_violations`]), so a bad argument is the caller's own failure
+//!   rather than a failure of the service the gateway would have called.
+//!
+//! What is then sent is the advertised members the call carried, the values the
+//! configuration pins, and the connector's own default for a member nothing set
+//! ([`Member::connector_default`]) — so an argument naming a member the tool does not
+//! advertise is not sent at all, and an agent cannot steer a call away from the resource its
+//! target pinned.
 //!
 //! It is made AS THE GATEWAY'S ROLE, through the one in-process caller every call a gateway
 //! makes on a target's behalf goes out by ([`super::role_signed_call`]): which resources the
@@ -73,16 +88,26 @@ const AWS_JSON_1_0_CONTENT_TYPE: &str = "application/x-amz-json-1.0";
 /// The header an `awsJson` protocol names the called operation in.
 const TARGET_HEADER: &str = "x-amz-target";
 
-/// The JSON Schema types a connector tool's properties carry, each the schema form of the
-/// modelled member's own type.
+/// The JSON Schema type a connector tool's properties carry: every member the connector's
+/// tools offer is a string one, whether its modelled type is a string or an enum over
+/// strings.
 const STRING_SCHEMA_TYPE: &str = "string";
-/// See [`STRING_SCHEMA_TYPE`].
-const INTEGER_SCHEMA_TYPE: &str = "integer";
-/// See [`STRING_SCHEMA_TYPE`].
-const BOOLEAN_SCHEMA_TYPE: &str = "boolean";
 
 /// The JSON Schema type a tool's `inputSchema` is: an object of its properties.
 const OBJECT_SCHEMA_TYPE: &str = "object";
+
+/// The remaining JSON Schema type names, which no property of a connector tool is declared
+/// with but a call's own argument can BE — what a report of a type it may not carry names it
+/// as.
+const NUMBER_SCHEMA_TYPE: &str = "number";
+/// See [`NUMBER_SCHEMA_TYPE`].
+const INTEGER_SCHEMA_TYPE: &str = "integer";
+/// See [`NUMBER_SCHEMA_TYPE`].
+const BOOLEAN_SCHEMA_TYPE: &str = "boolean";
+/// See [`NUMBER_SCHEMA_TYPE`].
+const ARRAY_SCHEMA_TYPE: &str = "array";
+/// See [`NUMBER_SCHEMA_TYPE`].
+const NULL_SCHEMA_TYPE: &str = "null";
 
 /// How deep a pinned value is read out of the stored document. `parameterValues` is a
 /// free-form `Document` arriving as the JSON body of `CreateGatewayTarget`, whose own parser
@@ -104,6 +129,10 @@ struct Member {
     /// The values the member's modelled type admits, for a member whose target is an enum;
     /// empty for every other member.
     values: &'static [&'static str],
+    /// The value the CONNECTOR sends for this member when neither the call nor the target's
+    /// configuration sets one, for a member whose connector default differs from the one the
+    /// API itself applies; `None` for every member the connector leaves to the API.
+    connector_default: Option<&'static str>,
 }
 
 /// One operation a connector provides as a tool.
@@ -138,26 +167,7 @@ const fn text(name: &'static str, required: bool) -> Member {
         schema_type: STRING_SCHEMA_TYPE,
         required,
         values: &[],
-    }
-}
-
-/// An `integer` member of an operation.
-const fn integer(name: &'static str) -> Member {
-    Member {
-        name,
-        schema_type: INTEGER_SCHEMA_TYPE,
-        required: false,
-        values: &[],
-    }
-}
-
-/// A `boolean` member of an operation.
-const fn flag(name: &'static str) -> Member {
-    Member {
-        name,
-        schema_type: BOOLEAN_SCHEMA_TYPE,
-        required: false,
-        values: &[],
+        connector_default: None,
     }
 }
 
@@ -168,6 +178,23 @@ const fn choice(name: &'static str, values: &'static [&'static str]) -> Member {
         schema_type: STRING_SCHEMA_TYPE,
         required: false,
         values,
+        connector_default: None,
+    }
+}
+
+/// The same member with the value the CONNECTOR sends when nothing sets one, which is not
+/// the value the API itself defaults to ([`Member::connector_default`]).
+const fn choice_defaulting(
+    name: &'static str,
+    values: &'static [&'static str],
+    connector_default: &'static str,
+) -> Member {
+    Member {
+        name,
+        schema_type: STRING_SCHEMA_TYPE,
+        required: false,
+        values,
+        connector_default: Some(connector_default),
     }
 }
 
@@ -182,12 +209,16 @@ const EXECUTION_STATUS: &[&str] = &[
     "PENDING_REDRIVE",
 ];
 
-/// `IncludedData`'s full value list (`smithy_query shape=IncludedData`).
+/// `IncludedData`'s full value list (`smithy_query shape=IncludedData`), and the value this
+/// connector sends for it when nothing else does.
+///
+/// The API's own default is `ALL_DATA` — a read that asks for nothing is given the
+/// resource's data — but a CONNECTOR tool defaults to the minimising value: the recorded
+/// tool answers the `METADATA_ONLY` projection for a call that names only the resource, and
+/// reports the data fields (every one of them `@sensitive` in the model) only for an agent
+/// that asked for `ALL_DATA`.
 const INCLUDED_DATA: &[&str] = &["ALL_DATA", "METADATA_ONLY"];
-
-/// `ExecutionRedriveFilter`'s full value list
-/// (`smithy_query shape=ExecutionRedriveFilter`).
-const EXECUTION_REDRIVE_FILTER: &[&str] = &["REDRIVEN", "NOT_REDRIVEN"];
+const INCLUDED_DATA_CONNECTOR_DEFAULT: &str = "METADATA_ONLY";
 
 /// The operations the Step Functions connector provides as tools, and the members an agent
 /// supplies for each.
@@ -195,48 +226,67 @@ const EXECUTION_REDRIVE_FILTER: &[&str] = &["REDRIVEN", "NOT_REDRIVEN"];
 /// Every member, its type, its requirement and its value list are the operation's own
 /// (`smithy_query query=operation
 /// operation="StartExecution,StartSyncExecution,StopExecution,DescribeExecution,DescribeStateMachine,GetExecutionHistory,ListExecutions,SendTaskSuccess,SendTaskFailure,SendTaskHeartbeat"`
-/// on the Step Functions model). What is left out is what AWS's own caller supplies rather
-/// than the agent: the `traceHeader` a caller propagates its trace in, and the execution
-/// `name` a caller chooses — the recorded connector tool for a pinned `StartExecution`
-/// advertises the execution's DATA beside its state machine and nothing else.
+/// on the Step Functions model). What is left out is what a CALLER OF THE API supplies for
+/// the mechanics of the call rather than what an agent asks for:
+///
+/// * the `traceHeader` a caller propagates its own trace in, and the execution `name` a
+///   caller chooses — the recorded tool for a pinned `StartExecution` advertises the
+///   execution's DATA beside its state machine and nothing else;
+/// * the PAGINATION window a caller walks a listing with, `maxResults` and `nextToken`;
+/// * the members that scope a call to a resource OTHER than the one the target configured —
+///   the `mapRunArn` a listing of a Distributed Map's child executions names, and the
+///   `redriveFilter` that only applies to such a listing — so the recorded `ListExecutions`
+///   tool of a target pinning the state machine offers the execution STATUS alone;
+/// * the ordering and inclusion switches a caller reads a history with, `reverseOrder` and
+///   `includeExecutionData`;
+/// * the `error` and `cause` that ANNOTATE a stop: the recorded `StopExecution` tool offers
+///   the execution it stops and nothing else. A TASK REPLY is the other way round, because
+///   there the reason IS what the worker reports, exactly as `output` is for the reply that
+///   succeeds, so `SendTaskFailure` offers both.
+///
+/// What is left is each operation's `@required` members and the optional members the agent's
+/// own ASK is carried in: the `input` an execution runs on, the reason a task reply reports,
+/// the data projection a describe of one resource takes ([`INCLUDED_DATA`]), and the status a
+/// listing selects by ([`EXECUTION_STATUS`]).
 const STEP_FUNCTIONS_OPERATIONS: &[Operation] = &[
     Operation {
         name: "DescribeExecution",
         members: &[
             text("executionArn", true),
-            choice("includedData", INCLUDED_DATA),
+            choice_defaulting(
+                "includedData",
+                INCLUDED_DATA,
+                INCLUDED_DATA_CONNECTOR_DEFAULT,
+            ),
         ],
     },
     Operation {
         name: "DescribeStateMachine",
         members: &[
             text("stateMachineArn", true),
-            choice("includedData", INCLUDED_DATA),
+            choice_defaulting(
+                "includedData",
+                INCLUDED_DATA,
+                INCLUDED_DATA_CONNECTOR_DEFAULT,
+            ),
         ],
     },
     Operation {
         name: "GetExecutionHistory",
-        members: &[
-            text("executionArn", true),
-            integer("maxResults"),
-            flag("reverseOrder"),
-            text("nextToken", false),
-            flag("includeExecutionData"),
-        ],
+        // The execution whose history is asked for, and nothing else.
+        members: &[text("executionArn", true)],
     },
     Operation {
         name: "ListExecutions",
         members: &[
             text("stateMachineArn", false),
             choice("statusFilter", EXECUTION_STATUS),
-            integer("maxResults"),
-            text("nextToken", false),
-            text("mapRunArn", false),
-            choice("redriveFilter", EXECUTION_REDRIVE_FILTER),
         ],
     },
     Operation {
         name: "SendTaskFailure",
+        // The reason the task failed is what this reply REPORTS, as the output is for the
+        // reply that succeeds, so the tool offers both members.
         members: &[
             text("taskToken", true),
             text("error", false),
@@ -257,19 +307,16 @@ const STEP_FUNCTIONS_OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "StartSyncExecution",
-        members: &[
-            text("stateMachineArn", true),
-            text("input", false),
-            choice("includedData", INCLUDED_DATA),
-        ],
+        // The agent supplies the execution's DATA and nothing else: the recorded tool for
+        // this operation offers `input` alone, so the data projection the model declares on
+        // it ([`INCLUDED_DATA`]) is not a parameter of the tool either.
+        members: &[text("stateMachineArn", true), text("input", false)],
     },
     Operation {
         name: "StopExecution",
-        members: &[
-            text("executionArn", true),
-            text("error", false),
-            text("cause", false),
-        ],
+        // The execution to stop, and nothing else: the `error` and `cause` of the operation
+        // annotate the stop rather than ask for it.
+        members: &[text("executionArn", true)],
     },
 ];
 
@@ -363,10 +410,78 @@ impl ConnectorTool {
             .collect()
     }
 
+    /// The PINNED parameters `arguments` tries to set, by the member name of each, in the
+    /// order the operation declares its members.
+    ///
+    /// A pinned value is the target's, not the agent's, so it is no property of the tool's
+    /// input ([`projected_tools`]) and a call naming one is a call the gateway will not
+    /// perform. A pin the connector's own model knows no member for is a pinned parameter
+    /// just the same, so it is reported too, after the modelled ones and in name order.
+    pub(super) fn pinned_parameters_set_by(&self, arguments: &Value) -> Vec<String> {
+        let Some(carried) = arguments.as_object() else {
+            return Vec::new();
+        };
+        let modelled = |name: &str| self.operation.members.iter().any(|m| m.name == name);
+        let mut named: Vec<&str> = self
+            .operation
+            .members
+            .iter()
+            .map(|member| member.name)
+            .filter(|name| self.pinned.contains_key(*name) && carried.contains_key(*name))
+            .collect();
+        let mut unmodelled: Vec<&str> = self
+            .pinned
+            .keys()
+            .map(String::as_str)
+            .filter(|name| carried.contains_key(*name) && !modelled(name))
+            .collect();
+        unmodelled.sort_unstable();
+        named.extend(unmodelled);
+        named.into_iter().map(str::to_string).collect()
+    }
+
+    /// What `arguments` carries that the properties this tool ADVERTISES do not admit, one
+    /// report per offending property, in the order the schema declares them.
+    ///
+    /// Each property is checked against the very constraints [`Self::input_schema`]
+    /// published for it: the JSON Schema type of the member's own modelled type, and, for a
+    /// member whose target is an enum, the values that type admits. A member the tool does
+    /// not advertise constrains nothing here, because no call carries it to the service
+    /// ([`Self::call`]).
+    pub(super) fn schema_violations(&self, arguments: &Value) -> Vec<String> {
+        let Some(carried) = arguments.as_object() else {
+            return Vec::new();
+        };
+        let mut violations = Vec::new();
+        for advertised in &self.advertised {
+            let member = advertised.member;
+            let Some(value) = carried.get(member.name) else {
+                continue;
+            };
+            if !of_schema_type(member.schema_type, value) {
+                violations.push(super::type_validation_failed(
+                    member.name,
+                    schema_type_of(value),
+                    member.schema_type,
+                ));
+                continue;
+            }
+            if !member.values.is_empty()
+                && value
+                    .as_str()
+                    .is_none_or(|carried| !member.values.contains(&carried))
+            {
+                violations.push(super::enum_validation_failed(member.name, member.values));
+            }
+        }
+        violations
+    }
+
     /// The call a `tools/call` carrying `arguments` makes: the operation this tool names,
-    /// with the advertised members the call carried and then the values the configuration
-    /// pins — so a pin is what is sent whatever the call said about it, and a member the
-    /// tool does not advertise is not sent at all.
+    /// with the advertised members the call carried, then the values the configuration pins,
+    /// and then the connector's own default for a member neither of them set — so a pin is
+    /// what is sent whatever the call said about it, and a member the tool does not
+    /// advertise is not sent at all.
     pub(super) fn call(&self, arguments: &Value) -> ConnectorCall {
         let carried = arguments.as_object();
         let mut body = Map::new();
@@ -378,12 +493,52 @@ impl ConnectorTool {
         for (name, value) in &self.pinned {
             body.insert(name.clone(), value.clone());
         }
+        // The connector's own defaults close the request: a member whose connector default
+        // differs from the API's is sent as the CONNECTOR sends it unless the call or the
+        // target's configuration said otherwise.
+        for member in self.operation.members {
+            if let Some(default) = member.connector_default {
+                if !body.contains_key(member.name) {
+                    body.insert(member.name.to_string(), json!(default));
+                }
+            }
+        }
         ConnectorCall {
             connector: self.connector,
             operation: self.operation.name,
             body: Value::Object(body),
         }
     }
+}
+
+/// Whether `value` is of the JSON Schema type `schema_type`, as the property advertising
+/// that type admits it.
+fn of_schema_type(schema_type: &str, value: &Value) -> bool {
+    match schema_type {
+        STRING_SCHEMA_TYPE => value.is_string(),
+        // Every property a connector tool advertises is a string one
+        // ([`STRING_SCHEMA_TYPE`]); a type outside that constrains nothing here.
+        _ => true,
+    }
+}
+
+/// The JSON Schema type `value` IS, which is what a report of a type a property may not
+/// carry names it as.
+fn schema_type_of(value: &Value) -> &'static str {
+    match value {
+        Value::Null => NULL_SCHEMA_TYPE,
+        Value::Bool(_) => BOOLEAN_SCHEMA_TYPE,
+        Value::Number(_) if is_integer(value) => INTEGER_SCHEMA_TYPE,
+        Value::Number(_) => NUMBER_SCHEMA_TYPE,
+        Value::String(_) => STRING_SCHEMA_TYPE,
+        Value::Array(_) => ARRAY_SCHEMA_TYPE,
+        Value::Object(_) => OBJECT_SCHEMA_TYPE,
+    }
+}
+
+/// Whether `value` is a number JSON Schema reads as an `integer`.
+fn is_integer(value: &Value) -> bool {
+    value.is_i64() || value.is_u64() || value.as_f64().is_some_and(|number| number.fract() == 0.0)
 }
 
 /// The ONE request a `tools/call` on a connector tool makes.
@@ -899,7 +1054,7 @@ mod tests {
                 visible: Some(true),
             },
             ConnectorParameterOverride {
-                path: "nextToken".to_string(),
+                path: "stateMachineArn".to_string(),
                 description: None,
                 visible: Some(false),
             },
@@ -915,7 +1070,7 @@ mod tests {
             "case \"a described parameter\": got {schema}"
         );
         assert!(
-            schema["properties"].get("nextToken").is_none(),
+            schema["properties"].get("stateMachineArn").is_none(),
             "case \"a parameter stated invisible\": expected no property for it, got {schema}"
         );
     }

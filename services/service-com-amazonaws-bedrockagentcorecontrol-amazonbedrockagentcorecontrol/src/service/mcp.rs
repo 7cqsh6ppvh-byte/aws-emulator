@@ -46,7 +46,9 @@
 //!   configuration selects ([`connector`]). A target whose schema lives in S3, and every
 //!   other target shape, declares none here, so nothing is listed for it.
 //! * `tools/call` — validated against the schema the called tool is DECLARED with
-//!   ([`missing_required_arguments`]) and then translated into the call the called tool's
+//!   ([`missing_required_arguments`], and for a CONNECTOR tool the parameters its target
+//!   pins and what each advertised property admits, [`connector::ConnectorTool`]) and then
+//!   translated into the call the called tool's
 //!   TARGET is reached by, through the in-process callback into this same emulator: an
 //!   invocation of a Lambda target's own `lambdaArn`
 //!   ([`crate::state::invoke_lambda_tool`]), the request the method describes at the
@@ -901,10 +903,26 @@ impl ServingGateway {
             return Ok(ResolvedCall::RestStage(tool.call(&arguments)));
         }
         if let Some(tool) = connector_tool {
+            // A pinned parameter is the target's: the tool advertises no property for it, so
+            // a call that names one asks the gateway to perform a call its target does not
+            // offer, and it is refused here rather than performed on the agent's value.
+            let pinned = tool.pinned_parameters_set_by(&arguments);
+            if !pinned.is_empty() {
+                return Err(ToolCallRefusal::Tool(cannot_set_parameters(&pinned)));
+            }
+            // Then the arguments against the schema this gateway ADVERTISED for the tool —
+            // the members it requires and what each property admits — so a bad argument is
+            // the caller's own failure and not one of the service behind the connector,
+            // which is never called with it.
+            let mut violations = Vec::new();
             let missing = tool.missing_required(&arguments);
             if !missing.is_empty() {
-                return Err(ToolCallRefusal::Tool(missing_required_fields_message(
-                    &missing,
+                violations.push(missing_required_fields_report(&missing));
+            }
+            violations.extend(tool.schema_violations(&arguments));
+            if !violations.is_empty() {
+                return Err(ToolCallRefusal::Tool(parameter_validation_failed(
+                    &violations,
                 )));
             }
             return Ok(ResolvedCall::Connector(tool.call(&arguments)));
@@ -982,11 +1000,69 @@ fn missing_required_arguments(schema: &SchemaDefinition, arguments: &Value) -> V
 /// sentence, then every missing member name in the order the schema declares them, each
 /// quoted.
 fn missing_required_fields_message(missing: &[String]) -> String {
-    let named: Vec<String> = missing.iter().map(|name| format!("'{name}'")).collect();
+    parameter_validation_failed(&[missing_required_fields_report(missing)])
+}
+
+/// How a gateway reports a call whose arguments its tool's own schema refuses: the fixed
+/// sentence naming the failure, then one line per `report`.
+///
+/// A validation report is one line of this message, which is what lets a call refused for
+/// several reasons at once be answered once ([`missing_required_fields_report`],
+/// [`enum_validation_failed`], [`type_validation_failed`]).
+fn parameter_validation_failed(reports: &[String]) -> String {
     format!(
-        "ValidationException - Parameter validation failed: Invalid request parameters:\n\
-         - Missing required field(s): {}",
-        named.join(", ")
+        "ValidationException - Parameter validation failed: Invalid request parameters:\n{}",
+        reports.join("\n")
+    )
+}
+
+/// The report of the members a call left out of the ones its tool's schema REQUIRES: every
+/// missing member name in the order the schema declares them, each quoted.
+fn missing_required_fields_report(missing: &[String]) -> String {
+    let named: Vec<String> = missing.iter().map(|name| format!("'{name}'")).collect();
+    format!("- Missing required field(s): {}", named.join(", "))
+}
+
+/// The report of a property whose value is outside the ENUMERATION its tool's schema states
+/// for it: the property as the JSON pointer of the member it names, and the values that
+/// schema admits, in the order it declares them.
+///
+/// Both the pointer and the enumeration are read off the tool's own published schema, so a
+/// caller is told exactly what the tool advertised and nothing is worded about the service
+/// behind it, which is not called.
+fn enum_validation_failed(property: &str, admitted: &[&str]) -> String {
+    let values: Vec<String> = admitted.iter().map(|value| format!("\"{value}\"")).collect();
+    format!(
+        "- Field '/{property}' enum validation failed: does not have a value in the \
+         enumeration [{}]",
+        values.join(", ")
+    )
+}
+
+/// The report of a property carrying a value of another TYPE than its tool's schema states
+/// for it: the property as the JSON pointer of the member it names, the type the value is,
+/// and the type the schema declares.
+fn type_validation_failed(property: &str, found: &str, expected: &str) -> String {
+    format!("- Field '/{property}' type validation failed: {found} found, {expected} expected")
+}
+
+/// How a gateway reports a call that tries to set a parameter its target's configuration
+/// PINS: the exception such a request is refused with, and the JSON pointer of every pinned
+/// parameter the call named.
+///
+/// A pinned parameter is not one the tool offers, so the request is invalid as written — the
+/// gateway states that and performs nothing, rather than reporting a failure of the service
+/// it did not call. Everything is fixed text but the pointer list, which names the members of
+/// the call and the target's own configuration, each bounded as every message here bounds a
+/// caller's own text ([`bounded`]).
+fn cannot_set_parameters(parameters: &[String]) -> String {
+    let pointers: Vec<String> = parameters
+        .iter()
+        .map(|name| format!("/{}", bounded(name)))
+        .collect();
+    format!(
+        "IllegalArgumentException - Invalid request parameters: cannot set parameter(s): [{}]",
+        pointers.join(", ")
     )
 }
 

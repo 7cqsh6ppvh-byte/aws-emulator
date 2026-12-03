@@ -17,23 +17,24 @@
 //! Region the refused request was made for, because that is the endpoint that decided it.
 //!
 //! What selects that class is what the identity's own documents say about the ACTION the call
-//! asked for and what the decision turned on: the pointer closes the refusal of a caller
-//! holding a grant that SPELLS that action, no statement of whose documents is about this
-//! request, the decision being taken on a resource the account HOLDS — because the sentence's
-//! reason, that no identity-based policy allows the action, is then not the whole story and
-//! the record of the decision is what says which resources the grant did cover. A refusal no
-//! document in force says anything about the action states that reason and STOPS there, and so
-//! do one a statement ABOUT the request withheld — explicitly denying it, or granting it only
-//! under a `Condition` the request's own values do not satisfy — one a permissions boundary
-//! withheld, whose sentence already names the kind of statement that refused the call, and one
-//! decided against the ARN the call would MINT rather than a resource the account holds. The
-//! line itself is pinned in `refusal_detail_pointer_denial_class.rs` and
+//! asked for, what the decision turned on, and WHICH RESOURCE it was taken on: the pointer
+//! closes the refusal of a caller holding a grant that SPELLS that action, no statement of
+//! whose documents is about this request, the decision being taken on a WORKFLOW resource the
+//! account HOLDS — because the sentence's reason, that no identity-based policy allows the
+//! action, is then not the whole story and the record of the decision is what says which
+//! resources the grant did cover. A refusal no document in force says anything about the
+//! action states that reason and STOPS there, and so do one a statement ABOUT the request
+//! withheld — explicitly denying it, or granting it only under a `Condition` the request's own
+//! values do not satisfy — one a permissions boundary withheld, whose sentence already names
+//! the kind of statement that refused the call, one decided against the ARN the call would
+//! MINT rather than a resource the account holds, and one decided against ONE RUN of a
+//! workflow — an execution, a synchronous Express execution, a Map Run — rather than against a
+//! workflow itself. The line itself is pinned in `refusal_detail_pointer_denial_class.rs` and
 //! `refusal_detail_pointer_resource_scope_line.rs`.
 //!
 //! Nothing else selects the pointer: not which action was asked for, not whether the call
-//! reads or writes, not whether the request addresses a state machine or an execution, not
-//! whether the caller is a role SESSION or an identity holding a long-term key, and not which
-//! Region the call was made for.
+//! reads or writes, not whether the caller is a role SESSION or an identity holding a
+//! long-term key, and not which Region the call was made for.
 //!
 //! This file is where that tail is pinned for this service, and it owns the ONE reader of
 //! such a refusal in this crate's suites ([`assert_points_at_its_detail`] for the class that
@@ -477,8 +478,9 @@ impl Addressed {
 /// The rows: one refused call each, differing along what the rule generalises over — which
 /// action is asked for, whether the request addresses a state machine or an execution,
 /// whether the call reads or writes, which document decided the refusal, which Region the
-/// call was made for, and what the document in force SAYS about the action asked for — which
-/// is what decides whether the refusal closes with the pointer. The first two are the legs
+/// call was made for, and what the document in force SAYS about the action asked for — the
+/// last two of those, with the KIND of resource the decision is taken on, being what decides
+/// whether the refusal closes with the pointer. The first two are the legs
 /// the recorded check makes: a grant written on one state machine ARN, and a grant written on
 /// EXECUTION ARNs, neither of which covers the start the caller asks for and both of which
 /// spell the start action.
@@ -540,8 +542,9 @@ fn rows() -> Vec<Row> {
         },
         Row {
             // The same read by a caller whose grant SPELLS it, scoped to the executions of
-            // another machine: what decides the pointer is the action the documents in force
-            // are about, and not which operation was called.
+            // another machine: the decision that refuses it is taken on ONE RUN of a
+            // workflow, which states its decision and stops there however the documents in
+            // force are written.
             case: "a read the caller's grant on another machine's executions does not cover",
             document: |granted| {
                 let executions = granted.replace(":stateMachine:", ":execution:");
@@ -555,7 +558,7 @@ fn rows() -> Vec<Row> {
             resource: |addressed| addressed.execution.clone(),
             reason: no_grant,
             region: REGION,
-            points_at_its_detail: true,
+            points_at_its_detail: false,
         },
         Row {
             // A caller holding no grant of this service at all, as against one holding a
@@ -623,9 +626,9 @@ fn message(body: &Value) -> String {
 /// RULE: every refusal this service decides from the policies in force names the decision and
 /// says which of IAM's rules withheld the grant, and the refusal of a caller holding a grant
 /// that SPELLS the action asked for — and no other — then points at that decision's
-/// authorization details: whichever action was asked for, on whichever resource, reading or
-/// writing, for whichever kind of caller, in whichever Region. Every refusal that does point
-/// names an authorization id of its own.
+/// authorization details, where that decision was taken on a WORKFLOW of the account:
+/// whichever action was asked for, reading or writing, for whichever kind of caller, in
+/// whichever Region. Every refusal that does point names an authorization id of its own.
 #[tokio::test]
 async fn the_refusal_of_a_grant_that_names_the_action_points_at_the_detail_of_its_decision() {
     let deployment = Deployment::new();

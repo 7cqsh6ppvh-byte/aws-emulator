@@ -241,6 +241,11 @@ async fn a_refusal_names_the_resource_the_request_acted_on_whatever_the_document
         // and for none of the boundary or explicit-deny phases, whose sentences name the
         // statement that refused the call). The boundary rows come last, so each row's phases
         // only ever ADD the ceiling.
+        //
+        // A decision taken on ONE RUN of a workflow points at nothing whatever the documents
+        // say ([`crate::refusal_points_at_its_authorization_detail`]), so the row addressed by
+        // an execution ARN takes the pointer out of every phase.
+        let points_at_a_detail = !matches!(addressing, Addressing::ExecutionArn);
         let phases: Vec<(&str, Value, Option<Value>, String, bool)> = vec![
             (
                 "a document granting nothing of this service on every resource",
@@ -254,7 +259,7 @@ async fn a_refusal_names_the_resource_the_request_acted_on_whatever_the_document
                 allowing(&[action.as_str()], &[elsewhere.as_str()]),
                 None,
                 no_grant(&action),
-                true,
+                points_at_a_detail,
             ),
             (
                 "a wildcard grant overturned by an explicit deny on every resource",

@@ -29,8 +29,10 @@
 //! decision is made against (a state machine, one of its executions), and which grant about
 //! the action did not cover it — one naming another state machine, one naming that machine's
 //! executions. Only a refusal whose decision turned on the resources a grant about the action
-//! names hands a caller an authorization id at all (the class rule lives beside the service
-//! that words it), so only such a refusal has something to resolve here.
+//! names, taken on a WORKFLOW of the account, hands a caller an authorization id at all (the
+//! class rule lives beside the service that words it), so only such a refusal has something to
+//! resolve here; the row decided on one RUN of a workflow is here as the one that states its
+//! decision and hands out nothing.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -323,6 +325,12 @@ struct Row {
     /// Built from the ARN of the state machine the caller's grant is scoped to.
     document: fn(&str) -> String,
     effect: &'static str,
+    /// Whether this refusal CLOSES with the pointer at its authorization detail, which is
+    /// what there is an id to resolve for: a decision taken on one RUN of a workflow states
+    /// itself and hands out no id
+    /// (`services/service-com-amazonaws-sfn-awsstepfunctions/tests/all/refusal_points_at_its_authorization_detail.rs`
+    /// is the table for that line).
+    points_at_its_detail: bool,
 }
 
 /// A one-statement document over one action and one resource.
@@ -345,10 +353,11 @@ fn rows() -> Vec<Row> {
             resource: |machine| machine.to_string(),
             document: |granted| statement("Allow", "states:StartExecution", granted),
             effect: IMPLICIT_DENY,
+            points_at_its_detail: true,
         },
-        // Another operation, addressed by EXECUTION ARN: the record names the resource the
-        // decision was really made against. Its grant SPELLS that read, scoped to the
-        // executions of the machine the fixtures granted.
+        // Another operation, addressed by EXECUTION ARN: a decision taken on one RUN of a
+        // workflow states itself and points at nothing, so this refusal hands out no id even
+        // though its grant SPELLS the read it asks for.
         Row {
             case: "a read of one execution the caller's grant elsewhere does not cover",
             operation: "DescribeExecution",
@@ -365,6 +374,7 @@ fn rows() -> Vec<Row> {
                 )
             },
             effect: IMPLICIT_DENY,
+            points_at_its_detail: false,
         },
         // A THIRD operation, a read of the state machine itself: its grant SPELLS that read
         // and names the machine the fixtures granted, so it is about no resource this request
@@ -377,8 +387,16 @@ fn rows() -> Vec<Row> {
             resource: |machine| machine.to_string(),
             document: |granted| statement("Allow", "states:DescribeStateMachine", granted),
             effect: IMPLICIT_DENY,
+            points_at_its_detail: true,
         },
     ]
+}
+
+/// The whole sentence a refusal nothing in force allowed states: the opening naming the
+/// decision, and the clause saying which of IAM's rules withheld the grant — with nothing
+/// after it.
+fn expected_sentence_with_reason(opening: &str, action: &str) -> String {
+    format!("{opening} because no identity-based policy allows the {action} action")
 }
 
 /// RULE: the authorization id a Step Functions refusal points at names the authorization
@@ -431,6 +449,16 @@ async fn a_step_functions_refusal_points_at_a_record_the_toolbox_service_serves(
             "case {:?}: expected the refusal to open {expected_sentence:?}, got {message:?}",
             row.case
         );
+        // A refusal that points at no detail hands out no id, so there is nothing to
+        // resolve: the sentence is the whole message.
+        if !row.points_at_its_detail {
+            assert_eq!(
+                message, expected_sentence_with_reason(&expected_sentence, row.iam_action),
+                "case {:?}: expected the refusal to state its decision alone, got {message:?}",
+                row.case
+            );
+            continue;
+        }
         let authorization_id = pointed_at(row.case, &message);
         minted.push(authorization_id.clone());
 

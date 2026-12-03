@@ -912,9 +912,11 @@ async fn an_in_function_step_functions_call_is_decided_against_its_execution_rol
                 // A refusal of this service states its decision and CLOSES with the pointer
                 // at that decision's authorization detail only where the role's own document
                 // SPELLS the action the call asked for — read off the row rather than
-                // restated — so the message is read through the one reader of each class in
-                // this crate (`iam_authorization_details_pointer.rs`) and every other member
-                // is compared as it stands.
+                // restated — and where that decision was taken on a WORKFLOW rather than on
+                // one run of one, so the read of an execution states its decision alone. The
+                // message is read through the one reader of each class in this crate
+                // (`iam_authorization_details_pointer.rs`) and every other member is compared
+                // as it stands.
                 let reported = json!({
                     "ok": payload.get("ok"),
                     "code": payload.get("code"),
@@ -929,7 +931,9 @@ async fn an_in_function_step_functions_call_is_decided_against_its_execution_rol
                     .and_then(Value::as_str)
                     .unwrap_or_default();
                 let sentence = refusal_message(index, probe);
-                if probe.expected == Expected::NoPolicy && row.allowed.contains(&probe.op.action())
+                if probe.expected == Expected::NoPolicy
+                    && row.allowed.contains(&probe.op.action())
+                    && !matches!(probe.op, Op::Describe)
                 {
                     crate::iam_authorization_details_pointer::assert_detail_pointer(
                         case, stated, &sentence, REGION,

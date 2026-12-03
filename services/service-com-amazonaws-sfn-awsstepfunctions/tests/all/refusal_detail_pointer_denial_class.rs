@@ -8,14 +8,15 @@
 //! grant, and that sentence CLOSES with the pointer at the decision's authorization detail
 //! exactly where the decision turned on WHICH RESOURCES a grant about the action asked for is
 //! scoped to — a document in force states an `Allow` SPELLING that action, no statement of it
-//! is about this request, and the ARN the decision was taken on is a resource the account
+//! is about this request, and the ARN the decision was taken on is a WORKFLOW the account
 //! HOLDS — so that the sentence's reason (no identity-based policy allows the action) is not
-//! the whole story. Three refusals state their decision and stop: one no document in force
+//! the whole story. Four refusals state their decision and stop: one no document in force
 //! says anything about the action for (including a caller IAM holds no document for at all, and
 //! one whose grant only reaches the action through a wildcard), one a statement ABOUT the
 //! request withheld — explicitly denying it, or granting it only under a `Condition` the
-//! request's own values do not satisfy — and one decided against the ARN the call would MINT
-//! rather than a resource the account holds.
+//! request's own values do not satisfy — one decided against the ARN the call would MINT
+//! rather than a resource the account holds, and one decided against ONE RUN of a workflow
+//! rather than against a workflow itself.
 //!
 //! The wording of the pointer itself, and the one reader of each class, live in
 //! `refusal_points_at_its_authorization_detail.rs`; what this file is about is the LINE
@@ -206,8 +207,10 @@ fn rows() -> Vec<Row> {
             points_at_its_detail: false,
         },
         Row {
-            // Another operation, addressed by EXECUTION ARN: the line is drawn by the action
-            // the documents are about and not by which operation was called.
+            // Another operation, addressed by EXECUTION ARN: a decision taken on ONE RUN of a
+            // workflow states itself and stops, however the documents in force are written —
+            // this grant SPELLS the read and names another machine's executions, which on a
+            // workflow resource is the class that points at its detail.
             case: "a grant of the read scoped to another machine's executions",
             document: |fixtures| {
                 allowing(
@@ -220,7 +223,7 @@ fn rows() -> Vec<Row> {
             action: "states:DescribeExecution",
             resource: |fixtures| fixtures.execution.clone(),
             reason: no_grant,
-            points_at_its_detail: true,
+            points_at_its_detail: false,
         },
         Row {
             case: "a read by a caller whose grant names the start instead",
