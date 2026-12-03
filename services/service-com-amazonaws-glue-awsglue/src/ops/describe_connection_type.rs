@@ -21,9 +21,13 @@
 //! and response configuration ... for REST based data source", which a type has only when it
 //! was REGISTERED with one.
 //!
-//! A name that is neither is refused with the modelled `InvalidInputException`. Whichever
-//! kind answers, this read reports what was registered or what the service ships and writes
-//! nothing.
+//! A name that is neither is refused with the modelled `InvalidInputException`, worded as the
+//! namespace it is in states an absence: a name in the CUSTOM namespace (one carrying the
+//! prefix a registration must name its type with) that this account holds no registration
+//! under — one nothing registered, and one a `DeleteConnectionType` removed — does not
+//! EXIST, while any other name the shipped catalogue has no entry for is a type the service
+//! does not serve. Whichever kind answers, this read reports what was registered or what the
+//! service ships and writes nothing.
 //!
 //! Members this handler reports nothing for: the three per-compute-environment property maps
 //! (`AthenaConnectionProperties`, `PythonConnectionProperties`, `SparkConnectionProperties`)
@@ -203,17 +207,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let details = crate::state::describe_connection_type(&input.connection_type).or_else(|| {
+        // A name carrying the prefix a registration must name its type with
+        // ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) is in the CUSTOM namespace: it
+        // names a record of this account's own registry and never a connector the service
+        // ships, none of whose names carries that prefix. Which namespace the name is in is
+        // what decides where it is resolved AND how its absence is worded: the account's
+        // registry answers that the type does not exist, while a name outside that namespace
+        // that the shipped catalogue has no entry for is a type the service does not serve.
+        let custom = input
+            .connection_type
+            .starts_with(crate::state::CUSTOM_CONNECTION_TYPE_PREFIX);
+        let details = if custom {
             state
                 .lock()
                 .registered_connection_type(&input.connection_type)
                 .map(crate::state::RegisteredConnectionTypeEntry::details)
-        });
+        } else {
+            crate::state::describe_connection_type(&input.connection_type)
+        };
         let Some(details) = details else {
             return Err(DescribeConnectionTypeErrorModeled::InvalidInputException(
                 InvalidInputException {
                     message: Some(
-                        crate::state::messages::CONNECTION_TYPE_NOT_AVAILABLE.to_string(),
+                        if custom {
+                            crate::state::messages::CONNECTION_TYPE_DOES_NOT_EXIST
+                        } else {
+                            crate::state::messages::CONNECTION_TYPE_NOT_AVAILABLE
+                        }
+                        .to_string(),
                     ),
                     from_federation_source: None,
                 },

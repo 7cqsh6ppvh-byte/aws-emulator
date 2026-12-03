@@ -37,7 +37,7 @@ use service_com_amazonaws_glue_awsglue::state::{
     service_state, WorkflowEventDelivery, TRIGGER_STATE_DEACTIVATED,
 };
 
-use crate::wire::{call, emulator_on, error_code, ok, REGION};
+use crate::wire::{call, emulator_on, ok, REGION};
 
 /// The job every trigger below initiates, so a firing has an action to begin.
 const JOB: &str = "batch-firing-job";
@@ -93,17 +93,9 @@ fn deliver(engine: &Arc<engine::InMemoryEngine>, workflow: &str) -> WorkflowEven
 }
 
 /// The runs `GetWorkflowRuns` reports for `workflow`, as a client reads them: a workflow
-/// with no run at all is refused with `EntityNotFoundException`, which is the same ZERO.
+/// with no run at all reports the list with nothing in it.
 async fn runs_of(router: &MultiServiceRouter, case: &str, workflow: &str) -> Vec<Value> {
     let (status, body) = call(router, "GetWorkflowRuns", &json!({ "Name": workflow })).await;
-    if status == 400 {
-        assert_eq!(
-            error_code(&body),
-            "EntityNotFoundException",
-            "case {case:?}: a run history with nothing in it is the modelled miss, got {body}"
-        );
-        return Vec::new();
-    }
     assert_eq!(
         status, 200,
         "case {case:?}: GetWorkflowRuns answered {status} {body}"

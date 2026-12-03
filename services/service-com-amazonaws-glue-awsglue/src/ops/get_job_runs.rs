@@ -9,6 +9,11 @@
 //! definition for is refused with `EntityNotFoundException`: a Glue job exists only in
 //! the Region it was created in, so a job of another Region has no run history here.
 //!
+//! A `NextToken` is OPAQUE and bound to the listing that minted it: the position it names
+//! travels authenticated inside it ([`crate::state::pagination`]), so a token another
+//! listing minted — another job's run history, another operation — or one no listing of this
+//! store minted at all names no position here and is refused with `InvalidInputException`.
+//!
 //! REPORTING, not mutating: the only state it writes is the state changes the CLOCK
 //! already owed this job's runs ([`crate::state::JobEntry::settle_due_runs`]) — changes
 //! that were due at their stored instant whether or not anybody called — so listing runs
@@ -86,6 +91,14 @@ use crate::state::JobRunEntry;
 /// (`GetJobRunsRequest$MaxResults`, `OrchestrationPageSize200` range 1..200) — and so the
 /// page size for a request that names none.
 const MAX_PAGE_SIZE: i32 = 200;
+
+/// The scope this listing's continuation tokens are bound to: the set being paged is the run
+/// history of ONE job definition of ONE Region, so a token minted while walking it resolves
+/// against nothing else ([`crate::state::listing_scope`]) — not another job's history, and
+/// not another listing of this service.
+fn page_token_scope(operation: &str, region: &str, job_name: &str) -> String {
+    crate::state::listing_scope(operation, &[region, job_name])
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -211,6 +224,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
         let mut store = state.lock();
+        // The key the tokens of this listing are authenticated under, taken off the store
+        // before the records this read reports are borrowed from it (`PageTokenKey` is
+        // `Copy` for exactly that).
+        let token_key = store.page_token_key;
         // `JobName` is `@required` with `length 1..255`, so an absent or over-long one is
         // refused at the boundary: reaching here, the only question is whether THIS Region
         // holds a job of that name — a job of another Region has no run history here.
@@ -240,15 +257,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&JobRunEntry> = job.runs.iter().collect();
         ordered.sort_by_cached_key(|run| ::std::cmp::Reverse(page_cursor(run)));
 
-        // The token is the ordering key of the last run of the previous page, so the page
-        // resumes at the first run strictly older than it — which stays correct across
-        // runs started or dropped between two calls, exactly as a table listing's
-        // name-keyed token does. A token this service never issued is DELIBERATELY a
-        // position in that order rather than a refusal, for the same reason: the cursor is
-        // a key in the listing's own order, so every string names one, and the sibling
-        // listings of this crate resolve a cursor the same way.
+        // The token carries the ordering key of the last run of the previous page, so the
+        // page resumes at the first run strictly older than it — which stays correct across
+        // runs started or dropped between two calls. It is opaque and bound to THIS
+        // listing ([`crate::state::pagination`]): the cursor inside it names a position in
+        // the history of ONE job of ONE Region, so a value this store did not mint for that
+        // listing — a forged token, one another job's or another operation's listing minted,
+        // one from another process — names no position at all and is refused rather than
+        // resolved against a place that happens to sort somewhere in this history.
+        let token_scope = page_token_scope(Self::NAME, &region, &input.job_name);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => ordered.partition_point(|run| page_cursor(run).as_str() >= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(GetJobRunsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                ordered.partition_point(|run| page_cursor(run).as_str() >= cursor.as_str())
+            }
             None => 0,
         };
         let end = start.saturating_add(page_size).min(ordered.len());
@@ -259,7 +293,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // run.
         let job_runs: Vec<JobRun> = page.iter().map(|run| run.to_job_run()).collect();
         // The token names the last entry of the page, taken from the page itself so there
-        // is no index arithmetic to underflow on an empty page.
+        // is no index arithmetic to underflow on an empty page, and minted for this listing
+        // so only this store can resolve it.
         //
         // A FULL page carries one: the page was closed by the size the request asked for
         // rather than by the end of the history, and the service answers a cursor whenever
@@ -268,7 +303,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // none; a continuation of a full page that exhausted the history is then that short
         // page, empty and untokened, which is what stops a walk.
         let next_token = if page.len() == page_size {
-            page.last().copied().map(page_cursor)
+            page.last().copied().map(|run| {
+                crate::state::encode_page_token(&token_key, &token_scope, &page_cursor(run))
+            })
         } else {
             None
         };
@@ -285,9 +322,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// started and its own id.
 ///
 /// Ordering runs by this key DESCENDING is the newest-first order the operation documents,
-/// and comparing a token against it is what resumes a page — so any string a request sends
-/// names a well-defined place in that order, the way a table listing's name-keyed token
-/// does.
+/// and comparing the cursor a token carries against it is what resumes a page. The key
+/// itself never travels on the wire: it is what the opaque token is minted over.
 fn page_cursor(run: &JobRunEntry) -> String {
     crate::state::history_page_cursor(run.started_on, &run.id)
 }

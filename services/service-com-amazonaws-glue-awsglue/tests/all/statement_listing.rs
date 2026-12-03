@@ -18,8 +18,8 @@
 //! The rows differ along what the rule generalises over: how many statements one session
 //! holds (none, one, each side of a page boundary, two pages and more, and the full number
 //! a session keeps), the order the store holds them in against the order their ids were
-//! minted in, the continuation token the walk is resumed from (including tokens this
-//! service never issued), and whether the session is one this endpoint holds.
+//! minted in, the continuation token the walk is resumed from (including values this store
+//! did not mint for this listing), and whether the session is one this endpoint holds.
 //!
 //! The hold order and the due instants the rows turn on are written THROUGH THE STORE
 //! rather than slept for, so a row's expected order is written down rather than inferred
@@ -323,8 +323,8 @@ async fn following_the_token_walks_every_statement_exactly_once() {
 }
 
 /// A token names a POSITION in the listing's order: the one the service hands out resumes
-/// the walk strictly after the page it was handed out with, and one it never issued names a
-/// place in that same order rather than being refused.
+/// the walk strictly after the page it was handed out with, and a value this store did not
+/// mint for THIS listing names no position at all and is refused.
 #[tokio::test]
 async fn a_token_names_a_position_in_the_order() {
     let (router, engine) = emulator_with_engine();
@@ -367,34 +367,51 @@ async fn a_token_names_a_position_in_the_order() {
          got {resumed} and {resumed_again}"
     );
 
-    // A session holding fewer statements than one page, so every answer below is a SUFFIX
-    // of the whole order and a row is checked without knowing how a token is spelled.
+    // A session holding fewer statements than one page, so a honoured token would simply
+    // serve a suffix of the whole order: what the rule asks for instead is a refusal.
     let short = "unissued-tokens";
     ready_session(&router, &engine, short).await;
     let short_held = minted_ids(5);
     seed_statements(&engine, short, &short_held);
-    let short_full = oldest_first(&short_held);
 
-    // (case, a token this service never issued)
-    let unissued: &[(&str, &str)] = &[
+    // (case, a token this store did not mint for this listing)
+    let unissued: Vec<(&str, String)> = vec![
         // "len 0..400000" (`OrchestrationToken`): the empty string is inside the modelled
-        // length of the token, so it reaches the handler rather than being refused.
-        ("the empty token", ""),
-        ("a token that is not a cursor at all", "not-a-cursor"),
-        ("a token spelled with one digit", "1"),
-        ("a token above every cursor", "zzzzzzzzzz"),
+        // length of the token, so it reaches the handler rather than being refused at the
+        // boundary.
+        ("the empty token", String::new()),
+        ("a token that is not a cursor at all", "not-a-cursor".to_string()),
+        ("a token spelled with one digit", "1".to_string()),
+        ("a token above every cursor", "zzzzzzzzzz".to_string()),
+        (
+            "a token this listing minted for ANOTHER session",
+            token.clone(),
+        ),
+        (
+            "a minted token with its last byte dropped",
+            token[..token.len() - 2].to_string(),
+        ),
     ];
-    for (case, unissued_token) in unissued {
-        let page = list(&router, short, Some(unissued_token)).await;
-        let served = listed_ids(&page);
-        assert!(
-            short_full.ends_with(&served),
-            "case {case:?}: a token must name a position in the order, so the answer is a \
-             tail of {short_full:?}, got {served:?}"
+    for (case, unissued_token) in &unissued {
+        let (status, body) = call(
+            &router,
+            "ListStatements",
+            &json!({ "SessionId": short, "NextToken": unissued_token }),
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a token this listing did not mint names no position, got {status} \
+             with {body}"
         );
         assert!(
-            token_of(&page).is_none(),
-            "case {case:?}: a page that reached the end carries no token, got {page}"
+            error_code(&body).ends_with("InvalidInputException"),
+            "case {case:?}: expected InvalidInputException, got {body}"
+        );
+        assert_eq!(
+            error_message(&body),
+            messages::INVALID_PAGINATION_TOKEN,
+            "case {case:?}: expected the invalid-token wording, got {body}"
         );
     }
 }

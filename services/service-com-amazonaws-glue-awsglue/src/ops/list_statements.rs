@@ -105,14 +105,21 @@ const CURSOR_ID_DIGITS: usize = 10;
 /// One statement's place in this listing, as the continuation token renders it: its `Id`,
 /// zero-padded so the token compares as a string exactly as the id compares as a number.
 ///
-/// Comparing a token against this key is what resumes a page — the same cursor convention
-/// this crate's other listings use (`crate::state::history_page_cursor`,
-/// `crate::ops::get_table_versions`) — so any string a request sends names a well-defined
-/// place in the order, and a page stays correct across statements recorded or dropped
+/// Comparing the cursor a token carries against this key is what resumes a page. The key
+/// itself never travels on the wire: it is what the opaque token is minted over
+/// ([`page_token_scope`]), and a page stays correct across statements recorded or dropped
 /// between two calls.
 fn page_cursor(statement: &crate::state::StatementEntry) -> String {
     let id = statement.id;
     format!("{id:0CURSOR_ID_DIGITS$}")
+}
+
+/// The scope this listing's continuation tokens are bound to: the set being paged is the
+/// statements of ONE session, and a session is served only through the endpoint that created
+/// it, so the Region and the session id together are the whole key of the set a token names
+/// a position in ([`crate::state::listing_scope`]).
+fn page_token_scope(operation: &str, region: &str, session_id: &str) -> String {
+    crate::state::listing_scope(operation, &[region, session_id])
 }
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -220,6 +227,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         .await;
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The key the tokens of this listing are authenticated under, taken off the store
+        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
+        // for exactly that).
+        let token_key = store.page_token_key;
         let Some(session) = store.session_mut(&region, &input.session_id) else {
             return Err(ListStatementsErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
@@ -264,14 +275,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&crate::state::StatementEntry> = session.statements.iter().collect();
         ordered.sort_by_cached_key(|statement| page_cursor(statement));
 
-        // The token is the cursor of the last statement of the previous page, so the page
-        // resumes at the first statement strictly after it — which stays correct across
-        // statements recorded or dropped between two calls. A token this service never
-        // issued is DELIBERATELY a position in that order rather than a refusal, exactly as
-        // the sibling listings of this crate resolve a cursor.
+        // The token carries the cursor of the last statement of the previous page, so the
+        // page resumes at the first statement strictly after it — which stays correct across
+        // statements recorded or dropped between two calls. It is opaque and bound to THIS
+        // listing ([`crate::state::pagination`]): the cursor inside it names a position among
+        // the statements of ONE session of ONE Region, so a value this store did not mint for
+        // that listing — a forged token, one another session's or another operation's listing
+        // minted, one from another process — names no position at all and is refused rather
+        // than resolved against a place that happens to sort somewhere in this listing.
+        let token_scope = page_token_scope(Self::NAME, &region, &input.session_id);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => {
-                ordered.partition_point(|statement| page_cursor(statement).as_str() <= cursor)
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(ListStatementsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                ordered.partition_point(|statement| {
+                    page_cursor(statement).as_str() <= cursor.as_str()
+                })
             }
             None => 0,
         };
@@ -290,10 +320,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         // "A continuation token, if not all statements have yet been returned": it names the
         // last entry of the page, taken from the page itself so there is no index arithmetic
-        // to underflow on an empty page, and is absent once the page reaches the end of the
-        // listing.
+        // to underflow on an empty page, minted for this listing so only this store can
+        // resolve it, and absent once the page reaches the end of the listing.
         let next_token = if end < ordered.len() {
-            page.last().copied().map(page_cursor)
+            page.last().copied().map(|statement| {
+                crate::state::encode_page_token(
+                    &token_key,
+                    &token_scope,
+                    &page_cursor(statement),
+                )
+            })
         } else {
             None
         };

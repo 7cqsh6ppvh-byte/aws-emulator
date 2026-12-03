@@ -84,6 +84,14 @@ use crate::state::BlueprintRunEntry;
 /// for a request that names none.
 const MAX_PAGE_SIZE: i32 = 1_000;
 
+/// The scope this listing's continuation tokens are bound to: the set being paged is the run
+/// history of ONE blueprint, and a blueprint is addressed by `BlueprintName` alone across
+/// this whole surface, so the name is the whole key of the set a token names a position in
+/// ([`crate::state::listing_scope`]).
+fn page_token_scope(operation: &str, blueprint_name: &str) -> String {
+    crate::state::listing_scope(operation, &[blueprint_name])
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -180,6 +188,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // The key the tokens of this listing are authenticated under, taken off the store
+        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
+        // for exactly that).
+        let token_key = store.page_token_key;
         // `BlueprintName` is `@required` with `length 1..255`, so an absent or over-long one
         // is refused at the boundary: reaching here, the only question is whether this
         // account holds a blueprint of that name, which is the whole key every blueprint
@@ -205,15 +217,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut ordered: Vec<&BlueprintRunEntry> = blueprint.runs.iter().collect();
         ordered.sort_by_cached_key(|run| ::std::cmp::Reverse(page_cursor(run)));
 
-        // "A continuation token, if this is a continuation request": it is the ordering key
-        // of the last run of the previous page, so this page resumes at the first run
+        // "A continuation token, if this is a continuation request": it carries the ordering
+        // key of the last run of the previous page, so this page resumes at the first run
         // strictly older than it, which stays correct across runs started or dropped between
-        // two calls. A token this service never issued is DELIBERATELY a position in that
-        // order rather than a refusal, for the same reason: the cursor is a key in the
-        // listing's own order, so every string names one, exactly as the sibling run
-        // listings of this crate resolve a cursor.
+        // two calls. The token is opaque and bound to THIS listing
+        // ([`crate::state::pagination`]): the cursor inside it names a position in the history
+        // of ONE blueprint, so a value this store did not mint for that listing — a forged
+        // token, one another blueprint's or another operation's listing minted, one from
+        // another process — names no position at all and is refused rather than resolved
+        // against a place that happens to sort somewhere in this history.
+        let token_scope = page_token_scope(Self::NAME, &input.blueprint_name);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => ordered.partition_point(|run| page_cursor(run).as_str() >= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(GetBlueprintRunsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                ordered.partition_point(|run| page_cursor(run).as_str() >= cursor.as_str())
+            }
             None => 0,
         };
         let end = start.saturating_add(page_size).min(ordered.len());
@@ -226,10 +256,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             page.iter().map(|run| run.to_blueprint_run()).collect();
         // "A continuation token, if not all blueprint runs have been returned": it names the
         // last entry of the page, taken from the page itself so there is no index arithmetic
-        // to underflow on an empty page, and is absent once the page reaches the end of the
-        // listing.
+        // to underflow on an empty page, minted for this listing so only this store can
+        // resolve it, and absent once the page reaches the end of the listing.
         let next_token = if end < ordered.len() {
-            page.last().copied().map(page_cursor)
+            page.last().copied().map(|run| {
+                crate::state::encode_page_token(&token_key, &token_scope, &page_cursor(run))
+            })
         } else {
             None
         };
@@ -249,9 +281,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// own id.
 ///
 /// Ordering runs by this key DESCENDING is the newest-first order this listing serves, and
-/// comparing a token against it is what resumes a page, so any string a request sends names
-/// a well-defined place in that order, exactly as it does for the sibling run listings of
-/// this crate.
+/// comparing the cursor a token carries against it is what resumes a page. The key itself
+/// never travels on the wire: it is what the opaque token is minted over.
 fn page_cursor(run: &BlueprintRunEntry) -> String {
     crate::state::history_page_cursor(run.started_on, &run.run_id)
 }

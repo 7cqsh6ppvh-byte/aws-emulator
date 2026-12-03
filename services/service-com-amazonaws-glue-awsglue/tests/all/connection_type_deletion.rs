@@ -34,8 +34,10 @@ use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID, REG
 /// (`RegisterConnectionTypeRequest$ConnectionType`).
 const PREFIX: &str = "REST-";
 
-/// The wording a read of a name that names no connection type the service serves answers.
-const NOT_AVAILABLE: &str = "The connection type is not available.";
+/// The wording a read of a name in the CUSTOM namespace that this account holds no
+/// registration under answers: the namespace is the account's own registry, so a type it
+/// does not hold does not exist.
+const DOES_NOT_EXIST: &str = "The connection type does not exist.";
 
 /// The names of connectors the SERVICE ships, from this crate's shipped catalog
 /// (`src/state/connection_type_catalog/entries.rs`, the entries `ListConnectionTypes` serves):
@@ -254,8 +256,9 @@ async fn a_delete_removes_only_the_registration_it_addresses() {
              with {body}"
         );
 
-        // The deleted registration is gone: the name reads as no connection type the service
-        // serves, which is what a name nothing registered reads as.
+        // The deleted registration is gone: the name reads as a type of the custom namespace
+        // this account holds no registration under, which is what a name nothing ever
+        // registered reads as.
         let (read_status, read) = describe(&router, row.connection_type).await;
         assert_eq!(
             read_status, 400,
@@ -264,8 +267,8 @@ async fn a_delete_removes_only_the_registration_it_addresses() {
         );
         assert_eq!(
             error_message(&read),
-            NOT_AVAILABLE,
-            "case {case}: expected Message {NOT_AVAILABLE:?}, got {:?}",
+            DOES_NOT_EXIST,
+            "case {case}: expected Message {DOES_NOT_EXIST:?}, got {:?}",
             error_message(&read)
         );
 

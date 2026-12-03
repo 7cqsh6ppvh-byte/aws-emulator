@@ -39,9 +39,16 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
 
-/// The wording a name that is no connection type is refused with: ONE sentence, naming
-/// nothing of the request, so every such name is refused with the same words.
+/// The wording a name OUTSIDE the custom namespace that names no connector the service
+/// ships is refused with: ONE sentence, naming nothing of the request, so every such name is
+/// refused with the same words.
 const EXPECTED_REFUSAL: &str = "The connection type is not available.";
+
+/// The wording a name IN the custom namespace — one carrying the prefix a registration must
+/// name its type with (`RegisterConnectionTypeRequest$ConnectionType`: "must be prefixed with
+/// "REST-"") — that this account holds no registration under is refused with: that namespace
+/// is the account's own registry, so a type it does not hold does not exist.
+const EXPECTED_CUSTOM_REFUSAL: &str = "The connection type does not exist.";
 
 /// The keys of a response's map member, or an empty set when the member is absent — an
 /// awsJson map with nothing in it and an absent map say the same thing.
@@ -548,8 +555,9 @@ async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() 
 }
 
 /// A name that is no connection type the service serves is refused with 400
-/// `InvalidInputException` and the service's own wording, however it is spelled — and the
-/// refusal is NOT answered for a name the service does serve.
+/// `InvalidInputException` and the wording the namespace the name is in states an absence
+/// with, however it is spelled — and the refusal is NOT answered for a name the service does
+/// serve.
 ///
 /// The rows differ along the axis the refusal generalises over: an unknown name of the
 /// fixture's own shape, the lowercase and mixed-case spellings of types the service serves
@@ -561,20 +569,30 @@ async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() 
 async fn a_name_that_is_no_connection_type_is_refused() {
     let router = emulator();
 
+    // (case, the name asked about, the wording its namespace states an absence with)
     let names = vec![
-        ("unknown name".to_string(), "NOT_A_CONNECTION_TYPE".to_string()),
-        ("lowercase spelling".to_string(), "mysql".to_string()),
-        ("mixed case spelling".to_string(), "Salesforce".to_string()),
-        ("trailing space".to_string(), "JDBC ".to_string()),
+        (
+            "unknown name".to_string(),
+            "NOT_A_CONNECTION_TYPE".to_string(),
+            EXPECTED_REFUSAL,
+        ),
+        ("lowercase spelling".to_string(), "mysql".to_string(), EXPECTED_REFUSAL),
+        (
+            "mixed case spelling".to_string(),
+            "Salesforce".to_string(),
+            EXPECTED_REFUSAL,
+        ),
+        ("trailing space".to_string(), "JDBC ".to_string(), EXPECTED_REFUSAL),
         (
             "unregistered custom REST type".to_string(),
             "REST-custom-source".to_string(),
+            EXPECTED_CUSTOM_REFUSAL,
         ),
-        ("single character".to_string(), "x".to_string()),
-        ("at the 255 ceiling".to_string(), "T".repeat(255)),
+        ("single character".to_string(), "x".to_string(), EXPECTED_REFUSAL),
+        ("at the 255 ceiling".to_string(), "T".repeat(255), EXPECTED_REFUSAL),
     ];
 
-    for (case, name) in &names {
+    for (case, name, expected) in &names {
         let (status, body) = describe(&router, name).await;
         assert_eq!(
             status, 400,
@@ -587,8 +605,8 @@ async fn a_name_that_is_no_connection_type_is_refused() {
         );
         assert_eq!(
             error_message(&body),
-            EXPECTED_REFUSAL,
-            "case {case:?} ({name:?}): expected Message {EXPECTED_REFUSAL:?}, got {:?}",
+            *expected,
+            "case {case:?} ({name:?}): expected Message {expected:?}, got {:?}",
             error_message(&body)
         );
         assert!(

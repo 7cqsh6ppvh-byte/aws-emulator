@@ -1718,15 +1718,28 @@ pub fn source_entity_not_found(entity_name: &str) -> String {
     format!("Entity {entity_name} not found.")
 }
 
-/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name that
-/// names no connection type the service serves — neither one of the connector kinds it
-/// ships ([`crate::state::connection_type_family`]) nor a custom one registered in this
-/// account.
+/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name OUTSIDE
+/// the custom namespace that names none of the connector kinds the service ships
+/// ([`crate::state::connection_type_family`]).
 ///
 /// Recorded CONSTANT, reproduced as the service words this error class: the sentence states
 /// that the connection type asked about is not available and names NOTHING of the request,
-/// so a client sees the same wording whichever name it asked for.
+/// so a client sees the same wording whichever name it asked for. A name in the CUSTOM
+/// namespace is resolved in this account's registry instead and carries that registry's own
+/// absence sentence ([`CONNECTION_TYPE_DOES_NOT_EXIST`]).
 pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not available.";
+
+/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name in the
+/// CUSTOM namespace — one carrying the prefix a registration must name its type with
+/// ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) — that this account holds no
+/// registration under: one nothing ever registered, and one a `DeleteConnectionType`
+/// removed.
+///
+/// Recorded CONSTANT: the custom namespace is the account's own registry, so its absence is
+/// stated as the type NOT EXISTING rather than as the service not serving it, and the
+/// sentence names nothing of the request — a client sees the same wording whichever name it
+/// asked for.
+pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not exist.";
 
 /// `RegisterConnectionType` whose `ConnectionType` does not carry the prefix the member
 /// itself requires ("must be prefixed with "REST-" to indicate it is a REST-based
@@ -2416,17 +2429,6 @@ pub const BLUEPRINT_RUNS_NOT_FOUND: &str = "Entity not found";
 /// the run — so neither half of a run's address is disclosed, and the same text answers the
 /// workflow miss and the run miss alike.
 pub const WORKFLOW_NOT_FOUND: &str = "Entity not found";
-
-/// A run-history read (`GetWorkflowRuns`) of a workflow this account DOES hold whose
-/// history has no run to report. `GetWorkflowRunsResponse$Runs` is `length 1..1000`, so
-/// a success carrying nothing is unrepresentable and the read is refused with the
-/// operation's modelled `EntityNotFoundException` instead. NOT recorded: the sentence is
-/// the fixed text Glue answers a run-history read with when there is no run history —
-/// it names no resource, because the entity that is missing is the run history itself
-/// and not the workflow, which was found.
-pub fn no_workflow_runs_found() -> String {
-    "No workflow runs were found.".to_string()
-}
 
 /// `StartWorkflowRun` for a workflow no trigger can begin a run of. RECORDED
 /// template: the sentence is fixed and its one variable part is the workflow the

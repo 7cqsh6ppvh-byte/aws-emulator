@@ -7,10 +7,18 @@
 //! the single-run read ([`crate::ops::get_workflow_run`]) projects it — so a client working
 //! from the listing is never less informed than one re-reading each run.
 //!
-//! A `Name` this account holds no workflow under is refused with `EntityNotFoundException`,
-//! and so is a read with no run to report: `Runs` is `length 1..1000`, so this operation has
-//! no 2xx shape that reports nothing, and a workflow that has never run — or a cursor past
-//! the end of a history — is a refusal rather than a success with the member left out.
+//! A `Name` this account holds no workflow under is refused with `EntityNotFoundException`.
+//! A workflow the store DOES hold that has no run to report on this page is NOT a refusal:
+//! the listing answers 200 with `Runs` empty, the way the sibling run listings of this
+//! service report a history with nothing in it ([`crate::ops::get_job_runs`],
+//! [`crate::ops::get_blueprint_runs`]) — "this workflow has not run yet" is an empty page
+//! and only "this workflow does not exist" is the modelled miss.
+//!
+//! A `NextToken` is OPAQUE and bound to the listing that minted it: the position it names
+//! travels authenticated inside it ([`crate::state::pagination`]), so a token another
+//! listing minted — another workflow's run history, another operation — or one no listing of
+//! this store minted at all names no position here and is refused with
+//! `InvalidInputException`.
 //!
 //! ## Shape of an operation
 //!
@@ -85,6 +93,14 @@ use crate::state::WorkflowRunEntry;
 /// (`GetWorkflowRunsRequest$MaxResults`, `PageSize` range 1..1000) — and so the page size
 /// for a request that names none.
 const MAX_PAGE_SIZE: i32 = 1_000;
+
+/// The scope this listing's continuation tokens are bound to: the set being paged is the run
+/// history of ONE workflow, and a workflow is addressed by `Name` alone across this whole
+/// surface, so the name is the whole key of the set a token names a position in
+/// ([`crate::state::listing_scope`]).
+fn page_token_scope(operation: &str, workflow_name: &str) -> String {
+    crate::state::listing_scope(operation, &[workflow_name])
+}
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -214,6 +230,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         crate::state::perform_owed_job_runs(&*self.engine, ctx, &region, &action_jobs).await;
         let mut store = state.lock();
+        // The key the tokens of this listing are authenticated under, taken off the store
+        // before the records this read reports are borrowed from it (`PageTokenKey` is `Copy`
+        // for exactly that).
+        let token_key = store.page_token_key;
         // A batch of events this workflow's EVENT trigger was holding fires on its own once
         // its window has run out, and the run that firing begins belongs in this history —
         // so it is materialised here, before the history is read, exactly as the statuses
@@ -258,22 +278,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .collect();
         ordered.sort_by(|left, right| right.0.cmp(&left.0));
 
-        // The token is the ordering key of the last run of the previous page, so the page
-        // resumes at the first run strictly older than it — which stays correct across runs
-        // started or dropped between two calls. A token this service never issued is
-        // DELIBERATELY a position in that order rather than a refusal, for the same reason:
-        // the cursor is a key in the listing's own order, so every string names one, and
-        // the sibling run listings of this crate resolve a cursor the same way.
+        // The token carries the ordering key of the last run of the previous page, so the
+        // page resumes at the first run strictly older than it — which stays correct across
+        // runs started or dropped between two calls. It is opaque and bound to THIS
+        // listing ([`crate::state::pagination`]): the cursor inside it names a position in
+        // the history of ONE workflow, so a value this store did not mint for that listing
+        // — a forged token, one another workflow's or another operation's listing minted,
+        // one from another process — names no position at all and is refused rather than
+        // resolved against a place that happens to sort somewhere in this history.
+        let token_scope = page_token_scope(Self::NAME, &input.name);
         let start = match input.next_token.as_deref() {
-            Some(cursor) => ordered.partition_point(|(key, _)| key.as_str() >= cursor),
+            Some(token) => {
+                let Some(cursor) =
+                    crate::state::decode_page_token(&token_key, &token_scope, token)
+                else {
+                    return Err(GetWorkflowRunsErrorModeled::InvalidInputException(
+                        InvalidInputException {
+                            message: Some(
+                                crate::state::messages::INVALID_PAGINATION_TOKEN.to_string(),
+                            ),
+                            from_federation_source: None,
+                        },
+                    )
+                    .into());
+                };
+                ordered.partition_point(|(key, _)| key.as_str() >= cursor.as_str())
+            }
             None => 0,
         };
         let end = start.saturating_add(page_size).min(ordered.len());
-        // The token names the last entry of the page, taken from the page itself so there
-        // is no index arithmetic to underflow on an empty page, and is absent once the page
-        // reaches the end of the listing.
+        // The token names the last entry of the page, taken from the page itself so there is
+        // no index arithmetic to underflow on an empty page, minted for this listing so only
+        // this store can resolve it, and absent once the page reaches the end of the listing.
         let next_token = if end < ordered.len() {
-            ordered[start..end].last().map(|(key, _)| key.clone())
+            ordered[start..end].last().map(|(key, _)| {
+                crate::state::encode_page_token(&token_key, &token_scope, key)
+            })
         } else {
             None
         };
@@ -309,25 +349,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|run| store.to_workflow_run(&region, run, include_graph))
             .collect();
 
-        // `Runs` is `length 1..1000`, so a success reporting NOTHING is not a shape this
-        // operation has: there is no 2xx encoding of "this workflow exists but has no run to
-        // report here". A read with nothing to report is therefore refused with the
-        // operation's own modelled `EntityNotFoundException` — the entity missing being the
-        // run history and not the workflow, which was found — so a client reading a run
-        // history either gets a non-empty `Runs` or an error it can branch on, and never a
-        // success whose list member is simply absent. This covers both ways a page can come
-        // up empty: a workflow no run has been started of, and a cursor that names a place
-        // past the end of the history.
-        if runs.is_empty() {
-            return Err(GetWorkflowRunsErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::messages::no_workflow_runs_found()),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        }
-
+        // A history with nothing to report on this page is an EMPTY page, not a refusal:
+        // "Retrieves metadata for all runs of a given workflow" of a workflow that has not
+        // run yet is answered with the list and nothing in it, the way the sibling run
+        // listings of this service answer a history with nothing in it
+        // ([`crate::ops::get_job_runs`], [`crate::ops::get_blueprint_runs`]), and the way a
+        // page past the end of a walk is. The modelled `EntityNotFoundException` is reserved
+        // for the one entity this read can miss: a `Name` no workflow of this account
+        // carries, refused above — so "the workflow is missing" and "the workflow is idle"
+        // stay distinguishable, and a client's poll of a run history is not an error path.
         Ok(GetWorkflowRunsOutput {
             runs: Some(runs),
             next_token,
@@ -340,9 +370,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// and its own id.
 ///
 /// Ordering runs by this key DESCENDING is the newest-first order this listing serves, and
-/// comparing a token against it is what resumes a page — so any string a request sends
-/// names a well-defined place in that order, exactly as it does for the sibling run
-/// listings of this crate.
+/// comparing the cursor a token carries against it is what resumes a page. The key itself
+/// never travels on the wire: it is what the opaque token is minted over.
 fn page_cursor(run: &WorkflowRunEntry) -> String {
     crate::state::history_page_cursor(run.started_on, &run.id)
 }

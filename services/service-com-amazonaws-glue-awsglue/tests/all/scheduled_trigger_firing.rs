@@ -38,7 +38,7 @@ use service_com_amazonaws_glue_awsglue::state::{
     TRIGGER_STATE_DEACTIVATED,
 };
 
-use crate::wire::{call, emulator_on, error_code, ok, REGION};
+use crate::wire::{call, emulator_on, ok, REGION};
 
 /// The job every trigger below acts on, so a firing has a run to begin.
 const JOB: &str = "scheduled-firing-job";
@@ -530,16 +530,16 @@ async fn a_firing_of_a_workflows_trigger_begins_a_run_of_that_workflow() {
     .await;
 
     // Before the instant falls due the workflow has no run at all, which `GetWorkflowRuns`
-    // answers as the modelled miss.
+    // answers as an empty page: the workflow exists, so the only thing missing is a run.
     let (status, body) = call(&router, "GetWorkflowRuns", &json!({ "Name": workflow })).await;
     assert_eq!(
-        status, 400,
-        "case {case:?}: a workflow nothing has run has no run history, got {status} with {body}"
+        status, 200,
+        "case {case:?}: a workflow nothing has run is still answered, got {status} with {body}"
     );
     assert_eq!(
-        error_code(&body),
-        "EntityNotFoundException",
-        "case {case:?}: an empty run history is the modelled miss, got {body}"
+        body["Runs"].as_array().map(Vec::len),
+        Some(0),
+        "case {case:?}: a workflow nothing has run has no run history, got {body}"
     );
 
     assert!(
