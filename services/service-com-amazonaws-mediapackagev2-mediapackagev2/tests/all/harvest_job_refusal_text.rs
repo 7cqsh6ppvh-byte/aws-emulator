@@ -9,7 +9,10 @@
 //!
 //! The rule is asserted over a SET of inputs per refusal class: the schedule window is
 //! refused at several distances and at several instants, an unharvestable manifest is
-//! named in each manifest family the model declares and mixed with published ones, a job
+//! named in each manifest family the model declares and mixed with published ones — both
+//! the manifest the endpoint does not publish at all and the one it publishes with a
+//! `FilterConfiguration` that PINS the window it serves, which the model names separately
+//! (`HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`) — a job
 //! whose work the clock has ENDED is refused for cancellation over several closed windows
 //! (while a job this operation has already cancelled is answered the same success again,
 //! as `@idempotent` requires), a pagination token the
@@ -565,4 +568,369 @@ async fn a_tag_map_past_the_ceiling_is_reported_at_the_member_the_request_named_
         None,
         &["key-0", "value-0", "tag-ceiling-grp"],
     );
+}
+
+// ---------------------------------------------------------------------------
+// The second failure the model declares for the same member: a manifest that
+// already PINS the window it serves cannot be harvested at all.
+// ---------------------------------------------------------------------------
+
+/// The hierarchy the pinned-window rows build, kept apart from the fixture above because
+/// each row publishes a DIFFERENT manifest set and so needs its own endpoint.
+const PIN_GROUP: &str = "harvest-pin-grp";
+const PIN_CHANNEL: &str = "harvest-pin-chan";
+const PIN_ENDPOINT: &str = "harvest-pin-ep";
+
+/// The manifest a row harvests, and one published beside it that pins nothing.
+const PIN_SUBJECT: &str = "subject";
+const PIN_FREE: &str = "unpinned";
+
+/// One harvestable manifest family: the member the harvest job and the origin endpoint
+/// both name it under, and a container type that serves it.
+///
+/// The harvestable families are the members of the model's `HarvestedManifests`
+/// (`HlsManifests`, `LowLatencyHlsManifests`, `DashManifests`); which container serves
+/// which family is the model's own matrix (`TS_CONTAINER_TYPE_WITH_DASH_MANIFEST` and the
+/// other `ValidationExceptionType` values naming a container/family pair), so TS serves
+/// the two HLS families and CMAF adds DASH. `MssManifests` is absent on purpose:
+/// `HarvestedManifests` carries no MSS family, so no harvest job can name one.
+#[derive(Debug, Clone, Copy)]
+struct PinFamily {
+    member: &'static str,
+    container: &'static str,
+}
+
+/// The families the pinned-window table runs for.
+const PIN_FAMILIES: &[PinFamily] = &[
+    PinFamily {
+        member: "HlsManifests",
+        container: "TS",
+    },
+    PinFamily {
+        member: "HlsManifests",
+        container: "CMAF",
+    },
+    PinFamily {
+        member: "LowLatencyHlsManifests",
+        container: "CMAF",
+    },
+    PinFamily {
+        member: "DashManifests",
+        container: "CMAF",
+    },
+];
+
+/// One `FilterConfiguration` a published manifest can carry, and whether a harvest job
+/// naming that manifest has to be refused.
+#[derive(Debug, Clone, Copy)]
+struct Pin {
+    label: &'static str,
+    /// The block the endpoint's manifest is created with, as a function of a base instant
+    /// so each row's instants are its own. `Value::Null` publishes no block at all.
+    filter: fn(f64) -> Value,
+    refused: bool,
+}
+
+/// The blocks the table runs, differing in WHICH member pins the window and in the
+/// instants pinned — and, on the accepted side, in which of the members that pin NO window
+/// the block carries. The members are the model's own
+/// (`smithy_query(query="shape", shape="FilterConfiguration")`: `ManifestFilter`,
+/// `DrmSettings`, `Start`, `End`, `TimeDelaySeconds`, `ClipStartTime`, `Multiview`), of
+/// which only `Start` and `End` fix the window the manifest serves.
+const PINS: &[Pin] = &[
+    Pin {
+        label: "no filter configuration at all",
+        filter: |_| Value::Null,
+        refused: false,
+    },
+    Pin {
+        label: "a filter configuration carrying only a manifest filter",
+        filter: |_| json!({"ManifestFilter": "audio_sample_rate:0-44100"}),
+        refused: false,
+    },
+    Pin {
+        label: "a filter configuration carrying only a time delay",
+        filter: |_| json!({"TimeDelaySeconds": 30}),
+        refused: false,
+    },
+    Pin {
+        label: "a filter configuration carrying only DRM settings",
+        filter: |_| json!({"DrmSettings": "widevine"}),
+        refused: false,
+    },
+    Pin {
+        label: "a filter configuration carrying only a clip start time",
+        filter: |base| json!({"ClipStartTime": base}),
+        refused: false,
+    },
+    Pin {
+        label: "a start time in the past",
+        filter: |_| json!({"Start": 1_704_067_200.0}),
+        refused: true,
+    },
+    Pin {
+        label: "a start time in the future",
+        filter: |base| json!({"Start": base + 86_400.0}),
+        refused: true,
+    },
+    Pin {
+        label: "an end time in the future",
+        filter: |base| json!({"End": base + 3600.0}),
+        refused: true,
+    },
+    Pin {
+        label: "an end time in the past",
+        filter: |_| json!({"End": 1_704_070_800.0}),
+        refused: true,
+    },
+    Pin {
+        label: "both instants, an hour apart",
+        filter: |base| json!({"Start": base, "End": base + 3600.0}),
+        refused: true,
+    },
+    Pin {
+        label: "both instants, five seconds apart",
+        filter: |base| json!({"Start": base, "End": base + 5.0}),
+        refused: true,
+    },
+    Pin {
+        label: "both instants days apart, beside the members that pin nothing",
+        filter: |base| {
+            json!({
+                "ManifestFilter": "video_height:100-800",
+                "TimeDelaySeconds": 60,
+                "Start": base - 172_800.0,
+                "End": base + 172_800.0,
+            })
+        },
+        refused: true,
+    },
+];
+
+/// The harvest-job collection of the pinned-window endpoint.
+fn pin_jobs_path() -> String {
+    format!(
+        "/channelGroup/{PIN_GROUP}/channel/{PIN_CHANNEL}/originEndpoint/{PIN_ENDPOINT}\
+         /harvestJob"
+    )
+}
+
+/// A fresh emulator whose endpoint publishes `PIN_SUBJECT` with `filter` in `family` and,
+/// when `with_free` is set, `PIN_FREE` with no block beside it.
+///
+/// The endpoint is READ back before any job is submitted, so what the rule below is judged
+/// on is the block the endpoint PERSISTED rather than the one this request carried.
+async fn endpoint_publishing(
+    case: &str,
+    family: PinFamily,
+    filter: &Value,
+    with_free: bool,
+) -> Emulator {
+    let emulator = Emulator::new();
+    let created = emulator.create_group(PIN_GROUP, json!({})).await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: CreateChannelGroup expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    let created = emulator
+        .create_channel(PIN_GROUP, PIN_CHANNEL, json!({}))
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: CreateChannel expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    let mut subject = json!({"ManifestName": PIN_SUBJECT});
+    if !filter.is_null() {
+        subject["FilterConfiguration"] = filter.clone();
+    }
+    let mut manifests = vec![subject];
+    if with_free {
+        manifests.push(json!({"ManifestName": PIN_FREE}));
+    }
+    let mut body = json!({"ContainerType": family.container, "StartoverWindowSeconds": 3600});
+    body[family.member] = Value::Array(manifests);
+    let created = emulator
+        .create_endpoint(PIN_GROUP, PIN_CHANNEL, PIN_ENDPOINT, body)
+        .await;
+    assert_eq!(
+        created.status, 200,
+        "case {case:?}: CreateOriginEndpoint expected 200, got {} with body {}",
+        created.status, created.body
+    );
+    let read = emulator
+        .call(
+            "GET",
+            &format!(
+                "/channelGroup/{PIN_GROUP}/channel/{PIN_CHANNEL}/originEndpoint/{PIN_ENDPOINT}"
+            ),
+            None,
+        )
+        .await;
+    assert_eq!(
+        read.status, 200,
+        "case {case:?}: GetOriginEndpoint expected 200, got {} with body {}",
+        read.status, read.body
+    );
+    let stored = read.json[family.member][0]["FilterConfiguration"].clone();
+    for member in ["Start", "End"] {
+        assert_eq!(
+            stored[member].is_null(),
+            filter[member].is_null(),
+            "case {case:?}: the endpoint must store the manifest's {member} exactly as \
+             submitted, got {}",
+            read.body
+        );
+    }
+    emulator
+}
+
+/// The harvest jobs the pinned-window channel group holds, through `ListHarvestJobs`.
+async fn pin_listed_jobs(emulator: &Emulator, case: &str) -> usize {
+    let listed = emulator
+        .call("GET", &format!("/channelGroup/{PIN_GROUP}/harvestJob"), None)
+        .await;
+    assert_eq!(
+        listed.status, 200,
+        "case {case:?}: ListHarvestJobs expected 200, got {} with body {}",
+        listed.status, listed.body
+    );
+    listed.json["Items"].as_array().map_or(0, Vec::len)
+}
+
+/// RULE — a harvest job can export only a manifest that does not already fix the window it
+/// serves: a published manifest whose `FilterConfiguration` carries `Start` or `End` is
+/// refused with the model's `HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`, while
+/// a manifest pinning neither is harvested and the job reads back.
+#[tokio::test]
+async fn a_manifest_pinning_its_own_egress_window_may_not_be_harvested() {
+    for family in PIN_FAMILIES {
+        for pin in PINS {
+            // Two shapes per row: the manifest alone, and the same manifest named together
+            // with one that pins nothing — so the verdict follows the manifest the request
+            // names rather than how many it names.
+            for with_free in [false, true] {
+                let base = epoch_seconds_from_now(0.0).floor();
+                let filter = (pin.filter)(base);
+                let case = format!(
+                    "{} on a {} endpoint publishing {}{}",
+                    pin.label,
+                    family.container,
+                    family.member,
+                    if with_free {
+                        ", harvested beside an unpinned manifest"
+                    } else {
+                        ""
+                    }
+                );
+                let case = case.as_str();
+                let emulator = endpoint_publishing(case, *family, &filter, with_free).await;
+
+                let mut harvested = json!({});
+                harvested[family.member] = if with_free {
+                    json!([{"ManifestName": PIN_SUBJECT}, {"ManifestName": PIN_FREE}])
+                } else {
+                    json!([{"ManifestName": PIN_SUBJECT}])
+                };
+                let mut body = job_body(base + 1200.0, base + 1800.0, harvested);
+                body["HarvestJobName"] = json!("pin-job");
+                let answer = emulator
+                    .call("POST", &pin_jobs_path(), Some(body))
+                    .await;
+
+                if pin.refused {
+                    assert_refusal_form(
+                        case,
+                        &answer,
+                        "harvestedManifests",
+                        Some("HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION"),
+                        &[
+                            PIN_SUBJECT,
+                            PIN_FREE,
+                            "pin-job",
+                            PIN_GROUP,
+                            PIN_CHANNEL,
+                            PIN_ENDPOINT,
+                        ],
+                    );
+                    assert_eq!(
+                        pin_listed_jobs(&emulator, case).await,
+                        0,
+                        "case {case:?}: a refused create must store no harvest job"
+                    );
+                } else {
+                    assert_eq!(
+                        answer.status, 200,
+                        "case {case:?}: expected HTTP 200, got {} with body {}",
+                        answer.status, answer.body
+                    );
+                    // Round trip: the accepted job is persisted and reads back as created.
+                    let read = emulator
+                        .call("GET", &format!("{}/pin-job", pin_jobs_path()), None)
+                        .await;
+                    assert_eq!(
+                        read.status, 200,
+                        "case {case:?}: GetHarvestJob expected 200, got {} with body {}",
+                        read.status, read.body
+                    );
+                    assert_eq!(
+                        read.string("Arn"),
+                        answer.string("Arn"),
+                        "case {case:?}: the stored job must be the one the create reported, \
+                         got {}",
+                        read.body
+                    );
+                    assert_eq!(
+                        read.json["HarvestedManifests"], answer.json["HarvestedManifests"],
+                        "case {case:?}: the stored job must report the manifests it \
+                         harvests, got {}",
+                        read.body
+                    );
+                    assert_eq!(
+                        pin_listed_jobs(&emulator, case).await,
+                        1,
+                        "case {case:?}: the accepted create must store exactly one job"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// RULE, the ordering half — a name that resolves to nothing is reported as the unresolved
+/// NAME whatever the manifests that do resolve carry, because a caller that named a
+/// manifest the endpoint does not publish has no manifest-level rule to act on yet.
+#[tokio::test]
+async fn an_unpublished_manifest_name_is_reported_ahead_of_a_pinned_manifest() {
+    for family in PIN_FAMILIES {
+        let base = epoch_seconds_from_now(0.0).floor();
+        let filter = json!({"Start": base, "End": base + 3600.0});
+        let case = format!(
+            "an unpublished name beside a pinned one on a {} endpoint publishing {}",
+            family.container, family.member
+        );
+        let case = case.as_str();
+        let emulator = endpoint_publishing(case, *family, &filter, false).await;
+        let mut harvested = json!({});
+        harvested[family.member] =
+            json!([{"ManifestName": PIN_SUBJECT}, {"ManifestName": "ghost"}]);
+        let mut body = job_body(base + 1200.0, base + 1800.0, harvested);
+        body["HarvestJobName"] = json!("pin-order-job");
+        let answer = emulator
+            .call("POST", &pin_jobs_path(), Some(body))
+            .await;
+        assert_refusal_form(
+            case,
+            &answer,
+            "harvestedManifests",
+            Some("HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT"),
+            &["ghost", PIN_SUBJECT, "pin-order-job", PIN_GROUP, PIN_ENDPOINT],
+        );
+        assert_eq!(
+            pin_listed_jobs(&emulator, case).await,
+            0,
+            "case {case:?}: a refused create must store no harvest job"
+        );
+    }
 }

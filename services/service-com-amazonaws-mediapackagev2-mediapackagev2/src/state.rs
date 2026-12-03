@@ -46,7 +46,7 @@ use crate::ops::types::{
     CdnAuthConfiguration, ConflictException, CreateDashManifestConfiguration,
     CreateHlsManifestConfiguration, CreateLowLatencyHlsManifestConfiguration,
     CreateMssManifestConfiguration, Destination, Encryption, EncryptionMethod,
-    ForceEndpointErrorConfiguration,
+    FilterConfiguration, ForceEndpointErrorConfiguration,
     GetDashManifestConfiguration, GetHlsManifestConfiguration,
     GetLowLatencyHlsManifestConfiguration, GetMssManifestConfiguration, HarvestedManifests,
     HarvesterScheduleConfiguration, IngestEndpoint, InputSwitchConfiguration,
@@ -339,6 +339,9 @@ pub const VALIDATION_INVALID_HARVEST_JOB_DURATION: &str = "INVALID_HARVEST_JOB_D
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT: &str =
     "HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT";
+/// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
+pub const VALIDATION_HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION: &str =
+    "HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION";
 /// See [`VALIDATION_END_TIME_EARLIER_THAN_START_TIME`].
 pub const VALIDATION_MULTIVIEW_INPUT_TYPE_WITH_HARVEST_JOB: &str =
     "MULTIVIEW_INPUT_TYPE_WITH_HARVEST_JOB";
@@ -1464,66 +1467,142 @@ pub struct PublishedManifests<'a> {
     pub dash: &'a [GetDashManifestConfiguration],
 }
 
-/// Whether `requested` names any manifest `published` does not carry.
+/// Why a harvest job may not harvest the manifests it named — the two failures the model
+/// declares for `HarvestedManifests` (see [`harvested_manifest_refusal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HarvestedManifestRefusal {
+    /// A requested name no manifest of the same family is published under:
+    /// [`VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`].
+    NotPublished,
+    /// A requested manifest that resolves, but whose own `FilterConfiguration` fixes the
+    /// window it serves:
+    /// [`VALIDATION_HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`].
+    PinnedEgressWindow,
+}
+
+/// Whether a published manifest's filter configuration FIXES the window it serves.
+///
+/// `FilterConfiguration$Start` and `$End` pin the egress window of every request for the
+/// manifest, which is what makes the manifest unharvestable over a window of someone
+/// else's choosing: either member on its own is enough, so both are read through this one
+/// predicate and nothing else of the block takes part.
+fn pins_egress_window(filter: Option<&FilterConfiguration>) -> bool {
+    filter.is_some_and(|filter| filter.start.is_some() || filter.end.is_some())
+}
+
+/// Whichever of two refusals a request is told about first: a name that resolves to
+/// nothing is reported ahead of a manifest that resolves but may not be harvested, because
+/// a caller that sent a name the endpoint does not publish has nothing to read a
+/// manifest-level rule off.
+fn first_refusal(
+    one: Option<HarvestedManifestRefusal>,
+    other: Option<HarvestedManifestRefusal>,
+) -> Option<HarvestedManifestRefusal> {
+    match (one, other) {
+        (Some(HarvestedManifestRefusal::NotPublished), _)
+        | (_, Some(HarvestedManifestRefusal::NotPublished)) => {
+            Some(HarvestedManifestRefusal::NotPublished)
+        }
+        (Some(refusal), _) | (_, Some(refusal)) => Some(refusal),
+        (None, None) => None,
+    }
+}
+
+/// Why `requested` cannot be harvested from the set `published`, or `None` when it can.
 ///
 /// A harvested manifest is addressed by the `ManifestName` the endpoint publishes it
 /// under, per family: HLS and low-latency HLS and DASH each have their own list, so each
-/// requested family is resolved against the matching one.
+/// requested family is resolved against the matching one. A requested manifest has to
+/// resolve there AND to be harvestable: a manifest whose own `FilterConfiguration` pins
+/// `Start` or `End` already serves one fixed window, so it cannot be harvested over the
+/// window a job schedules ([`pins_egress_window`]).
 ///
-/// A PREDICATE rather than the offending name: what a caller is told is the rule that was
+/// A CLASS rather than the offending name: what a caller is told is the rule that was
 /// broken, so the name it sent is never needed outside this check. The ONE place the
 /// reference between a harvest job and its endpoint's manifests is resolved — read by the
 /// create that establishes it ([`validation_failed`] with
-/// [`VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`]) and by the update that would
-/// break it ([`harvest_job_harvests_unpublished_manifest`]).
-pub fn names_unpublished_manifest(
+/// [`VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`] or
+/// [`VALIDATION_HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`]) and by the update
+/// that would break it ([`harvest_job_harvests_unpublished_manifest`]).
+pub fn harvested_manifest_refusal(
     requested: &HarvestedManifests,
     published: PublishedManifests<'_>,
-) -> bool {
+) -> Option<HarvestedManifestRefusal> {
     /// The per-family rule, stated once: a requested name resolves only if the same family
-    /// publishes a manifest with that name. Both sides stay iterators, so a family is
-    /// walked only until a name fails to resolve.
-    fn any_unpublished<'a, Requested, Published>(
-        mut requested: Requested,
+    /// publishes a manifest with that name, and that manifest is harvestable only while it
+    /// pins no window of its own. Both sides stay iterators, so a family is walked only
+    /// until the stronger refusal is found.
+    fn family_refusal<'a, Requested, Published>(
+        requested: Requested,
         published: Published,
-    ) -> bool
+    ) -> Option<HarvestedManifestRefusal>
     where
         Requested: Iterator<Item = &'a str>,
-        Published: Iterator<Item = &'a str> + Clone,
+        Published: Iterator<Item = (&'a str, Option<&'a FilterConfiguration>)> + Clone,
     {
-        requested.any(|name| !published.clone().any(|known| known == name))
+        let mut found = None;
+        for name in requested {
+            match published.clone().find(|(known, _)| *known == name) {
+                None => return Some(HarvestedManifestRefusal::NotPublished),
+                Some((_, filter)) if pins_egress_window(filter) => {
+                    found = Some(HarvestedManifestRefusal::PinnedEgressWindow);
+                }
+                Some(_) => {}
+            }
+        }
+        found
     }
-    any_unpublished(
+    let hls = family_refusal(
         requested
             .hls_manifests
             .iter()
             .flatten()
             .map(|manifest| manifest.manifest_name.as_str()),
-        published
-            .hls
-            .iter()
-            .map(|published| published.manifest_name.as_str()),
-    ) || any_unpublished(
+        published.hls.iter().map(|published| {
+            (
+                published.manifest_name.as_str(),
+                published.filter_configuration.as_ref(),
+            )
+        }),
+    );
+    let low_latency_hls = family_refusal(
         requested
             .low_latency_hls_manifests
             .iter()
             .flatten()
             .map(|manifest| manifest.manifest_name.as_str()),
-        published
-            .low_latency_hls
-            .iter()
-            .map(|published| published.manifest_name.as_str()),
-    ) || any_unpublished(
+        published.low_latency_hls.iter().map(|published| {
+            (
+                published.manifest_name.as_str(),
+                published.filter_configuration.as_ref(),
+            )
+        }),
+    );
+    let dash = family_refusal(
         requested
             .dash_manifests
             .iter()
             .flatten()
             .map(|manifest| manifest.manifest_name.as_str()),
-        published
-            .dash
-            .iter()
-            .map(|published| published.manifest_name.as_str()),
-    )
+        published.dash.iter().map(|published| {
+            (
+                published.manifest_name.as_str(),
+                published.filter_configuration.as_ref(),
+            )
+        }),
+    );
+    first_refusal(first_refusal(hls, low_latency_hls), dash)
+}
+
+/// Whether `requested` names any manifest `published` does not carry — the dangling half
+/// of [`harvested_manifest_refusal`], which is what a write that REPLACES the published set
+/// can create.
+pub fn names_unpublished_manifest(
+    requested: &HarvestedManifests,
+    published: PublishedManifests<'_>,
+) -> bool {
+    harvested_manifest_refusal(requested, published)
+        == Some(HarvestedManifestRefusal::NotPublished)
 }
 
 /// Whether a harvest job of `endpoint` that has NOT finished harvests a manifest the

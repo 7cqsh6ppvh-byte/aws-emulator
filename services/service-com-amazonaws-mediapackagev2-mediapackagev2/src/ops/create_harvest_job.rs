@@ -18,7 +18,10 @@
 //! `ResourceNotFoundException` (404) with the service's fixed per-resource sentence; a
 //! channel that receives no ingest of its own has no content to export, so a job against
 //! one of its endpoints is `MULTIVIEW_INPUT_TYPE_WITH_HARVEST_JOB`; a harvested manifest
-//! the endpoint does not publish is `HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`; a
+//! the endpoint does not publish is `HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT`, and one it
+//! publishes with a `FilterConfiguration` that pins `Start` or `End` — a manifest already
+//! serving one fixed egress window, which no job's schedule can harvest over — is
+//! `HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION`; a
 //! destination the harvest could not be written to is
 //! `HARVEST_JOB_UNABLE_TO_WRITE_TO_S3_DESTINATION`, read off the object store that would
 //! have to take the export (see `state::harvest_destination`); a name already taken
@@ -178,6 +181,21 @@ const ZERO_LENGTH_WINDOW_REQUIREMENT: &str = "The schedule of a harvest job must
 const UNPUBLISHED_MANIFEST_REQUIREMENT: &str = "A harvest job can harvest only the \
     manifests its origin endpoint publishes. Verify the manifest names against the \
     manifests of the origin endpoint and then try again";
+
+/// Why a harvested manifest that fixes the window it serves was refused — the requirement
+/// the rejected member failed. A manifest whose `FilterConfiguration` carries `Start` or
+/// `End` serves one pinned egress window, so it cannot be exported over the window the job
+/// schedules. This is the case the model's
+/// `HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION` validation type names. It states
+/// the RULE, so it carries neither the manifest name nor the instants the manifest pins.
+const PINNED_WINDOW_MANIFEST_REQUIREMENT: &str = "A harvest job can't harvest a manifest \
+    whose filter configuration specifies a start time or an end time, because that \
+    manifest serves one fixed window. Harvest a manifest without a start time or an end \
+    time in its filter configuration and then try again";
+
+/// The member path a harvest job refused for the manifests it names harvests: the member
+/// that carries every requested family, in lowerCamel as the wire names it.
+const HARVESTED_MANIFESTS_MEMBER: &str = "harvestedManifests";
 
 /// The member path a harvest job refused for the window it schedules names: the
 /// `ScheduleConfiguration` member that carries BOTH instants the rule is about, in
@@ -411,19 +429,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A harvest job exports manifests the endpoint actually publishes, so each
-        // requested manifest name is resolved against the endpoint's own manifests —
-        // through the ONE predicate that resolves this reference, which the update that
-        // would break it reads too.
-        if crate::state::names_unpublished_manifest(
+        // A harvest job exports manifests the endpoint actually publishes, and only a
+        // manifest that does not already fix the window it serves can be exported over the
+        // window the job schedules — both failures the model declares for this member, read
+        // off the endpoint's own manifests through the ONE resolver of this reference, which
+        // the update that would break it reads too.
+        if let Some(refusal) = crate::state::harvested_manifest_refusal(
             &input.harvested_manifests,
             endpoint.published_manifests(),
         ) {
-            return Err(CreateHarvestJobErrorModeled::ValidationException(
-                crate::state::validation_failed(
-                    "harvestedManifests",
+            let (requirement, exception_type) = match refusal {
+                crate::state::HarvestedManifestRefusal::NotPublished => (
                     UNPUBLISHED_MANIFEST_REQUIREMENT,
                     crate::state::VALIDATION_HARVESTED_MANIFEST_NOT_FOUND_ON_ENDPOINT,
+                ),
+                crate::state::HarvestedManifestRefusal::PinnedEgressWindow => (
+                    PINNED_WINDOW_MANIFEST_REQUIREMENT,
+                    crate::state::VALIDATION_HARVESTED_MANIFEST_HAS_START_END_FILTER_CONFIGURATION,
+                ),
+            };
+            return Err(CreateHarvestJobErrorModeled::ValidationException(
+                crate::state::validation_failed(
+                    HARVESTED_MANIFESTS_MEMBER,
+                    requirement,
+                    exception_type,
                 ),
             )
             .into());
