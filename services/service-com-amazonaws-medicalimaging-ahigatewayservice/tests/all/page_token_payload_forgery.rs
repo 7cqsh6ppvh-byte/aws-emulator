@@ -9,10 +9,9 @@
 //! that part can hold, and the identifier that breaks a sort-key tie one of the
 //! identifiers the service MINTS (32 lowercase hex characters). A payload carrying
 //! anything else is a position this service never handed out and is refused with
-//! `ValidationException` (HTTP 400) and the service's pagination-token sentence, naming
-//! the operation and the wrapping schema the supplied token claims, never honoured as a
-//! resume point: a resume at a key no record holds walks past the record the real token
-//! named, which the caller would then never see.
+//! `ValidationException` (HTTP 400) and the service's ONE fixed invalid-token sentence,
+//! never honoured as a resume point: a resume at a key no record holds walks past the
+//! record the real token named, which the caller would then never see.
 //!
 //! Every paginated listing whose token carries a tie-breaking identifier is covered:
 //! `ListDatastores` and `ListDICOMImportJobs` (whose tokens carry an instant and an id)

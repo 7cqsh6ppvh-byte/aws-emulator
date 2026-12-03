@@ -545,11 +545,9 @@ async fn two_violations_are_stated_in_the_plural_envelope() {
 // ---------------------------------------------------------------------------
 
 /// RULE: a `nextToken` this service did not issue is refused with HTTP 400
-/// `ValidationException` whose message names the OPERATION whose cursor namespace the
-/// token failed in and the wrapping schema the token itself claims — the unsigned
-/// big-endian 16-bit integer its first two base64-decoded bytes spell — and nothing else
-/// of the token; a token whose first bytes cannot be read at all claims no schema and gets
-/// the service's fixed sentence for that. A token it DID issue is still honoured.
+/// `ValidationException` whose message is the service's ONE fixed invalid-token sentence —
+/// text that carries nothing of the request and nothing of the token or its encoding. A
+/// token it DID issue is still honoured.
 ///
 /// Rows span the token axis: not hex at all, odd-length hex, hex that decodes to text
 /// without this service's marker, a real token truncated, a real token's marker over a

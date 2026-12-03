@@ -18,9 +18,8 @@
 //! 4. A constraint violation on a member the request URI binds — a path label or a query
 //!    parameter — or on one carrying a storage location states the member and the
 //!    requirement and echoes NO value.
-//! 5. A `nextToken` the service never issued is refused with the sentence naming the
-//!    operation whose cursor namespace it failed in and the wrapping schema the token
-//!    itself claims — its leading payload bytes as a big-endian SIGNED integer; a
+//! 5. A `nextToken` the service never issued is refused with the service's ONE fixed
+//!    invalid-token sentence, which carries nothing of the request or of the token; a
 //!    `BETWEEN` filter that does not carry the two values the operator takes is refused
 //!    with the operator's own arity sentence.
 //!
@@ -631,7 +630,7 @@ fn pagination_exception() -> String {
 /// `ValidationException` carrying the service's ONE sentence for that condition, which
 /// echoes nothing of the token and names no operation.
 ///
-/// The rows span both axes: the operation whose cursor namespace the token failed in
+/// The rows span both axes: the operation the token was presented to
 /// (`ListImageSetVersions` and `SearchImageSets`, the two paginated readers of the
 /// image-set plane), and the FORM of the token — five tokens spanning a cursor-shaped
 /// base64 payload, an all-zero one, an all-ones one, one of this emulator's own hex shape
