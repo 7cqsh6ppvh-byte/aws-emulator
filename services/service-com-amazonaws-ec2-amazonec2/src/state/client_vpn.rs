@@ -959,6 +959,11 @@ impl ComAmazonawsEc2Amazonec2State {
         for key in granted {
             let _ = self.revoke_client_vpn_authorization_rule(&key);
         }
+        // The endpoint's one authorization policy goes the same way and for the same reason:
+        // it is a policy ON the endpoint rather than a resource of its own, so there is
+        // nothing left for it to authorize, and its bytes go back to the budget with it
+        // ([`Self::drop_client_vpn_authorization_policy`]).
+        self.drop_client_vpn_authorization_policy(endpoint_id);
         Some(status)
     }
 

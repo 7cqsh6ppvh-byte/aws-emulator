@@ -3096,6 +3096,16 @@ mod client_vpn_authorization_rules;
 
 pub use client_vpn_authorization_rules::*;
 
+/// The one authorization policy each of those endpoints may have: the store's record, the
+/// status codes one moves through, the refusal for an endpoint that has none and the writers a
+/// modify and a delete call — in a file of its own rather than as more lines here, for the
+/// reason the rules above are. Everything it declares is re-exported below, so a handler
+/// reaches it as `crate::state::client_vpn_authorization_policy` like any helper of this
+/// module.
+mod client_vpn_authorization_policies;
+
+pub use client_vpn_authorization_policies::*;
+
 /// The IAM roles each ACM certificate is associated with for ACM for Nitro Enclaves: the
 /// store's record, the form of the two ARNs the surface takes, the refusals for a value that
 /// is neither, and the projection every report of an association reads — in a file of their

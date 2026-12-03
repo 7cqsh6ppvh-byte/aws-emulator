@@ -1985,6 +1985,17 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// a rule is stored.
     pub client_vpn_authorization_rules:
         BTreeMap<ClientVpnAuthorizationRuleKey, ClientVpnAuthorizationRuleRecord>,
+    /// The one authorization policy each of those endpoints may have, by
+    /// `ClientVpnEndpointId`, as the [`ClientVpnAuthorizationPolicyRecord`] that holds what a
+    /// request may set, the status reached so far and the moves the clock owes it.
+    ///
+    /// Keyed by the endpoint alone because "A Client VPN endpoint can have one authorization
+    /// policy" (`ModifyClientVpnEndpointAuthorizationPolicy`): that is what makes a second
+    /// modify a REPLACEMENT of the policy the endpoint holds rather than a second policy, and
+    /// what lets `GetClientVpnEndpointAuthorizationPolicy` resolve one by endpoint id alone.
+    /// [`ComAmazonawsEc2Amazonec2State::write_client_vpn_authorization_policy`] is the one way
+    /// a policy is stored.
+    pub client_vpn_authorization_policies: BTreeMap<String, ClientVpnAuthorizationPolicyRecord>,
     /// A `CreateClientVpnRoute` `ClientToken` and the route that request added, so a repeat
     /// of the same request answers with that route instead of refusing it as a duplicate —
     /// "Unique, case-sensitive identifier that you provide to ensure the idempotency of the
@@ -2000,6 +2011,19 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// the map is bounded by the rule ceiling and by [`MAX_CLIENT_TOKEN_CHARS`].
     pub client_vpn_authorization_rule_client_tokens:
         HashMap<String, ClientVpnAuthorizationRuleKey>,
+    /// A `ModifyClientVpnEndpointAuthorizationPolicy` `ClientToken` and the
+    /// `ClientVpnEndpointId` whose authorization policy that request wrote, so a repeat of the
+    /// same request reports that policy instead of writing it a second time — "Unique,
+    /// case-sensitive identifier that you provide to ensure the idempotency of the request"
+    /// (`ModifyClientVpnEndpointAuthorizationPolicyRequest$ClientToken`).
+    ///
+    /// Every entry is CHARGED the bytes it retains
+    /// ([`client_vpn_authorization_policy_client_token_bytes`]) by the write that records it,
+    /// and gives them back when the policy it names is removed
+    /// ([`ComAmazonawsEc2Amazonec2State::drop_client_vpn_authorization_policy`]), so writing
+    /// one endpoint's policy under one token after another is bounded by the store's byte
+    /// budget and by [`MAX_CLIENT_TOKEN_CHARS`] rather than by this process's memory.
+    pub client_vpn_authorization_policy_client_tokens: HashMap<String, String>,
     /// An `AssociateClientVpnTargetNetwork` `ClientToken` and the `AssociationId` that
     /// request minted, so a repeat of the same request answers with that association instead
     /// of refusing it as a duplicate — "Unique, case-sensitive identifier that you provide to
@@ -4320,8 +4344,11 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             client_vpn_connections: BTreeMap::new(),
             // No endpoint, so no authorization rule grants access through one either.
             client_vpn_authorization_rules: BTreeMap::new(),
+            // No endpoint, so no endpoint has an authorization policy either.
+            client_vpn_authorization_policies: BTreeMap::new(),
             client_vpn_route_client_tokens: HashMap::new(),
             client_vpn_authorization_rule_client_tokens: HashMap::new(),
+            client_vpn_authorization_policy_client_tokens: HashMap::new(),
             client_vpn_target_network_client_tokens: HashMap::new(),
             client_vpn_endpoint_client_tokens: HashMap::new(),
             // A fresh account has associated no IAM role with an ACM certificate, so no

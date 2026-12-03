@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ModifyClientVpnEndpointAuthorizationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ModifyClientVpnEndpointAuthorizationPolicy`'s real behaviour. Implement it here — this is
+//! Creates or updates the one authorization policy of a Client VPN endpoint — this is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ModifyClientVpnEndpointAuthorizationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +143,230 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ModifyClientVpnEndpointAuthorizationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ModifyClientVpnEndpointAuthorizationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ModifyClientVpnEndpointAuthorizationPolicy"))
+        // `ctx` carries request metadata only; the endpoint is named by id and resolved
+        // against the store the engine on `self` holds.
+        let _ = ctx;
+        use crate::scaffolded::Scaffolded;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation" (`$DryRun`). That is a
+        // PERMISSION check and nothing else: every caller of this emulator is permitted, so a
+        // dry run reports that outcome FIRST and neither reads nor writes anything — the
+        // position every Client VPN operation of this crate answers its own at.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // `ClientVpnEndpointId` is modelled `@required` AND `@clientOptional`, so a request
+        // that left it out reaches this handler with it empty rather than being refused at the
+        // boundary. A parameter the request did not carry is EC2's `MissingParameter`,
+        // reported before anything is resolved.
+        if input.client_vpn_endpoint_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter clientVpnEndpointId",
+            ));
+        }
+
+        // "Unique, case-sensitive identifier that you provide to ensure the idempotency of the
+        // request" (`$ClientToken`). The model puts no `@length` on it and the index keeps it
+        // for as long as the policy it named is stored, so the bound this crate holds every
+        // client token to is enforced here.
+        if input
+            .client_token
+            .as_ref()
+            .is_some_and(|token| token.chars().count() > state::MAX_CLIENT_TOKEN_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "clientToken accepts at most {max} characters",
+                max = state::MAX_CLIENT_TOKEN_CHARS,
+            )));
+        }
+
+        // What the request asks the policy to carry. Each member is read as the value the
+        // caller chose, or as a member the request did not specify at all — which is the
+        // difference the merge below turns on.
+        let requested_document = input
+            .policy_document
+            .as_deref()
+            .filter(|document| !document.is_empty())
+            .map(str::to_string);
+        // "The authorization policy document, written in the Cedar policy language"
+        // (`$PolicyDocument`) is text the caller chose the length of and the store keeps it
+        // for as long as the endpoint has a policy, so its size is bounded before anything is
+        // resolved ([`crate::state::MAX_CLIENT_VPN_AUTHORIZATION_POLICY_DOCUMENT_BYTES`]).
+        if let Some(document) = requested_document.as_deref() {
+            if document.len() > state::MAX_CLIENT_VPN_AUTHORIZATION_POLICY_DOCUMENT_BYTES {
+                return Err(state::invalid_parameter_value(format!(
+                    "policyDocument accepts at most {max} bytes",
+                    max = state::MAX_CLIENT_VPN_AUTHORIZATION_POLICY_DOCUMENT_BYTES,
+                )));
+            }
+        }
+        // "A brief description of the authorization policy" (`$Description`) is caller-chosen
+        // text the policy keeps for as long as it is stored and the model publishes no
+        // `@length` for it, so it is held to the bound this crate gives a caller-chosen text
+        // member of that kind ([`crate::state::MAX_TAG_VALUE_CHARS`]).
+        let requested_description = input
+            .description
+            .as_deref()
+            .filter(|description| !description.is_empty())
+            .map(str::to_string);
+        if requested_description
+            .as_deref()
+            .is_some_and(|description| description.chars().count() > state::MAX_TAG_VALUE_CHARS)
+        {
+            return Err(state::invalid_parameter_value(format!(
+                "description accepts at most {max} characters",
+                max = state::MAX_TAG_VALUE_CHARS,
+            )));
+        }
+        // A `ClientVpnAuthorizationPolicyShadowMode` member; a value outside that enum is
+        // refused at the boundary, so what reaches here is a member of it or nothing.
+        let requested_shadow_mode = input
+            .shadow_mode
+            .as_deref()
+            .filter(|mode| !mode.is_empty())
+            .map(str::to_string);
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it — which is what decides
+        // whether the endpoint still has a policy to update.
+        store.materialize_due_transitions();
+
+        // "Creates or updates the authorization policy for a Client VPN endpoint": the
+        // endpoint the policy is applied to is resolved by the ONE lookup every operation
+        // taking a `ClientVpnEndpointId` resolves it through, so an id this account holds no
+        // endpoint for is refused the one way this surface refuses it whatever form the value
+        // takes.
+        state::require_known_client_vpn_endpoint(&store, &input.client_vpn_endpoint_id)?;
+
+        // The policy the endpoint has NOW: a record whose removal the clock already owes is
+        // not one of them — a delete has taken it off the endpoint — so this call gives the
+        // endpoint a policy again rather than updating one.
+        let held = store
+            .client_vpn_authorization_policy(&input.client_vpn_endpoint_id)
+            .filter(|record| record.removal_due_at.is_none())
+            .cloned();
+
+        // "If a policy already exists for the endpoint, the values that you specify replace
+        // the corresponding values in the existing policy, and values that you do not specify
+        // remain unchanged": each member of the policy this call writes is the value the
+        // request carried, or the one the endpoint's policy already holds.
+        let Some(policy_document) = requested_document
+            .clone()
+            .or_else(|| held.as_ref().map(|record| record.policy_document.clone()))
+        else {
+            // "This parameter is required when you create the authorization policy for a
+            // Client VPN endpoint that does not already have one" (`$PolicyDocument`): there
+            // is no policy without a document, so a first modify that carries none is reported
+            // as the parameter it left out.
+            return Err(state::missing_parameter(
+                "The request must contain the parameter policyDocument",
+            ));
+        };
+        let description = requested_description
+            .clone()
+            .or_else(|| held.as_ref().and_then(|record| record.description.clone()));
+        // "The default value is disabled" (`$ShadowMode`): a policy no request has asked a
+        // shadow mode for is evaluated, and reported, in the setting's own off state.
+        let shadow_mode = requested_shadow_mode
+            .clone()
+            .or_else(|| held.as_ref().map(|record| record.shadow_mode.clone()))
+            .unwrap_or_else(|| {
+                state::CLIENT_VPN_AUTHORIZATION_POLICY_SHADOW_MODE_DISABLED.to_string()
+            });
+
+        // Idempotency: one token names the one policy it wrote, so a replay of the SAME
+        // request reports that policy's state and writes nothing.
+        let replayed = match input.client_token.as_deref().and_then(|token| {
+            store
+                .client_vpn_authorization_policy_client_tokens
+                .get(token)
+                .cloned()
+        }) {
+            None => None,
+            Some(named) => {
+                // A token is only idempotent for the REQUEST it was first given with: replayed
+                // against another endpoint it names a policy the caller did not ask for, which
+                // EC2 refuses rather than answers.
+                if named != input.client_vpn_endpoint_id {
+                    return Err(state::idempotent_parameter_mismatch());
+                }
+                // The policy that write left behind, unless it is no longer one of the
+                // endpoint's — a delete has taken it off. There is then nothing to report as
+                // already written, so the request is served as the write it is, and the token
+                // is recorded again with the policy it writes this time.
+                match store
+                    .client_vpn_authorization_policy(&named)
+                    .filter(|policy| policy.removal_due_at.is_none())
+                {
+                    None => None,
+                    Some(policy) => {
+                        // Replayed asking for a policy other than the one that endpoint
+                        // carries, the token names a policy the caller did not ask for.
+                        if policy.policy_document != policy_document
+                            || policy.description != description
+                            || policy.shadow_mode != shadow_mode
+                        {
+                            return Err(state::idempotent_parameter_mismatch());
+                        }
+                        Some(policy.status.clone())
+                    }
+                }
+            }
+        };
+        // The state that token's write left the policy in, as it has reached by now. Nothing
+        // is written for a replay, and the dry-run caller was answered at the top of this
+        // handler, so from here on the request is one that writes.
+        if let Some(status) = replayed {
+            return Ok(ModifyClientVpnEndpointAuthorizationPolicyOutput {
+                status: Some(status),
+            });
+        }
+
+        // A count ceiling first, then the byte budget the write itself asks about: a record
+        // count on its own admits gigabytes, because the policy document is text the caller
+        // chose the length of. A call that replaces a record this store already holds stores
+        // no further one, so it does not have to clear the count gate.
+        if store
+            .client_vpn_authorization_policy(&input.client_vpn_endpoint_id)
+            .is_none()
+            && !store.has_client_vpn_authorization_policy_capacity()
+        {
+            return Err(Scaffolded::request_limit_exceeded(format!(
+                "This emulator holds {max} Client VPN authorization policies, which is as many \
+                 as it stores",
+                max = state::MAX_STORED_RECORDS_PER_STORE,
+            )));
+        }
+
+        let Some(status) =
+            store.write_client_vpn_authorization_policy(state::ClientVpnAuthorizationPolicySpec {
+                client_vpn_endpoint_id: input.client_vpn_endpoint_id.clone(),
+                policy_document,
+                description,
+                shadow_mode,
+                // The token is recorded with the policy it wrote, so a replay of this request
+                // reports that policy instead of writing it a second time — by the writer
+                // itself, so the bytes the index retains are charged by the same call that
+                // charges the policy, and a write the store has no room for records neither.
+                client_token: input.client_token.clone(),
+            })
+        else {
+            return Err(Scaffolded::request_limit_exceeded(
+                "This emulator cannot store another Client VPN authorization policy",
+            ));
+        };
+
+        // "The current state of the authorization policy" (`$Status`) is the state the policy
+        // was STORED in, so this call and `GetClientVpnEndpointAuthorizationPolicy` cannot
+        // drift apart.
+        Ok(ModifyClientVpnEndpointAuthorizationPolicyOutput {
+            status: Some(status),
+        })
     }
 }

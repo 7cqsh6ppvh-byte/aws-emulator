@@ -1,15 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteClientVpnEndpointAuthorizationPolicy
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteClientVpnEndpointAuthorizationPolicy`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteClientVpnEndpointAuthorizationPolicy::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Takes the one authorization policy off a Client VPN endpoint — this is the ONLY file
+//! to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -135,18 +128,54 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteClientVpnEndpointAuthorizationPolicy` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteClientVpnEndpointAuthorizationPolicyErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteClientVpnEndpointAuthorizationPolicy"))
+        // `ctx` carries request metadata only; the endpoint is named by id and resolved
+        // against the store the engine on `self` holds.
+        let _ = ctx;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response" (`$DryRun`): a PERMISSION check
+        // and nothing else, answered FIRST, so a dry run neither reads nor writes anything.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // `ClientVpnEndpointId` is modelled `@required` AND `@clientOptional`, so a request
+        // that left it out reaches this handler with it empty rather than being refused at the
+        // boundary.
+        if input.client_vpn_endpoint_id.is_empty() {
+            return Err(state::missing_parameter(
+                "The request must contain the parameter clientVpnEndpointId",
+            ));
+        }
+
+        let handle = state::require_service_state(&*self.engine)?;
+        let mut store = handle.lock();
+        // A move the clock already owes a record of this store fell due whether or not anybody
+        // called, so those moves are applied before this call reads it — which is what decides
+        // whether the endpoint still has a policy to delete.
+        store.materialize_due_transitions();
+
+        // "Deletes the authorization policy for a Client VPN endpoint": the endpoint is
+        // resolved by the ONE lookup every operation taking a `ClientVpnEndpointId` resolves it
+        // through, so an id this account holds no endpoint for is refused the one way this
+        // surface refuses it — which is a different answer from an endpoint that exists and has
+        // no policy to delete.
+        state::require_known_client_vpn_endpoint(&store, &input.client_vpn_endpoint_id)?;
+
+        let Some(status) =
+            store.delete_client_vpn_authorization_policy(&input.client_vpn_endpoint_id)
+        else {
+            return Err(state::client_vpn_authorization_policy_not_found(
+                &input.client_vpn_endpoint_id,
+            ));
+        };
+
+        // "The current state of the authorization policy" (`$Status`) is the state the delete
+        // left the policy in — `deleting`, which is what a get of it reports until the clock
+        // takes it off the endpoint.
+        Ok(DeleteClientVpnEndpointAuthorizationPolicyOutput {
+            status: Some(status),
+        })
     }
 }
