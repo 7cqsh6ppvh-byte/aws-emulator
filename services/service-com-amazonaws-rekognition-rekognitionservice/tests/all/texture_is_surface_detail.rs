@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! What the `Texture` concept of a frame's composition is read off, end to end over the wire
-//! (`awsJson1_1`, `POST /` with `X-Amz-Target: RekognitionService.DetectLabels`) through the same
-//! [`MultiServiceRouter`] the production emulator mounts.
+//! What the `Texture` concept of a frame's composition is read off — and what the DETAIL within a
+//! surface decides about it, which is nothing — end to end over the wire (`awsJson1_1`, `POST /`
+//! with `X-Amz-Target: RekognitionService.DetectLabels`) through the same [`MultiServiceRouter`]
+//! the production emulator mounts.
 //!
-//! THE RULE UNDER TEST: a texture is the DETAIL within a surface — a surface one sees the grain of
-//! — so the concept is established over the share of a frame's own pixels carrying a step that was
-//! measured, was gentler, in every colour channel, than a boundary between two things, and was
-//! steeper than nothing at all. A frame whose neighbouring pixels are identical carries no detail
-//! anywhere in it, so it establishes NONE of the concept and is not reported by it, however
-//! completely one colour family covers it; a frame whose every step is steep enough to divide it
-//! establishes none of it either, because what those steps are is boundaries. The concept is
-//! therefore not the absence of a boundary: it is the presence of detail.
+//! THE RULE UNDER TEST: the concept names the SURFACE of one thing as the frame shows it, so it is
+//! established over the share of a frame's own pixels whose measured step is gentler, in every
+//! colour channel, than a boundary between two things. What the steepness of a step tells apart is
+//! a surface from a boundary, not a surface from nothing: a surface the frame carries SMOOTHLY — a
+//! frame drawn flat, the unbroken inside of a wide band — is as much of the concept as one whose
+//! grain is coarse, so it is established over every pixel a step was measured at, while a frame
+//! whose every step is steep enough to divide it establishes none of it at all. The frame's
+//! outermost ring, where a central difference has no pixel on one side, carries no reading either
+//! way, so the share is a share of the frame the reading is a reading OF.
 //!
-//! The rows span what the rule generalises over: the detail drawn (none at all, a step of one
-//! tone per column, a wider drift, steps steep enough to be boundaries, and a mix of a drift
-//! with boundaries through it), the tone and colour family drawn, the size of the frame and the
-//! encoded format. Each row asserts BOTH halves: whether the concept is reported at all, and —
+//! The rows span what the rule generalises over: how the frame is drawn (flat, a step of one tone
+//! per column, a wider drift, steps steep enough to be boundaries, wide bands flat inside, and a
+//! drift with boundaries through it), the tone and colour family drawn, the size of the frame and
+//! the encoded format. Each row asserts BOTH halves: whether the concept is reported at all, and —
 //! where it is — that it is reported at the share the test measures off the same pixels the
 //! service read.
 
@@ -68,8 +70,8 @@ fn measured(labels: &[Value], name: &str) -> Option<f64> {
         .and_then(|label| label.get("Confidence").and_then(Value::as_f64))
 }
 
-/// A frame whose tone steps by `apart` tones every `every` columns: the detail of a surface where
-/// `apart` is gentler than a boundary, and a set of boundaries where it is not.
+/// A frame whose tone steps by `apart` tones every `every` columns: the gentle grain of a surface
+/// where `apart` is gentler than a boundary, and a set of boundaries where it is not.
 fn stepped(width: u32, height: u32, base: u8, apart: u8, every: u32) -> RgbImage {
     RgbImage::from_fn(width, height, |x, _| {
         let steps = u32::from(apart) * (x / every.max(1));
@@ -78,8 +80,8 @@ fn stepped(width: u32, height: u32, base: u8, apart: u8, every: u32) -> RgbImage
     })
 }
 
-/// A frame of the same stepped detail with one band of a far tone through its middle: a surface
-/// carrying detail AND boundaries, so the two shares are both non-zero.
+/// A frame of the same stepped grain with one band of a far tone through its middle: a surface
+/// carrying grain AND boundaries, so the two shares are both non-zero.
 fn stepped_with_a_band(width: u32, height: u32, base: u8, apart: u8) -> RgbImage {
     let mut frame = stepped(width, height, base, apart, 1);
     for y in (height / 2)..(height / 2 + height / 8).min(height) {
@@ -90,17 +92,17 @@ fn stepped_with_a_band(width: u32, height: u32, base: u8, apart: u8) -> RgbImage
     frame
 }
 
-/// RULE: the concept is reported exactly where the frame carries detail — a step measured,
-/// gentler than a boundary and steeper than nothing — at the share of the frame carrying it, and
-/// is absent from the answer for a frame that carries none.
+/// RULE: the concept is reported exactly where the frame is the surface of one thing — a step
+/// measured, gentler than a boundary — at the share of the frame that is, and is absent from the
+/// answer for a frame every step of which divides it.
 #[tokio::test]
-async fn a_texture_is_reported_for_the_detail_a_frame_carries_and_for_nothing_else() {
+async fn a_texture_is_reported_for_the_surface_a_frame_carries_and_for_nothing_else() {
     let router = harness();
     // (case, the frame, the format it is submitted in)
     let rows: Vec<(&str, RgbImage, ImageFormat)> = vec![
         (
-            // No detail at all: every neighbour is the same tone, so no step is measured
-            // anywhere in the frame.
+            // Drawn flat: every step in it is a step of nothing, which is a step within one
+            // surface rather than a boundary between two things.
             "a frame drawn flat in one chromatic colour",
             flat(64, 64, [200, 30, 30]),
             ImageFormat::Png,
@@ -116,7 +118,7 @@ async fn a_texture_is_reported_for_the_detail_a_frame_carries_and_for_nothing_el
             ImageFormat::Png,
         ),
         (
-            // One tone per column: detail everywhere a step can be measured.
+            // One tone per column: a surface with grain, everywhere a step can be measured.
             "a frame stepping one tone every column",
             stepped(80, 40, 60, 1, 1),
             ImageFormat::Png,
@@ -128,21 +130,22 @@ async fn a_texture_is_reported_for_the_detail_a_frame_carries_and_for_nothing_el
             ImageFormat::Png,
         ),
         (
-            // Detail on a quarter of the columns: the share is what the reading measures, not
-            // whether a frame is smooth.
+            // Grain on a quarter of the columns and flat between them: the whole of it is still
+            // one surface, because none of those steps divides it.
             "a frame stepping two tones every fourth column",
             stepped(80, 40, 60, 2, 4),
             ImageFormat::Png,
         ),
         (
-            // Steps steep enough to divide the frame: what they are is boundaries, so no part
-            // of it is a textured surface.
+            // Steps steep enough to divide the frame everywhere: what they are is boundaries, so
+            // no part of it is the surface of one thing.
             "a finely banded frame of two distant tones",
             striped(120, 120, 2, 40, 215),
             ImageFormat::Png,
         ),
         (
-            // Bands thirty rows deep: flat inside, boundaries at their edges.
+            // Bands thirty rows deep: the unbroken surface of one thing inside, boundaries only
+            // at their few edges.
             "a coarsely banded frame of two distant tones",
             striped(120, 120, 30, 40, 215),
             ImageFormat::Png,
@@ -173,61 +176,135 @@ async fn a_texture_is_reported_for_the_detail_a_frame_carries_and_for_nothing_el
         // The same reading, off the same pixels the service read: a JPEG is decoded before it is
         // measured, so the frame the test measures is the one it submitted only for PNG — for
         // the JPEG row the assertion is the presence of the concept, which the format cannot
-        // change for a frame drawn with detail everywhere.
-        let (textured, _divided) = steps(&frame);
+        // change for a frame no step of which divides it.
+        let (surface, _divided) = steps(&frame);
         let reported = measured(&labels, TEXTURE);
-        if textured == 0.0 {
+        if surface == 0.0 {
             assert!(
                 reported.is_none(),
-                "case {case:?}: this frame carries no detail for a texture to be read in, so it \
-                 is not reported by the concept, got {reported:?} in {labels:?}"
+                "case {case:?}: every step measured in this frame divides it, so no part of it \
+                 is the surface of one thing and it is not reported by the concept, got \
+                 {reported:?} in {labels:?}"
             );
             continue;
         }
         let Some(reported) = reported else {
             panic!(
-                "case {case:?}: the frame carries detail over {textured} per cent of itself, so \
-                 the concept is reported, got {labels:?}"
+                "case {case:?}: the frame is the surface of one thing over {surface} per cent of \
+                 itself, so the concept is reported, got {labels:?}"
             );
         };
         if matches!(format, ImageFormat::Png) {
             assert!(
-                (reported - textured).abs() <= MEASURED_TOLERANCE,
-                "case {case:?}: the concept is reported at the {textured} per cent of the frame \
+                (reported - surface).abs() <= MEASURED_TOLERANCE,
+                "case {case:?}: the concept is reported at the {surface} per cent of the frame \
                  the test measured off the same pixels, got {reported}"
             );
         }
     }
 }
 
+/// The DETAIL a surface carries decides nothing about the concept: two frames of one size, one
+/// drawn flat and one carrying grain at every pixel, are the surface of one thing over the same
+/// share of themselves and are reported at the same confidence — what separates them is a
+/// measurement of the pixels themselves, reported under `ImageProperties.Quality.Sharpness`, where
+/// the model puts a property of the picture.
+#[tokio::test]
+async fn the_grain_within_a_surface_decides_nothing_about_the_concept() {
+    let router = harness();
+    let sharpness_of = |case: &str, reply: &Reply| -> f64 {
+        reply
+            .field("ImageProperties")
+            .and_then(|properties| properties.get("Quality"))
+            .and_then(|quality| quality.get("Sharpness"))
+            .and_then(Value::as_f64)
+            .unwrap_or_else(|| panic!("case {case:?}: the sharpness is measured, got {:?}", reply.body))
+    };
+    // (case, the frame): the same size, drawn with less and less grain.
+    let rows: Vec<(&str, RgbImage)> = vec![
+        ("grain of four tones a column", stepped(64, 64, 60, 4, 1)),
+        ("grain of one tone a column", stepped(64, 64, 60, 1, 1)),
+        ("no grain at all", flat(64, 64, [60, 60, 60])),
+    ];
+    let mut reported: Vec<(f64, f64)> = Vec::new();
+    for (case, frame) in rows {
+        let bytes = encoded(&frame, ImageFormat::Png);
+        let reply = detect(
+            &router,
+            json!({
+                "Image": bytes_image(&bytes),
+                "Features": ["GENERAL_LABELS", "IMAGE_PROPERTIES"],
+                "MinConfidence": PERCENT_MIN,
+            }),
+        )
+        .await;
+        let labels = labels_of(case, &reply);
+        let surface = measured(&labels, TEXTURE).unwrap_or_else(|| {
+            panic!("case {case:?}: none of these frames carries a boundary, so each is the \
+                    surface of one thing, got {labels:?}")
+        });
+        reported.push((surface, sharpness_of(case, &reply)));
+    }
+    let (grainy, grainy_sharpness) = reported[0];
+    for (surface, sharpness) in &reported[1..] {
+        assert!(
+            (surface - grainy).abs() <= MEASURED_TOLERANCE,
+            "the surface is the same share of two frames of one size however much grain either \
+             carries, got {surface} against {grainy}"
+        );
+        assert!(
+            *sharpness < grainy_sharpness,
+            "the grain of a surface is what the sharpness of the pixels measures, so less grain \
+             measures less sharply, got {sharpness} against {grainy_sharpness}"
+        );
+    }
+}
+
 /// The two concepts are read off different things, so one says nothing about the other: a frame
-/// drawn flat is the completest instance of the single colour family there is and no instance of
-/// a texture at all, while a frame carrying detail within one family is reported by both.
+/// drawn flat is the completest instance of the single colour family there is AND the unbroken
+/// surface of one thing, while a frame of two near tones banded finely is covered by one family
+/// entirely and is the surface of nothing, every step of it being a boundary.
 #[tokio::test]
 async fn the_colour_a_frame_carries_decides_nothing_about_its_texture() {
     let router = harness();
-    // (case, the frame, whether a texture is established, whether one family covers all of it)
+    // (case, the frame, whether a surface is established, whether one family covers all of it)
     let rows: Vec<(&str, RgbImage, bool, bool)> = vec![
         (
             "flat, one family covering all of it",
             flat(64, 64, [200, 30, 30]),
-            false,
+            true,
             true,
         ),
         (
-            "detail within one family",
+            "grain within one family",
             stepped(40, 40, 100, 2, 1),
             true,
             true,
         ),
         (
-            "detail across several families",
+            "grain across several families",
             stepped(200, 40, 20, 1, 1),
             true,
             false,
         ),
+        (
+            // Two tones forty levels apart banded two rows at a time: both tones are of one
+            // colour family, and every step between them divides the frame.
+            "banded finely within one family",
+            striped(120, 120, 2, 110, 150),
+            false,
+            true,
+        ),
+        (
+            // The same fine banding between two distant tones: no surface, and two families
+            // splitting the frame between them.
+            "banded finely across two families",
+            striped(120, 120, 2, 40, 215),
+            false,
+            false,
+        ),
     ];
-    for (case, frame, textured, one_family) in rows {
+    for (case, frame, surface, one_family) in rows {
         let bytes = encoded(&frame, ImageFormat::Png);
         let labels = labels_of(
             case,
@@ -239,9 +316,9 @@ async fn the_colour_a_frame_carries_decides_nothing_about_its_texture() {
         );
         assert_eq!(
             measured(&labels, TEXTURE).is_some(),
-            textured,
-            "case {case:?}: expected the texture to be {} in the answer, got {labels:?}",
-            if textured { "reported" } else { "absent" }
+            surface,
+            "case {case:?}: expected the surface to be {} in the answer, got {labels:?}",
+            if surface { "reported" } else { "absent" }
         );
         assert_eq!(
             measured(&labels, MONOCHROME) == Some(100.0),
@@ -254,11 +331,12 @@ async fn the_colour_a_frame_carries_decides_nothing_about_its_texture() {
 }
 
 /// The invariant, swept over GENERATED frames drawn from a stated seed: a frame drawn flat is
-/// never reported by a texture, whatever colour and size it comes out at, while the same frame
-/// with one tone of detail stepped across it always is. The seed of a failing case is named by
+/// reported by the concept at the share of itself a step was measured over, whatever colour and
+/// size it comes out at, while the same frame banded two rows at a time between two distant tones
+/// — every step of it a boundary — is never reported by it. The seed of a failing case is named by
 /// its assertion, so the frame that failed is drawn again from it.
 #[tokio::test]
-async fn a_swept_flat_frame_carries_no_texture_and_a_swept_stepped_one_does() {
+async fn a_swept_flat_frame_is_one_surface_and_a_swept_banded_one_is_none() {
     let router = harness();
     for case in 0..10_u64 {
         let seed = 0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(case + 1);
@@ -268,9 +346,31 @@ async fn a_swept_flat_frame_carries_no_texture_and_a_swept_stepped_one_does() {
         let height = 8 + u32::from(draw.next_byte() % 53);
 
         let drawn = format!("a frame of {width}x{height} drawn flat in {colour:?} from seed {seed}");
-        let bytes = encoded(&flat(width, height, colour), ImageFormat::Png);
+        let frame = flat(width, height, colour);
         let labels = labels_of(
             &drawn,
+            &detect(
+                &router,
+                json!({
+                    "Image": bytes_image(&encoded(&frame, ImageFormat::Png)),
+                    "MinConfidence": PERCENT_MIN,
+                }),
+            )
+            .await,
+        );
+        let (surface, _divided) = steps(&frame);
+        let reported = measured(&labels, TEXTURE);
+        assert!(
+            reported.is_some_and(|reported| (reported - surface).abs() <= MEASURED_TOLERANCE),
+            "case {drawn:?}: a flat frame is the surface of one thing over the {surface} per cent \
+             of itself a step was measured over, got {labels:?}"
+        );
+
+        let banded_case =
+            format!("a frame of {width}x{height} banded two rows at a time from seed {seed}");
+        let bytes = encoded(&striped(width, height, 2, 40, 215), ImageFormat::Png);
+        let labels = labels_of(
+            &banded_case,
             &detect(
                 &router,
                 json!({ "Image": bytes_image(&bytes), "MinConfidence": PERCENT_MIN }),
@@ -279,28 +379,8 @@ async fn a_swept_flat_frame_carries_no_texture_and_a_swept_stepped_one_does() {
         );
         assert!(
             measured(&labels, TEXTURE).is_none(),
-            "case {drawn:?}: a flat frame carries no detail, so no texture is reported for it, \
-             got {labels:?}"
-        );
-
-        let stepped_case =
-            format!("a frame of {width}x{height} stepping one tone a column from seed {seed}");
-        let bytes = encoded(
-            &stepped(width, height, colour[0] % 100, 1, 1),
-            ImageFormat::Png,
-        );
-        let labels = labels_of(
-            &stepped_case,
-            &detect(
-                &router,
-                json!({ "Image": bytes_image(&bytes), "MinConfidence": PERCENT_MIN }),
-            )
-            .await,
-        );
-        assert!(
-            measured(&labels, TEXTURE).is_some(),
-            "case {stepped_case:?}: a frame stepping a tone a column carries detail, so a \
-             texture is reported for it, got {labels:?}"
+            "case {banded_case:?}: every step measured in this frame divides it, so no part of it \
+             is the surface of one thing, got {labels:?}"
         );
     }
 }

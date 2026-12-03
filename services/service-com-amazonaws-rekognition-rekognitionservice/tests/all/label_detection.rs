@@ -1622,10 +1622,11 @@ fn graded(width: u32, height: u32) -> GrayImage {
 }
 
 /// The concepts a frame drawn FLAT in one colour establishes: the one colour family covering
-/// every pixel of it — and nothing else, because a frame carrying no boundary holds no content
-/// for anything to recur in, so the repeat is established by no part of it, and a flat surface
-/// carries no detail for a texture to be read in either.
-const FLAT_COMPOSITION: [&str; 1] = [MONOCHROME];
+/// every pixel of it — and the unbroken surface of one thing it is everywhere a step could be
+/// measured in it. A frame carrying no boundary holds no content
+/// for anything to recur in, so the repeat is the one concept of the three it establishes no
+/// part of.
+const FLAT_COMPOSITION: [&str; 2] = [MONOCHROME, TEXTURE];
 
 /// One row of the vocabulary table: the frame the test drew, how it is submitted, which
 /// analyses are asked for, and the entities this service measures in it.
@@ -1669,20 +1670,21 @@ fn drawn_frames() -> Vec<Drawn> {
             staged_as: None,
             features: None,
             // Each of the two colours is drawn flat, so only the one column where they meet
-            // carries a step at all — a boundary, not the detail of a texture — and that single
-            // boundary leaves next to no content for a repeat to be read in, which does not come
+            // carries a boundary at all, and all the rest of the frame is the unbroken surface
+            // of one or the other colour; that single boundary leaves next to no content for a
+            // repeat to be read in, which does not come
             // near the default floor of 55 percent; the larger of the two colour families covers
             // three fifths of the frame, which clears it.
-            reported: vec![MONOCHROME],
+            reported: vec![TEXTURE, MONOCHROME],
         },
         Drawn {
             what: "a frame graded from dark to light",
             bytes: encode(&graded(120, 60), ImageFormat::Png),
             staged_as: None,
             features: None,
-            // Every step in a grade is a drift rather than a boundary, so all of it carries the
-            // detail of one textured surface — which leaves no boundary for a repeat to be read
-            // in — while the grey band in the middle of it covers more of the frame than the dark
+            // Every step in a grade is a drift rather than a boundary, so all of it is the
+            // surface of one thing, which leaves no boundary for a repeat to be read
+            // in, while the grey band in the middle of it covers more of the frame than the dark
             // and light ends do.
             reported: vec![TEXTURE, MONOCHROME],
         },
@@ -1691,11 +1693,11 @@ fn drawn_frames() -> Vec<Drawn> {
             bytes: encode(&banded_tones(120, 120, &[40, 215, 40, 215]), ImageFormat::Png),
             staged_as: None,
             features: None,
-            // The bands are flat inside, so no part of the frame carries the detail of a
-            // texture, the little of it their edges divide is all the content a repeat could be
-            // read in, and the two tones split the frame evenly between two families: no reading
-            // of it clears the floor.
-            reported: vec![],
+            // The inside of each band is the unbroken surface of one thing, the little of the
+            // frame their edges divide is all the content a repeat could be read in, and the two
+            // tones split the frame evenly between two families: of its three readings only the
+            // surface clears the floor.
+            reported: vec![TEXTURE],
         },
         Drawn {
             what: "a frame no object was located in, with both analyses asked for",

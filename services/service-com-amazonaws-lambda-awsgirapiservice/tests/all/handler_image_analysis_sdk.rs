@@ -109,19 +109,18 @@ const ENTITY_CHAIN: [&str; 3] = ["Face", "Head", "Person"];
 /// The labels a frame no object was located in is reported with, where it is drawn FLAT in one
 /// colour: the concepts of the published taxonomy's colour-and-composition category that the
 /// frame's own measured composition establishes. One colour family covers every pixel of a flat
-/// frame, so the single colour is established over all of it — and nothing else is: no step is
-/// measured anywhere in such a frame, so it carries neither a boundary for content to recur
-/// across nor the detail within a surface a texture is read off. A colour's own name is still no
+/// frame, so the single colour is established over all of it, and no step measured in such a
+/// frame divides it, so the whole of it is the unbroken surface of one thing; what it carries
+/// none of is a boundary for content to recur across. A colour's own name is still no
 /// label of the frame.
-const FLAT_COMPOSITION: [&str; 1] = ["Monochrome"];
+const FLAT_COMPOSITION: [&str; 2] = ["Monochrome", "Texture"];
 
 /// The concepts a frame split evenly between two colours establishes above the default
-/// confidence floor: NONE of the three. Each half is drawn flat, so the only step in the frame
-/// is the boundary where the two meet — no detail for a texture, and next to no content for a
-/// repeat to be read in — while its two colour families each cover only half of it, so no
-/// single colour family clears that floor either. The answer is the labels the floor leaves of
-/// what was measured, which is the empty list.
-const SPLIT_COMPOSITION: [&str; 0] = [];
+/// confidence floor: the unbroken surface of one thing it is on either side of the single
+/// boundary where the two colours meet. Each half is drawn flat, so that one boundary is all the
+/// frame is divided by — next to no content for a repeat to be read in — while its two colour
+/// families each cover only half of it, so no single colour family clears that floor.
+const SPLIT_COMPOSITION: [&str; 1] = ["Texture"];
 
 /// The version of the label detection model the service answers with, which is the member's
 /// own documentation: "version number of the label detection model that was used to detect
@@ -867,9 +866,11 @@ async fn a_node_handler_analyses_an_image_through_the_sdk_the_runtime_supplies()
 
     // The frames drawn in COLOUR and nothing else: no object is located in either, so each is
     // answered by the concepts its own measured COMPOSITION establishes — a flat frame is the one
-    // colour family covering all of it, carrying neither a boundary for content to recur across
-    // nor the detail a texture is read off, and a frame split evenly between two colours
-    // establishes nothing above the floor a request naming none is narrowed to — and never by
+    // colour family covering all of it and the unbroken surface of one thing it is throughout,
+    // carrying no boundary for content to recur across, and a frame split evenly between two
+    // colours is the unbroken surface on either side of the one boundary where they meet while
+    // neither colour family covers enough of it to clear the floor a request naming none is
+    // narrowed to — and never by
     // the name of a colour, which is a measured property of the frame reported under
     // `ImageProperties`.
     for (case, composition) in [
