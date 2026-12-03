@@ -36,14 +36,15 @@ use crate::certificate_authority::{
     append_authority, create_cluster, describe_authority, describe_cluster, settle, str_member,
     REGION,
 };
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, read_until, Answer};
 
 /// Hold the instant one certificate authority's trust distribution is owed
 /// `COMPLETE` at.
 ///
-/// A reporting call waits out a move the clock owes within one settlement window
-/// ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so a row that has to see a distribution still
-/// IN FLIGHT holds the instant past that window rather than racing the clock.
+/// Every move this service's clock owes falls due inside one window
+/// ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so a row that has to see a distribution still IN
+/// FLIGHT holds the instant past that window, and one that has to see it FINISHED holds
+/// it in the past — the row drives the clock rather than racing it.
 fn hold_distribution(
     engine: &std::sync::Arc<engine::InMemoryEngine>,
     cluster: &str,
@@ -135,20 +136,25 @@ pub(crate) async fn signer_id(router: &MultiServiceRouter, case: &str, cluster: 
 /// An `ACTIVE` cluster, which is the precondition every certificate-authority call
 /// in this suite needs.
 ///
-/// The READ is what settles it: a reporting call waits out the move the clock owes a
-/// new cluster, so nothing here waits on the wall clock.
+/// The clock owes the move; the condition is waited for by LOOKING AGAIN, never by
+/// waiting a span out.
 pub(crate) async fn active_cluster(router: &MultiServiceRouter, case: &str, cluster: &str) {
     let created = create_cluster(router, REGION, cluster).await;
     assert_eq!(
         created.status, 200,
         "case {case:?}: setup CreateCluster expected 200, got {created:?}"
     );
-    let described = describe_cluster(router, REGION, cluster).await;
+    let described = read_until(
+        case,
+        "the cluster to reach ACTIVE",
+        || describe_cluster(router, REGION, cluster),
+        |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
     assert_eq!(
         described.body["cluster"]["status"],
         serde_json::json!("ACTIVE"),
-        "case {case:?}: the read after the create must see the cluster ACTIVE, got \
-         {described:?}"
+        "case {case:?}: the cluster must reach ACTIVE, got {described:?}"
     );
 }
 
@@ -171,9 +177,9 @@ async fn listing_reports_every_stored_authority_and_agrees_with_the_read() {
         cluster: &'static str,
         append: bool,
         /// Whether the distribution the append started has been reached by the clock
-        /// when the listing runs. A row that wants it still in flight HOLDS the
-        /// instant it is due at past the window a reporting call waits an owed move
-        /// out in, rather than racing the clock.
+        /// when the listing runs. Each row HOLDS the instant it is due at — in the
+        /// future to keep it in flight, in the past to have it finished — rather than
+        /// racing the clock.
         settle_distribution: bool,
         expected_distribution: &'static str,
     }
@@ -232,14 +238,17 @@ async fn listing_reports_every_stored_authority_and_agrees_with_the_read() {
             successor = Some(id);
         }
         if let Some(id) = &successor {
-            if !row.settle_distribution {
-                hold_distribution(
-                    &engine,
-                    row.cluster,
-                    id,
-                    SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW,
-                );
-            }
+            // The clock drives this, rather than the test racing it: a row that wants
+            // the distribution still in flight holds the instant it is due at past
+            // every span this service owes, and a row that wants it finished holds that
+            // instant in the past, so the listing below is answered as of an instant
+            // the row chose.
+            let due = if row.settle_distribution {
+                SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW
+            } else {
+                SystemTime::now() + 2 * OWED_MOVE_SETTLEMENT_WINDOW
+            };
+            hold_distribution(&engine, row.cluster, id, due);
         }
 
         let answer = list_authorities(&router, row.cluster, "").await;

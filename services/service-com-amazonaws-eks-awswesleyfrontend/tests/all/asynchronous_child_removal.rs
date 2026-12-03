@@ -238,8 +238,8 @@ async fn an_accepted_delete_leaves_the_child_deleting_until_the_removal_falls_du
         // WHILE THE REMOVAL RUNS: the resource is still a resource of its cluster for
         // every MUTATION sent straight after the accepted delete — a repeat of that
         // delete is answered with the removal already running, and the name is still
-        // taken — which is what makes the window it runs in non-zero. A reporting call
-        // waits that removal out instead (below).
+        // taken — which is what makes the window it runs in non-zero. The removal
+        // finishes on the CLOCK, which the reads below look again for.
         let again = delete_child(&router, row.child, cluster, row.name).await;
         assert_eq!(
             again.status, 200,

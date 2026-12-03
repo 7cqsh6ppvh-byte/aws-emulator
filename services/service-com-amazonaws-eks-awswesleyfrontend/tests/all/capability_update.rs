@@ -41,10 +41,10 @@ fn past(delay: Duration) -> Duration {
 /// record the cluster holds AND on the capability whose change waits on it, which
 /// are owed at the same instant.
 ///
-/// A reporting call waits out a move the clock owes within one settlement window, so
-/// a suite that has to observe the capability WHILE its update runs holds that
-/// instant past the window, and moves it into the past to let the next call complete
-/// it — it drives the clock rather than waiting on it.
+/// Every move this service's clock owes falls due inside one window, so a suite that
+/// has to observe the capability WHILE its update runs holds that instant past the
+/// window, and moves it into the past to let the next call complete it — it drives the
+/// clock rather than racing it.
 fn hold_capability_update(
     engine: &std::sync::Arc<engine::InMemoryEngine>,
     cluster: &str,
@@ -349,7 +349,7 @@ async fn a_capability_reports_a_change_only_once_the_clock_completes_the_update(
 
         // The change is NOT visible while the update is in flight, and the capability
         // says so: it is `UPDATING`. The instant the update is owed its completion at
-        // is held PAST the window a reporting call waits an owed move out in, so this
+        // is held PAST the window every owed move falls due inside, so this
         // is observed however fast the test runs.
         let update_id = started.body["update"]["id"]
             .as_str()

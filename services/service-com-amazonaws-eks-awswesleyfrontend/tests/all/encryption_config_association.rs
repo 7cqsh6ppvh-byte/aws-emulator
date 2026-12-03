@@ -135,6 +135,47 @@ async fn describe(router: &MultiServiceRouter, name: &str) -> Answer {
     call(router, REGION, "GET", &format!("/clusters/{name}"), "").await
 }
 
+/// `DescribeCluster` the cluster `name` until its status is `want`, or a generous
+/// deadline passes — the wait is for the CONDITION, by LOOKING AGAIN, so a loaded host
+/// only makes it slower. The shared [`crate::wire::read_until`] answers the harness's
+/// own `Answer`, and this suite holds its own, so the loop is here while the deadline
+/// and the interval it uses are the shared ones.
+async fn describe_until_status(router: &MultiServiceRouter, name: &str, want: &str) -> Answer {
+    let deadline = std::time::Instant::now() + crate::wire::POLL_DEADLINE;
+    loop {
+        let described = describe(router, name).await;
+        if described.cluster()["status"] == serde_json::json!(want) {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cluster {name:?}: the clock owes it {want}, got {described:?}"
+        );
+        tokio::time::sleep(crate::wire::POLL_INTERVAL).await;
+    }
+}
+
+/// `DescribeUpdate` until the update `update_id` reports `Successful`, under the same
+/// generous deadline and for the same reason.
+async fn describe_update_until_successful(
+    router: &MultiServiceRouter,
+    name: &str,
+    update_id: &str,
+) -> Answer {
+    let deadline = std::time::Instant::now() + crate::wire::POLL_DEADLINE;
+    loop {
+        let polled = describe_update(router, name, update_id).await;
+        if polled.update()["status"] == serde_json::json!("Successful") {
+            return polled;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "update {update_id:?}: the clock owes it Successful, got {polled:?}"
+        );
+        tokio::time::sleep(crate::wire::POLL_INTERVAL).await;
+    }
+}
+
 async fn associate_in(
     router: &MultiServiceRouter,
     region: &str,
@@ -294,14 +335,14 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
     }
-    // The read that follows each create settles the cluster into `ACTIVE`, which is
-    // what lets it take an association.
+    // The clock owes each new cluster `ACTIVE`, which is what lets it take an
+    // association: reached by LOOKING AGAIN.
     for (case, name, _) in &cases {
-        let described = describe(&router, name).await;
+        let described = describe_until_status(&router, name, "ACTIVE").await;
         assert_eq!(
             described.cluster()["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            "case {case:?}: the cluster must reach ACTIVE, got {:?}",
             described.cluster()["status"]
         );
     }
@@ -380,10 +421,9 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
              got {refused:?}"
         );
 
-        // And the reporting call that FOLLOWS answers the settled update: a reporting
-        // call waits out the move the clock owes rather than telling a polling client
-        // to come back for it.
-        let polled = describe_update(&router, name, &id).await;
+        // And the update completes once the clock owes it, which is reached by LOOKING
+        // AGAIN rather than by waiting the span out.
+        let polled = describe_update_until_successful(&router, name, &id).await;
         assert_eq!(
             polled.status, 200,
             "case {case:?}: expected 200 from DescribeUpdate, got {polled:?}"
@@ -399,14 +439,13 @@ async fn an_association_starts_an_update_that_completes_onto_the_cluster() {
         assert_eq!(
             polled.update()["status"],
             serde_json::json!("Successful"),
-            "case {case:?}: the read after the association sees the update the clock has \
-             completed, got {:?}",
+            "case {case:?}: the update must reach Successful, got {:?}",
             polled.update()["status"]
         );
     }
 
     for (case, name, encryption_config) in &cases {
-        let cluster = describe(&router, name).await;
+        let cluster = describe_until_status(&router, name, "ACTIVE").await;
         assert_eq!(
             cluster.cluster()["status"],
             serde_json::json!("ACTIVE"),

@@ -530,8 +530,8 @@ async fn an_addon_update_applies_exactly_what_the_request_asked_to_change() {
         }
 
         // The update is ASYNCHRONOUS: while it runs the add-on is `UPDATING` and
-        // still reports every value it had. Its completion is held PAST the window a
-        // reporting call waits an owed move out in, so the row observes the add-on
+        // still reports every value it had. Its completion is held PAST the window
+        // every owed move falls due inside, so the row observes the add-on
         // mid-update however fast the test runs and nothing waits on the clock.
         hold_addon_update(
             &engine,

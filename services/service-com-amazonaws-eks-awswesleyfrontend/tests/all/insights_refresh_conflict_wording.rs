@@ -114,8 +114,8 @@ fn relayed_request_id(case: &str, actual: &str) -> String {
 /// the first start began (as `DescribeInsightsRefresh` reports it) and the refusal the
 /// second earned.
 ///
-/// The refresh the first start began is HELD in flight past the window a reporting
-/// call waits an owed move out in
+/// The refresh the first start began is HELD in flight past the window every owed
+/// move falls due inside
 /// ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so the second start lands on a refresh that is
 /// really running whatever the host's speed — the condition under test is "a start
 /// while one runs", and nothing here waits on the clock.

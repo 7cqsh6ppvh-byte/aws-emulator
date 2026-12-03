@@ -246,13 +246,12 @@ where
 /// `Successful` status at — and with it the status the cluster is handed back to
 /// when that update completes.
 ///
-/// A REPORTING call of this service waits out a move the clock owes within one
-/// settlement window
+/// Every move this service's clock owes a record falls due inside one window
 /// ([`service_com_amazonaws_eks_awswesleyfrontend::state::OWED_MOVE_SETTLEMENT_WINDOW`]),
-/// so an update owed its completion inside that window is one no read observes in
-/// flight. A suite that has to observe a cluster WHILE its update runs therefore
-/// holds that instant PAST the window, and moves it into the past to let the next
-/// call complete it — it drives the clock rather than waiting on it.
+/// and no call brings one forward or waits one out. A suite that has to observe a
+/// cluster WHILE its update runs therefore holds that instant PAST the window, and
+/// moves it into the past to let the next call complete it — it drives the clock rather
+/// than racing it.
 ///
 /// Here rather than in each suite for the same reason the rest of this module is: a
 /// second copy is a second place where the driving can drift.
@@ -281,7 +280,7 @@ pub fn hold_cluster_update(
 /// completion at.
 ///
 /// Same purpose as [`hold_cluster_update`], for the other asynchronous span a
-/// cluster can be running: held PAST the settlement window the refresh is one every
+/// cluster can be running: held PAST that window the refresh is one every
 /// call finds still running, and moved into the past it is one the clock has already
 /// ended.
 pub fn hold_insights_refresh(

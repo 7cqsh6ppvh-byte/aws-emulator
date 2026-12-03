@@ -1031,9 +1031,9 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
         // THE ACCEPTED DELETE IS NOT THE REMOVAL: the deletion it started runs over a
         // span, and a delete that arrives inside that span asks for the deletion that
         // is already running, so it is answered with it — the same cluster, under the
-        // ARN it always had, being deleted rather than absent. A MUTATION is what
-        // observes that window: a reporting call waits the owed removal out instead
-        // (see [`describe_until_absent`] below).
+        // ARN it always had, being deleted rather than absent. The removal finishes on
+        // the CLOCK, which a caller reaches by looking again (see
+        // [`describe_until_absent`] below).
         let again = delete(&router, &name).await;
         assert_eq!(
             again.status, 200,
@@ -1074,13 +1074,14 @@ async fn delete_removes_the_cluster_and_deletion_protection_refuses() {
 
 // ---------------------------------------------------------------------------
 // RULE: the status move the clock owes a new cluster is reported by the call that
-// ACCEPTED the create — `CREATING` — and the reporting call that FOLLOWS it answers
-// the settled record, while a MUTATION sent straight after still meets the gates
-// that transient status carries.
+// ACCEPTED the create — `CREATING` — and the cluster reports that transient status
+// to every caller reading inside the span, so a MUTATION sent straight after still
+// meets the gates that status carries; `ACTIVE` is reached once the clock owes it,
+// which a caller reaches by LOOKING AGAIN.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_cluster_reports_creating_and_the_read_that_follows_sees_it_active() {
+async fn a_new_cluster_reports_creating_and_becomes_active_once_the_clock_owes_it() {
     let router = emulator();
     for case in ["settling-a", "settling-b"] {
         let created = create(&router, &minimal_request(case)).await;
@@ -1112,9 +1113,10 @@ async fn a_new_cluster_reports_creating_and_the_read_that_follows_sees_it_active
              certificate authority, got {refused:?}"
         );
 
-        // The reporting call that FOLLOWS the accepting call answers the settled
-        // record: nothing here waits for the clock.
-        let described = describe(&router, case).await;
+        // The settled record is reached by LOOKING AGAIN, never by waiting a span out:
+        // no call brings the move forward, so what a read answers is the record as it
+        // stands at the instant that read arrives ([`describe_when_active`]).
+        let described = describe_when_active(&router, case).await;
         assert_eq!(
             described.cluster()["status"],
             serde_json::json!("ACTIVE"),

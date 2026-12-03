@@ -46,7 +46,9 @@ use crate::certificate_authority::{
     append_authority, create_cluster, describe_authority, describe_cluster, describe_update, epoch,
     is_uuid, same_instant, settle, str_member, REGION,
 };
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, error_code, Answer};
+use crate::wire::{
+    call, emulator, emulator_with_engine, encode_label, error_code, read_until, Answer,
+};
 
 /// `ActivateCertificateAuthority`:
 /// `POST /clusters/{clusterName}/certificate-authorities/{certificateAuthorityId}/activate`.
@@ -99,9 +101,17 @@ pub(crate) async fn cluster_with_a_distributed_successor(
         "case {case:?}: expected 200 from CreateCluster, got {created:?}"
     );
 
-    // Reading the cluster is what settles the move the clock owes a new one, so the
-    // signer below is read off a cluster that is already `ACTIVE`.
-    let signer = signer_of(router, REGION, cluster).await;
+    // The clock owes the new cluster `ACTIVE`, which is what makes it hold a signer to
+    // read: waited for by LOOKING AGAIN ([`crate::wire::read_until`]), never by waiting
+    // a span out.
+    let active = read_until(
+        case,
+        "the cluster to reach ACTIVE",
+        || describe_cluster(router, REGION, cluster),
+        |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+    )
+    .await;
+    let signer = active.body["cluster"]["certificateAuthority"]["active"].clone();
     let signer_id = str_member(case, "cluster.certificateAuthority.active.id", &signer["id"]);
 
     let appended = append_authority(router, REGION, cluster, Some("tok-append")).await;
@@ -114,13 +124,22 @@ pub(crate) async fn cluster_with_a_distributed_successor(
         "certificateAuthority.id",
         &appended.body["certificateAuthority"]["id"],
     );
-    // And reading the successor settles the distribution the append started, which is
-    // what makes it activatable.
-    let distributed = describe_authority(router, REGION, cluster, &successor_id).await;
+    // And the distribution the append started is owed `COMPLETE` one span later, which
+    // is what makes the successor activatable: looked for rather than waited out.
+    let distributed = read_until(
+        case,
+        "the successor's trust distribution to reach COMPLETE",
+        || describe_authority(router, REGION, cluster, &successor_id),
+        |answer| {
+            answer.body["certificateAuthority"]["distributionStatus"]
+                == serde_json::json!("COMPLETE")
+        },
+    )
+    .await;
     assert_eq!(
         distributed.body["certificateAuthority"]["distributionStatus"],
         serde_json::json!("COMPLETE"),
-        "case {case:?}: the read after the append sees the distribution COMPLETE, got {:?}",
+        "case {case:?}: the successor's distribution must reach COMPLETE, got {:?}",
         distributed.body["certificateAuthority"]["distributionStatus"]
     );
     (signer_id, successor_id)
@@ -210,11 +229,16 @@ async fn activating_a_successor_promotes_it_and_retires_the_outgoing_authority()
         let update_created_at = epoch(case, "update.createdAt", &update["createdAt"]);
 
         // `DescribeUpdate` reads back the same object, so the update is a resource
-        // of the cluster rather than a value in this one response — and it reads it
-        // back SETTLED, because a reporting call waits out the move the clock owes:
-        // every member but the status is the one the activation wrote, and the status
-        // is the `Successful` the clock owed it.
-        let read_update = describe_update(&router, REGION, cluster, &update_id).await;
+        // of the cluster rather than a value in this one response — and it reaches
+        // `Successful` once the clock owes the promotion, which is looked for by
+        // LOOKING AGAIN: every member but the status is the one the activation wrote.
+        let read_update = read_until(
+            case,
+            "the promotion's update to be Successful",
+            || describe_update(&router, REGION, cluster, &update_id),
+            |answer| answer.body["update"]["status"] == serde_json::json!("Successful"),
+        )
+        .await;
         for member in ["id", "type", "params", "createdAt"] {
             assert_eq!(
                 read_update.body["update"][member], update[member],
@@ -226,14 +250,14 @@ async fn activating_a_successor_promotes_it_and_retires_the_outgoing_authority()
         assert_eq!(
             read_update.body["update"]["status"],
             serde_json::json!("Successful"),
-            "case {case:?}: the read after the activation sees the promotion the clock \
-             has completed, got {:?}",
+            "case {case:?}: the promotion's update must reach Successful, got {:?}",
             read_update.body["update"]["status"]
         );
 
-        // Until the promotion is due the CA is already on its way to signing: a
-        // caller MUTATING straight after the activation is refused for exactly that,
-        // which is what makes the window the promotion runs in non-zero.
+        // The promotion is one the clock owed once: a caller MUTATING after it is
+        // refused for the state the promotion left the CA in — it is the signer now —
+        // which is the same class of refusal a second activation meets while the
+        // promotion is still running.
         let refused = activate_authority(&router, REGION, cluster, &successor_id, None).await;
         assert_eq!(
             (refused.status, refused.error_type.as_deref()),

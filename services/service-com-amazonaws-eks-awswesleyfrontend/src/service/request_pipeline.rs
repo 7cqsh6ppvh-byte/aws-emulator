@@ -12,6 +12,16 @@
 //! (see [`super::tag_contract`] and [`super::precedence`]). A request neither claims is
 //! served by the generated operation exactly as it always was.
 //!
+//! Nothing here waits for a move this service's clock owes a record. A request is
+//! answered from the store as it stands at the instant it ARRIVES: each operation
+//! materialises the transitions that are due by then
+//! ([`crate::state::ComAmazonawsEksAwswesleyfrontendState::materialize_due_transitions`])
+//! and answers, so the transient status a record carries between the call that accepted a
+//! move and the instant the clock owes the next one — `CREATING`, `UPDATING`, `DELETING`,
+//! a certificate authority's `ACTIVATING` signing status or its `IN_PROGRESS` trust
+//! distribution — is what every caller reading inside that span is told, and the state
+//! refusals that go with it stand for the whole span.
+//!
 //! It is ONE [`ErasedOperation`] rather than three decisions in
 //! [`smithy_server_runtime::Service::override_operation`], because that seam is handed no
 //! request context: the authorization decision needs the credential store the context
@@ -140,33 +150,6 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
-            // WHETHER THIS REQUEST ONLY REPORTS, which decides whether it answers from
-            // the SETTLED record. Every asynchronous move of this service is owed at an
-            // instant stored on the record, and this emulator compresses the minutes
-            // Amazon EKS takes into one span — far shorter than the interval any client
-            // polls at — so a read that answers "not yet" for a move the clock already
-            // owes costs a polling client a whole poll interval per transition. A
-            // reporting call waits the remainder of that span out instead and
-            // materialises what is then due (see [`crate::state::settle_owed_moves`],
-            // taken below on the request this layer serves), which is why the first read
-            // FOLLOWING an accepting call observes the move the call started.
-            //
-            // A request that MUTATES does not wait: the accepting call's own response
-            // reports the transient status the model requires of it, and every state
-            // gate this service judges a mutation by still sees the transient record a
-            // caller acting straight after that call left behind.
-            //
-            // The service's model-derived half is read inside this block and not held
-            // past it, for the reason the dispatch block below states.
-            let settles = {
-                let definition = svc.definition();
-                definition
-                    .protocol()
-                    .routing_key(req)
-                    .ok()
-                    .and_then(|key| reports_only(key, req).then(|| waits_for(key)))
-            };
-
             // The service's model-derived half is read inside this block and not held past
             // it: `&dyn ErasedServiceDefinition` is not `Sync`, and the future returned
             // here is `Send`. Only the operation this layer hands the request to — which is
@@ -206,17 +189,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
             };
             match served {
                 Ok(response) => response,
-                Err(operation) => {
-                    // The settlement above, taken only for a request this layer is
-                    // about to SERVE: a request it refused — unauthorized, naming no
-                    // operation, or answered by a pre-dispatch contract — reads
-                    // nothing, so there is nothing for it to settle and nothing for
-                    // it to wait on.
-                    if let Some(waits_for) = settles {
-                        crate::state::settle_owed_moves(&*self.engine, waits_for).await;
-                    }
-                    operation.run(svc, req, ctx).await
-                }
+                Err(operation) => operation.run(svc, req, ctx).await,
             }
         })
     }
@@ -225,50 +198,6 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for RequestPipeline<Eng> {
         // `None` is "defer to the modelled operation the routing key names", so this layer
         // cannot weaken the schemes the model declares for it.
         None
-    }
-}
-
-/// The operations of this service that only REPORT and that the model does NOT bind
-/// to `GET`.
-///
-/// Whether a request waits out the moves this service's clock owes
-/// ([`crate::state::settle_owed_moves`]) is decided by what its operation DOES, not
-/// by its name: every reporting operation of this API is bound to `GET`
-/// (`smithy_query(query="digest",
-/// model_path="services/service-com-amazonaws-eks-awswesleyfrontend/smithy-model/com-amazonaws-eks-awswesleyfrontend.json")`
-/// lists every operation's http binding), so the method decides — except these two,
-/// which carry a request body and are therefore bound to `POST` while still only
-/// reporting: `DescribeIdentityProviderConfig`
-/// (`POST /clusters/{clusterName}/identity-provider-configs/describe`) and
-/// `ListInsights` (`POST /clusters/{clusterName}/insights`).
-const REPORTING_OPERATIONS_OUTSIDE_GET: &[&str] =
-    &["DescribeIdentityProviderConfig", "ListInsights"];
-
-/// Whether the request named by the routing key `key` only REPORTS — see
-/// [`REPORTING_OPERATIONS_OUTSIDE_GET`].
-fn reports_only(key: &str, req: &RtRequest) -> bool {
-    req.method().eq_ignore_ascii_case("GET")
-        || REPORTING_OPERATIONS_OUTSIDE_GET.contains(&key)
-}
-
-/// The operations that report a CLUSTER's own record, and whose answer therefore CARRIES the
-/// status a cluster takes while an update runs on it.
-///
-/// Amazon EKS states that status as one its clients read — `UpdateClusterConfig`: "Cluster
-/// updates are asynchronous... During an update, the cluster status moves to UPDATING... When
-/// the update is complete... the cluster status moves to Active" — so these reads answer the
-/// record as it stands rather than waiting an update's completion out
-/// ([`crate::state::WaitsFor`]). Every other reporting call still waits, including
-/// `DescribeUpdate` and `ListUpdates`, which report the update's own progress, and the reads
-/// of the resources an update's completion writes.
-const CLUSTER_STATUS_REPORTS: &[&str] = &["DescribeCluster", "ListClusters"];
-
-/// Which of the moves this service's clock owes the request named by `key` waits out.
-fn waits_for(key: &str) -> crate::state::WaitsFor {
-    if CLUSTER_STATUS_REPORTS.contains(&key) {
-        crate::state::WaitsFor::EveryMoveButAClusterUpdate
-    } else {
-        crate::state::WaitsFor::EveryOwedMove
     }
 }
 

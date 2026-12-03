@@ -28,7 +28,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, encode_label, Answer};
+use crate::wire::{call, emulator, encode_label, read_until, Answer};
 
 /// The region every request in this suite is signed for, except where a case
 /// deliberately uses another one.
@@ -304,12 +304,17 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
         );
 
         // The update is a resource of the cluster, not just a value in this
-        // response: `DescribeUpdate` reads back the same object. It reads it back
-        // SETTLED — a reporting call waits out the move the clock owes, and the work
-        // this update IS is the trust distribution — so every member but its status
-        // is the one the append wrote, and the status is the `Successful` the clock
-        // owed it.
-        let read_update = describe_update(&router, REGION, cluster, &update_id).await;
+        // response: `DescribeUpdate` reads back the same object. The work this update
+        // IS is the trust distribution, so the clock owes it `Successful` one span
+        // later — looked for by LOOKING AGAIN, never by waiting the span out — and
+        // every member but its status is the one the append wrote.
+        let read_update = read_until(
+            case,
+            "the append's update to be Successful",
+            || describe_update(&router, REGION, cluster, &update_id),
+            |answer| answer.body["update"]["status"] == serde_json::json!("Successful"),
+        )
+        .await;
         assert_eq!(
             read_update.status, 200,
             "case {case:?}: the append's update is readable, got {read_update:?}"
@@ -322,17 +327,21 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
                 read_update.body["update"]
             );
         }
-        assert_eq!(
-            read_update.body["update"]["status"],
-            serde_json::json!("Successful"),
-            "case {case:?}: the read after the append sees the update the clock has \
-             completed, got {:?}",
-            read_update.body["update"]["status"]
-        );
 
         // The round trip: the recorded CA, read back through
-        // `DescribeCertificateAuthority`.
-        let described = describe_authority(&router, REGION, cluster, &id).await;
+        // `DescribeCertificateAuthority`. The one member the clock moves is the
+        // distribution the append started, owed `COMPLETE` one span later, which is
+        // looked for rather than waited out.
+        let described = read_until(
+            case,
+            "the appended authority's distribution to reach COMPLETE",
+            || describe_authority(&router, REGION, cluster, &id),
+            |answer| {
+                answer.body["certificateAuthority"]["distributionStatus"]
+                    == serde_json::json!("COMPLETE")
+            },
+        )
+        .await;
         assert_eq!(
             described.status, 200,
             "case {case:?}: expected 200 from DescribeCertificateAuthority, got {described:?}"
@@ -346,15 +355,6 @@ async fn an_appended_certificate_authority_reads_back_exactly_as_stored() {
                 authority[member]
             );
         }
-        // The one member the clock moves: the distribution the append started is
-        // owed `COMPLETE` one span later, which the read that follows it answers.
-        assert_eq!(
-            authority["distributionStatus"],
-            serde_json::json!("COMPLETE"),
-            "case {case:?}: the read after the append sees the distribution complete, \
-             got {:?}",
-            authority["distributionStatus"]
-        );
 
         // `data` is "the Base64-encoded public certificate of the certificate
         // authority": it decodes, re-encodes to the same blob, and belongs to this
@@ -546,13 +546,19 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
         );
     }
     for (case, cluster) in cases {
-        // The read that follows the create settles the cluster, which is what lets it
-        // take the append below.
-        let described = describe_cluster(&router, REGION, cluster).await;
+        // The clock owes the new cluster ACTIVE, which is what lets it take the append
+        // below — looked for by LOOKING AGAIN rather than waited out.
+        let described = read_until(
+            case,
+            "the cluster to reach ACTIVE",
+            || describe_cluster(&router, REGION, cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             described.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            "case {case:?}: the cluster must reach ACTIVE, got {:?}",
             described.body["cluster"]["status"]
         );
     }
@@ -592,14 +598,16 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
     }
 
     for (case, cluster, id, token, update_id) in &appended_ids {
-        let described = describe_authority(&router, REGION, cluster, id).await;
-        assert_eq!(
-            described.body["certificateAuthority"]["distributionStatus"],
-            serde_json::json!("COMPLETE"),
-            "case {case:?}: the read after the append sees the distribution \
-             COMPLETE, got {:?}",
-            described.body["certificateAuthority"]["distributionStatus"]
-        );
+        let described = read_until(
+            case,
+            "the distribution to reach COMPLETE",
+            || describe_authority(&router, REGION, cluster, id),
+            |answer| {
+                answer.body["certificateAuthority"]["distributionStatus"]
+                    == serde_json::json!("COMPLETE")
+            },
+        )
+        .await;
         // Re-reading does not move it again or disturb anything else.
         let twice = describe_authority(&router, REGION, cluster, id).await;
         assert_eq!(
@@ -618,7 +626,13 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
         // The update that tracks the distribution now reports it finished — both
         // where it is stored and in the absorbed retry — and the cluster is back to
         // ACTIVE.
-        let read_update = describe_update(&router, REGION, cluster, update_id).await;
+        let read_update = read_until(
+            case,
+            "the distribution's update to be Successful",
+            || describe_update(&router, REGION, cluster, update_id),
+            |answer| answer.body["update"]["status"] == serde_json::json!("Successful"),
+        )
+        .await;
         assert_eq!(
             read_update.body["update"]["status"],
             serde_json::json!("Successful"),
@@ -626,7 +640,13 @@ async fn an_appended_authority_distributes_once_the_clock_owes_it() {
              complete, got {:?}",
             read_update.body["update"]["status"]
         );
-        let cluster_now = describe_cluster(&router, REGION, cluster).await;
+        let cluster_now = read_until(
+            case,
+            "the cluster to be ACTIVE again",
+            || describe_cluster(&router, REGION, cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             cluster_now.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),

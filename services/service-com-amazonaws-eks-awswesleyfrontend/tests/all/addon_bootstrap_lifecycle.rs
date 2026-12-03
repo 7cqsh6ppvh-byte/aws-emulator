@@ -48,7 +48,7 @@ use crate::addon_catalog_publication::schema_root;
 use crate::addon_deletion::delete_addon;
 use crate::addon_lifecycle::{create_addon, default_cluster_version, describe_addon};
 use crate::addon_versions::describe_addon_versions;
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
 
 /// The region every request in this suite is signed for.
 const REGION: &str = "us-west-2";
@@ -250,17 +250,17 @@ async fn declares_root_key(
 
 // ---------------------------------------------------------------------------
 // RULE 1: the add-on lifecycle is answerable one call after another. Every step
-// below is sent the moment the step before it was answered — no wait, no poll —
+// below is sent the moment the step before it was answered — no wait for a span —
 // and each is answered as the asynchronous resource it addresses: the call that
 // ACCEPTS a move reports the transient status (`CREATING` for an install in
 // flight, `DELETING` for one on its way out), a MUTATION sent straight after it
 // meets the gates that status carries (a retryable 409 for an add-on that has not
-// settled, and for an install of one that is already installed), and the READ that
-// follows answers the record the clock has settled.
+// settled, and for an install of one that is already installed), and the record
+// settles once the CLOCK owes it, which a caller reaches by LOOKING AGAIN.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
+async fn the_whole_addon_lifecycle_is_answerable_one_call_after_another() {
     let router = emulator();
 
     // The rows differ along the add-on asked for, so the sequence is not keyed to
@@ -348,10 +348,15 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
         );
 
         // The read-back and the listing find it from the call that created it — and
-        // the read answers the record the clock has settled by then: the cluster
-        // reached `ACTIVE` and the install reached its terminal status, with no wait
-        // on the caller's side.
-        let described = describe_addon(&router, &cluster, addon).await;
+        // the install settles once the clock owes it, which is reached by LOOKING
+        // AGAIN.
+        let described = read_until(
+            addon,
+            "the install to settle",
+            || describe_addon(&router, &cluster, addon),
+            |answer| answer.addon()["status"] != serde_json::json!("CREATING"),
+        )
+        .await;
         assert_eq!(
             described.status, 200,
             "case {addon:?}: the add-on reads back, got {described:?}"
@@ -365,7 +370,7 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
         assert_ne!(
             described.addon()["status"],
             serde_json::json!("CREATING"),
-            "case {addon:?}: the read after the install sees it settled, got {:?}",
+            "case {addon:?}: the install must settle, got {:?}",
             described.addon()["status"]
         );
         let listed = list_addons(&router, &cluster).await;
@@ -399,9 +404,15 @@ async fn the_whole_addon_lifecycle_is_answerable_without_waiting() {
             "case {addon:?}: expected ResourceInUseException, got {reinstall:?}"
         );
 
-        // The READ that follows the delete answers the finished removal: the cluster
-        // holds it no more, and the same install is taken again.
-        let gone = describe_addon(&router, &cluster, addon).await;
+        // Once the clock has finished the removal the cluster holds it no more, and
+        // the same install is taken again.
+        let gone = read_until(
+            addon,
+            "the accepted removal to finish",
+            || describe_addon(&router, &cluster, addon),
+            |answer| answer.status == 404,
+        )
+        .await;
         assert_eq!(
             gone.status, 404,
             "case {addon:?}: a removed add-on reads back as a 404, got {gone:?}"

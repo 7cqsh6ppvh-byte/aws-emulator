@@ -255,8 +255,8 @@ async fn a_start_while_a_refresh_runs_is_refused_and_changes_nothing() {
             started.status, 200,
             "case {case:?}: expected 200 from the first StartInsightsRefresh, got {started:?}"
         );
-        // The refresh the start began is HELD in flight past the window a reporting
-        // call waits an owed move out in, so every start below lands on a refresh that
+        // The refresh the start began is HELD in flight past the window every owed
+        // move falls due inside, so every start below lands on a refresh that
         // is really running and nothing here waits on the clock.
         hold_insights_refresh(
             &engine,

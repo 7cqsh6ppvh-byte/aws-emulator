@@ -37,7 +37,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{
-    call, emulator_with_engine, encode_label, error_code, hold_cluster_update, Answer,
+    call, emulator_with_engine, encode_label, error_code, hold_cluster_update, read_until, Answer,
 };
 
 const REGION: &str = "us-west-2";
@@ -267,14 +267,20 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
     for row in &moves {
         create_cluster(&router, &row.cluster, Some(&row.from)).await;
     }
-    // Each cluster is READ into `ACTIVE`: the reporting call that follows the create
-    // settles the move the clock owes it, so nothing here waits on the wall clock.
+    // Each cluster is POLLED into `ACTIVE`: the clock owes it that move, and the
+    // condition is waited for by LOOKING AGAIN.
     for row in &moves {
-        let described = describe_cluster(&router, &row.cluster).await;
+        let described = read_until(
+            &row.cluster,
+            "the cluster to reach ACTIVE",
+            || describe_cluster(&router, &row.cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             described.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),
-            "setup: the cluster {:?} must read back ACTIVE, got {described:?}",
+            "setup: the cluster {:?} must reach ACTIVE, got {described:?}",
             row.cluster
         );
     }
@@ -323,8 +329,8 @@ async fn a_version_update_moves_the_cluster_one_minor_version_in_the_direction_i
         let id = update_id_of(&answer);
         // The update is asynchronous: while it runs the cluster is `UPDATING` and still
         // reports the version it is moving AWAY from. The instant it is owed its
-        // completion at is held PAST the window a reporting call waits an owed move out
-        // in, so the row observes the cluster mid-update however fast the test runs.
+        // completion at is held PAST the window every owed move falls due inside,
+        // so the row observes the cluster mid-update however fast the test runs.
         hold_cluster_update(
             &engine,
             REGION,

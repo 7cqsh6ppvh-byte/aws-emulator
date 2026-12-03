@@ -35,7 +35,7 @@ use crate::certificate_authority::{
     settle, str_member, REGION,
 };
 use crate::certificate_authority_activation::activate_authority;
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
 
 /// `DeleteCertificateAuthority`:
 /// `DELETE /clusters/{clusterName}/certificate-authorities/{certificateAuthorityId}`,
@@ -172,14 +172,22 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
                     "case {case:?}: expected 200 from ActivateCertificateAuthority, got \
                      {activated:?}"
                 );
-                // The read that follows the activation settles the promotion the
-                // clock owes it, so the rotation is complete before the delete below.
-                let promoted = describe_authority(&router, REGION, cluster, &successor).await;
+                // The promotion completes once the clock owes it, so the rotation is
+                // complete before the delete below: reached by LOOKING AGAIN.
+                let promoted = read_until(
+                    case,
+                    "the successor to be the signer",
+                    || describe_authority(&router, REGION, cluster, &successor),
+                    |answer| {
+                        answer.body["certificateAuthority"]["signingStatus"]
+                            == serde_json::json!("IN_USE")
+                    },
+                )
+                .await;
                 assert_eq!(
                     promoted.body["certificateAuthority"]["signingStatus"],
                     serde_json::json!("IN_USE"),
-                    "case {case:?}: the read after the activation sees the successor \
-                     signing, got {promoted:?}"
+                    "case {case:?}: the successor must become the signer, got {promoted:?}"
                 );
                 (signer.clone(), successor.clone())
             }
@@ -239,22 +247,40 @@ async fn a_deletion_removes_the_authority_from_the_trust_bundle_when_its_update_
             );
         }
 
-        // The reporting call that follows completes the update, so the record has
-        // left the trust bundle and the cluster is back to running nothing.
-        let after = describe_authority(&router, REGION, cluster, &target).await;
+        // Once the clock completes the update the record has left the trust bundle and
+        // the cluster is back to running nothing — looked for by LOOKING AGAIN.
+        let after = read_until(
+            case,
+            "the removed CA to be gone",
+            || describe_authority(&router, REGION, cluster, &target),
+            |answer| answer.status == 404,
+        )
+        .await;
         assert_eq!(
             (after.status, error_code(&after).as_str()),
             (404, "ResourceNotFoundException"),
             "case {case:?}: the deleted CA is gone from the trust bundle, got {after:?}"
         );
-        let completed = describe_update(&router, REGION, cluster, &update_id).await;
+        let completed = read_until(
+            case,
+            "the removal's update to be Successful",
+            || describe_update(&router, REGION, cluster, &update_id),
+            |answer| answer.body["update"]["status"] == serde_json::json!("Successful"),
+        )
+        .await;
         assert_eq!(
             completed.body["update"]["status"],
             serde_json::json!("Successful"),
             "case {case:?}: the removal update completed, got {:?}",
             completed.body["update"]["status"]
         );
-        let cluster_after = describe_cluster(&router, REGION, cluster).await;
+        let cluster_after = read_until(
+            case,
+            "the cluster to be idle again",
+            || describe_cluster(&router, REGION, cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             cluster_after.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),

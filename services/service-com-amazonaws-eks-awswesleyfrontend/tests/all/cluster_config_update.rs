@@ -178,6 +178,26 @@ async fn describe(router: &MultiServiceRouter, name: &str) -> Answer {
     call(router, REGION, "GET", &format!("/clusters/{name}"), "").await
 }
 
+/// `DescribeCluster` the cluster `name` until it reports `ACTIVE`, or a generous
+/// deadline passes — the wait is for the CONDITION, by LOOKING AGAIN, so a loaded host
+/// only makes it slower. The shared [`crate::wire::read_until`] answers the harness's
+/// own `Answer`, and this suite holds its own, so the loop is here while the deadline
+/// and the interval it uses are the shared ones.
+async fn describe_when_active(router: &MultiServiceRouter, name: &str) -> Answer {
+    let deadline = std::time::Instant::now() + crate::wire::POLL_DEADLINE;
+    loop {
+        let described = describe(router, name).await;
+        if described.cluster()["status"] == serde_json::json!("ACTIVE") {
+            return described;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "cluster {name:?}: the clock owes a new cluster ACTIVE, got {described:?}"
+        );
+        tokio::time::sleep(crate::wire::POLL_INTERVAL).await;
+    }
+}
+
 async fn describe_update(router: &MultiServiceRouter, name: &str, update_id: &str) -> Answer {
     call(
         router,
@@ -521,13 +541,13 @@ async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster()
 
     let mut ids = BTreeSet::new();
     for row in &rows {
-        // The read that follows the create settles the cluster into `ACTIVE`, which
-        // is what lets it take an update.
-        let before = describe(&router, row.cluster).await;
+        // The clock owes the new cluster `ACTIVE`, which is what lets it take an
+        // update: reached by LOOKING AGAIN.
+        let before = describe_when_active(&router, row.cluster).await;
         assert_eq!(
             before.cluster()["status"],
             serde_json::json!("ACTIVE"),
-            "case {:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            "case {:?}: the cluster must reach ACTIVE, got {:?}",
             row.case,
             before.cluster()["status"]
         );
@@ -584,8 +604,8 @@ async fn a_config_change_starts_a_typed_update_that_completes_onto_the_cluster()
         // The update is asynchronous: while it runs the cluster is UPDATING and still
         // reports the configuration it had, and the update reads back through
         // DescribeUpdate in that transient state. The instant it is owed its
-        // completion at is held PAST the window a reporting call waits an owed move
-        // out in, so this is observed however fast the test runs.
+        // completion at is held PAST the window every owed move falls due inside,
+        // so this is observed however fast the test runs.
         crate::wire::hold_cluster_update(
             &engine,
             REGION,

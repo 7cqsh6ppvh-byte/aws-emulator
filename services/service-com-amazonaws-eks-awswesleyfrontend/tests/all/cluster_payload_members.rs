@@ -35,7 +35,9 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::cluster_lifecycle::{create, delete, describe, minimal_request, REGION};
+use crate::cluster_lifecycle::{
+    create, delete, describe, describe_when_active, minimal_request, REGION,
+};
 use crate::wire::{call, emulator, encode_label, Answer};
 
 /// Every member of `LogType`, in the order the model declares them:
@@ -201,15 +203,15 @@ async fn the_members_a_provisioned_control_plane_has_appear_when_it_does() {
             created.cluster()["accessConfig"]
         );
 
-        // The reporting call that FOLLOWS the create answers the cluster with its
-        // control plane provisioned — the members that only exist once there IS one
-        // appear exactly then — and it reports neither the idempotency token of the
-        // call that created it nor the creation-time access flag.
-        let described = describe(&router, cluster_name(body)).await;
+        // The cluster with its control plane provisioned — the members that only
+        // exist once there IS one appear exactly then — reached by LOOKING AGAIN; and
+        // it reports neither the idempotency token of the call that created it nor the
+        // creation-time access flag.
+        let described = describe_when_active(&router, cluster_name(body)).await;
         assert_eq!(
             described.cluster()["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            "case {case:?}: the cluster must reach ACTIVE, got {:?}",
             described.cluster()["status"]
         );
         assert_provisioned(case, described.cluster());
@@ -259,11 +261,11 @@ async fn the_delete_answers_with_the_cluster_as_it_stood() {
 
         // What the cluster reported right before the delete, so the delete's own
         // answer can be compared with it. The row that deletes an `ACTIVE` cluster
-        // READS it — the read that follows the create is what settles it — while the
-        // row that deletes one the clock still owes `ACTIVE` makes no read at all,
-        // and takes the record the create answered with.
+        // POLLS it there — the clock owes that move — while the row that deletes one
+        // the clock still owes `ACTIVE` makes no read at all, and takes the record the
+        // create answered with.
         let read_before = if *wait {
-            let described = describe(&router, name).await;
+            let described = describe_when_active(&router, name).await;
             assert_eq!(
                 described.status, 200,
                 "case {case:?}: the cluster must read back before the delete, got \
@@ -272,7 +274,7 @@ async fn the_delete_answers_with_the_cluster_as_it_stood() {
             assert_eq!(
                 described.cluster()["status"],
                 serde_json::json!("ACTIVE"),
-                "case {case:?}: the read before the delete sees the cluster ACTIVE, got {:?}",
+                "case {case:?}: the cluster must reach ACTIVE before the delete, got {:?}",
                 described.cluster()["status"]
             );
             described

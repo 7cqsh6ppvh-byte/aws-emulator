@@ -1153,10 +1153,15 @@ async fn the_listing_follows_the_store_as_profiles_come_and_go() {
         "a delete inside the window is answered with the running removal, got {again:?}"
     );
 
-    // AND THE LISTING THAT FOLLOWS answers the finished removal: a reporting call
-    // waits out the move the clock owes rather than naming a profile that is on its
-    // way out.
-    let after = list_profiles(&router, cluster, "").await;
+    // AND THE LISTING follows the removal once the clock has finished it, which is
+    // looked for by LOOKING AGAIN ([`crate::wire::read_until`]).
+    let after = read_until(
+        "the removal finishes",
+        "the listing dropped the removed profile",
+        || list_profiles(&router, cluster, ""),
+        |read| listed_names(read) == vec!["fp-keep", "fp-stay"],
+    )
+    .await;
     assert_eq!(
         listed_names(&after),
         vec!["fp-keep", "fp-stay"],

@@ -22,7 +22,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The harness every suite in this test binary shares, declared once in
 // `tests/all/wire.rs`: the router under test, one request, and the answer reduced
 // to what a client branches on.
-use crate::wire::{call, emulator, encode_label, Answer};
+use crate::wire::{call, emulator, encode_label, read_until, Answer};
 
 const REGION: &str = "us-west-2";
 
@@ -128,9 +128,14 @@ async fn active_clusters(router: &MultiServiceRouter, names: &[&str]) {
             "setup: expected 200 from CreateCluster for {name:?}, got {created:?}"
         );
     }
-    tokio::time::sleep(CLUSTER_ACTIVATION_DELAY + Duration::from_millis(250)).await;
     for name in names {
-        let described = describe_cluster(router, name).await;
+        let described = read_until(
+            name,
+            "the cluster to reach ACTIVE",
+            || describe_cluster(router, name),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             described.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),
@@ -760,10 +765,15 @@ async fn deleting_a_cluster_removes_the_capabilities_it_held() {
              {while_deleting:?}"
         );
 
-        // The reporting call that follows the accepted delete answers the finished
-        // deletion: there is no cluster to list the capabilities of at all, and the
-        // capabilities the cluster held went with it.
-        let gone = list_capabilities(&router, case, "").await;
+        // Once the clock has finished the deletion there is no cluster to list the
+        // capabilities of at all, and the capabilities the cluster held went with it.
+        let gone = read_until(
+            case,
+            "the accepted deletion to finish",
+            || list_capabilities(&router, case, ""),
+            |answer| answer.status == 404,
+        )
+        .await;
         assert_eq!(
             gone.status, 404,
             "case {case:?}: a cluster that was deleted has nothing to list, got {gone:?}"
@@ -872,13 +882,12 @@ async fn delete_removes_the_capability_and_answers_with_its_final_state() {
 
 // ---------------------------------------------------------------------------
 // RULE: a new capability is reported `CREATING` by the call that ACCEPTED it, and
-// the reporting call that FOLLOWS answers the settled record: the move was owed
-// over one span, which a reporting call waits out rather than handing a polling
-// client back the status it already had.
+// reaches `ACTIVE` once the CLOCK owes it: no call brings that move forward, so a
+// caller reaches the settled record by LOOKING AGAIN.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_capability_reports_creating_and_the_read_that_follows_sees_it_active() {
+async fn a_new_capability_reports_creating_and_becomes_active_once_the_clock_owes_it() {
     let router = emulator();
     active_clusters(&router, &["settling"]).await;
 
@@ -902,11 +911,17 @@ async fn a_new_capability_reports_creating_and_the_read_that_follows_sees_it_act
     }
 
     for (capability_type, name) in &created {
-        let described = describe_capability(&router, "settling", name).await;
+        let described = read_until(
+            capability_type,
+            "the capability to reach ACTIVE",
+            || describe_capability(&router, "settling", name),
+            |answer| capability(answer)["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             capability(&described)["status"],
             serde_json::json!("ACTIVE"),
-            "case {capability_type:?}: the read after the create sees it ACTIVE, got {:?}",
+            "case {capability_type:?}: the capability must reach ACTIVE, got {:?}",
             capability(&described)["status"]
         );
     }

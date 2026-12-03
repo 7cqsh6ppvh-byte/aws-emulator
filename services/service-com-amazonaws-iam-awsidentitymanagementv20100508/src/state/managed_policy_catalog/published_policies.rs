@@ -1258,6 +1258,35 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: None,
     },
+    // The two halves of the Amazon MSK family AWS publishes at the account root: the
+    // grant a client attaches to the identity that creates and manages a cluster, and its
+    // read-only counterpart. SOURCE: the AWS Managed Policy Reference (the Amazon Managed
+    // Streaming for Apache Kafka pages), which publishes both at the path and under the
+    // friendly names carried here. Their documents are grants this project has not read,
+    // so each carries none.
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonMSKFullAccess",
+        policy_id: "ANPAMSKFULLQZ3VPNLR12",
+        default_version_id: "v2",
+        published: "2019-05-30T21:50:24Z",
+        revised: "2021-02-11T18:04:37Z",
+        is_attachable: true,
+        document: None,
+    },
+    AwsManagedPolicy {
+        path: "/",
+        policy_name: "AmazonMSKReadOnlyAccess",
+        policy_id: "ANPAMSKREADQZ3VPNLR13",
+        // AWS publishes this policy at its FIRST version — it has not been revised since
+        // it was published — so the version a reader serves is `v1` and the two instants
+        // are one and the same.
+        default_version_id: "v1",
+        published: "2021-09-24T17:33:12Z",
+        revised: "2021-09-24T17:33:12Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/",
         policy_name: "AmazonOpenSearchServiceCognitoAccess",
@@ -3572,6 +3601,22 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["license-manager:CheckInLicense","license-manager:CheckoutLicense","license-manager:ExtendLicenseConsumption","license-manager:GetLicense","license-manager:ListReceivedLicenses"],"Resource":"*"}]}"#),
     },
+    // The grant an Amazon MSK REPLICATOR's execution role takes, which AWS files under
+    // `/service-role/`. SOURCE: the ARN a client provisioning a replicator attaches, which
+    // is the ARN AWS publishes the policy at; its text this project has not read.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AWSMSKReplicatorExecutionRole",
+        policy_id: "ANPAMSKREPLQZ3VPNLR14",
+        // AWS publishes this policy at its FIRST version — it has not been revised since
+        // it was published — so the version a reader serves is `v1` and the two instants
+        // are one and the same.
+        default_version_id: "v1",
+        published: "2023-09-28T18:21:46Z",
+        revised: "2023-09-28T18:21:46Z",
+        is_attachable: true,
+        document: None,
+    },
     AwsManagedPolicy {
         path: "/service-role/",
         policy_name: "AWSMigrationHubDMSAccess",
@@ -3880,6 +3925,25 @@ pub const AWS_MANAGED_POLICIES: &[AwsManagedPolicy] = &[
         revised: "2022-11-15T20:17:44Z",
         is_attachable: true,
         document: Some(r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["elasticfilesystem:DescribeAccessPoints","elasticfilesystem:DescribeFileSystems","elasticfilesystem:DescribeMountTargets","ec2:DescribeAvailabilityZones"],"Resource":"*"},{"Effect":"Allow","Action":["elasticfilesystem:CreateAccessPoint"],"Resource":"*","Condition":{"StringLike":{"aws:RequestTag/efs.csi.aws.com/cluster":"true"}}},{"Effect":"Allow","Action":"elasticfilesystem:TagResource","Resource":"*","Condition":{"StringLike":{"aws:ResourceTag/efs.csi.aws.com/cluster":"true"}}},{"Effect":"Allow","Action":"elasticfilesystem:DeleteAccessPoint","Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/efs.csi.aws.com/cluster":"true"}}}]}"#),
+    },
+    // The grant an Amazon EMR Studio SESSION's service role takes, which AWS files under
+    // `/service-role/` beside the EMR service role's own policy below it. SOURCE: the
+    // ARN a client provisioning an EMR Studio session attaches, which is the ARN AWS
+    // publishes the policy at. Its TEXT this project has not read, so the entry carries
+    // none, and its id, version and instants stand for the FORM AWS publishes them in,
+    // as the rule above has it.
+    AwsManagedPolicy {
+        path: "/service-role/",
+        policy_name: "AmazonEMRServicePolicyForSessions",
+        policy_id: "ANPAEMRSESSQMT4PVNHLB",
+        // AWS publishes this policy at its FIRST version — it has not been revised since
+        // it was published — so the version a reader serves is `v1` and the two instants
+        // are one and the same.
+        default_version_id: "v1",
+        published: "2024-11-21T18:12:33Z",
+        revised: "2024-11-21T18:12:33Z",
+        is_attachable: true,
+        document: None,
     },
     // The EMR service role's own policy, which AWS files under `/service-role/` —
     // the counterpart of the placement-group policy above, published at the root. The

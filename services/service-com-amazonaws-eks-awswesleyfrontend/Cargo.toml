@@ -18,11 +18,11 @@ aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
 # `time`: the cluster's Kubernetes API address bounds a handshake and a request with
 # `tokio::time::timeout`, and the clock of its pods waits for the instant their next
-# step falls due (`src/state/kubernetes_api.rs`). `rt` and `sync`: the wait a reporting
-# call takes for a move this service's clock already owes is taken on the blocking
-# pool under a bounded number of permits (`src/state/owed_moves.rs`) \u2014 a pool every
-# runtime that can run this service has, timers being a feature a runtime need not
-# enable.
+# step falls due (`src/state/kubernetes_api.rs`). `rt` and `sync`: that address admits a
+# bounded number of concurrent connections under a semaphore (`src/state/kubernetes_api.rs`)
+# and runs a pod's container off the request worker on the blocking pool
+# (`src/state/kubernetes_container_run.rs`) \u2014 a pool every runtime that can run this
+# service has, timers being a feature a runtime need not enable.
 tokio = { workspace = true, features = ["time", "rt", "sync"] }
 bytes = { workspace = true }
 http = { workspace = true }

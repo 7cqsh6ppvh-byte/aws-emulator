@@ -8,11 +8,10 @@
 //! into, and the name is still that cluster's for every MUTATION sent straight
 //! after it — a delete sent again is answered with the deletion that is already
 //! running, and a create under the same name is the conflict a taken name earns —
-//! so the window the deletion runs in is never zero. The first REPORTING call that
-//! follows answers the finished deletion: the read is the 404 this API states for a
-//! cluster it does not hold and the listing has dropped the name, because a
-//! reporting call waits out the move the clock already owes rather than telling a
-//! client that polls to come back for it.
+//! so the window the deletion runs in is never zero. Once the CLOCK has finished the
+//! deletion every reporting call answers it: the read is the 404 this API states for
+//! a cluster it does not hold and the listing has dropped the name. No call brings
+//! that removal forward or waits it out, so the suite looks again for it.
 //!
 //! The rows differ along what the rule generalises over: whether the cluster had
 //! reached `ACTIVE` or was still `CREATING` when the delete was accepted, the Region
@@ -214,14 +213,20 @@ async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deleti
             "case {case:?}: the name is taken while the deletion runs, got {retaken:?}"
         );
 
-        // THE REPORTING CALL THAT FOLLOWS ANSWERS THE FINISHED DELETION: the read is
-        // the 404 this API states for a cluster it does not hold, the listing has
-        // dropped it, a delete is a not-found and the name is free again.
-        let gone = describe_cluster(&router, region, name).await;
+        // ONCE THE CLOCK HAS FINISHED THE DELETION the read is the 404 this API states
+        // for a cluster it does not hold, the listing has dropped it, a delete is a
+        // not-found and the name is free again. The finish is looked for rather than
+        // waited out ([`crate::wire::read_until`]).
+        let gone = read_until(
+            case,
+            "the accepted deletion to finish",
+            || describe_cluster(&router, region, name),
+            |read| read.status == 404,
+        )
+        .await;
         assert_eq!(
             gone.status, 404,
-            "case {case:?}: the read after the accepted delete sees the deletion finished, \
-             got {gone:?}"
+            "case {case:?}: the accepted deletion must finish, got {gone:?}"
         );
         assert_eq!(
             error_code(&gone),
@@ -263,7 +268,7 @@ async fn an_accepted_delete_reports_deleting_and_holds_the_name_until_the_deleti
 /// read of that cluster having been made in between.
 ///
 /// Worth its own row because the removal is a move the CLOCK owes: an operation that
-/// reports the store has to settle what is owed before it answers, or a listing
+/// reports the store materialises what is already due before it answers, or a listing
 /// names a cluster a read of the same name answers 404 for.
 #[tokio::test]
 async fn the_listing_follows_the_deletion_with_no_read_in_between() {
@@ -278,10 +283,15 @@ async fn the_listing_follows_the_deletion_with_no_read_in_between() {
         "the delete must be accepted, got {deleted:?}"
     );
 
-    assert!(
-        listed_names(&list_clusters(&router, REGION).await).is_empty(),
-        "the listing that follows the accepted delete has dropped the cluster"
-    );
+    // The LISTING is the only call made: it is looked at again until it has dropped
+    // the cluster ([`crate::wire::read_until`]), never waited out.
+    read_until(
+        "the listing follows the deletion",
+        "the listing dropped the deleted cluster",
+        || list_clusters(&router, REGION),
+        |read| listed_names(read).is_empty(),
+    )
+    .await;
 
     // And the name answers the not-found a client's waiter is looking for.
     let gone = describe_cluster(&router, REGION, name).await;

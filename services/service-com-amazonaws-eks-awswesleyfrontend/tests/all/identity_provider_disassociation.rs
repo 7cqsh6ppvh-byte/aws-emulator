@@ -20,7 +20,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::{create, minimal_request, REGION};
-use crate::wire::{call, emulator, encode_label, error_code, Answer};
+use crate::wire::{call, emulator, encode_label, error_code, read_until, Answer};
 
 /// A little longer than the span the clock owes a transition, so a read after it is
 /// certainly past the due instant.
@@ -235,8 +235,7 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
 
     // While the update is in flight a MUTATION sent straight after it still meets the
     // removal that is running: a second disassociation is refused for the update in
-    // flight. A reporting call waits that removal out instead (below), so the window
-    // it runs in is observed by acting, not by reading.
+    // flight. The removal finishes on the CLOCK, which the reads below look for.
     let token_body = serde_json::json!({
         "identityProviderConfig": { "type": "oidc", "name": "provider" },
         "clientRequestToken": "token-teardown",
@@ -257,9 +256,15 @@ async fn a_disassociated_configuration_is_removed_only_once_the_clock_completes_
         "case a second disassociation while the first runs: expected HTTP 409, got {with_token:?}"
     );
 
-    // The reporting call that FOLLOWS completes the update, so the configuration is
-    // gone from the cluster.
-    let after = describe_config(&router, "idp-removal", "oidc", "provider").await;
+    // Once the clock completes the update the configuration is gone from the cluster,
+    // which is looked for by LOOKING AGAIN ([`crate::wire::read_until`]).
+    let after = read_until(
+        "once the update completes",
+        "the configuration to be gone",
+        || describe_config(&router, "idp-removal", "oidc", "provider"),
+        |answer| answer.status == 404,
+    )
+    .await;
     assert_eq!(
         after.status, 404,
         "case once the update completes: the configuration is gone, got {after:?}"

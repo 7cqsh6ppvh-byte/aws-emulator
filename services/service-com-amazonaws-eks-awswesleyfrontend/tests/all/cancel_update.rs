@@ -50,7 +50,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator_with_engine, encode_label, Answer};
+use crate::wire::{call, emulator_with_engine, encode_label, read_until, Answer};
 
 /// The `update` an answer carries.
 fn update_of(answer: &Answer) -> &serde_json::Value {
@@ -295,8 +295,8 @@ async fn an_update_is_cancelled_only_while_a_cancellation_can_still_stop_it() {
     create_cluster(&router, REGION, "auto-mode-cluster", Mode::AutoMode).await;
     create_cluster(&router, REGION, "self-managed-cluster", Mode::SelfManaged).await;
 
-    // An update the clock owes its completion LATER than the window a reporting call
-    // waits an owed move out in ([`OWED_MOVE_SETTLEMENT_WINDOW`]): a row that reads
+    // An update the clock owes its completion LATER than the window every owed move
+    // falls due inside ([`OWED_MOVE_SETTLEMENT_WINDOW`]): a row that reads
     // such an update back finds it exactly as the call under test left it, however
     // fast the test runs.
     let in_flight = Some(2 * OWED_MOVE_SETTLEMENT_WINDOW);
@@ -640,13 +640,19 @@ async fn an_update_started_by_a_real_producer_is_refused_for_its_type() {
     const CLUSTER: &str = "producer-cluster";
     let (router, engine) = emulator_with_engine();
     create_cluster(&router, REGION, CLUSTER, Mode::AutoMode).await;
-    // The producer starts an update only on an `ACTIVE` cluster, and the read that
-    // follows the create is what settles it.
-    let settled = describe_cluster(&router, CLUSTER).await;
+    // The producer starts an update only on an `ACTIVE` cluster, which the clock owes
+    // the new one: reached by LOOKING AGAIN.
+    let settled = read_until(
+        CLUSTER,
+        "the cluster to reach ACTIVE",
+        || describe_cluster(&router, CLUSTER),
+        |answer| answer.body["cluster"]["status"] == serde_json::json!(STATUS_ACTIVE),
+    )
+    .await;
     assert_eq!(
         settled.body["cluster"]["status"],
         serde_json::json!(STATUS_ACTIVE),
-        "setup: the read after the create must see the cluster ACTIVE, got {settled:?}"
+        "setup: the cluster must reach ACTIVE, got {settled:?}"
     );
 
     let started = call(
@@ -675,8 +681,8 @@ async fn an_update_started_by_a_real_producer_is_refused_for_its_type() {
         .as_str()
         .expect("setup: the started update carries an id")
         .to_owned();
-    // The update is held in flight past the window a reporting call waits an owed move
-    // out in, so the read-back below finds the update exactly as the refused
+    // The update is held in flight past the window every owed move falls due inside,
+    // so the read-back below finds the update exactly as the refused
     // cancellation left it.
     crate::wire::hold_cluster_update(
         &engine,
@@ -722,13 +728,19 @@ async fn an_unsupported_update_is_refused_the_same_way_running_or_finished() {
     const CLUSTER: &str = "logging-cluster";
     let (router, engine) = emulator_with_engine();
     create_cluster(&router, REGION, CLUSTER, Mode::AutoMode).await;
-    // The producer starts an update only on an `ACTIVE` cluster, and the read that
-    // follows the create is what settles it.
-    let settled = describe_cluster(&router, CLUSTER).await;
+    // The producer starts an update only on an `ACTIVE` cluster, which the clock owes
+    // the new one: reached by LOOKING AGAIN.
+    let settled = read_until(
+        CLUSTER,
+        "the cluster to reach ACTIVE",
+        || describe_cluster(&router, CLUSTER),
+        |answer| answer.body["cluster"]["status"] == serde_json::json!(STATUS_ACTIVE),
+    )
+    .await;
     assert_eq!(
         settled.body["cluster"]["status"],
         serde_json::json!(STATUS_ACTIVE),
-        "setup: the read after the create must see the cluster ACTIVE, got {settled:?}"
+        "setup: the cluster must reach ACTIVE, got {settled:?}"
     );
 
     let started = call(
@@ -751,8 +763,8 @@ async fn an_unsupported_update_is_refused_the_same_way_running_or_finished() {
         .expect("setup: the started update carries an id")
         .to_owned();
 
-    // Row 1: the update is still in flight — its completion is held past the window a
-    // reporting call waits an owed move out in. Row 2: the clock has carried it to its
+    // Row 1: the update is still in flight — its completion is held past the window
+    // every owed move falls due inside. Row 2: the clock has carried it to its
     // terminal status — that instant is moved into the past. The refusal must be
     // identical, and nothing here waits on the clock.
     for case in ["still in progress", "already successful"] {

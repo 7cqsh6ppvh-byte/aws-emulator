@@ -23,7 +23,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::nodegroup_lifecycle::{create_nodegroup_in, minimal_request as nodegroup_request};
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, read_until, Answer};
 
 /// The region every request in this suite is signed for, unless a case names
 /// another to show that an add-on belongs to one Region's cluster.
@@ -152,9 +152,9 @@ pub(crate) async fn describe_association(
 /// compared whole against what the create wrote.
 ///
 /// The create answers the add-on as it was taken (`CREATING`, nothing wrong with
-/// it) and the read that follows it answers the settled record, so those two
-/// members legitimately differ between the two answers; what the install settles
-/// IN is `addon_install_outcome`'s own rule. Every other member is the record the
+/// it) and the install settles once the clock owes it, so those two members
+/// legitimately differ between the two answers; what the install settles IN is
+/// `addon_install_outcome`'s own rule. Every other member is the record the
 /// create wrote and must read back unchanged.
 fn without_settled_state(addon: &serde_json::Value) -> serde_json::Value {
     let mut copy = addon.clone();
@@ -384,8 +384,15 @@ async fn a_created_addon_reads_back_exactly_as_stored() {
         }
 
         // The read-back: the same record, byte for byte apart from the state the
-        // install has settled in by the time a read answers.
-        let described = describe_addon(&router, "read-back", addon_name).await;
+        // install has settled in. The clock owes that move, so the settled state is
+        // reached by LOOKING AGAIN rather than by waiting a span out.
+        let described = read_until(
+            case,
+            "the install to settle",
+            || describe_addon(&router, "read-back", addon_name),
+            |answer| answer.addon()["status"] != serde_json::json!("CREATING"),
+        )
+        .await;
         assert_eq!(
             described.status, 200,
             "case {case:?}: expected 200 from DescribeAddon, got {described:?}"
@@ -395,14 +402,12 @@ async fn a_created_addon_reads_back_exactly_as_stored() {
             without_settled_state(created.addon()),
             "case {case:?}: DescribeAddon must report what CreateAddon wrote"
         );
-        // The read that FOLLOWS the create answers the SETTLED install: the
-        // `CREATING` the create reported is a move the clock owed, so it is behind
-        // the add-on by the time this read answers.
+        // The `CREATING` the create reported is a move the clock owed, so the install
+        // settles in one of the two states its outcome can be.
         let status = described.addon()["status"].as_str().unwrap_or_default();
         assert!(
             status == "ACTIVE" || status == "DEGRADED",
-            "case {case:?}: the read after the create sees the install settled, got \
-             {status:?}"
+            "case {case:?}: the install settles ACTIVE or DEGRADED, got {status:?}"
         );
     }
 }
@@ -505,8 +510,8 @@ async fn a_cluster_still_being_provisioned_takes_an_addon_that_settles_after_it(
     let names = ["vpc-cni", "coredns", "kube-proxy"];
 
     create_cluster_in(&router, REGION, &cluster_request("settling")).await;
-    // The instant the cluster is owed `ACTIVE` is held PAST the window a reporting
-    // call waits an owed move out in ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so every row
+    // The instant the cluster is owed `ACTIVE` is held PAST the window every owed
+    // move falls due inside ([`OWED_MOVE_SETTLEMENT_WINDOW`]), so every row
     // below runs against a cluster that is still being provisioned however fast the
     // test runs — and nothing here waits for the clock: the due instants are MOVED.
     let cluster_hold = 2 * OWED_MOVE_SETTLEMENT_WINDOW;
@@ -1281,13 +1286,12 @@ async fn addons_are_scoped_to_their_own_cluster_and_region() {
 
 // ---------------------------------------------------------------------------
 // RULE: the status an install is owed is reported by the call that ACCEPTED it —
-// `CREATING` — and the read that FOLLOWS that call answers the settled record:
-// the move was owed over one span, and a reporting call waits that span out
-// instead of telling a polling client to come back for it.
+// `CREATING` — and the install settles once the CLOCK owes it: no call brings that
+// move forward, so a caller reaches the settled record by LOOKING AGAIN.
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn an_install_reports_creating_and_the_read_that_follows_sees_it_settled() {
+async fn an_install_reports_creating_and_settles_once_the_clock_owes_it() {
     let router = emulator();
     active_cluster_with_nodes(&router, "settling-addons").await;
 
@@ -1310,13 +1314,19 @@ async fn an_install_reports_creating_and_the_read_that_follows_sees_it_settled()
             created.addon()["status"]
         );
 
-        // The read that FOLLOWS the accepting call answers the settled install:
-        // nothing here waits for the clock.
-        let described = describe_addon(&router, "settling-addons", name).await;
+        // The install settles once the clock owes it, which is reached by LOOKING
+        // AGAIN: no call brings that move forward.
+        let described = read_until(
+            name,
+            "the install to reach ACTIVE",
+            || describe_addon(&router, "settling-addons", name),
+            |answer| answer.addon()["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             described.addon()["status"],
             serde_json::json!("ACTIVE"),
-            "case {name:?}: the read after the create sees the install settled, got {:?}",
+            "case {name:?}: the install must reach ACTIVE, got {:?}",
             described.addon()["status"]
         );
         // Re-reading does not move it again or disturb anything else.

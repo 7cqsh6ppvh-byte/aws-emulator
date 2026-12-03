@@ -39,9 +39,10 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::certificate_authority::{
-    append_authority, create_cluster, describe_cluster, describe_update, settle, str_member, REGION,
+    append_authority, create_cluster, describe_authority, describe_cluster, describe_update, settle,
+    str_member, REGION,
 };
-use crate::wire::{call, emulator_with_engine, encode_label, error_code, Answer};
+use crate::wire::{call, emulator_with_engine, encode_label, error_code, read_until, Answer};
 
 /// Which published neighbour of the cluster's current Kubernetes version a version
 /// row moves to: the next one up is an upgrade, the one below the rollback of one.
@@ -310,18 +311,24 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
     for row in &rows {
         let (case, cluster) = (row.case, row.cluster);
 
-        // A cluster that is ACTIVE and running nothing: the read that follows the
-        // create settles the move the clock owes it.
+        // A cluster that is ACTIVE and running nothing: the clock owes it that move,
+        // which is reached by LOOKING AGAIN.
         let created = create_cluster(&router, REGION, cluster).await;
         assert_eq!(
             created.status, 200,
             "case {case:?}: expected 200 from CreateCluster, got {created:?}"
         );
-        let settled = describe_cluster(&router, REGION, cluster).await;
+        let settled = read_until(
+            case,
+            "the cluster to reach ACTIVE",
+            || describe_cluster(&router, REGION, cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             settled.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: the read after the create sees the cluster ACTIVE, got {:?}",
+            "case {case:?}: the cluster must reach ACTIVE, got {:?}",
             settled.body["cluster"]["status"]
         );
 
@@ -367,8 +374,8 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
             }
         };
 
-        // That update is held in flight PAST the window a reporting call waits an
-        // owed move out in, so the rows below judge a cluster that really is busy
+        // That update is held in flight PAST the window every owed move falls due
+        // inside, so the rows below judge a cluster that really is busy
         // however fast the test runs.
         crate::wire::hold_cluster_update(
             &engine,
@@ -436,13 +443,34 @@ async fn an_operation_that_starts_an_update_is_refused_on_the_clusters_in_flight
             &blocking_id,
             SystemTime::now() - OWED_MOVE_SETTLEMENT_WINDOW,
         );
-        let idle = describe_cluster(&router, REGION, cluster).await;
+        let idle = read_until(
+            case,
+            "the cluster to be idle again",
+            || describe_cluster(&router, REGION, cluster),
+            |answer| answer.body["cluster"]["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             idle.body["cluster"]["status"],
             serde_json::json!("ACTIVE"),
             "case {case:?}: a completed update hands the cluster back to ACTIVE, got {:?}",
             idle.body["cluster"]["status"]
         );
+        // A rotation row's second call also needs the successor the append added to be
+        // fully distributed, which is its own clock-owed move: looked for by LOOKING
+        // AGAIN rather than raced.
+        if let Some(id) = successor.as_deref() {
+            read_until(
+                case,
+                "the successor's trust distribution to reach COMPLETE",
+                || describe_authority(&router, REGION, cluster, id),
+                |answer| {
+                    answer.body["certificateAuthority"]["distributionStatus"]
+                        == serde_json::json!("COMPLETE")
+                },
+            )
+            .await;
+        }
 
         // And the same call, with the cluster idle, is judged on its own merits: the
         // update it mints carries the very type the refusal named, and a body that

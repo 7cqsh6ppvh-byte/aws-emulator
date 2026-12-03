@@ -22,7 +22,7 @@ use service_com_amazonaws_eks_awswesleyfrontend::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::cluster_lifecycle::REGION;
-use crate::wire::{call, emulator, emulator_with_engine, encode_label, Answer};
+use crate::wire::{call, emulator, emulator_with_engine, encode_label, read_until, Answer};
 
 /// The `nodegroup` document an answer carries.
 fn nodegroup(answer: &Answer) -> &serde_json::Value {
@@ -691,7 +691,7 @@ async fn names_conflict_within_the_cluster_and_a_replayed_token_is_absorbed() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test]
-async fn a_new_nodegroup_reports_creating_and_the_read_that_follows_sees_it_active() {
+async fn a_new_nodegroup_reports_creating_and_becomes_active_once_the_clock_owes_it() {
     let router = emulator();
     create_cluster(&router, "settling-cluster").await;
 
@@ -739,13 +739,19 @@ async fn a_new_nodegroup_reports_creating_and_the_read_that_follows_sees_it_acti
     }
 
     for case in ["settling-a", "settling-b"] {
-        // The reporting call that FOLLOWS the accepting call answers the settled
-        // record: nothing here waits for the clock.
-        let described = describe_nodegroup(&router, "settling-cluster", case).await;
+        // The node group reaches `ACTIVE` once the clock owes it, which is reached by
+        // LOOKING AGAIN: no call brings that move forward.
+        let described = read_until(
+            case,
+            "the node group to reach ACTIVE",
+            || describe_nodegroup(&router, "settling-cluster", case),
+            |answer| nodegroup(answer)["status"] == serde_json::json!("ACTIVE"),
+        )
+        .await;
         assert_eq!(
             nodegroup(&described)["status"],
             serde_json::json!("ACTIVE"),
-            "case {case:?}: the read after the create sees the node group ACTIVE, got {:?}",
+            "case {case:?}: the node group must reach ACTIVE, got {:?}",
             nodegroup(&described)["status"]
         );
         let twice = describe_nodegroup(&router, "settling-cluster", case).await;
