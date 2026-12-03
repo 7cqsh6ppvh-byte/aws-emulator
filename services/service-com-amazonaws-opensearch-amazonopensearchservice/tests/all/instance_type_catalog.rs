@@ -364,10 +364,9 @@ async fn the_listing_is_published_in_the_catalogs_documented_order() {
         let reported = instance_types(&whole_listing(&emulator, version, "").await);
         // Every release publishes the generations it offers, and the smallest listing the
         // catalog publishes is the oldest Elasticsearch releases' — the previous
-        // generations and the storage-optimized family that succeeded the previous
-        // generation's, whose membership [`super::published_catalog_keying`] holds.
+        // generations alone, whose membership [`super::published_catalog_keying`] holds.
         assert!(
-            reported.len() >= 40,
+            reported.len() >= 30,
             "case {version}: expected the release's whole catalog, got {} entries",
             reported.len()
         );

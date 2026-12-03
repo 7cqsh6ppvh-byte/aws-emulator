@@ -34,8 +34,9 @@ use super::domain_lifecycle::{
 
 /// Pairings the service does not offer: an instance type together with an engine
 /// release that does not run it, one row per family the published instance-type
-/// catalog gates on a release (the UltraWarm family, the Graviton families and the
-/// OpenSearch-only family), each asked on a release that does not offer it and, where
+/// catalog gates on a release (the UltraWarm family, the Graviton families, the
+/// OpenSearch-only family and the instance-storage families the service added with the
+/// fifth-generation wave), each asked on a release that does not offer it and, where
 /// the family is gated across both engine lines, on each line.
 ///
 /// A family the catalog carries no engine prerequisite for is offered on every release
@@ -49,7 +50,7 @@ use super::domain_lifecycle::{
 /// Source of the rows: the catalog `ListInstanceTypeDetails` publishes, which
 /// [`the_published_catalog_agrees_about_every_row`] below reads for each row rather
 /// than this suite asserting the gates against themselves.
-const UNOFFERED: [(&str, &str); 10] = [
+const UNOFFERED: [(&str, &str); 12] = [
     ("Elasticsearch_5.1", "ultrawarm1.medium.search"),
     ("Elasticsearch_6.7", "ultrawarm1.xlarge.search"),
     ("Elasticsearch_7.1", "c6g.large.search"),
@@ -60,6 +61,8 @@ const UNOFFERED: [(&str, &str); 10] = [
     ("OpenSearch_2.3", "or1.medium.search"),
     ("Elasticsearch_5.1", "t2.micro.search"),
     ("OpenSearch_2.11", "t2.micro.search"),
+    ("Elasticsearch_2.3", "i3.large.search"),
+    ("Elasticsearch_1.5", "d2.xlarge.search"),
 ];
 
 /// Pairings the service DOES offer, as the counterpart of each row above: the release
@@ -68,7 +71,7 @@ const UNOFFERED: [(&str, &str); 10] = [
 /// carries no engine prerequisite — on both engine lines, the oldest Elasticsearch
 /// release and a current OpenSearch one alike; the one size of that family with a scope
 /// of its own is paired with a release that scope carries.
-const OFFERED: [(&str, &str); 10] = [
+const OFFERED: [(&str, &str); 12] = [
     ("Elasticsearch_6.8", "ultrawarm1.medium.search"),
     ("Elasticsearch_7.9", "c6g.large.search"),
     ("Elasticsearch_7.10", "t4g.small.search"),
@@ -79,6 +82,8 @@ const OFFERED: [(&str, &str); 10] = [
     ("Elasticsearch_1.5", "t2.small.search"),
     ("Elasticsearch_2.3", "t2.micro.search"),
     ("OpenSearch_2.11", "t2.small.search"),
+    ("Elasticsearch_5.1", "i3.large.search"),
+    ("Elasticsearch_7.10", "d2.xlarge.search"),
 ];
 
 /// This suite's OWN statement of the refusal text: the fixed sentence, whose single

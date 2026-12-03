@@ -55,12 +55,15 @@ const MAX_PAGE_SIZE: usize = 100;
 /// (`crate::state::published_instance_types`, which both catalog reads serve), one per
 /// generation the catalog gates on a release, including generations the report that asked
 /// for this suite did not cite. The releases are the ones `ListVersions` advertises.
-const GENERATIONS: [(&str, &str, Option<&str>); 8] = [
+const GENERATIONS: [(&str, &str, Option<&str>); 9] = [
     // The previous generations, which the catalog offers on every release it publishes.
     ("r4.2xlarge.search", "Elasticsearch_1.5", None),
     ("c4.2xlarge.search", "Elasticsearch_1.5", None),
-    // The storage-optimized family that succeeded the previous generation's.
-    ("i3.4xlarge.search", "Elasticsearch_1.5", None),
+    // The instance-storage families the service added with the fifth-generation wave: the
+    // NVMe-backed storage-optimized family and the dense-HDD one, neither of which the
+    // releases predating that wave offer.
+    ("i3.4xlarge.search", "Elasticsearch_5.1", Some("Elasticsearch_2.3")),
+    ("d2.8xlarge.search", "Elasticsearch_5.1", Some("Elasticsearch_1.5")),
     // The fifth generation of the hot-tier line, and the burstable family of it.
     ("m5.xlarge.search", "Elasticsearch_5.1", Some("Elasticsearch_2.3")),
     ("t3.medium.search", "Elasticsearch_5.1", Some("Elasticsearch_1.5")),
@@ -269,14 +272,14 @@ async fn the_instance_type_listing_is_keyed_on_the_engine_version() {
     );
 
     // The oldest releases are keyed too, and their listing is the one the generations
-    // above are gated against: the previous generations and the storage-optimized family
-    // that succeeded the previous generation's, and nothing newer.
+    // above are gated against: the previous generations alone — every one of them, and
+    // nothing the service added later.
     for release in ["Elasticsearch_1.5", "Elasticsearch_2.3"] {
         let listed = instance_types(&whole_listing(&emulator, release, "").await);
         let families: BTreeSet<&str> = listed.iter().map(|listed| family(listed)).collect();
         assert_eq!(
             families,
-            ["c4", "d2", "i2", "i3", "m3", "m4", "r3", "r4", "t2"]
+            ["c4", "i2", "m3", "m4", "r3", "r4", "t2"]
                 .into_iter()
                 .collect::<BTreeSet<&str>>(),
             "case {release}: expected the release's own generations, got {families:?}"

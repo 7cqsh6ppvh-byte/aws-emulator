@@ -167,12 +167,29 @@ pub(super) const GRAVITON4_SINCE_OPENSEARCH: (u32, u32) = (2, 15);
 ///
 /// A family is offered from the release the service introduced it on, and the oldest
 /// Elasticsearch releases the service still publishes predate this generation entirely:
-/// their recorded listing carries the previous generations and the storage-optimized
-/// family alone, and none of these four. Like every other generation gate here the
-/// release itself is the emulator's own statement of published content; what it fixes is
-/// that a release predating the generation offers none of it, so the listing is a
-/// function of the release the request names rather than one global generation.
+/// their recorded listing carries the previous generations alone, and none of these four.
+/// Like every other generation gate here the release itself is the emulator's own
+/// statement of published content; what it fixes is that a release predating the
+/// generation offers none of it, so the listing is a function of the release the request
+/// names rather than one global generation.
 pub(super) const FIFTH_GENERATION_SINCE_ELASTICSEARCH: (u32, u32) = (5, 1);
+
+/// The Elasticsearch release the instance-storage families of that same wave of hardware
+/// are offered from — the NVMe-backed storage-optimized family `i3` and the dense-HDD
+/// family `d2`, which the service added support for alongside the fifth generation of the
+/// hot-tier line rather than on the releases that preceded it.
+///
+/// It therefore has [`FIFTH_GENERATION_SINCE_ELASTICSEARCH`]'s value and is stated apart
+/// from it because the hardware, not the hot-tier generation, is what it gates: the two
+/// oldest Elasticsearch releases the service still publishes offer every PREVIOUS
+/// generation — the burstable, general-purpose, compute-optimized, memory-optimized and
+/// storage-optimized families of that era — and neither of these two, which is what their
+/// recorded listing carries and what its LENGTH holds. Which generation group the catalog
+/// publishes a family in ([`catalog_rank`]) decides where it is listed and not which
+/// releases offer it, so a family the service added later is gated here whether it is
+/// published as a current or as a previous generation.
+pub(super) const INSTANCE_STORAGE_WAVE_SINCE_ELASTICSEARCH: (u32, u32) =
+    FIFTH_GENERATION_SINCE_ELASTICSEARCH;
 
 /// The SMALLEST size the burstable previous generation is published in — a single vCPU
 /// and one gibibyte of memory, the smallest instance this service has ever offered.
@@ -824,7 +841,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "i3.16xlarge.search",
         ],
         roles: ROLES_DATA_AND_MASTER,
-        releases: OfferedReleases::Every,
+        releases: OfferedReleases::SinceElasticsearch(INSTANCE_STORAGE_WAVE_SINCE_ELASTICSEARCH),
     },
     CatalogFamily {
         family: "i2",
@@ -841,7 +858,7 @@ pub(super) const INSTANCE_TYPE_CATALOG: &[CatalogFamily] = &[
             "d2.8xlarge.search",
         ],
         roles: ROLES_DATA_AND_MASTER,
-        releases: OfferedReleases::Every,
+        releases: OfferedReleases::SinceElasticsearch(INSTANCE_STORAGE_WAVE_SINCE_ELASTICSEARCH),
     },
     // OpenSearch optimized.
     CatalogFamily {
