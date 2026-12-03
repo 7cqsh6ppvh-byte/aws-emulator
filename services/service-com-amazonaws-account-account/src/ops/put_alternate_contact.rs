@@ -195,15 +195,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every modelled constraint on this input (the four required contact
         // members with their lengths and patterns, `AccountId`'s `^\d{12}$`) was
         // already refused at the boundary; what the model cannot express is that
-        // `AlternateContactType` must name a type this service stores.
-        let Some(contact_type) =
-            crate::state::AlternateContactType::from_wire(&input.alternate_contact_type)
-        else {
-            return Err(PutAlternateContactErrorModeled::ValidationException(
-                crate::state::invalid_alternate_contact_type(&input.alternate_contact_type),
-            )
-            .into());
-        };
+        // `AlternateContactType` must name a type this service stores, which is
+        // the ONE statement of that rule
+        // (`state::alternate_contact_type_target`), shared with
+        // `GetAlternateContact` and `DeleteAlternateContact`.
+        let contact_type =
+            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
+                .map_err(PutAlternateContactErrorModeled::ValidationException)?;
 
         // The account this call acts on, resolved by the ONE composition of the
         // account-target rule for a write that brings the record into existence

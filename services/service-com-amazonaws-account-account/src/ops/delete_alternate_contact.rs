@@ -190,14 +190,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        let Some(contact_type) =
-            crate::state::AlternateContactType::from_wire(&input.alternate_contact_type)
-        else {
-            return Err(DeleteAlternateContactErrorModeled::ValidationException(
-                crate::state::invalid_alternate_contact_type(&input.alternate_contact_type),
-            )
-            .into());
-        };
+        // Which contact this call names, through the ONE statement of the rule
+        // the model cannot express (`state::alternate_contact_type_target`),
+        // taken in the same place and the same order as every other operation
+        // carrying the member.
+        let contact_type =
+            crate::state::alternate_contact_type_target(&input.alternate_contact_type)
+                .map_err(DeleteAlternateContactErrorModeled::ValidationException)?;
 
         // The account this call acts on, through the one composition of the
         // account-target rule (`state::ComAmazonawsAccountAccountState::target_account_mut`),

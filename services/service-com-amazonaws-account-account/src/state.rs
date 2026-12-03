@@ -626,6 +626,23 @@ impl AlternateContactType {
     }
 }
 
+/// Which [`AlternateContactType`] a wire value names, and the refusal it earns
+/// when it names none: the type for a value the enum admits
+/// ([`AlternateContactType::from_wire`]), the
+/// [`invalid_alternate_contact_type`] payload for every other value.
+///
+/// The ONE statement of that rule — the counterpart of [`region_opt_target`]
+/// and [`validated_contact_information`] — so `PutAlternateContact`,
+/// `GetAlternateContact` and `DeleteAlternateContact` all decide through it,
+/// each keeping only the mapping into its own operation's error enum. Which
+/// values name a contact type, and which refusal every other value earns,
+/// changes here alone and cannot drift between the three operations.
+pub fn alternate_contact_type_target(
+    value: &str,
+) -> Result<AlternateContactType, ValidationException> {
+    AlternateContactType::from_wire(value).ok_or_else(|| invalid_alternate_contact_type(value))
+}
+
 /// One alternate contact, exactly as `PutAlternateContact` stored it.
 #[derive(Debug, Clone)]
 pub struct AlternateContactRecord {

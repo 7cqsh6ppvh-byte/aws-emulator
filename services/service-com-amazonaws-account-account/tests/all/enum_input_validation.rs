@@ -526,3 +526,158 @@ async fn a_refused_enum_value_changes_nothing() {
         );
     }
 }
+
+// --- the one decision behind the contact-type member -------------------------
+//
+// `AlternateContactType` names which contact a call acts on, and that decision is
+// taken in ONE place for the three operations carrying the member. The two suites
+// below drive it over HTTP, like every other case in this file: through an
+// operation from each of the three for every value the enum admits, and over the
+// whole table of values it does not for the answer all three must share.
+
+/// The modelled status of the refusal an alternate-contact operation answers for
+/// a type nothing is stored under (`ResourceNotFoundException`, `httpError: 404`
+/// on `GetAlternateContact` and `DeleteAlternateContact`).
+const NOT_FOUND_STATUS: u16 = 404;
+
+/// The same decision driven end to end through an operation from each of the
+/// three that take it: every value the enum admits is stored by
+/// `PutAlternateContact`, reported by `GetAlternateContact` under the type it was
+/// stored under, and removed by `DeleteAlternateContact` — after which that type
+/// is unset again.
+#[tokio::test]
+async fn an_admitted_contact_type_round_trips_through_all_three_operations() {
+    let router = emulator();
+
+    for contact_type in ALTERNATE_CONTACT_TYPES {
+        let absent = call(
+            &router,
+            "/getAlternateContact",
+            json!({"AlternateContactType": contact_type}),
+        )
+        .await;
+        assert_eq!(
+            absent.status, NOT_FOUND_STATUS,
+            "case {contact_type:?}: with nothing stored the read must answer \
+             {NOT_FOUND_STATUS}, got {} with {:?}",
+            absent.status, absent.body
+        );
+
+        let put = call(&router, "/putAlternateContact", contact_request(contact_type)).await;
+        assert_eq!(
+            put.status, 200,
+            "case {contact_type:?}: storing a contact of an admitted type must answer 200, \
+             got {} with {:?}",
+            put.status, put.body
+        );
+
+        let stored = call(
+            &router,
+            "/getAlternateContact",
+            json!({"AlternateContactType": contact_type}),
+        )
+        .await;
+        assert_eq!(
+            stored.body["AlternateContact"]["AlternateContactType"].as_str(),
+            Some(contact_type),
+            "case {contact_type:?}: the stored contact must report the type it was stored \
+             under, got {:?}",
+            stored.body
+        );
+
+        // A type the call did NOT name holds nothing: the decision selects one
+        // contact, so the three admitted values are three records.
+        for other in ALTERNATE_CONTACT_TYPES {
+            if other == contact_type {
+                continue;
+            }
+            let answer = call(
+                &router,
+                "/getAlternateContact",
+                json!({"AlternateContactType": other}),
+            )
+            .await;
+            assert_eq!(
+                answer.status, NOT_FOUND_STATUS,
+                "case {contact_type:?} stored, {other:?} read: expected \
+                 {NOT_FOUND_STATUS}, got {} with {:?}",
+                answer.status, answer.body
+            );
+        }
+
+        let deleted = call(
+            &router,
+            "/deleteAlternateContact",
+            json!({"AlternateContactType": contact_type}),
+        )
+        .await;
+        assert_eq!(
+            deleted.status, 200,
+            "case {contact_type:?}: removing the stored contact must answer 200, got {} \
+             with {:?}",
+            deleted.status, deleted.body
+        );
+
+        let gone = call(
+            &router,
+            "/getAlternateContact",
+            json!({"AlternateContactType": contact_type}),
+        )
+        .await;
+        assert_eq!(
+            gone.status, NOT_FOUND_STATUS,
+            "case {contact_type:?}: the removed contact must be gone, got {} with {:?}",
+            gone.status, gone.body
+        );
+    }
+}
+
+/// And a value the enum does not admit is refused the SAME way by all three: the
+/// same status and the same body, whichever operation carries it.
+#[tokio::test]
+async fn an_inadmissible_contact_type_is_refused_the_same_way_on_all_three_operations() {
+    let router = emulator();
+
+    for (label, value) in inadmissible_values(&ALTERNATE_CONTACT_TYPES, REGION_OPT_STATUSES[0]) {
+        let put = call(&router, "/putAlternateContact", contact_request(&value)).await;
+        let get = call(
+            &router,
+            "/getAlternateContact",
+            json!({"AlternateContactType": value}),
+        )
+        .await;
+        let delete = call(
+            &router,
+            "/deleteAlternateContact",
+            json!({"AlternateContactType": value}),
+        )
+        .await;
+
+        for (operation, answer) in [
+            ("GetAlternateContact", &get),
+            ("DeleteAlternateContact", &delete),
+        ] {
+            let case = format!("{operation} against PutAlternateContact for {label}");
+            assert_eq!(
+                answer.status, put.status,
+                "case {case:?}: expected the status {}, got {} with {:?}",
+                put.status, answer.status, answer.body
+            );
+            assert_eq!(
+                answer.body, put.body,
+                "case {case:?}: expected the body {:?}, got {:?}",
+                put.body, answer.body
+            );
+        }
+        // The refusal itself, with its clauses spelled out here as every other
+        // case in this file spells them: the value, the member's dotted position
+        // and the admitted value set.
+        assert_refused(
+            &format!("PutAlternateContact for {label}"),
+            &put,
+            &value,
+            &member_path("AlternateContactType"),
+            &ALTERNATE_CONTACT_TYPES,
+        );
+    }
+}
