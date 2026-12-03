@@ -259,6 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::MAX_POLICY_VERSIONS_PER_CORE_NETWORK
                     ),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: None,
                 },
             )

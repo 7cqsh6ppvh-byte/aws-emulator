@@ -220,6 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ValidationException {
                     message: message.clone(),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: Some(vec![
                         ValidationExceptionField {
                             name: crate::state::FIELD_DESCRIPTION.to_string(),

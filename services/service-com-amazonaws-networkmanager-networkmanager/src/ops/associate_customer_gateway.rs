@@ -272,6 +272,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         ),
                         reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
                         fields: None,
+                        reason_code: None,
                     },
                 )
                 .into());
@@ -294,6 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
                     fields: None,
+                    reason_code: None,
                 },
             )
             .into());

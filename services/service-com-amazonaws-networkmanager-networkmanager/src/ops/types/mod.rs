@@ -19,6 +19,7 @@ pub mod associate_connect_peer_types;
 pub mod associate_context_store_types;
 pub mod associate_customer_gateway_types;
 pub mod associate_link_types;
+pub mod associate_network_scope_principal_types;
 pub mod associate_transit_gateway_connect_peer_types;
 pub mod create_connect_attachment_types;
 pub mod create_connect_peer_types;
@@ -30,6 +31,7 @@ pub mod create_device_types;
 pub mod create_direct_connect_gateway_attachment_types;
 pub mod create_global_network_types;
 pub mod create_link_types;
+pub mod create_network_scope_types;
 pub mod create_site_to_site_vpn_attachment_types;
 pub mod create_site_types;
 pub mod create_sse_connect_attachment_types;
@@ -48,6 +50,7 @@ pub mod delete_core_network_types;
 pub mod delete_device_types;
 pub mod delete_global_network_types;
 pub mod delete_link_types;
+pub mod delete_network_scope_types;
 pub mod delete_peering_types;
 pub mod delete_resource_policy_types;
 pub mod delete_site_types;
@@ -59,6 +62,7 @@ pub mod disassociate_connect_peer_types;
 pub mod disassociate_context_store_types;
 pub mod disassociate_customer_gateway_types;
 pub mod disassociate_link_types;
+pub mod disassociate_network_scope_principal_types;
 pub mod disassociate_transit_gateway_connect_peer_types;
 pub mod execute_core_network_change_set_types;
 pub mod get_connect_attachment_types;
@@ -81,6 +85,7 @@ pub mod get_network_resource_counts_types;
 pub mod get_network_resource_relationships_types;
 pub mod get_network_resources_types;
 pub mod get_network_routes_types;
+pub mod get_network_scope_types;
 pub mod get_network_telemetry_types;
 pub mod get_resource_policy_types;
 pub mod get_route_analysis_types;
@@ -103,10 +108,13 @@ pub mod list_context_changes_types;
 pub mod list_context_store_associations_types;
 pub mod list_context_stores_types;
 pub mod list_contexts_types;
+pub mod list_core_network_dry_run_routes_types;
 pub mod list_core_network_policy_versions_types;
 pub mod list_core_network_prefix_list_associations_types;
 pub mod list_core_network_routing_information_types;
 pub mod list_core_networks_types;
+pub mod list_network_scope_principals_types;
+pub mod list_network_scopes_types;
 pub mod list_organization_service_access_status_types;
 pub mod list_peerings_types;
 pub mod list_sse_connect_transit_gateway_attachments_types;
@@ -121,6 +129,7 @@ pub mod reject_attachment_types;
 pub mod remove_attachment_routing_policy_label_types;
 pub mod restore_core_network_policy_version_types;
 pub mod shared_types;
+pub mod start_core_network_policy_dry_run_types;
 pub mod start_organization_service_access_update_types;
 pub mod start_route_analysis_types;
 pub mod tag_resource_types;
@@ -134,6 +143,7 @@ pub mod update_direct_connect_gateway_attachment_types;
 pub mod update_global_network_types;
 pub mod update_link_types;
 pub mod update_network_resource_metadata_types;
+pub mod update_network_scope_types;
 pub mod update_site_types;
 pub mod update_sse_connect_types;
 pub mod update_vpc_attachment_types;
@@ -148,6 +158,8 @@ pub use associate_context_store_types::*;
 pub use associate_customer_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_link_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_network_scope_principal_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_transit_gateway_connect_peer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -170,6 +182,8 @@ pub use create_direct_connect_gateway_attachment_types::*;
 pub use create_global_network_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_link_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_network_scope_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_site_to_site_vpn_attachment_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -207,6 +221,8 @@ pub use delete_global_network_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_link_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_network_scope_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_peering_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_resource_policy_types::*;
@@ -228,6 +244,8 @@ pub use disassociate_context_store_types::*;
 pub use disassociate_customer_gateway_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_link_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_network_scope_principal_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_transit_gateway_connect_peer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -273,6 +291,8 @@ pub use get_network_resources_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_network_routes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_network_scope_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_network_telemetry_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_resource_policy_types::*;
@@ -317,6 +337,8 @@ pub use list_context_stores_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_contexts_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_core_network_dry_run_routes_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_core_network_policy_versions_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_core_network_prefix_list_associations_types::*;
@@ -324,6 +346,10 @@ pub use list_core_network_prefix_list_associations_types::*;
 pub use list_core_network_routing_information_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_core_networks_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_network_scope_principals_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_network_scopes_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_organization_service_access_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -353,6 +379,8 @@ pub use restore_core_network_policy_version_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_core_network_policy_dry_run_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_organization_service_access_update_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_route_analysis_types::*;
@@ -378,6 +406,8 @@ pub use update_global_network_types::*;
 pub use update_link_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_network_resource_metadata_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_network_scope_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_site_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

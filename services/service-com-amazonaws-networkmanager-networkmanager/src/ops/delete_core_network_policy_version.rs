@@ -207,6 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         message: "Cannot delete the live version of the core network ID."
                             .to_string(),
                         reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                        reason_code: None,
                         fields: None,
                     },
                 )

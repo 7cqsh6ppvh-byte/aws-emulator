@@ -83,6 +83,15 @@ use crate::ops::types::{
     SseConnectTransitGatewayAttachment, SseRouteCoreNetworkDestination, SseRouteSseDestination,
     SseRouteTransitGatewayDestination,
 };
+// The shapes the NETWORK SCOPE slice reports a scope and its principals through, imported
+// on their own for the same reason.
+use crate::ops::types::{
+    NetworkScope, NetworkScopePrincipal, NetworkScopePrincipalStateReason, NetworkScopeStateReason,
+    NetworkScopeSummary,
+};
+// The two shapes the shared ROUTE derivation reports a route and its destinations through,
+// imported beside them for the same reason.
+use crate::ops::types::{NetworkRoute, NetworkRouteDestination};
 use crate::ops::types::{
     AWSLocation, AccountStatus, Attachment, AttachmentNatConfiguration,
     AttachmentRoutingPolicyAssociationSummary, Bandwidth,
@@ -113,20 +122,26 @@ use crate::ops::types::{
 mod attachments;
 mod cidr;
 mod context;
+mod dry_run;
 mod limits;
 mod nat;
+mod network_scopes;
 mod policy;
 mod records;
+mod routes;
 mod sse;
 mod store;
 
 pub use attachments::*;
 pub use cidr::*;
 pub use context::*;
+pub use dry_run::*;
 pub use limits::*;
 pub use nat::*;
+pub use network_scopes::*;
 pub use policy::*;
 pub use records::*;
+pub use routes::*;
 pub use sse::*;
 
 /// Members of `GlobalNetworkState` / `SiteState` / `LinkState` this slice uses. All three
@@ -628,6 +643,7 @@ pub fn unknown_reference(member: &str, kind: &str) -> ValidationException {
     ValidationException {
         message: message.clone(),
         reason: Some("FieldValidationFailed".to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message,
@@ -711,6 +727,7 @@ pub fn dependents_block_delete(
         ),
         reason: Some(VALIDATION_REASON_OTHER.to_string()),
         fields: None,
+        reason_code: None,
     })
 }
 
@@ -746,6 +763,7 @@ pub fn object_dependents_block_delete(
         ),
         reason: Some(VALIDATION_REASON_OTHER.to_string()),
         fields: None,
+        reason_code: None,
     })
 }
 
@@ -2256,6 +2274,24 @@ pub struct ComAmazonawsNetworkmanagerNetworkmanagerState {
     /// ever attaching one gateway once, so repeated creates cannot grow it without end.
     pub sse_connect_transit_gateway_attachments:
         BTreeMap<String, SseConnectTransitGatewayAttachmentRecord>,
+    /// Network scopes by `NetworkScopeId`, each carrying the access mode it admits
+    /// principals under and the Regions it covers ([`NetworkScopeRecord`]). A `BTreeMap`, so
+    /// listing order is stable and a pagination token can name a key offset into it.
+    ///
+    /// Held by the ACCOUNT rather than under a global network, which is what this service's
+    /// own surface has: a network scope is created, read, listed, updated and deleted without
+    /// naming one (`smithy_query query="operation"
+    /// operation="CreateNetworkScope,ListNetworkScopes"`). Bounded by
+    /// [`MAX_NETWORK_SCOPES`], so repeated creates cannot grow it without end.
+    pub network_scopes: BTreeMap<String, NetworkScopeRecord>,
+    /// The principals of those network scopes by [`network_scope_principal_key`], each
+    /// admitting one AWS account to the scope the key names.
+    ///
+    /// Bounded per scope by [`MAX_PRINCIPALS_PER_NETWORK_SCOPE`], and only ever holding an
+    /// account once per scope: like the transit gateway registrations above, the subject is
+    /// an account rather than a stored resource, so no existing quota bounds how many
+    /// distinct ones a caller can name.
+    pub network_scope_principals: BTreeMap<String, NetworkScopePrincipalRecord>,
     /// Monotonic source for generated resource-id suffixes, so ids are unique within a
     /// run and deterministic across runs.
     pub id_counter: u64,
@@ -2330,6 +2366,7 @@ taggable_records!(
     CONTEXT_STORE_KIND => context_stores,
     SSE_CONNECT_KIND => sse_connects,
     SSE_CONNECT_TRANSIT_GATEWAY_ATTACHMENT_KIND => sse_connect_transit_gateway_attachments,
+    NETWORK_SCOPE_KIND => network_scopes,
 );
 
 /// The key one network resource is listed under: its resource TYPE, then its id.
@@ -2580,6 +2617,7 @@ pub fn field_rejection(member: &str, reason: &str, message: String) -> Validatio
     ValidationException {
         message: message.clone(),
         reason: Some(reason.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message,
@@ -2719,6 +2757,7 @@ pub fn malformed_resource_arn(member: &str) -> ValidationException {
     ValidationException {
         message: format!("{member} is not a networkmanager resource ARN"),
         reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: "must read arn:<partition>:networkmanager::<account>:<type>/<id>".to_string(),
@@ -2872,6 +2911,7 @@ pub fn malformed_prefix_list_arn(member: &str) -> ValidationException {
     ValidationException {
         message: format!("{member} is not a managed prefix list ARN"),
         reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: format!(
@@ -2928,6 +2968,7 @@ pub fn malformed_customer_gateway_arn(member: &str) -> ValidationException {
     ValidationException {
         message: format!("{member} is not a customer gateway ARN"),
         reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: format!(
@@ -3033,6 +3074,7 @@ pub fn malformed_policy_resource_arn(member: &str) -> ValidationException {
     ValidationException {
         message: format!("{member} is not an ARN of a resource a resource policy is read or written for"),
         reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: format!(
@@ -3066,6 +3108,7 @@ pub fn resource_not_policy_attachable(member: &str) -> ValidationException {
     ValidationException {
         message: INVALID_RESOURCE_POLICY_MESSAGE.to_string(),
         reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+        reason_code: None,
         fields: Some(vec![ValidationExceptionField {
             name: member.to_string(),
             message: format!(
@@ -3233,6 +3276,7 @@ impl TagRejection {
         ValidationException {
             message: self.message.clone(),
             reason: Some("FieldValidationFailed".to_string()),
+            reason_code: None,
             fields: Some(vec![ValidationExceptionField {
                 name: self.member.to_string(),
                 message: self.message.clone(),
@@ -3638,6 +3682,7 @@ client_token_records!(
     ContextStoreRecord,
     CoreNetworkPolicyRecord,
     CoreNetworkRecord,
+    NetworkScopeRecord,
     PeeringRecord,
     PrefixListAssociationRecord,
     SseConnectRecord,
@@ -4028,6 +4073,7 @@ pub fn page_start_or_reject(
         .ok_or_else(|| ValidationException {
             message: "NextToken does not name a position in this listing".to_string(),
             reason: Some(REASON_FIELD_VALIDATION_FAILED.to_string()),
+            reason_code: None,
             fields: Some(vec![ValidationExceptionField {
                 name: FIELD_NEXT_TOKEN.to_string(),
                 message: "the token names no position in this listing".to_string(),

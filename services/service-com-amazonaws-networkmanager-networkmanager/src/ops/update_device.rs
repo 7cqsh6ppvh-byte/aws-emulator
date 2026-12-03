@@ -188,6 +188,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ValidationException {
                         message: format!("{member} {problem}"),
                         reason: Some(crate::state::REASON_FIELD_VALIDATION_FAILED.to_string()),
+                        reason_code: None,
                         fields: Some(vec![ValidationExceptionField {
                             name: member.to_string(),
                             message: problem,

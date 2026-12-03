@@ -176,6 +176,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             conflicting.join(" or ")
                         ),
                         reason: Some(crate::state::REASON_FIELD_VALIDATION_FAILED.to_string()),
+                        reason_code: None,
                         fields: Some(
                             conflicting
                                 .into_iter()

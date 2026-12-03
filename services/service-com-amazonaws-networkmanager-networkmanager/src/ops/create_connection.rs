@@ -228,6 +228,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 ValidationException {
                     message: "Connection cannot be created between the same device.".to_string(),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: None,
                 },
             )

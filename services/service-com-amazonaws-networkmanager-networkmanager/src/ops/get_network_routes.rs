@@ -149,53 +149,6 @@ const ROUTE_TABLE_TYPE_NETWORK_FUNCTION_GROUP: &str = "NETWORK_FUNCTION_GROUP";
 /// See [`ROUTE_TABLE_TYPE_CORE_NETWORK_SEGMENT`].
 const ROUTE_TABLE_TYPE_TRANSIT_GATEWAY_ROUTE_TABLE: &str = "TRANSIT_GATEWAY_ROUTE_TABLE";
 
-/// The values `RouteState` enumerates (`smithy_query shape=RouteState`, mirrored in
-/// `ops::types::ROUTE_STATE_VALUES`): a route reached through at least one destination is
-/// [`ROUTE_STATE_ACTIVE`], and one reached through none at all is
-/// [`ROUTE_STATE_BLACKHOLE`] — which is what the policy's `blackhole` destination declares,
-/// and what a route whose every destination has gone becomes.
-const ROUTE_STATE_ACTIVE: &str = "ACTIVE";
-/// See [`ROUTE_STATE_ACTIVE`].
-const ROUTE_STATE_BLACKHOLE: &str = "BLACKHOLE";
-
-/// The values `RouteType` enumerates (`smithy_query shape=RouteType`, mirrored in
-/// `ops::types::ROUTE_TYPE_VALUES`): a route the policy in force DECLARES is
-/// [`ROUTE_TYPE_STATIC`], and one a BGP peering of the table's attachments carries is
-/// [`ROUTE_TYPE_PROPAGATED`].
-const ROUTE_TYPE_STATIC: &str = "STATIC";
-/// See [`ROUTE_TYPE_STATIC`].
-const ROUTE_TYPE_PROPAGATED: &str = "PROPAGATED";
-
-/// The parts of a route's DESTINATION a `DestinationFilters` entry may select on, in the
-/// spelling a filter name is written in.
-///
-/// The catalog is the published one: "Filter by route table destination. Possible Values:
-/// TRANSIT_GATEWAY_ATTACHMENT_ID, RESOURCE_ID, or RESOURCE_TYPE." (`smithy_query
-/// query="doc" shape="GetNetworkRoutesRequest" member="DestinationFilters"`). A name outside
-/// this set selects on no part of a destination at all, which is a field failure on the
-/// member that carried it rather than a route list the filter was silently dropped from.
-const DESTINATION_FILTER_NAMES: [&str; 3] = [
-    "RESOURCE_ID",
-    "RESOURCE_TYPE",
-    "TRANSIT_GATEWAY_ATTACHMENT_ID",
-];
-
-/// The value the destination `destination` carries for the filter `name`, or `None` where it
-/// carries none (or `name` is not one of [`DESTINATION_FILTER_NAMES`], which the handler has
-/// already refused).
-fn destination_member<'a>(
-    destination: &'a NetworkRouteDestination,
-    name: &str,
-) -> Option<&'a str> {
-    match name {
-        "RESOURCE_ID" => destination.resource_id.as_deref(),
-        "RESOURCE_TYPE" => destination.resource_type.as_deref(),
-        "TRANSIT_GATEWAY_ATTACHMENT_ID" => destination.transit_gateway_attachment_id.as_deref(),
-        _ => None,
-    }
-}
-
-
 /// Which route table the request's `RouteTableIdentifier` addresses: one form per member the
 /// shape carries (`smithy_query shape=RouteTableIdentifier`).
 #[derive(Debug)]
@@ -217,14 +170,10 @@ enum Addressed {
     TransitGatewayRouteTable { arn: String },
 }
 
-/// What a core network route table holds its routes FOR: the segment or the network function
-/// group whose attachments propagate into it, which is the one coordinate the two core
-/// network forms differ in.
-#[derive(Debug, Clone, Copy)]
-enum Membership<'a> {
-    Segment(&'a str),
-    NetworkFunctionGroup(&'a str),
-}
+/// What a core network route table holds its routes FOR, in the one reading this service
+/// gives it ([`crate::state::Membership`]): the same derivation serves this listing and the
+/// dry-run one.
+use crate::state::Membership;
 
 /// The route table the answer reports: how it is identified, when it came into being, and
 /// the routes it holds, keyed by prefix so the answer is in one stable order and a prefix
@@ -246,7 +195,7 @@ struct RouteTable {
     created_at: Option<SystemTime>,
     /// The routes the table holds: the type each is held under, and the destinations it is
     /// reached through.
-    routes: BTreeMap<String, (&'static str, Vec<NetworkRouteDestination>)>,
+    routes: crate::state::RouteSet,
 }
 
 /// Read the request's `RouteTableIdentifier`.
@@ -333,182 +282,27 @@ fn coordinate(
     })
 }
 
-/// Whether `attachment` is one of the attachments of the route table of `membership` at
-/// `edge_location`, as of `now`: an attachment of that core network which the policy in
-/// force put in that segment or network function group, which sits at that edge, and which
-/// is AVAILABLE — an attachment still being created, or one awaiting the acceptance the
-/// policy asked for, reaches nothing yet.
-fn attached(
-    attachment: &crate::state::AttachmentRecord,
-    core_network_id: &str,
-    membership: Membership<'_>,
-    edge_location: &str,
-    now: SystemTime,
-) -> bool {
-    let joined = match membership {
-        Membership::Segment(name) => attachment.segment_name.as_deref() == Some(name),
-        Membership::NetworkFunctionGroup(name) => {
-            attachment.network_function_group_name.as_deref() == Some(name)
-        }
-    };
-    joined
-        && attachment.core_network_id == core_network_id
-        && attachment.sits_at(edge_location)
-        && attachment.state_at(now) == crate::state::STATE_AVAILABLE
-}
-
-/// The destination one attachment of the route table is reached through.
+/// The routes the core network route table of `membership` at `edge_location` holds under
+/// the policy IN FORCE on `core_network`, as of `now`.
 ///
-/// The resource the destination reaches is the one the attachment attaches, as that
-/// resource's own ARN names it — the same derivation the routing information of a core
-/// network makes rather than a second copy kept beside the ARN — and the segment and group
-/// it names are the ones the policy in force put the attachment in.
-fn attachment_destination(
-    store: &crate::state::ComAmazonawsNetworkmanagerNetworkmanagerState,
-    attachment: &crate::state::AttachmentRecord,
-    edge_location: &str,
-) -> NetworkRouteDestination {
-    NetworkRouteDestination {
-        core_network_attachment_id: Some(attachment.id.clone()),
-        // A transit gateway route table is reached over the PEERING its attachment was
-        // created on, and the peering leaves an attachment on the gateway side
-        // (`TransitGatewayPeering$TransitGatewayPeeringAttachmentId`), which is the transit
-        // gateway attachment this destination is reached through. Every other kind attaches a
-        // resource that is not an attachment of a transit gateway and names none.
-        transit_gateway_attachment_id: match &attachment.detail {
-            crate::state::AttachmentDetail::TransitGatewayRouteTable { peering_id } => store
-                .peerings
-                .get(peering_id)
-                .map(|peering| peering.transit_gateway_peering_attachment_id.clone()),
-            _ => None,
-        },
-        segment_name: attachment.segment_name.clone(),
-        network_function_group_name: attachment.network_function_group_name.clone(),
-        edge_location: Some(edge_location.to_string()),
-        resource_type: crate::state::arn_resource_kind(&attachment.resource_arn)
-            .map(str::to_string),
-        resource_id: Some(crate::state::arn_resource_id(&attachment.resource_arn).to_string()),
-    }
-}
-
-/// The destination a route learned over a BGP peering is reached through: the Connect
-/// attachment the peering is carried over, and the peering itself as the resource the
-/// destination reaches — a Connect peer is a network resource of this service
-/// ([`crate::state::CONNECT_PEER_KIND`]), so it is named the way the global network's
-/// inventory names it.
-fn peer_destination(
-    peer: &crate::state::ConnectPeerRecord,
-    attachment: &crate::state::AttachmentRecord,
-) -> NetworkRouteDestination {
-    NetworkRouteDestination {
-        core_network_attachment_id: Some(attachment.id.clone()),
-        transit_gateway_attachment_id: None,
-        segment_name: attachment.segment_name.clone(),
-        network_function_group_name: attachment.network_function_group_name.clone(),
-        edge_location: Some(peer.edge_location.clone()),
-        resource_type: Some(crate::state::CONNECT_PEER_KIND.to_string()),
-        resource_id: Some(peer.id.clone()),
-    }
-}
-
-/// Hold the route `prefix`, of type `route_type`, reached through `destinations`.
-///
-/// A route table holds ONE route per prefix, so a prefix declared by two `create-route`
-/// actions is held once, reached through what both of them name. A prefix the policy in
-/// force declares STATICALLY is held as that static route and a prefix of the same block
-/// learned over a peering adds nothing to it: a static route is what the core network's own
-/// policy puts in the table, which is why the statics are held first and a propagated prefix
-/// one of them already holds is dropped here rather than reported as a second route for the
-/// same block.
-fn hold(
-    routes: &mut BTreeMap<String, (&'static str, Vec<NetworkRouteDestination>)>,
-    prefix: &str,
-    route_type: &'static str,
-    destinations: Vec<NetworkRouteDestination>,
-) {
-    let held = routes
-        .entry(prefix.to_string())
-        .or_insert_with(|| (route_type, Vec::new()));
-    if held.0 != route_type {
-        return;
-    }
-    held.1.extend(destinations);
-}
-
-/// The routes the core network route table of `membership` at `edge_location` holds, as of
-/// `now`.
-///
-/// Two things put a route in such a table, and nothing else does:
-///
-/// * the STATIC routes the policy in force declares for a segment — each `create-route`
-///   entry's prefixes, reached through each destination it names. A destination naming an
-///   attachment reaches the prefix only while that attachment is one of this table's
-///   ([`attached`]), and a destination that names no attachment of it at all — the policy's
-///   own `blackhole`, an attachment that has since gone, one of another segment or edge —
-///   reaches nothing, which is what leaves the route BLACKHOLE. A network function group's
-///   route table holds no static route: a `create-route` entry acts on a `segment`
-///   (`crate::state::POLICY_SEGMENT`), so no document declares one for a group.
-/// * the prefixes the table's BGP PEERINGS at this edge carry: a Connect peer peers one edge
-///   of the core network with an appliance over the inside IP addresses its create named, so
-///   each of those prefixes is PROPAGATED into the table of the segment or group the
-///   peering's Connect attachment belongs to. A peering carries routes only once its session
-///   is up, which is the transition the clock owes the peer.
-///
-/// What a VPC, a VPN connection or a transit gateway route table an attachment attaches
-/// would itself advertise is NOT a route of this table: those prefixes belong to the
-/// resource's own service, which this service holds no record of, so none is reported.
-fn core_network_routes(
+/// The derivation itself is the shared one ([`crate::state::core_network_routes`]), which the
+/// dry-run listing of a policy version's routes reaches with that version's topology instead;
+/// what this listing passes it is the topology the core network is running right now.
+fn routes_in_force(
     store: &crate::state::ComAmazonawsNetworkmanagerNetworkmanagerState,
     core_network: &crate::state::CoreNetworkRecord,
     membership: Membership<'_>,
     edge_location: &str,
     now: SystemTime,
-) -> BTreeMap<String, (&'static str, Vec<NetworkRouteDestination>)> {
-    let mut routes: BTreeMap<String, (&'static str, Vec<NetworkRouteDestination>)> =
-        BTreeMap::new();
-    if let Membership::Segment(segment) = membership {
-        for route in core_network.topology().static_routes_of(segment) {
-            let destinations: Vec<NetworkRouteDestination> = route
-                .destinations
-                .iter()
-                .filter_map(|destination| store.attachments.get(destination))
-                .filter(|attachment| {
-                    attached(attachment, &core_network.id, membership, edge_location, now)
-                })
-                .map(|attachment| attachment_destination(store, attachment, edge_location))
-                .collect();
-            for prefix in &route.destination_cidr_blocks {
-                hold(
-                    &mut routes,
-                    prefix,
-                    ROUTE_TYPE_STATIC,
-                    destinations.clone(),
-                );
-            }
-        }
-    }
-
-    for peer in store.connect_peers.values().filter(|peer| {
-        peer.core_network_id == core_network.id
-            && peer.edge_location == edge_location
-            && peer.state_at(now) == crate::state::STATE_AVAILABLE
-    }) {
-        let Some(attachment) = store.attachments.get(&peer.connect_attachment_id) else {
-            continue;
-        };
-        if !attached(attachment, &core_network.id, membership, edge_location, now) {
-            continue;
-        }
-        for block in &peer.inside_cidr_blocks {
-            hold(
-                &mut routes,
-                block,
-                ROUTE_TYPE_PROPAGATED,
-                vec![peer_destination(peer, attachment)],
-            );
-        }
-    }
-    routes
+) -> crate::state::RouteSet {
+    crate::state::core_network_routes(
+        store,
+        &core_network.id,
+        core_network.topology(),
+        membership,
+        edge_location,
+        now,
+    )
 }
 
 /// The instant a core network's route tables came into being: the instant the policy in
@@ -587,7 +381,7 @@ fn route_table(
                 ));
             }
             let routes = if topology.segment_present_at(segment_name, edge_location) {
-                core_network_routes(
+                routes_in_force(
                     store,
                     core_network,
                     Membership::Segment(segment_name),
@@ -640,7 +434,7 @@ fn route_table(
                 ));
             }
             let routes = if topology.network_function_group_present_at(group_name, edge_location) {
-                core_network_routes(
+                routes_in_force(
                     store,
                     core_network,
                     Membership::NetworkFunctionGroup(group_name),
@@ -829,31 +623,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         drop(store);
 
         // A destination filter name that selects on no part of a destination is refused
-        // rather than dropped: a caller that misspells one must not be answered a route list
-        // selected by fewer filters than it asked for. The LENGTH of every value list is
-        // bounded here too, before anything is selected: selecting compares each route held
-        // against each value a filter carries, so the work is the product of the two, and
-        // this is what caps the caller's factor of it — the same bound every other filter of
-        // this service carries.
-        if let Some(filters) = input.destination_filters.as_ref() {
-            for (name, values) in filters {
-                if !DESTINATION_FILTER_NAMES.contains(&name.as_str()) {
-                    return Err(GetNetworkRoutesErrorModeled::ValidationException(
-                        crate::state::field_rejection(
-                            crate::state::FIELD_DESTINATION_FILTERS,
-                            crate::state::REASON_FIELD_VALIDATION_FAILED,
-                            format!(
-                                "{name} names no part of a route destination; the filters are {}",
-                                DESTINATION_FILTER_NAMES.join(", ")
-                            ),
-                        ),
-                    )
-                    .into());
-                }
-                crate::state::check_filter_values(crate::state::FIELD_DESTINATION_FILTERS, values)
-                    .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
-            }
-        }
+        // rather than dropped, and the LENGTH of every value list is bounded, in the one
+        // reading this service gives those filters
+        // ([`crate::state::check_destination_filters`]), which the dry-run listing of a policy
+        // version's routes reads its own with.
+        crate::state::check_destination_filters(
+            crate::state::FIELD_DESTINATION_FILTERS,
+            input.destination_filters.as_ref(),
+        )
+        .map_err(GetNetworkRoutesErrorModeled::ValidationException)?;
         // A token this listing did not mint names no position in it, so it is refused on the
         // member rather than answered with an empty page — the refusal every paginated
         // listing of this service gives for the same input.
@@ -889,25 +667,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .routes
             .into_iter()
             .map(|(block, (route_type, destinations))| {
-                let route = NetworkRoute {
-                    destination_cidr_block: Some(block.clone()),
-                    state: Some(if destinations.is_empty() {
-                        ROUTE_STATE_BLACKHOLE
-                    } else {
-                        ROUTE_STATE_ACTIVE
-                    }
-                    .to_string()),
-                    destinations: Some(destinations),
-                    // A route carries a prefix list id where the prefix it reaches is a managed
-                    // prefix list's rather than a block of its own. Nothing this service stores
-                    // puts such a route in a table — a core network's prefix-list association
-                    // ties a list of Amazon VPC's to the core network and holds none of its
-                    // entries, and a transit gateway's own route tables are that gateway's — so
-                    // every route reported here carries a block and no list, and the
-                    // `PrefixListIds` filter below selects none of them.
-                    prefix_list_id: None,
-                    r#type: Some(route_type.to_string()),
-                };
+                // The route itself is the one rendering this service gives a route of a core
+                // network route table ([`crate::state::network_route`]), which the dry-run
+                // listing fills its own two members on top of.
+                let route = crate::state::network_route(&block, route_type, destinations);
                 // The key each route is paged under is the key the TABLE holds it under: the
                 // prefix it reaches, which is unique inside the table and is the order the
                 // table is walked in, so a minted token names one route and no other.
@@ -938,22 +701,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .is_some_and(|held| crate::state::filter_holds(&prefix_list_ids, held))
             })
             // A destination filter selects a route reached through at least one destination
-            // carrying one of its values: the route is what is reported, so one of its
-            // destinations matching is what selects it.
+            // carrying one of its values, in the one reading this service gives those filters
+            // ([`crate::state::destination_filters_select`]).
             .filter(|(_, route)| {
-                input.destination_filters.as_ref().is_none_or(|filters| {
-                    filters.iter().all(|(name, values)| {
-                        route
-                            .destinations
-                            .as_deref()
-                            .unwrap_or_default()
-                            .iter()
-                            .any(|destination| {
-                                destination_member(destination, name)
-                                    .is_some_and(|held| crate::state::filter_holds(values, held))
-                            })
-                    })
-                })
+                crate::state::destination_filters_select(route, input.destination_filters.as_ref())
             })
             .filter(|(block, _)| matches.selects(Some(block.as_str()), &most_specific))
             .collect();

@@ -24,6 +24,13 @@ mod context_stores;
 #[path = "global_network_lifecycle/sse_connects.rs"]
 pub(crate) mod sse_connects;
 
+/// The NETWORK SCOPE slice of this service, in its own file beside this one: the account's
+/// network scopes, the Regions each covers and the principals each admits. A submodule of
+/// this suite for the reason the context stores above are: the harness here is what it drives
+/// the service through.
+#[path = "global_network_lifecycle/network_scopes.rs"]
+mod network_scopes;
+
 use std::sync::Arc;
 use std::time::Duration;
 

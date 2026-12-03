@@ -72,6 +72,7 @@ pub struct AttachmentError {
 #[derive(Debug, Clone, Default)]
 pub struct AccessDeniedException {
     pub message: String,
+    pub reason_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ConflictException")]
@@ -111,6 +112,7 @@ pub struct ValidationException {
     pub message: String,
     pub reason: Option<String>,
     pub fields: Option<Vec<ValidationExceptionField>>,
+    pub reason_code: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#ValidationExceptionField")]
@@ -166,6 +168,13 @@ pub struct LinkAssociation {
     pub device_id: Option<String>,
     pub link_id: Option<String>,
     pub link_association_state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkScopePrincipalStateReason")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkScopePrincipalStateReason {
+    pub code: Option<String>,
+    pub message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#TransitGatewayConnectPeerAssociation")]
@@ -407,6 +416,26 @@ pub struct Link {
     pub tags: Option<Vec<Tag>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkScope")]
+#[derive(Debug, Clone)]
+pub struct NetworkScope {
+    pub network_scope_id: String,
+    pub network_scope_arn: String,
+    pub name: String,
+    pub access_mode: String,
+    pub network_scope_regions: Vec<String>,
+    pub state: String,
+    pub state_reason: Option<NetworkScopeStateReason>,
+    pub created_at: ::aws_smithy_types::DateTime,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkScopeStateReason")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkScopeStateReason {
+    pub code: Option<String>,
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#Site")]
 #[derive(Debug, Clone, Default)]
 pub struct Site {
@@ -568,6 +597,9 @@ pub struct CoreNetworkPolicy {
     pub change_set_state: Option<String>,
     pub policy_errors: Option<Vec<CoreNetworkPolicyError>>,
     pub policy_document: Option<String>,
+    pub dry_run_state: Option<String>,
+    pub dry_run_updated_at: Option<::aws_smithy_types::DateTime>,
+    pub dry_run_failure_reason: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#TransitGatewayRegistration")]
@@ -590,6 +622,30 @@ pub struct TransitGatewayRegistrationStateReason {
 pub struct RoutingPolicyAssociationDetail {
     pub routing_policy_names: Option<Vec<String>>,
     pub shared_segments: Option<Vec<String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkRoute")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkRoute {
+    pub destination_cidr_block: Option<String>,
+    pub destinations: Option<Vec<NetworkRouteDestination>>,
+    pub prefix_list_id: Option<String>,
+    pub state: Option<String>,
+    pub r#type: Option<String>,
+    pub is_overlapping_route: bool,
+    pub dry_run_change_state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkRouteDestination")]
+#[derive(Debug, Clone, Default)]
+pub struct NetworkRouteDestination {
+    pub core_network_attachment_id: Option<String>,
+    pub transit_gateway_attachment_id: Option<String>,
+    pub segment_name: Option<String>,
+    pub network_function_group_name: Option<String>,
+    pub edge_location: Option<String>,
+    pub resource_type: Option<String>,
+    pub resource_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#RouteAnalysis")]
@@ -767,6 +823,18 @@ pub const CUSTOMER_GATEWAY_ASSOCIATION_STATE_VALUES: &[&str] = &["AVAILABLE", "D
 pub const DEVICE_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETING", "PENDING", "UPDATING"];
 
 
+/// The values `DryRunChangeState` accepts on the wire.
+pub const DRY_RUN_CHANGE_STATE_VALUES: &[&str] = &["ADDED", "NO_CHANGES", "REMOVED", "UPDATED"];
+
+
+/// The values `DryRunState` accepts on the wire.
+pub const DRY_RUN_STATE_VALUES: &[&str] = &["AVAILABLE", "FAILED", "PENDING", "STALE"];
+
+
+/// The values `ErrorReasonCode` accepts on the wire.
+pub const ERROR_REASON_CODE_VALUES: &[&str] = &["NETWORK_MANAGER_SERVICE_ACCESS_NOT_ENABLED", "NETWORK_MANAGER_SERVICE_LINKED_ROLE_NOT_ASSUMABLE", "NETWORK_SECURITY_ANALYSIS_POLICY_MANAGEMENT_NOT_DELEGATED", "NETWORK_SECURITY_ANALYSIS_POLICY_TYPE_NOT_ENABLED", "NETWORK_SECURITY_ANALYSIS_SERVICE_ACCESS_NOT_ENABLED", "NOT_IN_OWNER_ORGANIZATION", "SCOPE_OWNER_NOT_NETWORK_MANAGER_DELEGATED_ADMINISTRATOR", "SCOPE_OWNER_NOT_ORGANIZATION_MEMBER"];
+
+
 /// The values `GlobalNetworkState` accepts on the wire.
 pub const GLOBAL_NETWORK_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETING", "PENDING", "UPDATING"];
 
@@ -795,6 +863,26 @@ pub const NAT_GATEWAY_SUPPORT_VALUE_VALUES: &[&str] = &["DISABLE", "ENABLE"];
 pub const NAT_RULE_STATE_VALUES: &[&str] = &["ACTIVATED", "ACTIVATING", "CREATING", "DEACTIVATED", "DEACTIVATING", "DELETING", "FAILED", "MODIFYING", "PENDING_ATTACHMENT_ACCEPTANCE"];
 
 
+/// The values `NetworkScopeAccessMode` accepts on the wire.
+pub const NETWORK_SCOPE_ACCESS_MODE_VALUES: &[&str] = &["ACCOUNTS", "ORGANIZATIONS"];
+
+
+/// The values `NetworkScopePrincipalState` accepts on the wire.
+pub const NETWORK_SCOPE_PRINCIPAL_STATE_VALUES: &[&str] = &["ASSOCIATED", "ASSOCIATING", "DISASSOCIATED", "DISASSOCIATING", "FAILED", "INACTIVE"];
+
+
+/// The values `NetworkScopePrincipalStateReasonCode` accepts on the wire.
+pub const NETWORK_SCOPE_PRINCIPAL_STATE_REASON_CODE_VALUES: &[&str] = &["NETWORK_MANAGER_SERVICE_ACCESS_NOT_ENABLED", "NETWORK_MANAGER_SERVICE_LINKED_ROLE_NOT_ASSUMABLE", "NETWORK_SECURITY_ANALYSIS_POLICY_ATTACHMENT_LIMIT_EXCEEDED", "NETWORK_SECURITY_ANALYSIS_POLICY_MANAGEMENT_NOT_DELEGATED", "NOT_IN_OWNER_ORGANIZATION", "ORGANIZATIONAL_UNIT_DELETED", "ORGANIZATION_ACCESS_LOST", "REGION_NOT_ENABLED", "SCOPE_OWNER_NOT_NETWORK_MANAGER_DELEGATED_ADMINISTRATOR", "SCOPE_OWNER_NOT_ORGANIZATION_MEMBER"];
+
+
+/// The values `NetworkScopeState` accepts on the wire.
+pub const NETWORK_SCOPE_STATE_VALUES: &[&str] = &["AVAILABLE", "DELETED", "DELETING", "FAILED", "PENDING", "UPDATING"];
+
+
+/// The values `NetworkScopeStateReasonCode` accepts on the wire.
+pub const NETWORK_SCOPE_STATE_REASON_CODE_VALUES: &[&str] = &["NETWORK_MANAGER_SERVICE_ACCESS_NOT_ENABLED", "NETWORK_SECURITY_ANALYSIS_POLICY_MANAGEMENT_NOT_DELEGATED", "NETWORK_SECURITY_ANALYSIS_POLICY_TYPE_NOT_ENABLED", "NETWORK_SECURITY_ANALYSIS_SERVICE_ACCESS_NOT_ENABLED", "PRINCIPALS_NOT_FULLY_COVERED", "SCOPE_OWNER_NOT_NETWORK_MANAGER_DELEGATED_ADMINISTRATOR", "SCOPE_OWNER_NOT_ORGANIZATION_MEMBER"];
+
+
 /// The values `PeeringErrorCode` accepts on the wire.
 pub const PEERING_ERROR_CODE_VALUES: &[&str] = &["CREATION_FAILED", "DELETION_FAILED", "EDGE_LOCATION_PEER_DUPLICATE", "INTERNAL_ERROR", "INVALID_TRANSIT_GATEWAY_STATE", "MISSING_PERMISSIONS", "TRANSIT_GATEWAY_ENCRYPTION_NOT_SUPPORTED", "TRANSIT_GATEWAY_NOT_FOUND", "TRANSIT_GATEWAY_PEERS_LIMIT_EXCEEDED"];
 
@@ -820,7 +908,7 @@ pub const ROUTE_ANALYSIS_STATUS_VALUES: &[&str] = &["COMPLETED", "FAILED", "RUNN
 
 
 /// The values `RouteState` accepts on the wire.
-pub const ROUTE_STATE_VALUES: &[&str] = &["ACTIVE", "BLACKHOLE"];
+pub const ROUTE_STATE_VALUES: &[&str] = &["ACTIVE", "BLACKHOLE", "PENDING_DEPLOYMENT"];
 
 
 /// The values `RouteTableType` accepts on the wire.

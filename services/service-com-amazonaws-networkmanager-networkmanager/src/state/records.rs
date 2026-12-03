@@ -339,6 +339,16 @@ pub struct CoreNetworkPolicyRecord {
     /// [`validate_policy_document`] puts on the two documents compared, and a version is
     /// itself bounded by [`MAX_POLICY_VERSIONS_PER_CORE_NETWORK`].
     pub changes: Vec<PolicyChange>,
+    /// The dry run last started on this version ([`PolicyDryRunRecord`]), or `None` while
+    /// none has been — in which case the version reports no `DryRunState` at all, since a
+    /// dry run that was never asked for is in no state.
+    ///
+    /// At most one: "to get current results, start a new dry run" (`smithy_query
+    /// query="doc" shape="CoreNetworkPolicy" member="DryRunState"`), and the modelled
+    /// `CoreNetworkPolicy` carries ONE state, one update instant and one failure reason for
+    /// the version, so starting another dry run replaces this record rather than growing a
+    /// history beside it.
+    pub dry_run: Option<PolicyDryRunRecord>,
 }
 
 impl CoreNetworkPolicyRecord {
@@ -420,6 +430,19 @@ impl CoreNetworkPolicyRecord {
             change_set_state: Some(self.change_set_state_at(now).to_string()),
             policy_errors: no_reported_errors(),
             policy_document: Some(self.document.clone()),
+            // The three members a DRY RUN of this version reports, each absent for a version
+            // no dry run has been started on: the state the stored record is in as of `now`,
+            // when that state was last updated, and the reason a dry run failed — which
+            // nothing here reports ([`DRY_RUN_STATE_PENDING`]).
+            dry_run_state: self
+                .dry_run
+                .as_ref()
+                .map(|dry_run| dry_run.state_at(now).to_string()),
+            dry_run_updated_at: self
+                .dry_run
+                .as_ref()
+                .map(|dry_run| epoch_seconds(dry_run.updated_at(now))),
+            dry_run_failure_reason: None,
         }
     }
 
@@ -983,6 +1006,9 @@ impl CoreNetworkRecord {
             // what supersedes it.
             out_of_date: false,
             changes,
+            // A version is stored with no dry run on it: one is started by
+            // `StartCoreNetworkPolicyDryRun` and by nothing else.
+            dry_run: None,
         };
         let alias = if executed {
             POLICY_ALIAS_LIVE
@@ -1020,6 +1046,18 @@ impl CoreNetworkRecord {
         for (id, superseded) in self.policy_versions.iter_mut() {
             if *id != version_id && superseded.executed_at.is_none() {
                 superseded.out_of_date = true;
+            }
+            // A dry run calculated the routes a version produces against the core network as
+            // it was: putting a document in force moves the core network under every dry run
+            // of it, so none of them reflects it any more — "STALE: the dry run no longer
+            // reflects the current state of the core network. To get current results, start a
+            // new dry run." (`smithy_query query="doc" shape="CoreNetworkPolicy"
+            // member="DryRunState"`). Recorded as the instant it happened, which is what the
+            // version then reports as its `DryRunUpdatedAt`.
+            if let Some(dry_run) = superseded.dry_run.as_mut() {
+                if dry_run.stale_at.is_none() {
+                    dry_run.stale_at = Some(now);
+                }
             }
         }
         // The topology this core network reports follows from WHICH version is live: it was

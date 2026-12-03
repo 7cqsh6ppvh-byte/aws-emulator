@@ -64,25 +64,3 @@ pub struct GetNetworkRoutesOutput {
     pub next_token: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkRoute")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkRoute {
-    pub destination_cidr_block: Option<String>,
-    pub destinations: Option<Vec<NetworkRouteDestination>>,
-    pub prefix_list_id: Option<String>,
-    pub state: Option<String>,
-    pub r#type: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.networkmanager#NetworkRouteDestination")]
-#[derive(Debug, Clone, Default)]
-pub struct NetworkRouteDestination {
-    pub core_network_attachment_id: Option<String>,
-    pub transit_gateway_attachment_id: Option<String>,
-    pub segment_name: Option<String>,
-    pub network_function_group_name: Option<String>,
-    pub edge_location: Option<String>,
-    pub resource_type: Option<String>,
-    pub resource_id: Option<String>,
-}
-

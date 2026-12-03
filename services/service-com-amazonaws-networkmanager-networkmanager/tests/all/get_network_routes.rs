@@ -42,6 +42,13 @@
 #[path = "get_network_routes/network_function_group_identifier.rs"]
 mod network_function_group_identifier;
 
+/// The DRY RUN of a policy version — `StartCoreNetworkPolicyDryRun` and the listing of the
+/// routes that version would produce — in its own file beside this one: a suite of the same
+/// target, standing on this one's fixture and helpers, since the table it compares against is
+/// the one in force on this subject.
+#[path = "get_network_routes/dry_run_routes.rs"]
+mod dry_run_routes;
+
 use std::future::Future;
 use std::time::{Duration, Instant};
 
@@ -798,12 +805,21 @@ fn peer_destination(
 
 /// One reported route: its prefix, its state, its type and the destinations it is reached
 /// through.
+///
+/// `IsOverlappingRoute` is reported for every route, since the member carries a modelled
+/// default rather than being optional (`smithy_query shape=NetworkRoute`), and only the
+/// dry-run listing of a policy version's routes ever reports it TRUE: "indicates whether the
+/// route overlaps with another route, so that the route used to forward traffic can't be
+/// determined. Only `ListCoreNetworkDryRunRoutes` returns this value." (`query="doc"
+/// member="IsOverlappingRoute"`). `DryRunChangeState` is optional and is bound to that same
+/// listing, so a route of the policy in force carries none at all.
 fn route(prefix: &str, state: &str, route_type: &str, destinations: Vec<Value>) -> Value {
     json!({
         "DestinationCidrBlock": prefix,
         "State": state,
         "Type": route_type,
         "Destinations": destinations,
+        "IsOverlappingRoute": false,
     })
 }
 

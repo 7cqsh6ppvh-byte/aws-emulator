@@ -208,6 +208,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         input.device_id, input.link_id
                     ),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: None,
                 },
             )
@@ -253,6 +254,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         input.device_id, input.link_id
                     ),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: None,
                 },
             )

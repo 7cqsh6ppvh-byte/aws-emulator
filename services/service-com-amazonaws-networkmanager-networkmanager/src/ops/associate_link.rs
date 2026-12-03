@@ -224,6 +224,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         link_site
                     ),
                     reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                    reason_code: None,
                     fields: None,
                 },
             )

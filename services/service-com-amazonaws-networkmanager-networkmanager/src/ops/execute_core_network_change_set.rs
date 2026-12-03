@@ -260,6 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         // The recorded refusal of this class carries the member at fault and
                         // no `Reason`, so none is invented for it.
                         reason: None,
+                        reason_code: None,
                         fields: Some(vec![ValidationExceptionField {
                             name: crate::state::FIELD_CORE_NETWORK_ID.to_string(),
                             message: CORE_NETWORK_STATE_INVALID.to_string(),
@@ -286,6 +287,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ValidationException {
                         message: "Change set state for policy is invalid.".to_string(),
                         reason: Some(crate::state::VALIDATION_REASON_OTHER.to_string()),
+                        reason_code: None,
                         fields: None,
                     },
                 )
