@@ -187,6 +187,12 @@ pub use resource_payment_tokens::*;
 mod batch_evaluations;
 pub use batch_evaluations::*;
 
+/// The evaluator an on-demand evaluation runs: [`resolve_custom_evaluator`], the evaluator
+/// an `evaluatorId` of the customer-evaluator family names, and [`invoke_code_evaluator`],
+/// which runs the function a code-based one evaluates with.
+mod custom_evaluators;
+pub use custom_evaluators::*;
+
 /// The dataset run a batch evaluation carries out before it evaluates anything:
 /// [`resolve_dataset_execution`], which settles the dataset version and the agent runtime
 /// version the job runs against.

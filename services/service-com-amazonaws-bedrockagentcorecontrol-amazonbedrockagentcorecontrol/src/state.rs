@@ -193,6 +193,11 @@ pub const AUTHORIZER_TYPE_AWS_IAM: &str = "AWS_IAM";
 /// authorization" (`smithy_query shape=AuthorizerType`).
 pub const AUTHORIZER_TYPE_NONE: &str = "NONE";
 
+/// The `authorizerType` that AUTHENTICATES the caller and leaves the
+/// authorization decision to the gateway's own interceptor:
+/// `AUTHENTICATE_ONLY` (`smithy_query shape=AuthorizerType`).
+pub const AUTHORIZER_TYPE_AUTHENTICATE_ONLY: &str = "AUTHENTICATE_ONLY";
+
 /// `GatewayProtocolType`'s single value, which `protocolType` also carries as its
 /// modelled default (`smithy_query shape=GatewayProtocolType`): the protocol a
 /// gateway's own endpoint speaks.

@@ -317,8 +317,9 @@ fn rows(served: &str, guarded: &str) -> Vec<Row> {
             target_name: "guardedmcpserver",
             configuration: json!({"mcp": {"mcpServer": {"endpoint": guarded}}}),
             // That gateway authorizes inbound requests with AWS_IAM, and the fetch of a
-            // caller-named endpoint carries no credential, so the dial is refused 403.
-            settles: Settles::Unfinished(403),
+            // caller-named endpoint carries no credential, so the dial is refused as
+            // unauthenticated: 401.
+            settles: Settles::Unfinished(401),
         },
         Row {
             case: "an MCP server pinned to an inline static tool schema, at an endpoint \

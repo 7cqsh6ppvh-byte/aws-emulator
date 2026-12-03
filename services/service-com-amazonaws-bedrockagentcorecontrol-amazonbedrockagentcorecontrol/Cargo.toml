@@ -110,6 +110,13 @@ service-com-amazonaws-sfn-awsstepfunctions = { workspace = true }
 # Generates the credential-provider names the API-key-credential-provider deletion
 # suite drives its idempotence property over, from a seed it reports.
 rand = "0.9"
+# Mounted beside this service in the gateway-interceptor suite, so the interceptor a
+# gateway invokes around a call is a function the emulator's own Lambda really runs.
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Writes the .zip a Lambda deployment package is uploaded as, so that suite's
+# interceptor and target functions are real archives rather than bytes that happen to
+# pass. `deflate` is the compression a .zip entry carries; nothing else is needed.
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [lints]
 workspace = true

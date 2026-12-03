@@ -541,14 +541,14 @@ async fn an_unsigned_request_is_refused_at_every_address_of_the_endpoint() {
             let case = format!("{} / {row}", caller.case());
             let (status, answer) = mcp(&router, &host, &path, &tools_list(), false).await;
             assert_eq!(
-                status, 403,
+                status, 401,
                 "case {case:?} (unsigned POST {path}): an AWS_IAM gateway refuses a request \
-                 carrying no credential, got {status} ({answer})"
+                 carrying no credential as unauthenticated, got {status} ({answer})"
             );
             assert_eq!(
                 text(&answer, "__type"),
-                "AccessDeniedException",
-                "case {case:?} (unsigned POST {path}): expected the access-denied envelope, \
+                "UnauthorizedException",
+                "case {case:?} (unsigned POST {path}): expected the unauthenticated envelope, \
                  got {answer}"
             );
         }

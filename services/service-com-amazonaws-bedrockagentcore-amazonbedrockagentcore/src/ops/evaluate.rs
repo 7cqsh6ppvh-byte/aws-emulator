@@ -233,26 +233,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // On-demand evaluation is synchronous and stateless: every input it reads
-        // arrives in the request, and nothing in this service's API reports an
-        // on-demand evaluation back, so there is no record to keep and none to read.
-        // Repeating a call therefore answers exactly the same results.
-        let _ = (ctx, &self.engine);
+        // On-demand evaluation is synchronous: every input it reads arrives in the
+        // request, and nothing in this service's API reports an on-demand evaluation
+        // back, so there is no record to keep. What is READ is the evaluator the URI
+        // names, which the control plane holds.
+        let now = ::std::time::SystemTime::now();
 
         // The evaluator the URI names is resolved BEFORE the body is read: asking for an
         // evaluator that does not exist is refused on that pre-condition alone, whatever
         // the request asked to have evaluated with it.
-        let evaluator = resolve_evaluator(&input.evaluator_id)?;
+        let evaluator = resolve_evaluator(&*self.engine, &input.evaluator_id, now)?;
         let spans = read_spans(&input.evaluation_input)?;
         let references = read_references(input.evaluation_reference_inputs.as_deref())?;
-        let units = target_units(input.evaluation_target.as_ref(), &spans, &references)?;
+        // An evaluator REGISTERED at a level evaluates at that level alone, so what the
+        // request asks to have evaluated has to address it.
+        if let Some(level) = evaluator.level.as_deref() {
+            check_level(level, input.evaluation_target.as_ref(), &references)?;
+        }
+        let units = target_units(
+            input.evaluation_target.as_ref(),
+            &spans,
+            &references,
+            evaluator.level.as_deref(),
+        )?;
 
-        Ok(EvaluateOutput {
-            evaluation_results: units
-                .iter()
-                .map(|unit| reported(unit, &evaluator))
-                .collect(),
-        })
+        // A CODE-BASED evaluator evaluates by running its own function, one invocation
+        // per unit, and the verdict that function returns is the unit's result; every
+        // other evaluator has no judge to run here ([`reported`]).
+        let EvaluationInput::sessionSpans(submitted) = &input.evaluation_input;
+        let mut evaluation_results = Vec::with_capacity(units.len());
+        for unit in &units {
+            evaluation_results.push(match &evaluator.lambda {
+                None => reported(unit, &evaluator),
+                Some(function) => {
+                    let payload = code_evaluator_payload(
+                        &evaluator,
+                        unit,
+                        submitted,
+                        input.evaluation_reference_inputs.as_deref(),
+                    );
+                    let answered =
+                        crate::state::invoke_code_evaluator(ctx, function, payload).await;
+                    scored(unit, &evaluator, answered)
+                }
+            });
+        }
+
+        Ok(EvaluateOutput { evaluation_results })
     }
 }
 
@@ -415,6 +442,9 @@ struct TraceSpan {
     /// what makes it a log event of the context it belongs to rather than a span with
     /// nothing in it to evaluate.
     records_interaction: bool,
+    /// Whether the span records a TOOL CALL ([`TOOL_NAME_ATTRIBUTES`]), which is what
+    /// makes it a unit of the tool-call level.
+    calls_tool: bool,
     /// Its start instant in nanoseconds, or 0 when it states none.
     start: u128,
     /// Where it arrived in `sessionSpans`, which orders spans sharing a start instant.
@@ -472,12 +502,17 @@ impl Unit<'_> {
     }
 }
 
-/// The evaluator a request named, as a result reports it.
+/// The evaluator a request named, as a result reports it and an evaluation runs it.
 #[derive(Debug)]
 struct ResolvedEvaluator {
     id: String,
     name: String,
     arn: String,
+    /// The level the evaluator is REGISTERED at, for one this account created; `None` for
+    /// an evaluator the service provides, whose level no model of this emulator publishes.
+    level: Option<String>,
+    /// The function the evaluator evaluates WITH, for a code-based one.
+    lambda: Option<crate::state::LambdaEvaluator>,
 }
 
 /// The text `document` states, for a scalar: a string as itself, a number or boolean as
@@ -636,13 +671,14 @@ fn read_spans(input: &EvaluationInput) -> Result<Vec<TraceSpan>, EvaluateError> 
                 )
             })?,
         };
+        let calls_tool = states_any(&attributes, &TOOL_NAME_ATTRIBUTES);
         spans.push(TraceSpan {
             span_id,
             trace_id: text_member(members, &TRACE_ID_MEMBERS),
             name: text_member(members, &NAME_MEMBERS),
             session_id: attributes.get(SESSION_ID_ATTRIBUTE).cloned(),
-            records_interaction: states_any(&attributes, &TOOL_NAME_ATTRIBUTES)
-                || states_any(&attributes, &RESPONSE_ATTRIBUTES),
+            records_interaction: calls_tool || states_any(&attributes, &RESPONSE_ATTRIBUTES),
+            calls_tool,
             start,
             at,
         });
@@ -779,8 +815,10 @@ fn session_of(
 }
 
 /// The units the request asks for, in the order it names them: the ids
-/// `evaluationTarget` names, else — with nothing targeted — the contexts the reference
-/// inputs address, and with neither the one session the submitted spans are.
+/// `evaluationTarget` names, and — with nothing targeted — the units of the LEVEL the
+/// evaluator is defined at, which for an evaluator the service provides (one this emulator
+/// knows no level for) are the contexts the reference inputs address and otherwise the one
+/// session the submitted spans are.
 ///
 /// A unit the submitted spans carry nothing for is kept rather than refused: it is
 /// reported as a result whose log events are missing (see [`reported`]).
@@ -788,10 +826,43 @@ fn target_units<'a>(
     target: Option<&EvaluationTarget>,
     spans: &'a [TraceSpan],
     references: &[ReferenceInput<'_>],
+    level: Option<&str>,
 ) -> Result<Vec<Unit<'a>>, EvaluateError> {
     // One entry per context to evaluate: the session it NAMES (only a reference input's
     // context names one), the trace and the span.
     type Addressed = (Option<String>, Option<String>, Option<String>);
+
+    /// How many units ONE evaluation evaluates.
+    ///
+    /// The request bounds this itself wherever it NAMES the units — `evaluationTarget`
+    /// holds at most 10 ids and `evaluationReferenceInputs` at most 1000 entries — but a
+    /// request that targets nothing has the units of the evaluator's level among the
+    /// SUBMITTED SPANS evaluated, and `evaluationInput.sessionSpans` holds up to 20000 of
+    /// them (`Spans` is `@length(1..20000)`). Each unit is one pass over those spans, and
+    /// for a code-based evaluator one invocation of its function, so this is the EMULATOR's
+    /// own bound on that amplification, set two orders above the units a request can name.
+    const MAX_EVALUATED_UNITS: usize = 100;
+
+    /// Refuse an evaluation of more units than [`MAX_EVALUATED_UNITS`], naming the bound
+    /// and what to send instead, rather than evaluating some of them and reporting nothing
+    /// about the rest.
+    fn bounded_units(derived: Vec<Addressed>) -> Result<Vec<Addressed>, EvaluateError> {
+        match derived.len() <= MAX_EVALUATED_UNITS {
+            true => Ok(derived),
+            false => Err(refused(
+                SESSION_SPANS,
+                format!(
+                    "the submitted session spans hold {} units of the level this evaluator \
+                     is defined at, and one evaluation evaluates at most \
+                     {MAX_EVALUATED_UNITS}. Name the units to evaluate in \
+                     {EVALUATION_TARGET} and retry.",
+                    derived.len()
+                ),
+                FIELD_VALIDATION_FAILED,
+            )),
+        }
+    }
+
     let contexts: Vec<Addressed> = match target {
         Some(EvaluationTarget::traceIds(ids)) => {
             unique_ids(TARGET_TRACE_IDS, "trace id", ids)?;
@@ -805,6 +876,24 @@ fn target_units<'a>(
                 .map(|id| (None, None, Some(id.clone())))
                 .collect()
         }
+        // An evaluator defined at a level evaluates the units of THAT level in what was
+        // submitted: each request-response interaction of the session for a trace-level
+        // evaluator, each tool call for a tool-call-level one, and the whole conversation
+        // — one unit — for a session-level one.
+        None if level == Some(crate::state::EVALUATOR_LEVEL_TRACE) => bounded_units(
+            submitted_traces(spans)
+                .into_iter()
+                .map(|trace_id| (None, Some(trace_id), None))
+                .collect(),
+        )?,
+        None if level == Some(crate::state::EVALUATOR_LEVEL_TOOL_CALL) => bounded_units(
+            spans
+                .iter()
+                .filter(|span| span.calls_tool)
+                .map(|span| (None, None, Some(span.span_id.clone())))
+                .collect(),
+        )?,
+        None if level == Some(crate::state::EVALUATOR_LEVEL_SESSION) => vec![(None, None, None)],
         None if !references.is_empty() => references
             .iter()
             .map(|reference| {
@@ -820,11 +909,13 @@ fn target_units<'a>(
 
     let mut units = Vec::with_capacity(contexts.len());
     for (named_session, trace_id, span_id) in contexts {
-        // The scan below is one pass over the submitted spans per unit, and both
-        // factors are bounded by the model: `evaluationTarget` holds at most 10 ids and
-        // `evaluationReferenceInputs` at most 1000 entries, over at most 20000 spans
-        // (`Spans` is `@length(1..20000)`, source: smithy_query query="shape"
-        // shape="Spans"), so no request can ask for work that grows without limit.
+        // The scan below is one pass over the submitted spans per unit. Both factors are
+        // bounded: at most the units one evaluation evaluates (`MAX_EVALUATED_UNITS` —
+        // the 10 ids a request can target, the 1000 contexts its reference inputs can
+        // address, or the units of the evaluator's own level the submitted spans yield,
+        // held to that bound above) over at most 20000 spans (`Spans` is
+        // `@length(1..20000)`, source: smithy_query query="shape" shape="Spans"), so no
+        // request can ask for work that grows without limit.
         let addressed: Vec<&TraceSpan> = spans
             .iter()
             .filter(|span| matches_ids(span, trace_id.as_deref(), span_id.as_deref()))
@@ -882,6 +973,25 @@ fn target_units<'a>(
     Ok(units)
 }
 
+/// Every trace the submitted spans belong to, each once, in the order the spans first
+/// state it — which is trace order, so the interactions of the session are evaluated in
+/// the order they happened. A span that states no trace belongs to none of them.
+fn submitted_traces(spans: &[TraceSpan]) -> Vec<String> {
+    let mut traces: Vec<String> = Vec::new();
+    // Keyed by the lowercased id, as every other reading of a trace id here is: a trace id
+    // is hexadecimal, so two spellings of one id are one id.
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for span in spans {
+        let Some(trace_id) = span.trace_id.as_deref() else {
+            continue;
+        };
+        if seen.insert(trace_id.to_ascii_lowercase()) {
+            traces.push(trace_id.to_string());
+        }
+    }
+    traces
+}
+
 /// The one trace every span of `spans` belongs to, or nothing where they belong to
 /// several or state no trace at all. A span that states no trace of its own is no
 /// evidence of a second one, so it does not make the answer ambiguous.
@@ -895,7 +1005,7 @@ fn single_trace(spans: &[&TraceSpan]) -> Option<String> {
 
 /// The evaluator the request named.
 ///
-/// The id's family decides what has to hold for it, and an id that names no evaluator is
+/// The id's family decides where it is resolved, and an id that names no evaluator is
 /// refused HERE, before anything is evaluated:
 ///
 /// * a BUILT-IN evaluator is one of the ones this service provides
@@ -903,15 +1013,21 @@ fn single_trace(spans: &[&TraceSpan]) -> Option<String> {
 ///   refused as a `ValidationException` that says which name was not one;
 /// * a PARTNER evaluator belongs to a family no model of this service publishes a
 ///   catalogue of, so an id of that family names one;
-/// * any other id is a CUSTOM evaluator, which exists only once the control plane has
-///   created it — no operation of this emulator does — so it resolves to nothing and is
-///   reported missing.
+/// * any other id is a CUSTOM evaluator, which is the record the AgentCore CONTROL PLANE
+///   holds under that id ([`crate::state::resolve_custom_evaluator`]) — the plane that
+///   creates, updates and deletes evaluators — so an id that plane holds nothing under is
+///   reported missing and every other one is evaluated with the configuration it holds.
 ///
 /// A provided evaluator's ARN is the account-free form `EvaluatorArn`'s second pattern
 /// alternative states
 /// (`^arn:aws[a-zA-Z-]*:bedrock-agentcore:::evaluator/(Builtin|ThirdParty)\.…$`, source:
-/// smithy_query query="shape" shape="EvaluatorArn").
-fn resolve_evaluator(evaluator_id: &str) -> Result<ResolvedEvaluator, EvaluateError> {
+/// smithy_query query="shape" shape="EvaluatorArn"); a custom evaluator's is the one the
+/// control plane minted for it, which is the account's own.
+fn resolve_evaluator<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    evaluator_id: &str,
+    now: ::std::time::SystemTime,
+) -> Result<ResolvedEvaluator, EvaluateError> {
     match evaluator_id.strip_prefix(BUILTIN_PREFIX) {
         Some(name) if !BUILTIN_EVALUATORS.contains(&name) => {
             // The wording AWS refuses an unknown built-in evaluator with, which names the
@@ -930,15 +1046,7 @@ fn resolve_evaluator(evaluator_id: &str) -> Result<ResolvedEvaluator, EvaluateEr
         }
         Some(_) => {}
         None if !evaluator_id.starts_with(THIRD_PARTY_PREFIX) => {
-            return Err(EvaluateErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::resource_not_found_message(
-                        crate::state::NotFoundResource::CustomEvaluator,
-                        evaluator_id,
-                    )),
-                },
-            )
-            .into());
+            return custom_evaluator(engine, evaluator_id, now);
         }
         None => {}
     }
@@ -960,7 +1068,429 @@ fn resolve_evaluator(evaluator_id: &str) -> Result<ResolvedEvaluator, EvaluateEr
                 .collect(),
         },
         arn: format!("arn:aws:bedrock-agentcore:::evaluator/{evaluator_id}"),
+        // The service provides this evaluator: nothing of this account registered a level
+        // for it, and there is no function of the account's to run.
+        level: None,
+        lambda: None,
     })
+}
+
+/// The CUSTOM evaluator `evaluator_id` names, as the control plane holds it.
+fn custom_evaluator<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    evaluator_id: &str,
+    now: ::std::time::SystemTime,
+) -> Result<ResolvedEvaluator, EvaluateError> {
+    match crate::state::resolve_custom_evaluator(engine, evaluator_id, now) {
+        crate::state::ResolvedCustomEvaluator::Held(held) => Ok(ResolvedEvaluator {
+            id: held.evaluator_id,
+            name: held.name,
+            arn: held.evaluator_arn,
+            level: Some(held.level),
+            lambda: held.lambda,
+        }),
+        crate::state::ResolvedCustomEvaluator::Missing => Err(
+            EvaluateErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(crate::state::resource_not_found_message(
+                    crate::state::NotFoundResource::CustomEvaluator,
+                    evaluator_id,
+                )),
+            })
+            .into(),
+        ),
+        // Nothing is known about the evaluator: this emulator could not reach the plane
+        // that holds it, which is its own failure and not a missing evaluator.
+        crate::state::ResolvedCustomEvaluator::StoreUnavailable => Err(
+            EvaluateErrorModeled::InternalServerException(InternalServerException {
+                message: Some(crate::state::EVALUATOR_STORE_UNAVAILABLE.to_string()),
+            })
+            .into(),
+        ),
+    }
+}
+
+/// The `evaluationTarget` member path a refusal names.
+const EVALUATION_TARGET: &str = "evaluationTarget";
+
+/// The revision of the code-based evaluator contract an invocation payload declares, under
+/// the member that payload states it in, so a function can tell which contract it was
+/// handed.
+const PAYLOAD_SCHEMA_VERSION_MEMBER: &str = "schemaVersion";
+/// See [`PAYLOAD_SCHEMA_VERSION_MEMBER`].
+const PAYLOAD_SCHEMA_VERSION: &str = "1.0";
+
+/// The member an invocation payload states the level the evaluation is being made at in.
+const PAYLOAD_LEVEL_MEMBER: &str = "evaluationLevel";
+
+/// Whether what the request asks to have evaluated addresses `level`, the level the
+/// evaluator is registered at.
+///
+/// An evaluator is defined at ONE level — "`TOOL_CALL` for individual tool invocations,
+/// `TRACE` for single request-response interactions, or `SESSION` for entire conversation
+/// sessions" (source: smithy_query query="shape" shape="EvaluatorLevel" on the AgentCore
+/// control plane's model) — so the units a request names have to be units of that level:
+/// `spanIds` names tool calls, `traceIds` names traces, and a session-level evaluator
+/// evaluates the whole submitted session, which is the request that targets nothing.
+///
+/// Ground truth is supplied at the levels the API documents for it: "Session-level
+/// reference inputs apply to the entire conversation, while trace-level reference inputs
+/// target specific request-response interactions identified by trace ID"
+/// (`evaluationReferenceInputs`), so a reference input addressing a single SPAN addresses
+/// no level reference inputs are supplied at, whatever the evaluator's own level.
+fn check_level(
+    level: &str,
+    target: Option<&EvaluationTarget>,
+    references: &[ReferenceInput<'_>],
+) -> Result<(), EvaluateError> {
+    if let Some(at) = references.iter().position(|entry| entry.span_id.is_some()) {
+        return Err(refused(
+            REFERENCE_INPUTS,
+            format!(
+                "Invalid evaluation reference input at index {at}. Span-level reference inputs \
+                 are not currently supported. Remove the spanId from the context, or use a \
+                 session-level or trace-level reference input."
+            ),
+            FIELD_VALIDATION_FAILED,
+        ));
+    }
+    let named = match target {
+        None => return Ok(()),
+        Some(EvaluationTarget::spanIds(_)) => TARGET_SPAN_IDS,
+        Some(EvaluationTarget::traceIds(_)) => TARGET_TRACE_IDS,
+    };
+    let addresses = match level {
+        crate::state::EVALUATOR_LEVEL_TOOL_CALL => named == TARGET_SPAN_IDS,
+        crate::state::EVALUATOR_LEVEL_TRACE => named == TARGET_TRACE_IDS,
+        // A session-level evaluator evaluates the whole session the submitted spans are,
+        // which no list of ids names.
+        _ => false,
+    };
+    match addresses {
+        true => Ok(()),
+        false => Err(refused(
+            EVALUATION_TARGET,
+            format!(
+                "{named} does not name units of the {level} level the evaluator is defined \
+                 at. Target the evaluation at that level and retry."
+            ),
+            FIELD_VALIDATION_FAILED,
+        )),
+    }
+}
+
+/// What a code-based evaluator's function is invoked with for ONE unit: the contract's
+/// version, the evaluator it is running as and the level it is defined at, the session
+/// spans the request submitted, the unit of that level being evaluated, and the ground
+/// truth that applies to it.
+///
+/// The target names the ONE unit this invocation is about, in the member the unit's level
+/// is addressed by — a tool call by its span id, a trace by its trace id — and a
+/// session-level evaluation names none, because the unit is the whole submitted session.
+/// The ground truth is the entries that are ground truth for an evaluation of this unit at
+/// the evaluator's level ([`applies_at_level`]).
+fn code_evaluator_payload(
+    evaluator: &ResolvedEvaluator,
+    unit: &Unit<'_>,
+    submitted: &[::aws_smithy_types::Document],
+    references: Option<&[EvaluationReferenceInput]>,
+) -> Vec<u8> {
+    use ::serde_json::{json, Map, Value};
+    let mut payload = Map::new();
+    payload.insert(
+        PAYLOAD_SCHEMA_VERSION_MEMBER.to_string(),
+        json!(PAYLOAD_SCHEMA_VERSION),
+    );
+    payload.insert("evaluatorId".to_string(), json!(evaluator.id));
+    payload.insert("evaluatorArn".to_string(), json!(evaluator.arn));
+    payload.insert("evaluatorName".to_string(), json!(evaluator.name));
+    if let Some(level) = &evaluator.level {
+        payload.insert(PAYLOAD_LEVEL_MEMBER.to_string(), json!(level));
+    }
+    payload.insert(
+        "evaluationInput".to_string(),
+        json!({"sessionSpans": submitted.iter().map(document_json).collect::<Vec<Value>>()}),
+    );
+    // The target names the unit at the EVALUATOR's own level, in the member that level is
+    // addressed by: a tool call by its span id, a trace by its trace id. A session-level
+    // evaluation names none — its unit is the whole submitted session, which no list of
+    // ids narrows.
+    let level = evaluator.level.as_deref().unwrap_or_default();
+    match level {
+        crate::state::EVALUATOR_LEVEL_TOOL_CALL => {
+            if let Some(span_id) = &unit.span_id {
+                payload.insert(
+                    EVALUATION_TARGET.to_string(),
+                    json!({"spanIds": [span_id]}),
+                );
+            }
+        }
+        crate::state::EVALUATOR_LEVEL_TRACE => {
+            if let Some(trace_id) = &unit.trace_id {
+                payload.insert(
+                    EVALUATION_TARGET.to_string(),
+                    json!({"traceIds": [trace_id]}),
+                );
+            }
+        }
+        _ => {}
+    }
+    let applying: Vec<Value> = references
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| {
+            let Context::spanContext(context) = &entry.context;
+            applies_at_level(level, context.trace_id.as_deref(), unit)
+        })
+        .map(reference_input_json)
+        .collect();
+    if !applying.is_empty() {
+        payload.insert(REFERENCE_INPUTS.to_string(), Value::Array(applying));
+    }
+    Value::Object(payload).to_string().into_bytes()
+}
+
+/// Whether the ground truth a reference input supplies is ground truth for an evaluation
+/// made at `level` of `unit`.
+///
+/// A reference input is supplied at one of two levels: "Session-level reference inputs
+/// apply to the entire conversation, while trace-level reference inputs target specific
+/// request-response interactions identified by trace ID"
+/// (`smithy_query(query="doc", shape="EvaluateRequest",
+/// member="evaluationReferenceInputs")`). So a SESSION-level entry — one whose context
+/// names no trace — is ground truth for every evaluation of the conversation, whatever
+/// level it is made at, while a TRACE-level entry is ground truth for an evaluation OF an
+/// interaction: the whole conversation it belongs to, and the trace-level evaluation of
+/// its own trace — never another trace's, and never one tool call inside it.
+fn applies_at_level(level: &str, entry_trace: Option<&str>, unit: &Unit<'_>) -> bool {
+    // A SESSION-level evaluation is an evaluation of the entire conversation, so every
+    // piece of ground truth supplied for that conversation is ground truth for it.
+    if level == crate::state::EVALUATOR_LEVEL_SESSION {
+        return true;
+    }
+    let Some(entry_trace) = entry_trace else {
+        return true;
+    };
+    level == crate::state::EVALUATOR_LEVEL_TRACE
+        && unit
+            .trace_id
+            .as_deref()
+            .is_some_and(|evaluated| evaluated.eq_ignore_ascii_case(entry_trace))
+}
+
+/// One submitted span as the invocation payload carries it: exactly what the request sent,
+/// through this tree's one reading of a `Document` as JSON.
+fn document_json(document: &::aws_smithy_types::Document) -> ::serde_json::Value {
+    ::service_com_amazonaws_bedrockruntime_amazonbedrockfrontendservice::state::document_to_json(
+        document,
+    )
+}
+
+/// One reference input as the invocation payload carries it, under the member names the
+/// API states it by (`EvaluationReferenceInput`: `context`, `expectedResponse`,
+/// `assertions`, `expectedTrajectory`).
+fn reference_input_json(entry: &EvaluationReferenceInput) -> ::serde_json::Value {
+    use ::serde_json::{json, Map, Value};
+    let Context::spanContext(context) = &entry.context;
+    let mut addressed = Map::new();
+    addressed.insert("sessionId".to_string(), json!(context.session_id));
+    if let Some(trace_id) = &context.trace_id {
+        addressed.insert("traceId".to_string(), json!(trace_id));
+    }
+    if let Some(span_id) = &context.span_id {
+        addressed.insert("spanId".to_string(), json!(span_id));
+    }
+    let mut carried = Map::new();
+    carried.insert(
+        "context".to_string(),
+        json!({"spanContext": Value::Object(addressed)}),
+    );
+    if let Some(expected) = &entry.expected_response {
+        carried.insert("expectedResponse".to_string(), evaluation_content(expected));
+    }
+    if let Some(assertions) = &entry.assertions {
+        carried.insert(
+            "assertions".to_string(),
+            Value::Array(assertions.iter().map(evaluation_content).collect()),
+        );
+    }
+    if let Some(trajectory) = &entry.expected_trajectory {
+        let mut expected = Map::new();
+        if let Some(tool_names) = &trajectory.tool_names {
+            expected.insert("toolNames".to_string(), json!(tool_names));
+        }
+        carried.insert("expectedTrajectory".to_string(), Value::Object(expected));
+    }
+    Value::Object(carried)
+}
+
+/// One piece of ground-truth content, under the member name its union declares
+/// (`EvaluationContent$text`).
+fn evaluation_content(content: &EvaluationContent) -> ::serde_json::Value {
+    let EvaluationContent::Text(text) = content;
+    ::serde_json::json!({"text": text})
+}
+
+/// The `errorCode` a result carries when the evaluator's function answered something that
+/// is no response of the code-based evaluator contract: neither a verdict nor an error the
+/// function reports.
+const INVALID_LAMBDA_RESPONSE_CODE: &str = "InvalidLambdaResponse";
+
+/// One unit's result carrying no rating, with the code and the sentence saying why.
+fn unrated_result(
+    unit: &Unit<'_>,
+    evaluator: &ResolvedEvaluator,
+    code: String,
+    message: String,
+) -> EvaluationResultContent {
+    EvaluationResultContent {
+        evaluator_arn: evaluator.arn.clone(),
+        evaluator_id: evaluator.id.clone(),
+        evaluator_name: evaluator.name.clone(),
+        explanation: None,
+        context: Context::spanContext(SpanContext {
+            session_id: unit.session_id.clone(),
+            trace_id: unit.trace_id.clone(),
+            span_id: unit.span_id.clone(),
+        }),
+        evaluation_dimension_name: None,
+        value: None,
+        label: None,
+        token_usage: None,
+        error_message: Some(within_error_message_limit(message)),
+        error_code: Some(code),
+        ignored_reference_input_fields: None,
+    }
+}
+
+/// The `errorCode` a result carries when the function never answered at all: the
+/// invocation was refused or it did not answer inside the evaluator's configured timeout,
+/// so there is no response to read.
+const LAMBDA_NOT_INVOKED_CODE: &str = "LambdaInvocationFailed";
+
+/// The two responses a code-based evaluator's function may answer with, and the members
+/// each of them REQUIRES — the names a refusal of an answer that is neither lists.
+///
+/// A verdict is a rating on the evaluator's rating scale, so a success response has to
+/// carry the `label` it rated the unit with; a function that cannot rate the unit reports
+/// why instead, which takes both an `errorCode` and an `errorMessage`. The pairs are
+/// listed in the order a refusal names them.
+const REQUIRED_RESPONSE_MEMBERS: [(&str, &str); 3] = [
+    ("LambdaEvaluationErrorResponse", "errorCode"),
+    ("LambdaEvaluationErrorResponse", "errorMessage"),
+    ("LambdaEvaluationSuccessResponse", "label"),
+];
+
+/// One unit's result as the EVALUATOR's own function decided it.
+///
+/// The function's response is read as the code-based evaluator contract's: the VERDICT it
+/// rated the unit with (the `label` on the evaluator's rating scale, the `value` it scored
+/// and the `explanation` it reasoned with), or the ERROR it reports for this unit
+/// (`errorCode` and `errorMessage`), which the result carries as the function stated it —
+/// the function is the evaluator, so its own refusal to rate a unit is the result. An
+/// answer that is neither is reported as the invalid response it is, naming the members
+/// each response of the contract requires and that this one left out.
+fn scored(
+    unit: &Unit<'_>,
+    evaluator: &ResolvedEvaluator,
+    answered: crate::state::CodeEvaluatorAnswer,
+) -> EvaluationResultContent {
+    let unrated = |code: String, message: String| unrated_result(unit, evaluator, code, message);
+    let payload = match &answered {
+        crate::state::CodeEvaluatorAnswer::Answered(payload) => payload,
+        crate::state::CodeEvaluatorAnswer::NotAnswered { detail } => {
+            return unrated(
+                LAMBDA_NOT_INVOKED_CODE.to_string(),
+                format!("The evaluator's function was not invoked: {detail}"),
+            )
+        }
+    };
+    match stated_response(payload) {
+        LambdaResponse::Verdict(verdict) => EvaluationResultContent {
+            evaluator_arn: evaluator.arn.clone(),
+            evaluator_id: evaluator.id.clone(),
+            evaluator_name: evaluator.name.clone(),
+            explanation: verdict.explanation,
+            context: Context::spanContext(SpanContext {
+                session_id: unit.session_id.clone(),
+                trace_id: unit.trace_id.clone(),
+                span_id: unit.span_id.clone(),
+            }),
+            evaluation_dimension_name: verdict.dimension_name,
+            value: verdict.value,
+            label: Some(verdict.label),
+            // `tokenUsage` is what a JUDGE MODEL spent on the evaluation, and a function
+            // the caller wrote spends none.
+            token_usage: None,
+            error_message: None,
+            error_code: None,
+            ignored_reference_input_fields: None,
+        },
+        LambdaResponse::Reported { code, message } => unrated(code, message),
+        LambdaResponse::Invalid(missing) => {
+            unrated(INVALID_LAMBDA_RESPONSE_CODE.to_string(), missing)
+        }
+    }
+}
+
+/// What a function's response STATES.
+#[derive(Debug)]
+enum LambdaResponse {
+    /// A rating of the unit.
+    Verdict(Verdict),
+    /// The error the function reports for this unit, as it stated it.
+    Reported { code: String, message: String },
+    /// Neither, with the sentence naming the required members the answer left out.
+    Invalid(String),
+}
+
+/// The verdict a function's response STATES.
+#[derive(Debug)]
+struct Verdict {
+    label: String,
+    value: Option<f64>,
+    explanation: Option<String>,
+    dimension_name: Option<String>,
+}
+
+/// Read `payload` as a response of the code-based evaluator contract
+/// ([`REQUIRED_RESPONSE_MEMBERS`]).
+///
+/// An error response is read first: a function that reports an error for the unit has said
+/// it cannot rate it, whatever else it carried.
+fn stated_response(payload: &[u8]) -> LambdaResponse {
+    let answered = ::serde_json::from_slice::<::serde_json::Value>(payload).unwrap_or_default();
+    let text = |member: &str| {
+        answered
+            .get(member)
+            .and_then(::serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    if let (Some(code), Some(message)) = (text("errorCode"), text("errorMessage")) {
+        return LambdaResponse::Reported { code, message };
+    }
+    if let Some(label) = text("label") {
+        return LambdaResponse::Verdict(Verdict {
+            label,
+            value: answered
+                .get("value")
+                .and_then(::serde_json::Value::as_f64),
+            explanation: text("explanation"),
+            dimension_name: text("evaluationDimensionName"),
+        });
+    }
+    LambdaResponse::Invalid(invalid_response_message(&answered))
+}
+
+/// The sentence an answer that is no response of the contract is reported with: fixed
+/// text, then every required member of either response the answer left out, named
+/// `<response>.<member>`, in the order the contract declares them.
+fn invalid_response_message(answered: &::serde_json::Value) -> String {
+    let missing: Vec<String> = REQUIRED_RESPONSE_MEMBERS
+        .iter()
+        .filter(|(_, member)| answered.get(*member).is_none())
+        .map(|(response, member)| format!("'{response}.{member}': Field required"))
+        .collect();
+    format!("Invalid Lambda response: {}", missing.join(", "))
 }
 
 /// The span of this unit whose log event is missing: the first one, in trace order, that

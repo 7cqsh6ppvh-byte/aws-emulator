@@ -192,6 +192,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::state::validate_evaluator_instructions(&input.evaluator_config, &input.level)
             .map_err(CreateEvaluatorErrorModeled::ValidationException)?;
 
+        // A CODE-BASED evaluator evaluates by invoking the function its configuration
+        // names, so that function is resolved before the evaluator is written: an
+        // evaluator naming a function that is not there could never evaluate anything,
+        // and the refusal belongs to the create rather than to every later evaluation.
+        // Asked before the store is touched, so a refused request leaves nothing behind.
+        if let Some(lambda_arn) = crate::state::configured_evaluator_lambda(&input.evaluator_config)
+        {
+            if crate::state::lambda_function_is_absent(ctx, lambda_arn).await {
+                return Err(CreateEvaluatorErrorModeled::ValidationException(
+                    crate::state::evaluator_lambda_not_found(lambda_arn),
+                )
+                .into());
+            }
+        }
+
         let mut store = state.lock();
         // An evaluator whose deletion the clock has already made due is gone before this
         // call looks at the account's names, so the name it held is free for this create.

@@ -895,14 +895,19 @@ async fn the_inbound_authorizer_decides_whether_the_endpoint_answers() {
     // (authorizerType, status signed, status unsigned)
     let rows: [(&str, u16, u16); 4] = [
         // "AWS_IAM - Authorize with your Amazon Web Services IAM credentials": served for
-        // a request that presents one, refused for a request that presents none.
-        ("AWS_IAM", 200, 403),
+        // a request that presents one, and a request that presents none is UNAUTHENTICATED
+        // — a 401, which tells the caller to present a credential and retry, rather than a
+        // 403, which would say the credential it presented is not allowed.
+        ("AWS_IAM", 200, 401),
         // "NONE - No authorization": served either way.
         ("NONE", 200, 200),
         // A bearer-token authorizer this emulator verifies no token of: 501 rather than an
         // answer that would report an authorization nothing performed.
         ("CUSTOM_JWT", 501, 501),
-        ("AUTHENTICATE_ONLY", 501, 501),
+        // `AUTHENTICATE_ONLY` authenticates the caller and leaves the authorization
+        // decision to the gateway's interceptor, so an authenticated call is served and an
+        // unauthenticated one is the same 401 as above.
+        ("AUTHENTICATE_ONLY", 200, 401),
     ];
 
     for (index, (authorizer_type, signed_status, unsigned_status)) in rows.into_iter().enumerate() {
@@ -942,8 +947,8 @@ async fn the_inbound_authorizer_decides_whether_the_endpoint_answers() {
             "case {case:?} (unsigned): expected HTTP {unsigned_status}, got {status} ({answer})"
         );
         if unsigned_status != 200 {
-            let expected_code = if unsigned_status == 403 {
-                "AccessDeniedException"
+            let expected_code = if unsigned_status == 401 {
+                "UnauthorizedException"
             } else {
                 "NotImplemented"
             };

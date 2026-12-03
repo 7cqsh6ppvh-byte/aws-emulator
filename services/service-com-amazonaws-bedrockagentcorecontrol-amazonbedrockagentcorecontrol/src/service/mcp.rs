@@ -112,6 +112,11 @@ mod connector;
 /// the session of the gateway's role it presents, and what the called endpoint answered.
 mod role_signed_call;
 
+/// The INTERCEPTORS a gateway runs around a call on this surface: what each configured
+/// interceptor is handed and what the gateway does with what it answers; in a file of its
+/// own.
+mod interceptors;
+
 /// The media type JSON-RPC travels as on this wire when the client did not negotiate the
 /// event stream, and the one every endpoint-level answer carries.
 const JSON_CONTENT_TYPE: &str = "application/json";
@@ -173,7 +178,7 @@ const ALLOWED_METHOD: &str = "POST";
 /// the model gives them.
 const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
 /// See [`RESOURCE_NOT_FOUND`].
-const ACCESS_DENIED: &str = "AccessDeniedException";
+const UNAUTHORIZED: &str = "UnauthorizedException";
 /// See [`RESOURCE_NOT_FOUND`].
 const INTERNAL_SERVER: &str = "InternalServerException";
 
@@ -189,9 +194,16 @@ const NO_GATEWAY_HERE: &str = "No READY gateway of this account serves this endp
 const NO_SUCH_PATH: &str = "This gateway serves no resource at this path";
 
 /// What a request the gateway's inbound authorizer refuses is told.
-const NOT_AUTHORIZED: &str =
-    "This gateway authorizes inbound requests with AWS_IAM; the request carries no \
-     Amazon Web Services credential";
+const NOT_AUTHORIZED: &str = "Unauthorized";
+
+/// The refusal a request that presents NO credential is answered with.
+///
+/// Nothing authenticated the caller, which is a 401 and not a 403: a 401 tells a client to
+/// present a credential and retry, where a 403 tells it the credential it presented is not
+/// allowed to make the call.
+fn unauthenticated() -> RtResponse {
+    aws_error(401, UNAUTHORIZED, NOT_AUTHORIZED)
+}
 
 /// The auth schemes a request to a published gateway endpoint is verified under.
 ///
@@ -306,6 +318,49 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                 )
             }
         };
+
+        // Every interceptor attached at the REQUEST point runs BEFORE the call is served,
+        // in the order the gateway holds them: the body each one transforms is what the
+        // next one — and the target — is handed, and an answer one returns is what the
+        // caller reads, with nothing served behind it.
+        //
+        // The id the message arrived under is read first: an interception that cannot be
+        // applied is reported under the id of the call it was applied to.
+        let message_id = message
+            .get("id")
+            .filter(|id| id.is_string() || id.is_number())
+            .cloned()
+            .unwrap_or(Value::Null);
+        let mut intercepted = interceptors::InterceptedRequest {
+            http_method: req.method().to_string(),
+            path: addressed.transport_path.to_string(),
+            raw_body: String::from_utf8_lossy(body).to_string(),
+            body: message,
+            headers: request_headers(req),
+        };
+        for interceptor in gateway
+            .interceptors
+            .iter()
+            .filter(|interceptor| interceptor.runs_at(interceptors::POINT_REQUEST))
+        {
+            match interceptors::apply(ctx, interceptor, &intercepted, None).await {
+                interceptors::Intercepted::Unchanged => {}
+                interceptors::Intercepted::TransformedRequest(body) => {
+                    intercepted.raw_body = body.to_string();
+                    intercepted.body = body;
+                }
+                // The interceptor answered the call itself, which is how it denies one:
+                // the target is never reached.
+                interceptors::Intercepted::TransformedResponse(answer) => {
+                    return interception_answer(transport, answer)
+                }
+                interceptors::Intercepted::Failed { detail } => {
+                    return interception_failure(transport, &message_id, &detail)
+                }
+            }
+        }
+        let message = intercepted.body.clone();
+
         let Some(request) = JsonRpcRequest::of(&message) else {
             return jsonrpc_error(
                 transport,
@@ -322,16 +377,16 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
             return accepted();
         };
 
-        match request.method {
-            METHOD_INITIALIZE => jsonrpc_result(transport, id, gateway.initialize_result()),
-            METHOD_PING => jsonrpc_result(transport, id, json!({})),
+        let served = match request.method {
+            METHOD_INITIALIZE => jsonrpc_result_body(id, gateway.initialize_result()),
+            METHOD_PING => jsonrpc_result_body(id, json!({})),
             METHOD_TOOLS_LIST => {
                 let projected = gateway.projected_tools(ctx).await;
-                jsonrpc_result(transport, id, gateway.tools_list_result(&projected))
+                jsonrpc_result_body(id, gateway.tools_list_result(&projected))
             }
             METHOD_TOOLS_CALL => {
                 let projected = gateway.projected_tools(ctx).await;
-                match gateway.tool_call(request.params, &projected) {
+                match gateway.tool_call(request.params, &projected, &id) {
                     Ok(ResolvedCall::Lambda(call)) => {
                         let outcome = state::invoke_lambda_tool(
                             ctx,
@@ -340,7 +395,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                             Some(call.client_context),
                         )
                         .await;
-                        jsonrpc_result(transport, id, tool_call_result(outcome))
+                        jsonrpc_result_body(id, tool_call_result(outcome))
                     }
                     Ok(ResolvedCall::RestStage(call)) => {
                         let answer = rest_api_stage::invoke(
@@ -351,7 +406,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                             &call,
                         )
                         .await;
-                        jsonrpc_result(transport, id, stage_call_result(answer))
+                        jsonrpc_result_body(id, stage_call_result(answer))
                     }
                     Ok(ResolvedCall::Connector(call)) => {
                         let answer = connector::invoke(
@@ -362,8 +417,7 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                             &call,
                         )
                         .await;
-                        jsonrpc_result(
-                            transport,
+                        jsonrpc_result_body(
                             id,
                             connector_call_result(answer, call.service(), call.operation()),
                         )
@@ -372,25 +426,121 @@ impl<Eng: Send + Sync + 'static> GatewayMcpSurface<Eng> {
                     // reports inside the result; one the JSON-RPC exchange cannot read at
                     // all is a protocol failure.
                     Err(ToolCallRefusal::Tool(message)) => {
-                        jsonrpc_result(transport, id, tool_error_result(message))
+                        jsonrpc_result_body(id, tool_error_result(message))
                     }
                     Err(ToolCallRefusal::Protocol(message)) => {
-                        jsonrpc_error(transport, 200, id, INVALID_PARAMS, &message)
+                        jsonrpc_error_body(id, INVALID_PARAMS, &message)
                     }
                 }
             }
             // Everything else, including a notification method that arrived WITH an id:
             // a request for something that has no response is no method to call.
-            other => jsonrpc_error(
-                transport,
-                200,
+            other => jsonrpc_error_body(
                 id,
                 METHOD_NOT_FOUND,
                 &format!("Method not found: {}", bounded(other)),
             ),
+        };
+
+        // Every interceptor attached at the RESPONSE point then runs over the answer the
+        // gateway has buffered for the caller, in the same order, and the answer each one
+        // transforms is what the next one — and the caller — reads.
+        let mut answer = interceptors::InterceptedResponse {
+            status: ANSWERED_STATUS,
+            body: served,
+            streaming: transport == Transport::EventStream,
+        };
+        for interceptor in gateway
+            .interceptors
+            .iter()
+            .filter(|interceptor| interceptor.runs_at(interceptors::POINT_RESPONSE))
+        {
+            match interceptors::apply(ctx, interceptor, &intercepted, Some(&answer)).await {
+                // At this point the call has been served, so a request the interceptor
+                // transforms has nothing left to transform.
+                interceptors::Intercepted::Unchanged
+                | interceptors::Intercepted::TransformedRequest(_) => {}
+                interceptors::Intercepted::TransformedResponse(transformed) => {
+                    answer = interceptors::InterceptedResponse {
+                        streaming: answer.streaming,
+                        ..transformed
+                    };
+                }
+                interceptors::Intercepted::Failed { detail } => {
+                    return interception_failure(transport, &message_id, &detail)
+                }
+            }
         }
+        interception_answer(transport, answer)
     }
 }
+
+/// The status a JSON-RPC exchange this surface SERVED is answered under: the exchange
+/// happened, whatever the message in it reports.
+const ANSWERED_STATUS: u16 = 200;
+
+/// The answer an interceptor produced, on the transport the caller negotiated.
+fn interception_answer(
+    transport: Transport,
+    answer: interceptors::InterceptedResponse,
+) -> RtResponse {
+    jsonrpc_response(transport, answer.status, &answer.body)
+}
+
+/// What a call whose interceptor did not answer under the interceptor contract is answered
+/// with.
+///
+/// The interception is part of serving the call, so a failure of it is a failure of the
+/// call: the gateway answers the exchange it was given — under the id the call arrived
+/// with — reporting the tool error an interception that could not be applied is, at the
+/// status a failure inside the gateway carries. The detail is logged rather than handed to
+/// the caller: it is the interceptor's own, not the caller's.
+fn interception_failure(transport: Transport, id: &Value, detail: &str) -> RtResponse {
+    ::tracing::warn!(detail, "a gateway interceptor's output could not be applied");
+    jsonrpc_response(
+        transport,
+        INTERCEPTION_FAILED_STATUS,
+        &jsonrpc_result_body(
+            id.clone(),
+            tool_error_result(INTERCEPTION_FAILED.to_string()),
+        ),
+    )
+}
+
+/// The status an interception that could not be applied is answered under: the failure is
+/// the gateway's own, not the request's.
+const INTERCEPTION_FAILED_STATUS: u16 = 500;
+
+/// What a caller is told when an interceptor's output could not be applied. It carries
+/// nothing of the interceptor's own answer: a caller branches on the exception it names.
+const INTERCEPTION_FAILED: &str =
+    "InterceptorException - Received invalid response from interceptor";
+
+/// The caller's own request headers, as an interceptor's input carries them: one member
+/// per header, lowercased as HTTP carries it, with the values of a repeated header joined
+/// the way HTTP folds them.
+///
+/// The headers that carry the CALLER'S CREDENTIAL are withheld
+/// ([`WITHHELD_FROM_INTERCEPTORS`]). An interceptor is a function a gateway's configuration
+/// names, so handing it the caller's credential would hand that credential to
+/// configuration-chosen code; what an interceptor exists to read is the request, and the
+/// request is everything else.
+fn request_headers(req: &RtRequest) -> Map<String, Value> {
+    let mut headers = Map::new();
+    for name in req.headers().iter().map(|(name, _)| name) {
+        let name = name.to_ascii_lowercase();
+        if WITHHELD_FROM_INTERCEPTORS.contains(&name.as_str()) {
+            continue;
+        }
+        let folded: Vec<&str> = req.headers().get_all(&name).collect();
+        headers.insert(name, json!(folded.join(", ")));
+    }
+    headers
+}
+
+/// The request headers no interceptor is handed: the ones a caller's credential travels in
+/// — the signature or bearer token itself, and the session token beside it.
+const WITHHELD_FROM_INTERCEPTORS: &[&str] = &["authorization", "x-amz-security-token"];
 
 /// Which gateway a request to a published gateway endpoint addresses, read off the two
 /// forms a gateway's `gatewayUrl` can carry ([`state::published_gateway_url`]).
@@ -471,15 +621,22 @@ struct ServingGateway {
     region: String,
     /// The role the gateway makes a call to a target as (`roleArn`).
     role_arn: String,
+    /// The gateway's own id, which the client context of a target invocation names.
+    gateway_id: String,
+    /// The interceptors configured on the gateway, in the order it holds them
+    /// ([`interceptors::ConfiguredInterceptor`]).
+    interceptors: Vec<interceptors::ConfiguredInterceptor>,
 }
 
 /// One tool of one target, as the gateway aggregates it.
 #[derive(Debug)]
 struct GatewayTool {
-    /// `<targetName>___<toolName>`, the name the gateway reports and a caller calls.
+    /// `<targetName>___<toolName>`, the name the gateway reports, a caller calls and the
+    /// target's own invocation is told.
     qualified_name: String,
-    /// The tool's own name on its target, which the target's handler is told.
-    tool_name: String,
+    /// The id of the TARGET the tool belongs to, which the client context of its
+    /// invocation names.
+    target_id: String,
     /// The tool as its target declares it.
     definition: ToolDefinition,
     /// The function the tool's call is an invocation of.
@@ -539,7 +696,7 @@ impl ServingGateway {
             for definition in declared {
                 tools.push(GatewayTool {
                     qualified_name: state::qualified_tool_name(&target.name, &definition.name),
-                    tool_name: definition.name.clone(),
+                    target_id: target.target_id.clone(),
                     definition: definition.clone(),
                     lambda_arn: lambda_arn.to_string(),
                 });
@@ -558,6 +715,10 @@ impl ServingGateway {
                 .unwrap_or(state::DEFAULT_REGION)
                 .to_string(),
             role_arn: gateway.role_arn.clone(),
+            gateway_id: gateway.gateway_id.clone(),
+            interceptors: interceptors::ConfiguredInterceptor::of(
+                gateway.interceptor_configurations.as_ref(),
+            ),
         }
     }
 
@@ -577,16 +738,21 @@ impl ServingGateway {
             // (`AuthorizerType`'s own documentation), so a request that presents none is
             // refused before anything is served. Only PRESENCE is read here: the
             // signature over a presented credential is verified by the emulator itself.
-            state::AUTHORIZER_TYPE_AWS_IAM => {
-                (!carries_sigv4_credential(req)).then(|| aws_error(403, ACCESS_DENIED, NOT_AUTHORIZED))
+            //
+            // "AUTHENTICATE_ONLY" admits the AUTHENTICATED caller and makes no
+            // authorization decision of its own: the request has to carry a credential
+            // just the same, and what is then allowed is left to the gateway's request
+            // interceptor, which runs with the call in hand and can answer the caller
+            // itself.
+            state::AUTHORIZER_TYPE_AWS_IAM | state::AUTHORIZER_TYPE_AUTHENTICATE_ONLY => {
+                (!carries_sigv4_credential(req)).then(unauthenticated)
             }
             // "NONE - No authorization".
             state::AUTHORIZER_TYPE_NONE => None,
-            // `CUSTOM_JWT` ("Authorize with a bearer token") and `AUTHENTICATE_ONLY` admit
-            // a request on a bearer token this emulator verifies no signature of, so
-            // there is nothing here that can tell an authorized caller from any other
-            // one, and admitting every caller would report an authorization nothing
-            // performed.
+            // `CUSTOM_JWT` ("Authorize with a bearer token") admits a request on a bearer
+            // token this emulator verifies no signature of, so there is nothing here that
+            // can tell an authorized caller from any other one, and admitting every caller
+            // would report an authorization nothing performed.
             other => Some(aws_error(
                 501,
                 NOT_IMPLEMENTED,
@@ -684,10 +850,15 @@ impl ServingGateway {
     }
 
     /// Resolve a `tools/call` against this gateway's tools, or say why it names none.
+    ///
+    /// `message_id` is the JSON-RPC id of the `tools/call`, which the client context of a
+    /// Lambda target's invocation names, so the function can tell which MCP message it is
+    /// serving.
     fn tool_call(
         &self,
         params: Option<&Value>,
         projected: &[rest_api_stage::RestStageTool],
+        message_id: &Value,
     ) -> Result<ResolvedCall, ToolCallRefusal> {
         let name = params
             .and_then(|params| params.get("name"))
@@ -748,7 +919,7 @@ impl ServingGateway {
         Ok(ResolvedCall::Lambda(ToolCall {
             lambda_arn: tool.lambda_arn.clone(),
             payload: arguments.to_string().into_bytes(),
-            client_context: tool_client_context(&tool.tool_name),
+            client_context: tool_client_context(self, tool, message_id),
         }))
     }
 }
@@ -819,16 +990,60 @@ fn missing_required_fields_message(missing: &[String]) -> String {
     )
 }
 
-/// The `ClientContext` a tool invocation carries, so the function knows which of its
-/// tools was called: a base64 JSON object whose `custom` member names the tool, which is
-/// where a Lambda handler reads client context from.
-fn tool_client_context(tool_name: &str) -> String {
-    let context = json!({"custom": {TOOL_NAME_CONTEXT_KEY: tool_name}});
+/// The `ClientContext` a tool invocation carries: a base64 JSON object whose `custom`
+/// member tells the function WHICH call it is serving — the gateway and the target that
+/// routed it, the QUALIFIED name of the tool that was called (`<targetName>___<toolName>`,
+/// the only name a gateway advertises and a caller can invoke), the id of the MCP message
+/// the call arrived as, and the revision of this metadata contract.
+///
+/// A function serving several tools, or several targets' identically named tools, tells
+/// them apart by exactly these values, and code that splits the qualified name on the
+/// separator needs the qualified name rather than the schema's bare one.
+fn tool_client_context(
+    gateway: &ServingGateway,
+    tool: &GatewayTool,
+    message_id: &Value,
+) -> String {
+    let context = json!({"custom": {
+        GATEWAY_ID_CONTEXT_KEY: gateway.gateway_id,
+        TARGET_ID_CONTEXT_KEY: tool.target_id,
+        TOOL_NAME_CONTEXT_KEY: tool.qualified_name,
+        MCP_MESSAGE_ID_CONTEXT_KEY: message_id_text(message_id),
+        AWS_REQUEST_ID_CONTEXT_KEY: ::service_common::query_error_envelope::new_request_id(),
+        MESSAGE_VERSION_CONTEXT_KEY: CLIENT_CONTEXT_MESSAGE_VERSION,
+    }});
     ::aws_smithy_types::base64::encode(context.to_string())
 }
 
-/// The `clientContext.custom` key the called tool's name travels in.
+/// How the client context spells the id of the MCP message: a string id as itself and a
+/// number as its own spelling, because `ClientContext`'s custom values are strings and a
+/// JSON-RPC id is "a String, Number, or NULL value".
+fn message_id_text(message_id: &Value) -> String {
+    match message_id {
+        Value::String(id) => id.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The `clientContext.custom` keys a gateway names a target invocation by.
 const TOOL_NAME_CONTEXT_KEY: &str = "bedrockAgentCoreToolName";
+/// See [`TOOL_NAME_CONTEXT_KEY`].
+const GATEWAY_ID_CONTEXT_KEY: &str = "bedrockAgentCoreGatewayId";
+/// See [`TOOL_NAME_CONTEXT_KEY`].
+const TARGET_ID_CONTEXT_KEY: &str = "bedrockAgentCoreTargetId";
+/// See [`TOOL_NAME_CONTEXT_KEY`].
+const MCP_MESSAGE_ID_CONTEXT_KEY: &str = "bedrockAgentCoreMcpMessageId";
+/// The `clientContext.custom` key carrying the id of the GATEWAY's own request, which is
+/// what correlates one routed call with the gateway's record of it: a fresh correlation id
+/// per call, in the form this tree mints one in
+/// ([`::service_common::query_error_envelope::new_request_id`]).
+const AWS_REQUEST_ID_CONTEXT_KEY: &str = "bedrockAgentCoreAwsRequestId";
+/// See [`TOOL_NAME_CONTEXT_KEY`].
+const MESSAGE_VERSION_CONTEXT_KEY: &str = "bedrockAgentCoreMessageVersion";
+
+/// The revision of the client-context metadata contract a gateway states beside the call
+/// it routed.
+const CLIENT_CONTEXT_MESSAGE_VERSION: &str = "1.0";
 
 /// A `tools/call` result built from what Lambda answered.
 ///
@@ -1175,14 +1390,20 @@ fn accepts_event_stream(req: &RtRequest) -> bool {
     })
 }
 
-/// A JSON-RPC response carrying a result, at HTTP 200: the exchange succeeded, whatever
-/// the tool behind it reported.
-fn jsonrpc_result(transport: Transport, id: Value, result: Value) -> RtResponse {
-    jsonrpc_response(
-        transport,
-        200,
-        &json!({"jsonrpc": JSONRPC_VERSION, "id": id, "result": result}),
-    )
+/// The MESSAGE a JSON-RPC response carrying a result is, before any transport carries it
+/// and before the gateway's RESPONSE interceptors have seen it.
+fn jsonrpc_result_body(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": JSONRPC_VERSION, "id": id, "result": result})
+}
+
+/// The MESSAGE a JSON-RPC response carrying an error object is (JSON-RPC 2.0 §5.1), for
+/// the same reason as [`jsonrpc_result_body`].
+fn jsonrpc_error_body(id: Value, code: i64, message: &str) -> Value {
+    json!({
+        "jsonrpc": JSONRPC_VERSION,
+        "id": id,
+        "error": {"code": code, "message": message},
+    })
 }
 
 /// A JSON-RPC response carrying an error object (JSON-RPC 2.0 §5.1).
@@ -1219,10 +1440,7 @@ fn event_stream_response(status: u16, body: &Value) -> RtResponse {
     let framed = format!(
         "event: {EVENT_STREAM_MESSAGE_EVENT}\ndata: {body}\n\n"
     );
-    let mut answer = RtResponse::new(
-        StatusCode::try_from(status).expect("the status is a constant of this module"),
-        SdkBody::from(framed),
-    );
+    let mut answer = RtResponse::new(answered_status(status), SdkBody::from(framed));
     let headers = answer.headers_mut();
     headers.insert("content-type", EVENT_STREAM_CONTENT_TYPE);
     // An event stream is a live exchange, never a document to be held: SSE states that a
@@ -1253,14 +1471,25 @@ fn aws_error(status: u16, code: &str, message: &str) -> RtResponse {
 
 /// One JSON answer on this wire.
 fn json_response(status: u16, body: &Value) -> RtResponse {
-    let mut answer = RtResponse::new(
-        StatusCode::try_from(status).expect("the status is a constant of this module"),
-        SdkBody::from(body.to_string()),
-    );
+    let mut answer = RtResponse::new(answered_status(status), SdkBody::from(body.to_string()));
     answer
         .headers_mut()
         .insert("content-type", JSON_CONTENT_TYPE);
     answer
+}
+
+/// `status` as the status an answer carries.
+///
+/// Every status this module names is one it can answer with; a value that is NOT an HTTP
+/// status is answered as the failure inside the gateway it is, because nothing here can
+/// frame a response under it. No panic: an answer's status is not always a constant of this
+/// module — an interceptor's own answer carries one it stated ([`interceptors`]).
+fn answered_status(status: u16) -> StatusCode {
+    StatusCode::try_from(status).unwrap_or_else(|_| {
+        ::tracing::warn!(status, "a gateway answer stated no HTTP status");
+        StatusCode::try_from(INTERCEPTION_FAILED_STATUS)
+            .expect("the fallback status is a constant of this module")
+    })
 }
 
 /// `value` as a message quotes it: ASCII graphic characters only and at most

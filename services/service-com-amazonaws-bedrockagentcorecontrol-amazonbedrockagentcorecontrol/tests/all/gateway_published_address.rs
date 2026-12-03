@@ -410,14 +410,14 @@ async fn the_published_address_is_served_and_the_transport_path_join_is_idempote
             let case = format!("{} / unsigned {row}", caller.case());
             let (status, answer) = mcp(&router, &host, &row, false).await;
             assert_eq!(
-                status, 403,
-                "case {case:?}: an AWS_IAM gateway refuses a request carrying no credential, \
-                 got {status} ({answer})"
+                status, 401,
+                "case {case:?}: an AWS_IAM gateway refuses a request carrying no credential as \
+                 unauthenticated, got {status} ({answer})"
             );
             assert_eq!(
                 text(&answer, "__type"),
-                "AccessDeniedException",
-                "case {case:?}: expected the access-denied envelope, got {answer}"
+                "UnauthorizedException",
+                "case {case:?}: expected the unauthenticated envelope, got {answer}"
             );
         }
     }

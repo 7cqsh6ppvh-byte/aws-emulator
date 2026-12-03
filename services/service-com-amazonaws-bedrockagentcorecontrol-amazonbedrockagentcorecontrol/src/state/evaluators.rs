@@ -17,9 +17,10 @@
 use super::*;
 
 use crate::ops::types::{
-    CreateEvaluatorInput, CreateEvaluatorOutput, DeleteEvaluatorOutput, EvaluatorConfig,
-    EvaluatorReference, GetEvaluatorOutput, LlmAsAJudgeEvaluatorConfig, RatingScale,
-    UpdateEvaluatorInput, UpdateEvaluatorOutput, ValidationException, ValidationExceptionField,
+    CodeBasedEvaluatorConfig, CreateEvaluatorInput, CreateEvaluatorOutput, DeleteEvaluatorOutput,
+    EvaluatorConfig, EvaluatorReference, GetEvaluatorOutput, LlmAsAJudgeEvaluatorConfig,
+    RatingScale, UpdateEvaluatorInput, UpdateEvaluatorOutput, ValidationException,
+    ValidationExceptionField,
 };
 
 /// The ARN resource type an evaluator carries: `CustomEvaluatorArn` ends in
@@ -142,6 +143,45 @@ pub fn evaluator_locked_conflict(evaluator_id: &str) -> ConflictException {
             "{EVALUATOR_LABEL} {evaluator_id} is referenced by an active online evaluation \
              configuration and cannot be modified."
         )),
+    }
+}
+
+/// The member of a code-based configuration a refusal over the function it names points at,
+/// both in the `fieldList` entry the refusal carries and in the sentence that names it:
+/// `lambdaArn` is the member of `LambdaEvaluatorConfig` that holds the function
+/// (`smithy_query shape=CodeBasedEvaluatorConfig,LambdaEvaluatorConfig`), reached through the
+/// `evaluatorConfig` member of the request.
+const EVALUATOR_LAMBDA_ARN_MEMBER: &str = "evaluatorConfig.codeBased.lambdaConfig.lambdaArn";
+
+/// The modelled validation error for a code-based evaluator whose configuration names a
+/// function Lambda does not hold.
+///
+/// The sentence is this tree's one wording for a reference to a function of another service
+/// that resolves to nothing ([`super::lambda_function_not_found`]): it identifies the missing
+/// resource, quotes the identifier the request supplied verbatim, and states the one remedy
+/// the caller has. What differs is the member it is reported over, which is where THIS
+/// request carries the function.
+pub fn evaluator_lambda_not_found(lambda_arn: &str) -> ValidationException {
+    ValidationException {
+        field_list: Some(vec![ValidationExceptionField {
+            name: EVALUATOR_LAMBDA_ARN_MEMBER.to_string(),
+            message: super::LAMBDA_FUNCTION_ABSENT.to_string(),
+        }]),
+        ..super::lambda_function_not_found(lambda_arn)
+    }
+}
+
+/// The function a code-based evaluator configuration evaluates with, or `None` for a
+/// configuration that names no function (an LLM-as-a-Judge or a derived evaluator).
+///
+/// An evaluator the service has to INVOKE a function for is unusable if that function is not
+/// there, so the function is resolved wherever such a configuration is written.
+pub fn configured_evaluator_lambda(config: &EvaluatorConfig) -> Option<&str> {
+    match config {
+        EvaluatorConfig::codeBased(CodeBasedEvaluatorConfig::lambdaConfig(configured)) => {
+            Some(configured.lambda_arn.as_str())
+        }
+        EvaluatorConfig::llmAsAJudge(_) | EvaluatorConfig::Derived(_) => None,
     }
 }
 
