@@ -32,7 +32,10 @@
 //! `state::HarvestJobRecord::materialise_due_transitions`). Once that window ends the job
 //! owes its EXPORT: the manifests it names are written beneath the destination's path and
 //! the job reaches `COMPLETED`, or `FAILED` where the destination could not take them (see
-//! `state::harvest_export`).
+//! `state::harvest_export`). Because a replay REPORTS a stored job, this operation settles
+//! what the clock already owed the harvest jobs of the addressed channel before it answers
+//! (`state::harvest_export::settle_due_harvests`), so the status, `ModifiedAt` and entity
+//! tag a retry receives are the ones a read of that same job reports.
 //!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken".
@@ -344,6 +347,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.destination.s3_destination.bucket_name,
         );
 
+        // Only what the clock already owed, settled FIRST — like every other handler of
+        // this service that reports or acts on a harvest job's status
+        // (`state::harvest_export::settle_due_harvests`). This operation REPORTS a stored
+        // job whenever a repeat under a `ClientToken` already spent replays the job that
+        // token created, so the status, `ModifiedAt` and entity tag it answers with are
+        // decided by the clock and never by which operation looked. The jobs it could
+        // report are every job of the CHANNEL — the namespace the token is resolved over,
+        // so the replayed job may sit under any endpoint of it — and the settle is done
+        // before this service's store is held, because carrying an export out reaches the
+        // object store's own front door.
+        crate::state::harvest_export::settle_due_harvests(
+            &*self.engine,
+            ctx,
+            crate::state::harvest_export::HarvestScope::channel(
+                &region,
+                &input.channel_group_name,
+                &input.channel_name,
+            ),
+            crate::state::now(),
+        )
+        .await;
+
         let mut store = state.lock();
         let Some(group) = store.channel_group_mut(&region, &input.channel_group_name) else {
             return Err(CreateHarvestJobErrorModeled::ResourceNotFoundException(
@@ -436,10 +461,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`crate::state::Channel::harvest_jobs`), and the same collection the name half
         // of this decision is judged against below. Scoped to the addressed endpoint's
         // map instead, a token already spent on a job under a sibling endpoint would be
-        // read as fresh and mint a second job under one token. The replay answers from
-        // the stored record, so it reports exactly what the first attempt stored; it
-        // advances no clock of its own (a job's due transitions are materialised by the
-        // operations that report it).
+        // read as fresh and mint a second job under one token. The replay answers from the
+        // stored record, which the settle above has brought up to the instant it is read
+        // at, so a retry and a `GetHarvestJob` on the same job cannot disagree about the
+        // status, `ModifiedAt` or the entity tag they report.
         match crate::state::match_client_token(
             input.client_token.as_deref(),
             &fingerprint,

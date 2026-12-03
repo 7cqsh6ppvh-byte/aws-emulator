@@ -125,6 +125,20 @@ impl<'a> HarvestScope<'a> {
         }
     }
 
+    /// Every job of one CHANNEL — the namespace a harvest job's identity lives in
+    /// ([`Channel::harvest_jobs`]), which is the collection `CreateHarvestJob` resolves a
+    /// repeated `ClientToken` over: the job a replay reports may sit under any endpoint of
+    /// the channel the request addressed, whichever endpoint the repeat names.
+    pub fn channel(region: &'a str, group: &'a str, channel: &'a str) -> Self {
+        Self {
+            region,
+            group,
+            channel: Some(channel),
+            endpoint: None,
+            job: None,
+        }
+    }
+
     /// Every job of one origin endpoint — what an update to that endpoint is judged
     /// against.
     pub fn endpoint(region: &'a str, group: &'a str, channel: &'a str, endpoint: &'a str) -> Self {

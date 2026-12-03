@@ -17,19 +17,28 @@
 //! 3. Without that token every request is its own create, and a name already taken stays
 //!    the `RESOURCE_ALREADY_EXISTS` conflict: idempotency is about the token, never about
 //!    the name.
+//! 4. A replay REPORTS a stored job, so what it reports about that job is decided by the
+//!    CLOCK and not by which operation looked: the `Status`, `ModifiedAt`, `ErrorMessage`
+//!    and `ETag` a retry answers with are the ones the matching `GetHarvestJob` reports at
+//!    the same instant, and the entity tag it hands back is the committed one — a
+//!    conditional `CancelHarvestJob` presenting it is judged on the job's status rather
+//!    than refused as stale.
 //!
-//! The same three rules at the channel-group, channel and origin-endpoint levels are
+//! The first three rules at the channel-group, channel and origin-endpoint levels are
 //! covered by `control_plane_validation`; this suite is the harvest-job row of each.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 // The crate's shared test harness: the control-plane client and its error-envelope reader
-// (`channel_lifecycle`) and the one `CreateHarvestJob` body plus its schedule clock
-// (`rejection_rule_and_negative_paths`).
+// (`channel_lifecycle`), the one `CreateHarvestJob` body plus its schedule clock
+// (`rejection_rule_and_negative_paths`) and the one precondition header every conditional
+// writer of this service binds (`shared_entity_tag_precondition`).
 use crate::channel_lifecycle::{error_type, Emulator};
 use crate::rejection_rule_and_negative_paths::{epoch_seconds_from_now, harvest_body};
+use crate::shared_entity_tag_precondition::IF_MATCH;
 
 /// The hierarchy every case hangs its jobs off, all matching the model's `ResourceName`
 /// pattern `^[a-zA-Z0-9_-]+$`.
@@ -553,4 +562,220 @@ async fn without_the_client_token_each_create_is_its_own_request() {
         4,
         "case \"a taken name\": a refused create must store nothing"
     );
+}
+
+/// The statuses of `HarvestJobStatus` the rows below reach (the model's enum is
+/// `QUEUED | IN_PROGRESS | CANCELLED | COMPLETED | FAILED`).
+const QUEUED: &str = "QUEUED";
+const IN_PROGRESS: &str = "IN_PROGRESS";
+const FAILED: &str = "FAILED";
+const CANCELLED: &str = "CANCELLED";
+
+/// The job RULE 4's rows create, in the suite's own `ResourceName` shape.
+const SETTLING_JOB: &str = "hji-settling-job";
+
+/// How often a retry is repeated while the clock is left to move the job on, and how many
+/// times it may be: the budget spans far more than the two spans the emulator owes a job
+/// whose window had already closed, so a row that never settles failed for the rule rather
+/// than for how fast the host runs.
+const REPLAY_INTERVAL: Duration = Duration::from_millis(50);
+const REPLAY_LIMIT: u32 = 600;
+
+/// One row of RULE 4: the window a job is scheduled for, and the status the clock owes it
+/// of its own accord once that window's instants have passed.
+#[derive(Debug, Clone, Copy)]
+struct Settling {
+    label: &'static str,
+    /// The window's two ends, as offsets in seconds from the instant the row runs.
+    start_offset: f64,
+    end_offset: f64,
+    /// The status the clock takes the job to, which the replay must report.
+    settled: &'static str,
+}
+
+/// Windows spanning what the clock can owe a job by the time a retry arrives: nothing at
+/// all, the `QUEUED` -> `IN_PROGRESS` transition the start of the window owes, and that
+/// transition plus the export the end of the window owes. This assembly mounts no object
+/// store for an export to be written to, so every row whose window has closed ends
+/// `FAILED` (`tests/all/harvest_export.rs` is the suite for the export and the `COMPLETED`
+/// it earns).
+const SETTLING_WINDOWS: &[Settling] = &[
+    Settling {
+        label: "a window that opens an hour from now, so the clock owes the job nothing",
+        start_offset: 3600.0,
+        end_offset: 7200.0,
+        settled: QUEUED,
+    },
+    Settling {
+        label: "a window that is open as the job is created",
+        start_offset: 0.0,
+        end_offset: 3600.0,
+        settled: IN_PROGRESS,
+    },
+    Settling {
+        label: "a window that opened an hour ago and is still open",
+        start_offset: -3600.0,
+        end_offset: 3600.0,
+        settled: IN_PROGRESS,
+    },
+    Settling {
+        label: "a window that closed an hour before the job was created",
+        start_offset: -7200.0,
+        end_offset: -3600.0,
+        settled: FAILED,
+    },
+    Settling {
+        label: "a one-second window that opens as the job is created",
+        start_offset: 0.0,
+        end_offset: 1.0,
+        settled: FAILED,
+    },
+];
+
+/// RULE 4 — the replay reports the job as the CLOCK has it, and hands back the committed
+/// entity tag.
+#[tokio::test]
+async fn a_replay_reports_the_job_the_clock_has_rather_than_the_one_the_create_stored() {
+    for (index, row) in SETTLING_WINDOWS.iter().enumerate() {
+        let label = row.label;
+        let emulator = emulator_with_endpoint(label).await;
+        // One window per row, computed once: every attempt sends the SAME schedule, which
+        // is what makes each repeat a retry rather than a different request.
+        let now = epoch_seconds_from_now(0.0).floor();
+        let mut body = harvest_body(
+            now + row.start_offset,
+            now + row.end_offset,
+            &[PUBLISHED_MANIFESTS[0]],
+        );
+        body["HarvestJobName"] = json!(SETTLING_JOB);
+        let token = format!("settling-client-token-{index}");
+
+        let (status, first) = create(&emulator, body.clone(), Some(&token)).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the first create expected 200, got {status} {first}"
+        );
+        assert_eq!(
+            first["Status"],
+            json!(QUEUED),
+            "case {label:?}: a job is accepted QUEUED, got {first}"
+        );
+
+        // The RETRY is the only call made while the clock works: no read touches the job,
+        // so a status other than the one the create stored is one the retry itself
+        // settled. The loop waits for the CONDITION — the status the row's schedule owes —
+        // rather than for a fixed time.
+        let mut replay = Value::Null;
+        for attempt in 0..=REPLAY_LIMIT {
+            if attempt > 0 {
+                tokio::time::sleep(REPLAY_INTERVAL).await;
+            }
+            let (status, answer) = create(&emulator, body.clone(), Some(&token)).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: an identical retry expected a 200 replay, got {status} {answer}"
+            );
+            replay = answer;
+            if replay["Status"] == json!(row.settled) {
+                break;
+            }
+        }
+        assert_eq!(
+            replay["Status"],
+            json!(row.settled),
+            "case {label:?}: the replay must report the status the clock owes the job, got \
+             {replay}"
+        );
+
+        // It is still the one job the first attempt created: a retry replays, it never
+        // mints.
+        for member in [
+            "HarvestJobName",
+            "Arn",
+            "CreatedAt",
+            "ScheduleConfiguration",
+            "HarvestedManifests",
+            "Destination",
+        ] {
+            assert_eq!(
+                replay[member], first[member],
+                "case {label:?}: a retry must still answer with the first job's {member}, got \
+                 {} where {} was answered",
+                replay[member], first[member]
+            );
+        }
+        let jobs = stored_jobs(&emulator, label).await;
+        assert_eq!(
+            jobs.len(),
+            1,
+            "case {label:?}: however often a create is retried it must leave ONE job, got \
+             {jobs:?}"
+        );
+
+        // Two readers of one record, and the clock decides what both see: the members the
+        // clock governs are the same in the replay and in the read.
+        let (status, read) = read_job(&emulator, SETTLING_JOB).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetHarvestJob on the replayed job expected 200, got {status} {read}"
+        );
+        for member in ["Status", "ModifiedAt", "ETag", "ErrorMessage"] {
+            assert_eq!(
+                read[member], replay[member],
+                "case {label:?}: the replay and the read must agree on {member}, got {} where \
+                 {} was replayed",
+                read[member], replay[member]
+            );
+        }
+
+        // The entity tag the replay handed back is the COMMITTED one: a conditional
+        // `CancelHarvestJob` presenting it is judged on the job's STATUS, and never refused
+        // as a stale tag (409 `ConflictException` / `CONFLICTING_OPERATION`).
+        let tag = replay["ETag"].as_str().unwrap_or_default().to_string();
+        assert!(
+            !tag.is_empty(),
+            "case {label:?}: the replay must report the job's entity tag, got {replay}"
+        );
+        let (status, answer) = emulator
+            .call_with_headers(
+                "PUT",
+                &format!("{}/{SETTLING_JOB}", collection()),
+                None,
+                &[(IF_MATCH, tag.as_str())],
+            )
+            .await;
+        if row.settled == FAILED {
+            // A job whose WORK the clock has ended is ineligible for cancellation — a
+            // verdict on the job's status, which is only reached once the presented tag has
+            // been accepted.
+            assert_eq!(
+                status, 400,
+                "case {label:?}: cancelling a job the clock has ended expected 400, got \
+                 {status} {answer}"
+            );
+            assert_eq!(
+                answer["ValidationExceptionType"],
+                json!("HARVEST_JOB_INELIGIBLE_FOR_CANCELLATION"),
+                "case {label:?}: expected the ineligible-for-cancellation refusal, got {answer}"
+            );
+        } else {
+            assert_eq!(
+                status, 200,
+                "case {label:?}: the tag the replay reported is the committed one, so the \
+                 conditional cancellation must be accepted, got {status} {answer}"
+            );
+            let (status, cancelled) = read_job(&emulator, SETTLING_JOB).await;
+            assert_eq!(
+                status, 200,
+                "case {label:?}: reading the cancelled job expected 200, got {status} \
+                 {cancelled}"
+            );
+            assert_eq!(
+                cancelled["Status"],
+                json!(CANCELLED),
+                "case {label:?}: an accepted cancellation must be what the read reports, got \
+                 {cancelled}"
+            );
+        }
+    }
 }
