@@ -176,7 +176,13 @@ pub const PROCUREMENT_PORTAL_ENV_VALUES: &[&str] = &["PROD", "TEST"];
 
 
 /// The values `ProcurementPortalName` accepts on the wire.
-pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "SAP_BUSINESS_NETWORK"];
+///
+/// From this crate's overlay model (`smithy-model/local-additions.json`, see
+/// `smithy-model/LOCAL-ADDITIONS.md`): the wire admits two portals the published snapshot
+/// does not declare, so the set is the overlay's, listed here as the generated constants
+/// are — alphabetically, which is not the order a refusal states them in.
+pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] =
+    &["COUPA", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
 
 
 /// The values `ProcurementPortalPreferenceStatus` accepts on the wire.

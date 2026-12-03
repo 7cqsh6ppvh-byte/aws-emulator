@@ -1,0 +1,360 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.invoicing#CreateProcurementPortalPreferenceRequest": {
+      "type": "structure",
+      "members": {
+        "ProcurementPortalName": {
+          "target": "com.amazonaws.invoicing#ProcurementPortalName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "BuyerDomain": {
+          "target": "com.amazonaws.invoicing#BuyerDomain",
+          "traits": { "smithy.api#required": {} }
+        },
+        "BuyerIdentifier": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupplierDomain": {
+          "target": "com.amazonaws.invoicing#SupplierDomain",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupplierIdentifier": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Selector": {
+          "target": "com.amazonaws.invoicing#ProcurementPortalPreferenceSelector"
+        },
+        "ProcurementPortalSharedSecret": {
+          "target": "com.amazonaws.invoicing#SensitiveBasicStringWithoutSpace"
+        },
+        "ProcurementPortalInstanceEndpoint": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace"
+        },
+        "TestEnvPreference": {
+          "target": "com.amazonaws.invoicing#TestEnvPreferenceInput"
+        },
+        "EinvoiceDeliveryEnabled": {
+          "target": "smithy.api#Boolean",
+          "traits": { "smithy.api#required": {} }
+        },
+        "EinvoiceDeliveryPreference": {
+          "target": "com.amazonaws.invoicing#EinvoiceDeliveryPreference"
+        },
+        "PurchaseOrderRetrievalEnabled": {
+          "target": "smithy.api#Boolean",
+          "traits": { "smithy.api#required": {} }
+        },
+        "MarketplacePunchOutEnabled": { "target": "smithy.api#Boolean" },
+        "MarketplacePunchOutPreference": {
+          "target": "com.amazonaws.invoicing#MarketplacePunchOutPreference"
+        },
+        "Contacts": {
+          "target": "com.amazonaws.invoicing#Contacts",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ResourceTags": {
+          "target": "com.amazonaws.invoicing#ResourceTagList"
+        },
+        "ClientToken": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
+          "traits": { "smithy.api#idempotencyToken": {} }
+        }
+      },
+      "traits": { "smithy.api#input": {} }
+    },
+    "com.amazonaws.invoicing#ProcurementPortalName": {
+      "type": "enum",
+      "members": {
+        "ZIP": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ZIP" }
+        },
+        "SAP_BUSINESS_NETWORK": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "SAP_BUSINESS_NETWORK" }
+        },
+        "JAGGAER": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "JAGGAER" }
+        },
+        "COUPA": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "COUPA" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#BuyerDomain": {
+      "type": "enum",
+      "members": {
+        "NetworkID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NetworkID" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#SupplierDomain": {
+      "type": "enum",
+      "members": {
+        "NetworkID": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "NetworkID" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#BasicString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": "^[\\s\\S]*$"
+      }
+    },
+    "com.amazonaws.invoicing#BasicStringWithoutSpace": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": "^\\S+$"
+      }
+    },
+    "com.amazonaws.invoicing#SensitiveBasicStringWithoutSpace": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 0, "max": 1024 },
+        "smithy.api#pattern": "^\\S+$",
+        "smithy.api#sensitive": {}
+      }
+    },
+    "com.amazonaws.invoicing#InvoiceUnitArnString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 256 },
+        "smithy.api#pattern": "^arn:aws[-a-z0-9]*:[a-z0-9]+:[-a-z0-9]*:[0-9]{12}:[-a-zA-Z0-9/:_]+$"
+      }
+    },
+    "com.amazonaws.invoicing#ProcurementPortalPreferenceSelector": {
+      "type": "structure",
+      "members": {
+        "InvoiceUnitArns": { "target": "com.amazonaws.invoicing#InvoiceUnitArns" },
+        "SellerOfRecords": { "target": "com.amazonaws.invoicing#SellerOfRecords" }
+      }
+    },
+    "com.amazonaws.invoicing#InvoiceUnitArns": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#InvoiceUnitArnString" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 500 } }
+    },
+    "com.amazonaws.invoicing#SellerOfRecords": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#BasicStringWithoutSpace" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 100 } }
+    },
+    "com.amazonaws.invoicing#TestEnvPreferenceInput": {
+      "type": "structure",
+      "members": {
+        "BuyerDomain": {
+          "target": "com.amazonaws.invoicing#BuyerDomain",
+          "traits": { "smithy.api#required": {} }
+        },
+        "BuyerIdentifier": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupplierDomain": {
+          "target": "com.amazonaws.invoicing#SupplierDomain",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SupplierIdentifier": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ProcurementPortalSharedSecret": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace"
+        },
+        "ProcurementPortalInstanceEndpoint": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace"
+        }
+      }
+    },
+    "com.amazonaws.invoicing#EinvoiceDeliveryPreference": {
+      "type": "structure",
+      "members": {
+        "EinvoiceDeliveryDocumentTypes": {
+          "target": "com.amazonaws.invoicing#EinvoiceDeliveryDocumentTypes",
+          "traits": { "smithy.api#required": {} }
+        },
+        "EinvoiceDeliveryAttachmentTypes": {
+          "target": "com.amazonaws.invoicing#EinvoiceDeliveryAttachmentTypes"
+        },
+        "Protocol": {
+          "target": "com.amazonaws.invoicing#Protocol",
+          "traits": { "smithy.api#required": {} }
+        },
+        "PurchaseOrderDataSources": {
+          "target": "com.amazonaws.invoicing#PurchaseOrderDataSources",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ConnectionTestingMethod": {
+          "target": "com.amazonaws.invoicing#ConnectionTestingMethod",
+          "traits": { "smithy.api#required": {} }
+        },
+        "EinvoiceDeliveryActivationDate": {
+          "target": "smithy.api#Timestamp",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#EinvoiceDeliveryDocumentTypes": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#EinvoiceDeliveryDocumentType" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 10 } }
+    },
+    "com.amazonaws.invoicing#EinvoiceDeliveryDocumentType": {
+      "type": "enum",
+      "members": {
+        "AWS_CLOUD_INVOICE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_CLOUD_INVOICE" }
+        },
+        "AWS_CLOUD_CREDIT_MEMO": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_CLOUD_CREDIT_MEMO" }
+        },
+        "AWS_MARKETPLACE_INVOICE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_MARKETPLACE_INVOICE" }
+        },
+        "AWS_MARKETPLACE_CREDIT_MEMO": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_MARKETPLACE_CREDIT_MEMO" }
+        },
+        "AWS_REQUEST_FOR_PAYMENT": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AWS_REQUEST_FOR_PAYMENT" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#EinvoiceDeliveryAttachmentTypes": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#EinvoiceDeliveryAttachmentType" }
+    },
+    "com.amazonaws.invoicing#EinvoiceDeliveryAttachmentType": {
+      "type": "enum",
+      "members": {
+        "INVOICE_PDF": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "INVOICE_PDF" }
+        },
+        "RFP_PDF": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "RFP_PDF" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#Protocol": {
+      "type": "enum",
+      "members": {
+        "CXML": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CXML" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#PurchaseOrderDataSources": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#PurchaseOrderDataSource" }
+    },
+    "com.amazonaws.invoicing#PurchaseOrderDataSource": {
+      "type": "structure",
+      "members": {
+        "EinvoiceDeliveryDocumentType": {
+          "target": "com.amazonaws.invoicing#EinvoiceDeliveryDocumentType"
+        },
+        "PurchaseOrderDataSourceType": {
+          "target": "com.amazonaws.invoicing#PurchaseOrderDataSourceType"
+        }
+      }
+    },
+    "com.amazonaws.invoicing#PurchaseOrderDataSourceType": {
+      "type": "enum",
+      "members": {
+        "ASSOCIATED_PURCHASE_ORDER_REQUIRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ASSOCIATED_PURCHASE_ORDER_REQUIRED" }
+        },
+        "PURCHASE_ORDER_NOT_REQUIRED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PURCHASE_ORDER_NOT_REQUIRED" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#ConnectionTestingMethod": {
+      "type": "enum",
+      "members": {
+        "PROD_ENV_DOLLAR_TEST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "PROD_ENV_DOLLAR_TEST" }
+        },
+        "TEST_ENV_REPLAY_TEST": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "TEST_ENV_REPLAY_TEST" }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#MarketplacePunchOutPreference": {
+      "type": "structure",
+      "members": {
+        "ApprovalRequestRedirectUrl": {
+          "target": "com.amazonaws.invoicing#BasicStringWithoutSpace"
+        }
+      }
+    },
+    "com.amazonaws.invoicing#Contacts": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#Contact" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 1 } }
+    },
+    "com.amazonaws.invoicing#Contact": {
+      "type": "structure",
+      "members": {
+        "Name": { "target": "com.amazonaws.invoicing#BasicString" },
+        "Email": { "target": "com.amazonaws.invoicing#EmailString" }
+      },
+      "traits": { "smithy.api#sensitive": {} }
+    },
+    "com.amazonaws.invoicing#EmailString": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 1024 },
+        "smithy.api#pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+      }
+    },
+    "com.amazonaws.invoicing#ResourceTagList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.invoicing#ResourceTag" },
+      "traits": { "smithy.api#length": { "min": 0, "max": 200 } }
+    },
+    "com.amazonaws.invoicing#ResourceTag": {
+      "type": "structure",
+      "members": {
+        "Key": {
+          "target": "com.amazonaws.invoicing#ResourceTagKey",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Value": {
+          "target": "com.amazonaws.invoicing#ResourceTagValue",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.invoicing#ResourceTagKey": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
+    },
+    "com.amazonaws.invoicing#ResourceTagValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 0, "max": 256 } }
+    }
+  }
+}
