@@ -146,7 +146,7 @@ pub use service_tests::{
     TEST_TEMPLATE_RESOURCE_TYPE,
 };
 pub use test_sources::{
-    apply_sources, missing_permission_message, source_type_of, sources_after_put,
+    apply_sources, missing_permission_message, remove_sources, source_type_of, sources_after_put,
     success_criteria_permission_rejection, TestSourceRecord, MAX_TEST_SOURCES_PER_TEST,
     SUCCESS_CRITERIA_ALARM_ACTIONS, TEST_SOURCE_TYPE_OBSERVABILITY,
     TEST_SOURCE_TYPE_SUCCESS_CRITERIA,

@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteTestSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteTestSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteTestSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -145,18 +136,52 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteTestSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteTestSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteTestSources"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteTestSourcesErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the resiliencehub service store is unavailable".to_string(),
+                },
+            )
+            .into());
+        };
+
+        let mut store = state.lock();
+
+        // What the call is ABOUT is resolved before anything is written: the pair
+        // (`serviceArn`, `testId`) addresses the test the sources hang off, so a `serviceArn`
+        // naming no service and a `testId` naming no test of it are each a 404 — the same
+        // reading the put and the listing of a test's sources take — rather than a removal
+        // reported against nothing.
+        let Some(service) = store.services.get_mut(&input.service_arn) else {
+            return Err(service_not_found(&input.service_arn).into());
+        };
+        let Some(test) = service.tests.get_mut(&input.test_id) else {
+            return Err(DeleteTestSourcesErrorModeled::ResourceNotFoundException(
+                crate::state::test_not_found(&input.test_id),
+            )
+            .into());
+        };
+
+        // "The operation is transactional and idempotent — removing a source that is not
+        // attached is a no-op": the whole list is dropped in one go, a source the test does
+        // not carry removes nothing and is still a success, and every source the request does
+        // not name keeps its record — its type, its configuration instant and its
+        // creation-order position — so a later listing reports exactly the sources that are
+        // still attached. Reading what was removed is this call's own, so no permission of the
+        // service's invoker role is involved: that requirement is the success-criteria ALARM's,
+        // which only a put configures.
+        crate::state::remove_sources(&mut test.sources, &input.test_sources);
+
+        Ok(DeleteTestSourcesOutput {})
     }
+}
+
+/// The refusal for a `serviceArn` that names no stored service: a test belongs to a service, so
+/// without that service there is no test to remove a source from.
+fn service_not_found(service_arn: &str) -> DeleteTestSourcesErrorModeled {
+    DeleteTestSourcesErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
+        crate::state::SERVICE_RESOURCE_TYPE,
+        service_arn,
+    ))
 }

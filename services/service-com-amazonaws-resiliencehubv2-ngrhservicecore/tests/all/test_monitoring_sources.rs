@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Attaching monitoring sources to a test, end to end over HTTP: `PutTestSources` ->
-//! `ListTestSources`.
+//! `ListTestSources` -> `DeleteTestSources`.
 //!
 //! THE RULE: a SUCCESS-CRITERIA source is the alarm that decides whether a test run passed,
 //! so the service writes one only when the IAM role its `permissionModel` names could read
@@ -26,7 +26,10 @@
 //!   `ServiceQuotaExceededException` (HTTP 402) and writes nothing;
 //! * both operations address the test by the pair (`serviceArn`, `testId`), so an ARN naming
 //!   no service and an id naming no test of it are each `ResourceNotFoundException`
-//!   (HTTP 404) rather than an empty list.
+//!   (HTTP 404) rather than an empty list;
+//! * a listing reports the sources the test carries NOW, so a source `DeleteTestSources`
+//!   removed is a member of no later listing, filtered or not — and a removal of a source the
+//!   test does not carry is a no-op, because that operation is "transactional and idempotent".
 //!
 //! Both services run on ONE engine here, because the role records this service reads are the
 //! very ones IAM's own `CreateRole` and `PutRolePolicy` wrote: every policy below is installed
@@ -56,6 +59,12 @@ const ALARM: &str = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:CheckoutLat
 
 /// A second alarm, so a row can state more than one source.
 const OTHER_ALARM: &str = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:OrdersFiveHundreds";
+
+/// A third alarm, so a removal can name a subset of more than two sources.
+const THIRD_ALARM: &str = "arn:aws:cloudwatch:eu-west-1:000000000000:alarm:CartErrors";
+
+/// An alarm no row ever attaches: what a removal of a source the test does not carry names.
+const UNATTACHED_ALARM: &str = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:NeverAttached";
 
 /// Both services on ONE engine: this service reads the records IAM's handlers wrote.
 fn emulator() -> MultiServiceRouter {
@@ -277,6 +286,20 @@ impl Configured {
         v2(
             &self.router,
             "/v2/put-test-sources",
+            Some(json!({
+                "serviceArn": self.service_arn,
+                "testId": self.test_id,
+                "testSources": sources,
+            })),
+        )
+        .await
+    }
+
+    /// `DeleteTestSources` over its own route, with the sources the call states.
+    async fn delete(&self, sources: Value) -> (u16, Value) {
+        v2(
+            &self.router,
+            "/v2/delete-test-sources",
             Some(json!({
                 "serviceArn": self.service_arn,
                 "testId": self.test_id,
@@ -795,4 +818,363 @@ async fn an_unknown_service_or_test_is_refused() {
             body["message"]
         );
     }
+}
+
+/// One row of the removal table: the sources one `DeleteTestSources` call states, and every
+/// source the listing reports once that call has been applied.
+struct Removal {
+    case: &'static str,
+    sources: Value,
+    expected: Vec<(&'static str, &'static str)>,
+}
+
+/// Assert `fixture` reports exactly `expected`, through the unfiltered listing and through each
+/// value of the `type` filter — the filtered listing being the subset of the CURRENT set
+/// carrying that type, and an empty subset an empty `testSources` list rather than a stale entry.
+async fn assert_reports(fixture: &Configured, case: &str, expected: &[(&str, &str)]) {
+    let expected_all: Vec<(String, String)> = expected
+        .iter()
+        .map(|(member, alarm)| (member.to_string(), alarm.to_string()))
+        .collect();
+    let listed = fixture.listed(case).await;
+    assert_eq!(
+        listed, expected_all,
+        "case {case:?}: expected the listing to report {expected_all:?}, got {listed:?}"
+    );
+
+    // The two values of the modelled `TestSourceType` enum, each with the summary member a
+    // source of that type is reported under (`smithy_query(query="shape",
+    // shape="TestSourceType")` / `TestSourceSummary`).
+    for (filter, member) in [
+        ("SUCCESS_CRITERIA", "successCriteriaAlarm"),
+        ("OBSERVABILITY", "observabilityAlarm"),
+    ] {
+        let (status, body) = fixture.list(Some(filter)).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} filtered {filter:?}: expected HTTP 200, got {status} {body:?}"
+        );
+        assert!(
+            body["testSources"].is_array(),
+            "case {case:?} filtered {filter:?}: testSources is present even when empty, \
+             got {body:?}"
+        );
+        let listed = reported(case, &body);
+        let expected_filtered: Vec<(String, String)> = expected_all
+            .iter()
+            .filter(|(reported_member, _)| reported_member == member)
+            .cloned()
+            .collect();
+        assert_eq!(
+            listed, expected_filtered,
+            "case {case:?} filtered {filter:?}: expected {expected_filtered:?}, got {listed:?}"
+        );
+    }
+}
+
+/// RULE: a listing reports the monitoring sources a test carries NOW, so a source
+/// `DeleteTestSources` removed is a member of no later listing — unfiltered or filtered by
+/// `type`, where a subset with no current source of that type is an empty `testSources` list —
+/// while every source the removal did not name stays attached, and removing a source the test
+/// does not carry is a no-op.
+///
+/// The rows vary what the rule generalises over: how many sources one call removes, which type
+/// each carries, whether the call names a source the test holds, and whether it restates one
+/// alarm twice.
+#[tokio::test]
+async fn a_removed_source_is_a_member_of_no_later_listing() {
+    let fixture = configured("removal", "rh-removal").await;
+    fixture.grant("reader", "\"cloudwatch:*\"").await;
+
+    let (status, body) = fixture
+        .put(json!([
+            {"successCriteriaAlarm": {"alarmArn": ALARM}},
+            {"observabilityAlarm": {"alarmArn": OTHER_ALARM}},
+            {"successCriteriaAlarm": {"alarmArn": THIRD_ALARM}},
+        ]))
+        .await;
+    assert_eq!(
+        status, 200,
+        "configuring the three sources expected 200, got {status} {body:?}"
+    );
+    assert_reports(
+        &fixture,
+        "before any removal",
+        &[
+            ("successCriteriaAlarm", ALARM),
+            ("observabilityAlarm", OTHER_ALARM),
+            ("successCriteriaAlarm", THIRD_ALARM),
+        ],
+    )
+    .await;
+
+    let rows: [Removal; 5] = [
+        Removal {
+            case: "a source the test does not carry",
+            sources: json!([{"observabilityAlarm": {"alarmArn": UNATTACHED_ALARM}}]),
+            expected: vec![
+                ("successCriteriaAlarm", ALARM),
+                ("observabilityAlarm", OTHER_ALARM),
+                ("successCriteriaAlarm", THIRD_ALARM),
+            ],
+        },
+        Removal {
+            case: "one of three, leaving the others attached",
+            sources: success_criteria(ALARM),
+            expected: vec![
+                ("observabilityAlarm", OTHER_ALARM),
+                ("successCriteriaAlarm", THIRD_ALARM),
+            ],
+        },
+        Removal {
+            case: "one alarm restated twice in the same call",
+            sources: json!([
+                {"successCriteriaAlarm": {"alarmArn": THIRD_ALARM}},
+                {"successCriteriaAlarm": {"alarmArn": THIRD_ALARM}},
+            ]),
+            expected: vec![("observabilityAlarm", OTHER_ALARM)],
+        },
+        Removal {
+            // A test carries at most one source per alarm, whichever type it is, so the alarm
+            // names the source to remove.
+            case: "the last source, stated under the other member",
+            sources: success_criteria(OTHER_ALARM),
+            expected: vec![],
+        },
+        Removal {
+            case: "a removal against a test carrying nothing",
+            sources: success_criteria(ALARM),
+            expected: vec![],
+        },
+    ];
+
+    for Removal {
+        case,
+        sources,
+        expected,
+    } in rows
+    {
+        let (status, body) = fixture.delete(sources).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: DeleteTestSources expected HTTP 200, got {status} {body:?}"
+        );
+        assert_reports(&fixture, case, &expected).await;
+    }
+
+    // What a removal took away a later put configures again, at the end of the creation order.
+    let (status, body) = fixture.put(success_criteria(ALARM)).await;
+    assert_eq!(
+        status, 200,
+        "re-configuring a removed source expected 200, got {status} {body:?}"
+    );
+    assert_reports(
+        &fixture,
+        "re-configured after removal",
+        &[("successCriteriaAlarm", ALARM)],
+    )
+    .await;
+}
+
+/// RULE, at the shape a partial removal leaves: the sources the call did not name are reported
+/// unchanged, and the type whose only source was removed reports an empty list.
+#[tokio::test]
+async fn a_partial_removal_leaves_the_sources_it_did_not_name() {
+    let fixture = configured("partial removal", "rh-partial").await;
+    fixture.grant("reader", "\"cloudwatch:*\"").await;
+
+    let (status, body) = fixture
+        .put(json!([
+            {"successCriteriaAlarm": {"alarmArn": ALARM}},
+            {"observabilityAlarm": {"alarmArn": OTHER_ALARM}},
+        ]))
+        .await;
+    assert_eq!(
+        status, 200,
+        "configuring both sources expected 200, got {status} {body:?}"
+    );
+
+    let (status, body) = fixture.delete(success_criteria(ALARM)).await;
+    assert_eq!(
+        status, 200,
+        "removing the success-criteria source expected 200, got {status} {body:?}"
+    );
+
+    // The observability source is reported, with every member it carried before the removal.
+    let (status, body) = fixture.list(None).await;
+    assert_eq!(
+        status, 200,
+        "ListTestSources expected 200, got {status} {body:?}"
+    );
+    let sources = body["testSources"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no testSources array in {body:?}"));
+    assert_eq!(
+        sources.len(),
+        1,
+        "only the source that was not removed is reported, got {body:?}"
+    );
+    let summary = &sources[0]["observabilityAlarm"];
+    assert_eq!(
+        (
+            summary["alarmArn"].as_str(),
+            summary["alarmName"].as_str(),
+            summary["region"].as_str(),
+            summary["accountId"].as_str()
+        ),
+        (
+            Some(OTHER_ALARM),
+            Some("OrdersFiveHundreds"),
+            Some(REGION),
+            Some("000000000000")
+        ),
+        "the surviving source reports its own alarm's fields, got {body:?}"
+    );
+
+    // The type whose only source was removed reports an empty list, not a stale entry.
+    for (filter, expected) in [("SUCCESS_CRITERIA", 0usize), ("OBSERVABILITY", 1usize)] {
+        let (status, body) = fixture.list(Some(filter)).await;
+        assert_eq!(
+            status, 200,
+            "case {filter:?}: expected HTTP 200, got {status} {body:?}"
+        );
+        let listed = body["testSources"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {filter:?}: no testSources array in {body:?}"));
+        assert_eq!(
+            listed.len(),
+            expected,
+            "case {filter:?}: expected {expected} source(s), got {listed:?}"
+        );
+    }
+}
+
+/// RULE: `DeleteTestSources` addresses the test by the same pair (`serviceArn`, `testId`) the
+/// put and the listing do, so a value naming no stored service and an id naming no test of it
+/// are each refused 404 — and a refused call removes nothing.
+#[tokio::test]
+async fn a_removal_on_an_unknown_service_or_test_is_refused() {
+    let fixture = configured("unknown removal subjects", "rh-unknown-removal").await;
+    fixture.grant("reader", "\"cloudwatch:*\"").await;
+    let (status, body) = fixture.put(success_criteria(ALARM)).await;
+    assert_eq!(
+        status, 200,
+        "configuring the source expected 200, got {status} {body:?}"
+    );
+
+    let rows: [(&str, String, String, &str); 2] = [
+        (
+            "a removal on an unknown service",
+            format!("arn:aws:resiliencehub:{REGION}:000000000000:service/Absent:ffffff"),
+            fixture.test_id.clone(),
+            "Service not found: ffffff",
+        ),
+        (
+            "a removal naming an unknown test",
+            fixture.service_arn.clone(),
+            "00000000-0000-4000-8000-000000000000".to_string(),
+            TEST_NOT_FOUND_MESSAGE,
+        ),
+    ];
+
+    for (case, service_arn, test_id, message) in rows {
+        let (status, body) = v2(
+            &fixture.router,
+            "/v2/delete-test-sources",
+            Some(json!({
+                "serviceArn": service_arn,
+                "testId": test_id,
+                "testSources": success_criteria(ALARM),
+            })),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {case:?}: expected HTTP 404, got {status} {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: expected a ResourceNotFoundException, got {body:?}"
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(message),
+            "case {case:?}: expected message {message:?}, got {:?}",
+            body["message"]
+        );
+        let listed = fixture.listed(case).await;
+        assert_eq!(
+            listed,
+            vec![("successCriteriaAlarm".to_string(), ALARM.to_string())],
+            "case {case:?}: a refused removal removes nothing, got {listed:?}"
+        );
+    }
+}
+
+/// RULE, where the ceiling meets the removal: the test holds the sources it carries NOW, so
+/// removing one makes room for another — a put refused at the ceiling is served once a source
+/// has been removed.
+#[tokio::test]
+async fn removing_a_source_makes_room_under_the_ceiling() {
+    let fixture = configured("room under the ceiling", "rh-room").await;
+    fixture.grant("reader", "\"cloudwatch:*\"").await;
+
+    // Five sources per call (`testSources` is modelled `@length 1..5`), five calls.
+    for call in 0..5 {
+        let sources: Vec<Value> = (0..5)
+            .map(|index| {
+                json!({"observabilityAlarm": {
+                    "alarmArn": format!(
+                        "arn:aws:cloudwatch:{REGION}:000000000000:alarm:room-{call}-{index}"
+                    )
+                }})
+            })
+            .collect();
+        let (status, body) = fixture.put(json!(sources)).await;
+        assert_eq!(
+            status, 200,
+            "call {call}: filling the test expected 200, got {status} {body:?}"
+        );
+    }
+
+    let (status, body) = fixture.put(success_criteria(ALARM)).await;
+    assert_eq!(
+        status, 402,
+        "a source past the ceiling expected HTTP 402, got {status} {body:?}"
+    );
+
+    let (status, body) = fixture
+        .delete(json!([{"observabilityAlarm": {
+            "alarmArn": format!("arn:aws:cloudwatch:{REGION}:000000000000:alarm:room-0-0")
+        }}]))
+        .await;
+    assert_eq!(
+        status, 200,
+        "removing one source expected 200, got {status} {body:?}"
+    );
+
+    let (status, body) = fixture.put(success_criteria(ALARM)).await;
+    assert_eq!(
+        status, 200,
+        "the same put is served once a source has been removed, got {status} {body:?}"
+    );
+    let listed = fixture.listed("after making room").await;
+    assert_eq!(
+        listed.len(),
+        25,
+        "the test holds 25 sources again, got {listed:?}"
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|(member, alarm)| member == "successCriteriaAlarm" && alarm == ALARM),
+        "the newly configured source is reported, got {listed:?}"
+    );
+    assert!(
+        !listed
+            .iter()
+            .any(|(_, alarm)| alarm.ends_with(":alarm:room-0-0")),
+        "the removed source is reported by no later listing, got {listed:?}"
+    );
 }

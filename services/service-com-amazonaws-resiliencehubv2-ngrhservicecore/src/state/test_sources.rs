@@ -206,6 +206,27 @@ pub fn apply_sources(
     }
 }
 
+/// Remove one delete's sources from `sources`, as the transaction that writes them.
+///
+/// `DeleteTestSources` "removes monitoring sources from a test" and is "transactional and
+/// idempotent — removing a source that is not attached is a no-op", so a request states WHICH
+/// sources to drop and nothing about the rest: every other source keeps its record, its
+/// configuration instant and its creation-order position, and a source the test does not carry
+/// takes nothing with it.
+///
+/// A source is addressed by the ALARM it names, the same key [`apply_sources`] writes under: a
+/// test carries at most one source per alarm, whichever type that source is, so the alarm names
+/// the source to remove and a request restating one alarm twice removes the one source it has.
+pub fn remove_sources(
+    sources: &mut BTreeMap<String, TestSourceRecord>,
+    requested: &[TestSourceInput],
+) {
+    for source in requested {
+        let (_, alarm_arn) = source_type_of(source);
+        sources.remove(alarm_arn);
+    }
+}
+
 /// How many sources a test would hold once `requested` is applied to `sources` — the count
 /// the per-test ceiling is held against, which counts a source that UPDATES one the test
 /// already carries as the one source it is.
