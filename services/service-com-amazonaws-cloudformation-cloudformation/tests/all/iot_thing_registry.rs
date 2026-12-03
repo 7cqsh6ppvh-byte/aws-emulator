@@ -64,7 +64,7 @@ async fn iot(
 }
 
 /// `DescribeThing`: the thing AWS IoT holds under `name`, or `None` where it holds none.
-async fn described_thing(router: &MultiServiceRouter, name: &str) -> Option<Value> {
+pub(crate) async fn described_thing(router: &MultiServiceRouter, name: &str) -> Option<Value> {
     let (status, document) = iot(router, "GET", &thing_uri(name), None, &[]).await;
     (status == 200).then_some(document)
 }
@@ -78,7 +78,7 @@ fn thing_uri(name: &str) -> String {
 
 /// `CreateKeysAndCertificate`: the ARN of one active X.509 certificate, the principal a device
 /// is reached through.
-async fn certificate_arn(router: &MultiServiceRouter, case: &str) -> String {
+pub(crate) async fn certificate_arn(router: &MultiServiceRouter, case: &str) -> String {
     let (status, document) = iot(
         router,
         "POST",
@@ -100,7 +100,7 @@ async fn certificate_arn(router: &MultiServiceRouter, case: &str) -> String {
 }
 
 /// `AttachThingPrincipal`: the principal travels in the header the model binds it to.
-async fn attach_principal(
+pub(crate) async fn attach_principal(
     router: &MultiServiceRouter,
     thing: &str,
     principal: &str,
@@ -132,7 +132,7 @@ async fn detach_principal(
 }
 
 /// `ListThingPrincipals`: the principals that service reports attached to `thing`.
-async fn listed_principals(router: &MultiServiceRouter, thing: &str) -> Vec<String> {
+pub(crate) async fn listed_principals(router: &MultiServiceRouter, thing: &str) -> Vec<String> {
     let (status, document) = iot(
         router,
         "GET",
