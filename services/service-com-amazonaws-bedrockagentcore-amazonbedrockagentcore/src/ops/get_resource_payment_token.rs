@@ -1,15 +1,40 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetResourcePaymentToken
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetResourcePaymentToken`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! The first-party exchange of a workload identity token for the vendor-specific
+//! authentication token a payment provider's API is called with: the call a workload makes,
+//! with the token it was minted, to authenticate against the payment credential provider it
+//! names.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetResourcePaymentToken::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Four steps, in this order, so a refusal says only what the caller is entitled to know:
+//!
+//! 1. the presented `workloadIdentityToken` is CHECKED against the issuances this service
+//!    recorded ([`crate::state::workload_of_identity_token`]) — that token is a credential
+//!    carried in the request BODY, so a token this service did not issue, or one the clock has
+//!    run out on, is the authorization verdict `AccessDeniedException` (403) with the fixed
+//!    sentence of that gate ([`crate::state::INVALID_WORKLOAD_ACCESS_TOKEN_MESSAGE`]) and
+//!    nothing is resolved. The modelled `UnauthorizedException` (401) belongs to the caller's
+//!    own inbound OAuth bearer credential, which this operation is handed none of;
+//! 2. the `resourceCredentialProviderName` is resolved against the plane that owns the
+//!    account's token vault ([`crate::state::payment_provider_configuration`]) — a name it
+//!    holds no provider under is `ResourceNotFoundException` (404), worded with this plane's
+//!    one sentence for a resource-credential miss;
+//! 3. the VENDOR of the provider the account holds decides which member of
+//!    `paymentTokenRequest` the call may carry, so a request carrying another vendor's member
+//!    is the modelled `ValidationException` (400)
+//!    ([`crate::state::payment_token_request_vendor_mismatch`]);
+//! 4. the token itself is produced from the credentials that provider keeps
+//!    ([`crate::state::payment_token_for`]), read out of the Secrets Manager secrets they live
+//!    in — so what is answered is computed from what the provider's create really stored. A
+//!    credential that is not the key its token has to be signed with produces none, which is a
+//!    server failure rather than a statement about the request.
+//!
+//! Nothing is recorded: the operation is `@readonly`, and a payment token is presented to the
+//! vendor's own API rather than held by this service.
+//!
+//! Whether the CALLER may obtain a token of the provider it named is decided first, from the
+//! IAM policies in force on the principal the request signed with
+//! ([`crate::state::authorize`]), as on every other call of this plane.
 //!
 //! ## Shape of an operation
 //!
@@ -165,18 +190,136 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetResourcePaymentToken` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetResourcePaymentTokenErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetResourcePaymentToken"))
+        let region = crate::state::request_region(ctx.parts());
+        // The resource this call addresses: the payment credential provider the request names,
+        // built from the request alone, so a refusal discloses nothing about what exists.
+        let resource = crate::state::payment_credential_provider_resource(
+            &region,
+            &input.resource_credential_provider_name,
+        );
+        // IAM decides BEFORE anything the request named is resolved.
+        crate::state::authorize(&*self.engine, ctx, Self::NAME, &resource)
+            .map_err(GetResourcePaymentTokenErrorModeled::AccessDeniedException)?;
+
+        // The TOKEN first: a call presenting one this service did not issue, or one its window
+        // has closed on, is refused without the provider being looked up at all — so the 404
+        // below is itself the proof that the token was accepted.
+        {
+            let state = crate::state::service_state(&*self.engine).ok_or_else(missing_state)?;
+            let store = state.lock();
+            crate::state::workload_of_identity_token(
+                &store.workload_access_tokens,
+                &input.workload_identity_token,
+                ::std::time::SystemTime::now(),
+            )
+            .ok_or_else(invalid_workload_access_token)?;
+        }
+
+        // Then the provider, against the plane that owns the account's token vault. This
+        // plane's own guard is released first: the read below takes that plane's store, and the
+        // credentials read after it await.
+        let configuration = crate::state::payment_provider_configuration(
+            &*self.engine,
+            &input.resource_credential_provider_name,
+        )
+        .map_err(provider_problem)?;
+
+        let payment_token_response = crate::state::payment_token_for(
+            ctx,
+            &region,
+            &configuration,
+            &input.payment_token_request,
+            ::std::time::SystemTime::now(),
+        )
+        .await
+        .map_err(provider_problem)?;
+
+        Ok(GetResourcePaymentTokenOutput {
+            payment_token_response,
+        })
     }
+}
+
+/// How this operation answers when the token the request asked for cannot be reported.
+///
+/// A name the account holds no payment credential provider under is the modelled 404, worded
+/// with this plane's one sentence for a resource-credential miss. A token request carrying
+/// another vendor's member than the provider that name resolves to is a statement about the
+/// request, so it is the modelled 400. Everything else — the owning plane's store out of
+/// reach, a secret this emulator's own Secrets Manager would not yield a credential from, or a
+/// credential that is not the key its token has to be signed with — is a server failure rather
+/// than a statement about the request, because the provider the request named is there.
+fn provider_problem(problem: crate::state::ResourcePaymentTokenProblem) -> GetResourcePaymentTokenError {
+    match problem {
+        crate::state::ResourcePaymentTokenProblem::NoSuchProvider => {
+            GetResourcePaymentTokenErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(
+                        crate::state::RESOURCE_CREDENTIAL_PROVIDER_NOT_FOUND_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into()
+        }
+        crate::state::ResourcePaymentTokenProblem::OwnerStoreUnavailable => missing_state(),
+        crate::state::ResourcePaymentTokenProblem::VendorMismatch(message) => validation(message),
+        crate::state::ResourcePaymentTokenProblem::CredentialUnreadable { member, detail } => {
+            ::tracing::warn!(
+                %member,
+                %detail,
+                "a credential of a payment credential provider could not be read out of the \
+                 secret it lives in, so no payment token was produced",
+            );
+            internal(&format!(
+                "the {member} the payment credential provider holds could not be read from \
+                 Secrets Manager"
+            ))
+        }
+        crate::state::ResourcePaymentTokenProblem::CredentialUnusable {
+            member,
+            expectation,
+        } => internal(&format!(
+            "the {member} the payment credential provider holds is not {expectation}, so no \
+             payment token could be produced with it"
+        )),
+    }
+}
+
+/// How this operation answers a `workloadIdentityToken` no live issuance of this service
+/// stands behind: the modelled authorization verdict on the credential the request carried,
+/// with the fixed sentence of that gate. Nothing of the presented value is quoted back — it is
+/// a credential, and the member is `@sensitive`.
+fn invalid_workload_access_token() -> GetResourcePaymentTokenError {
+    GetResourcePaymentTokenErrorModeled::AccessDeniedException(AccessDeniedException {
+        message: Some(crate::state::INVALID_WORKLOAD_ACCESS_TOKEN_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// The modelled refusal of a request this plane's own rules do not admit, rather than one
+/// whose members are malformed.
+///
+/// `reason` is `ValidationExceptionReason`'s `FieldValidationFailed` (source:
+/// `smithy_query(query="shape", shape="ValidationExceptionReason")`), which is the
+/// member-level failure the mismatch is.
+fn validation(message: String) -> GetResourcePaymentTokenError {
+    GetResourcePaymentTokenErrorModeled::ValidationException(ValidationException {
+        message,
+        reason: "FieldValidationFailed".to_string(),
+        field_list: None,
+    })
+    .into()
+}
+
+/// A modelled server failure carrying `message`.
+fn internal(message: &str) -> GetResourcePaymentTokenError {
+    GetResourcePaymentTokenErrorModeled::InternalServerException(InternalServerException {
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// The modelled server failure for an engine that carries no store this operation needs.
+fn missing_state() -> GetResourcePaymentTokenError {
+    internal("the credential provider store is unavailable")
 }

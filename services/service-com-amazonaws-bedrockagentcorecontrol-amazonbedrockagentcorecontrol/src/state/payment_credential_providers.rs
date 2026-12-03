@@ -178,6 +178,19 @@ const AUTHORIZATION_PRIVATE_KEY_MEMBERS: SecretMembers = SecretMembers {
     config: "authorizationPrivateKeyConfig",
 };
 
+/// The member each secret of a vendor configuration was SENT as, which is also the JSON
+/// key a secret the SERVICE manages carries its value under
+/// ([`managed_payment_secret_value`]) — a provider reports no `jsonKey` for one of those,
+/// because the caller never named its layout.
+///
+/// Published for the plane that USES these credentials (the AgentCore identity plane's
+/// `GetResourcePaymentToken`, which reads each value out of the secret holding it), so the
+/// layout a create writes and the layout a reader extracts with cannot drift.
+pub const PAYMENT_API_KEY_SECRET_MEMBER: &str = API_KEY_SECRET_MEMBERS.value;
+pub const PAYMENT_WALLET_SECRET_MEMBER: &str = WALLET_SECRET_MEMBERS.value;
+pub const PAYMENT_APP_SECRET_MEMBER: &str = APP_SECRET_MEMBERS.value;
+pub const PAYMENT_AUTHORIZATION_PRIVATE_KEY_MEMBER: &str = AUTHORIZATION_PRIVATE_KEY_MEMBERS.value;
+
 /// How many payment credential providers this emulator will hold.
 ///
 /// `CreatePaymentCredentialProvider` models both

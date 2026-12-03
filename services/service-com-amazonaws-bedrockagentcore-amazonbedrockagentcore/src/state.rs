@@ -175,6 +175,13 @@ pub use resource_token_auth_sessions::*;
 mod resource_oauth2_tokens;
 pub use resource_oauth2_tokens::*;
 
+/// The PAYMENT half of the plane's resource-credential flow:
+/// [`payment_provider_configuration`] and [`payment_token_for`], which resolve the payment
+/// credential provider a call names against the plane that owns it and produce the
+/// vendor-specific token a workload presents to that vendor's API.
+mod resource_payment_tokens;
+pub use resource_payment_tokens::*;
+
 /// The batch-evaluation plane: [`BatchEvaluationRecord`], the job records
 /// `StartBatchEvaluation` writes and `GetBatchEvaluation` reports back.
 mod batch_evaluations;

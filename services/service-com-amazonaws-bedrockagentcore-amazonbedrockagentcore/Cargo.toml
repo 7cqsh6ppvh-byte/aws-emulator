@@ -82,6 +82,15 @@ png = "0.18"
 # account's token vault, so `GetResourceApiKey` resolves the credential provider it
 # names against it (src/state/resource_api_keys.rs).
 service-com-amazonaws-bedrockagentcorecontrol-amazonbedrockagentcorecontrol = { workspace = true }
+# `aws-lc-rs`: the signature schemes a payment provider's vendor token is signed under —
+# EdDSA over the Ed25519 API key the Coinbase Developer Platform issues, and ECDSA over the
+# P-256 wallet and authorization keys that platform and Privy issue — computed with the key
+# the provider really stored (src/state/resource_payment_tokens.rs). The workspace's one
+# cryptography library, already in this lock file through `services/common`.
+aws-lc-rs = "1"
+# Renders a request body's SHA-256 digest as the hex a wallet authentication token carries it
+# in (src/state/resource_payment_tokens.rs).
+hex = { workspace = true }
 # `aws-sdk-secretsmanager`: an API key credential provider keeps its key in a Secrets
 # Manager secret rather than in either AgentCore plane's store, so `GetResourceApiKey`
 # reads the key out of the service that holds it, through the in-process callback into
@@ -124,7 +133,6 @@ automod = { workspace = true }
 # happen to pass. `deflate` is the compression a .zip entry carries; nothing else is needed.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 sha2 = { workspace = true }
-hex = { workspace = true }
 # IAM and the token service, mounted beside this one in the test harness: the policies a
 # token mint is authorized against are IAM's, and the identity a credential speaks for is
 # STS's, so the gate is driven end to end against the services that own them. They are also
@@ -132,6 +140,11 @@ hex = { workspace = true }
 # that the harness mounts them.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
+# Secrets Manager, mounted beside this one in the test harness: the credentials a payment
+# credential provider authenticates with live in that service's secrets, so the payment-token
+# exchange is driven end to end against the service that holds them
+# (tests/all/resource_payment_tokens.rs).
+service-com-amazonaws-secretsmanager-secretsmanager = { workspace = true }
 # Percent-encodes an `@httpLabel` / `@httpQuery` value the way an AWS SDK does, so the
 # test harness never hand-rolls RFC 3986 escaping.
 percent-encoding = "2.3"
