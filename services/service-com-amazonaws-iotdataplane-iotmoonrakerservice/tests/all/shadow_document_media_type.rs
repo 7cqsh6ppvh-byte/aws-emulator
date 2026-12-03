@@ -177,6 +177,28 @@ struct DocumentCase {
     expected_state: Value,
 }
 
+/// The `state` node the LAST update's acknowledgement carries: that update's own
+/// sections, exactly as the request stated them, plus the `delta` derived from the
+/// document the merge left behind — which is the merged document's delta, so the case's
+/// own expected one.
+fn acknowledged_state(case: &DocumentCase) -> Value {
+    let last = case
+        .updates
+        .last()
+        .expect("every case applies at least one update");
+    let mut state = last
+        .get("state")
+        .cloned()
+        .expect("every update states a state node");
+    if let Some(delta) = case.expected_state.get("delta") {
+        state
+            .as_object_mut()
+            .expect("a state node is an object")
+            .insert("delta".to_string(), delta.clone());
+    }
+    state
+}
+
 /// The rows: one per document class the rule generalises over. The shadow names cover
 /// every character class the modelled `ShadowName` pattern admits
 /// (`^[$a-zA-Z0-9:_-]+$`, len 1..64 — `smithy_query(query="operation",
@@ -266,7 +288,7 @@ async fn every_shadow_document_response_is_announced_as_json() {
     for case in document_cases() {
         let name = case.name;
 
-        // 1. UpdateThingShadow — the merged document it answers with.
+        // 1. UpdateThingShadow — the acknowledgement of the update it answers with.
         let mut update = None;
         for (index, patch) in case.updates.iter().enumerate() {
             let answer = harness
@@ -289,10 +311,11 @@ async fn every_shadow_document_response_is_announced_as_json() {
         }
         let update = update.expect("every case applies at least one update");
         let updated = assert_body_is_the_document(name, &update);
+        let acknowledged = acknowledged_state(&case);
         assert_eq!(
             updated.get("state"),
-            Some(&case.expected_state),
-            "case {name:?}: expected the merged state document, got {}",
+            Some(&acknowledged),
+            "case {name:?}: expected the acknowledged state {acknowledged}, got {}",
             String::from_utf8_lossy(&update.body)
         );
 

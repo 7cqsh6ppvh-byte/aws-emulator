@@ -23,8 +23,8 @@ pub struct UpdateThingShadowInput {
 // `GetThingShadowOutput`: the accepted document is JSON, so the response states its
 // content type rather than taking the protocol's blob fallback.
 super::shared_types::json_document_output! {
-    /// The output from the UpdateThingShadow operation: the document the merge
-    /// produced.
+    /// The output from the UpdateThingShadow operation: the ACKNOWLEDGEMENT of the
+    /// update, as `crate::state::update_acknowledgement` builds it.
     UpdateThingShadowOutput => UPDATE_THING_SHADOW_OUTPUT_SCHEMA,
     shape: "UpdateThingShadowResponse",
     members: UPDATE_THING_SHADOW_OUTPUT_MEMBERS,

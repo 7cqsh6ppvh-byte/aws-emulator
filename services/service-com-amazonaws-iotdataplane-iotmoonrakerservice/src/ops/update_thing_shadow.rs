@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateThingShadow
-//! Merges one update into the stored shadow document and answers with the document
-//! that merge produced: `state.desired` / `state.reported` as merged, a derived
-//! `state.delta`, the per-leaf `metadata`, the incremented `version` and the accepted
-//! `timestamp` — plus the request's own `clientToken`, the caller's correlation key,
-//! which is echoed into the reply and never stored. Never the request echoed back.
+//! Merges one update into the stored shadow document and answers with the
+//! ACKNOWLEDGEMENT of that update: the `state.desired` / `state.reported` the request
+//! stated, each leaf as it stated it — a `null` retracting one key or a whole section
+//! included — mirrored leaf for leaf in `metadata` at the accepted instant, beside the
+//! `state.delta` derived from the document the merge left behind, the incremented
+//! `version` and the accepted `timestamp` — plus the request's own `clientToken`, the
+//! caller's correlation key, which is echoed into the reply and never stored. Never the
+//! request echoed back: the version, the delta and the timestamps are the service's.
+//!
+//! The accumulated MERGE is what `GetThingShadow` answers from
+//! (`crate::state::Shadow::document`), so a key this update retracted is simply absent
+//! there, while this reply still reports that the retraction is what the update wrote.
 //!
 //! The document is the whole response body (the `@httpPayload` `JsonDocument` blob)
 //! and is announced `content-type: application/json` — see the media-type note in
@@ -216,6 +223,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // The caller's correlation token is weighed before anything is merged: it is the
+        // key the client matches this reply (and the shadow's accepted/delta
+        // announcements) against the request that made it, so a token the service would
+        // not correlate is refused rather than echoed back
+        // (`crate::state::client_token_refusal`).
+        if let Some(refusal) =
+            crate::state::client_token_refusal(document.get(crate::state::CLIENT_TOKEN))
+        {
+            return Err(UpdateThingShadowErrorModeled::InvalidRequestException(
+                InvalidRequestException::new(refusal),
+            )
+            .into());
+        }
+
         let state_node = match document.get("state") {
             None => {
                 return Err(UpdateThingShadowErrorModeled::InvalidRequestException(
@@ -255,8 +276,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A section the request states as `null` RETRACTS that section, the same rule one
+        // level up from a `null` leaf retracting one key, so it is a document this service
+        // merges and not a malformed one. Every other non-object section is malformed.
         for (name, section) in [("Desired", desired), ("Reported", reported)] {
-            if section.is_some_and(|section| !section.is_object()) {
+            if section.is_some_and(|section| !section.is_object() && !section.is_null()) {
                 return Err(UpdateThingShadowErrorModeled::InvalidRequestException(
                     InvalidRequestException::new(crate::state::node_must_be_an_object(name)),
                 )
@@ -358,7 +382,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 }
             }
         })?;
-        let stored_document = written.stored_document;
+        let acknowledgement = written.acknowledgement;
         let version = written.version;
         let previous = written.previous;
         let current = written.current;
@@ -366,11 +390,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // below are a publication, and no store is held across the fan-out.
         drop(guard);
 
-        // The reply is the stored document plus the request's own correlation token; the
-        // token is not state, so what was just stored — and therefore what every later
-        // reader answers with — does not carry it.
+        // The reply is the acknowledgement of this update plus the request's own
+        // correlation token; the token is not state, so what was just stored — and
+        // therefore what every later reader answers with — does not carry it.
         let accepted = crate::state::reply_with_client_token(
-            stored_document,
+            acknowledgement,
             document.get(crate::state::CLIENT_TOKEN),
         );
 

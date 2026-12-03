@@ -11,6 +11,10 @@
 //!   `metadata` mirror, and a `state.delta` DERIVED from `desired` vs `reported`. Every
 //!   reader answers from that one stored document, so no response is an echo of the
 //!   request that asked for it.
+//! * An accepted update is ACKNOWLEDGED with what that update wrote — the sections as
+//!   the request stated them, mirrored in `metadata` at the accepted instant — beside
+//!   the derived delta, the version it consumed and that instant; the accumulated merge
+//!   is what the READER is answered with.
 //! * An update that states a `version` is accepted only when it is the version stored.
 //! * `ListNamedShadowsForThing` lists the thing's NAMED shadows in a stable order and
 //!   never the unnamed (classic) one; with nothing to list it answers an empty listing.
@@ -429,6 +433,26 @@ fn expected_state(case: &MergeCase) -> Value {
     Value::Object(state)
 }
 
+/// The `state` node the LAST update of a merge case is ACKNOWLEDGED with: that update's
+/// own sections, exactly as the request stated them, plus the `delta` derived from the
+/// document the merge left behind — the case's own expected delta, since the last update
+/// is the one that produced it.
+fn acknowledged_state(case: &MergeCase) -> Value {
+    let mut state = case
+        .updates
+        .last()
+        .and_then(|update| update.get("state"))
+        .cloned()
+        .expect("every merge case applies at least one update stating a state node");
+    if let Some(delta) = &case.delta {
+        state
+            .as_object_mut()
+            .expect("a state node is an object")
+            .insert("delta".to_string(), delta.clone());
+    }
+    state
+}
+
 #[tokio::test]
 async fn a_shadow_document_is_the_merge_of_every_update_applied_to_it() {
     let harness = Harness::new();
@@ -454,13 +478,17 @@ async fn a_shadow_document_is_the_merge_of_every_update_applied_to_it() {
             last = answer.json();
         }
 
-        let expected = expected_state(&case);
+        // The LAST update is acknowledged with what that update wrote, not with the
+        // document it merged into: the sections as the request stated them, plus the
+        // delta the merge left outstanding.
+        let acknowledged = acknowledged_state(&case);
         assert_eq!(
             last.get("state"),
-            Some(&expected),
-            "case {:?}: expected the accepted state {expected}, got {last}",
+            Some(&acknowledged),
+            "case {:?}: expected the acknowledged state {acknowledged}, got {last}",
             case.name
         );
+        let expected = expected_state(&case);
         assert_eq!(
             last.get("version").and_then(Value::as_i64),
             Some(case.updates.len() as i64),
@@ -530,10 +558,32 @@ async fn a_shadow_document_is_the_merge_of_every_update_applied_to_it() {
             case.name,
             last.get("version")
         );
-        assert_eq!(
-            read.get("metadata"),
-            Some(&metadata),
-            "case {:?}: expected the persisted metadata {metadata}, got {read}",
+        // The STORED metadata mirrors the STORED state, section by section: the merge
+        // accumulated it, so a key an update retracted is gone from both.
+        let persisted = read
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {:?}: no metadata in {read}", case.name));
+        for section in ["desired", "reported"] {
+            match read.get("state").and_then(|state| state.get(section)) {
+                Some(state) => assert_metadata_mirrors(
+                    case.name,
+                    section,
+                    state,
+                    persisted.get(section).unwrap_or_else(|| {
+                        panic!("case {:?}: no persisted {section} metadata", case.name)
+                    }),
+                ),
+                None => assert!(
+                    persisted.get(section).is_none(),
+                    "case {:?}: expected no persisted {section} metadata, got {persisted}",
+                    case.name
+                ),
+            }
+        }
+        assert!(
+            persisted.get("delta").is_none(),
+            "case {:?}: delta is derived and carries no metadata, got {persisted}",
             case.name
         );
     }
@@ -1693,5 +1743,251 @@ async fn a_publish_outside_the_modelled_and_mqtt_rules_is_refused() {
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
+    }
+}
+
+/// One retraction: what stood in the shadow, the update that writes `null`, the
+/// acknowledgement that update must answer with, and the document that is left stored.
+struct RetractionCase {
+    case: &'static str,
+    thing: &'static str,
+    /// The updates that fill the shadow before the retraction.
+    setup: Vec<Value>,
+    /// The update whose `null`s retract.
+    retraction: Value,
+    /// The `state` node the retraction is ACKNOWLEDGED with.
+    acknowledged: Value,
+    /// The `state` node the shadow is left STORED with.
+    stored: Value,
+    /// Pointers into the acknowledgement that must carry a timestamped metadata leaf —
+    /// one per attribute (or section) the retraction wrote.
+    timestamped: &'static [&'static str],
+}
+
+/// Every retraction class: a leaf, a leaf deep in the tree, the last leaf of a section,
+/// an object-valued leaf, a leaf that was never there, a whole section, both sections at
+/// once, and a retraction beside a write in the same update.
+fn retraction_cases() -> Vec<RetractionCase> {
+    vec![
+        RetractionCase {
+            case: "a null leaf retracts one reported key",
+            thing: "retract-leaf",
+            setup: vec![json!({"state": {"reported": {"a": 1, "b": 2}}})],
+            retraction: json!({"state": {"reported": {"b": null}}}),
+            acknowledged: json!({"reported": {"b": null}}),
+            stored: json!({"reported": {"a": 1}}),
+            timestamped: &["/metadata/reported/b"],
+        },
+        RetractionCase {
+            case: "a null leaf deep in the tree",
+            thing: "retract-deep",
+            setup: vec![json!({"state": {"reported": {"cfg": {"a": 1, "b": 2}}}})],
+            retraction: json!({"state": {"reported": {"cfg": {"a": null}}}}),
+            acknowledged: json!({"reported": {"cfg": {"a": null}}}),
+            stored: json!({"reported": {"cfg": {"b": 2}}}),
+            timestamped: &["/metadata/reported/cfg/a"],
+        },
+        RetractionCase {
+            case: "a null retracting the last leaf drops the section",
+            thing: "retract-last",
+            setup: vec![json!({"state": {"reported": {"only": 1}}})],
+            retraction: json!({"state": {"reported": {"only": null}}}),
+            acknowledged: json!({"reported": {"only": null}}),
+            stored: json!({}),
+            timestamped: &["/metadata/reported/only"],
+        },
+        RetractionCase {
+            case: "a null retracting an object-valued leaf",
+            thing: "retract-subtree",
+            setup: vec![json!({"state": {"reported": {"tree": {"deep": [1, 2]}, "keep": true}}})],
+            retraction: json!({"state": {"reported": {"tree": null}}}),
+            acknowledged: json!({"reported": {"tree": null}}),
+            stored: json!({"reported": {"keep": true}}),
+            timestamped: &["/metadata/reported/tree"],
+        },
+        RetractionCase {
+            case: "a null for a key the shadow never held",
+            thing: "retract-ghost",
+            setup: vec![json!({"state": {"reported": {"a": 1}}})],
+            retraction: json!({"state": {"reported": {"ghost": null}}}),
+            acknowledged: json!({"reported": {"ghost": null}}),
+            stored: json!({"reported": {"a": 1}}),
+            timestamped: &["/metadata/reported/ghost"],
+        },
+        RetractionCase {
+            case: "a null section retracts the whole desired state",
+            thing: "retract-desired-section",
+            setup: vec![
+                json!({"state": {"desired": {"color": "green", "mode": "auto"}}}),
+                json!({"state": {"reported": {"color": "green"}}}),
+            ],
+            retraction: json!({"state": {"desired": null}}),
+            acknowledged: json!({"desired": null}),
+            stored: json!({"reported": {"color": "green"}}),
+            timestamped: &["/metadata/desired"],
+        },
+        RetractionCase {
+            case: "a null section retracts reported while desired survives and stays outstanding",
+            thing: "retract-reported-section",
+            setup: vec![json!({"state": {"desired": {"x": 1}, "reported": {"x": 1}}})],
+            retraction: json!({"state": {"reported": null}}),
+            // Nothing is reported any more, so the whole desired state is outstanding.
+            acknowledged: json!({"reported": null, "delta": {"x": 1}}),
+            stored: json!({"desired": {"x": 1}, "delta": {"x": 1}}),
+            timestamped: &["/metadata/reported"],
+        },
+        RetractionCase {
+            case: "both sections retracted in one update",
+            thing: "retract-both-sections",
+            setup: vec![json!({"state": {"desired": {"a": 1}, "reported": {"b": 2}}})],
+            retraction: json!({"state": {"desired": null, "reported": null}}),
+            acknowledged: json!({"desired": null, "reported": null}),
+            stored: json!({}),
+            timestamped: &["/metadata/desired", "/metadata/reported"],
+        },
+        RetractionCase {
+            case: "a retraction beside a write in the same update",
+            thing: "retract-and-write",
+            setup: vec![json!({"state": {"reported": {"a": 1, "b": 2}}})],
+            retraction: json!({"state": {"reported": {"a": null, "c": 3}}}),
+            acknowledged: json!({"reported": {"a": null, "c": 3}}),
+            stored: json!({"reported": {"b": 2, "c": 3}}),
+            timestamped: &["/metadata/reported/a", "/metadata/reported/c"],
+        },
+    ]
+}
+
+/// Assert the document carries a timestamped metadata leaf at `pointer`.
+fn assert_timestamped_at(case: &str, document: &Value, pointer: &str) {
+    let leaf = document.pointer(pointer).unwrap_or_else(|| {
+        panic!("case {case:?}: expected a metadata leaf at {pointer}, got {document}")
+    });
+    let timestamp = leaf.get("timestamp").and_then(Value::as_i64);
+    assert!(
+        timestamp.is_some_and(|seconds| seconds > 0),
+        "case {case:?}: expected a positive timestamp at {pointer}, got {leaf}"
+    );
+}
+
+/// RULE: writing `null` in an update RETRACTS what it names — one attribute, or a whole
+/// section when the `null` is the section itself — so the retraction is a write the
+/// service accepts, acknowledged with the update as it was stated (every `null` carrying
+/// its own metadata timestamp) and leaving the retracted state out of the stored document
+/// every later reader is answered from.
+#[tokio::test]
+async fn a_null_retracts_what_it_names_and_is_acknowledged_as_the_write_it_is() {
+    let harness = Harness::new();
+
+    for case in retraction_cases() {
+        for (index, update) in case.setup.iter().enumerate() {
+            let answer = harness
+                .update(
+                    case.thing,
+                    None,
+                    serde_json::to_vec(update).expect("a serializable update"),
+                )
+                .await;
+            assert_eq!(
+                answer.status,
+                200,
+                "case {:?} setup {index}: expected 200, got {} with body {}",
+                case.case,
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+        }
+
+        let answer = harness
+            .update(
+                case.thing,
+                None,
+                serde_json::to_vec(&case.retraction).expect("a serializable update"),
+            )
+            .await;
+        assert_eq!(
+            answer.status,
+            200,
+            "case {:?}: a retraction is a write the service accepts, got {} with body {}",
+            case.case,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        let acknowledgement = answer.json();
+        assert_eq!(
+            acknowledgement.get("state"),
+            Some(&case.acknowledged),
+            "case {:?}: expected the acknowledged state {}, got {acknowledgement}",
+            case.case,
+            case.acknowledged
+        );
+        // Every attribute the retraction wrote — the `null`s included — carries its own
+        // metadata timestamp, which is how a client decides whether its local copy is
+        // older than the retraction.
+        for pointer in case.timestamped {
+            assert_timestamped_at(case.case, &acknowledgement, pointer);
+        }
+        let version = case.setup.len() as i64 + 1;
+        assert_eq!(
+            acknowledgement.get("version").and_then(Value::as_i64),
+            Some(version),
+            "case {:?}: expected a retraction to consume version {version}, got {acknowledgement}",
+            case.case
+        );
+        assert!(
+            acknowledgement
+                .get("timestamp")
+                .and_then(Value::as_i64)
+                .is_some_and(|seconds| seconds > 0),
+            "case {:?}: expected a positive timestamp, got {acknowledgement}",
+            case.case
+        );
+
+        // What the retraction left STORED is what every later reader is answered with.
+        let read = harness.get_shadow(case.thing, None).await;
+        assert_eq!(
+            read.status,
+            200,
+            "case {:?}: expected the retracted shadow to read back as 200, got {} with body {}",
+            case.case,
+            read.status,
+            String::from_utf8_lossy(&read.body)
+        );
+        let stored = read.json();
+        assert_eq!(
+            stored.get("state"),
+            Some(&case.stored),
+            "case {:?}: expected the stored state {}, got {stored}",
+            case.case,
+            case.stored
+        );
+        assert_eq!(
+            stored.get("version").and_then(Value::as_i64),
+            Some(version),
+            "case {:?}: expected the stored version {version}, got {stored}",
+            case.case
+        );
+        // The retracted state is gone from the stored metadata mirror too, so no reader
+        // sees a timestamp for an attribute the document no longer carries.
+        let metadata = stored
+            .get("metadata")
+            .cloned()
+            .unwrap_or_else(|| panic!("case {:?}: no metadata in {stored}", case.case));
+        for section in ["desired", "reported"] {
+            match stored.get("state").and_then(|state| state.get(section)) {
+                Some(state) => assert_metadata_mirrors(
+                    case.case,
+                    section,
+                    state,
+                    metadata.get(section).unwrap_or_else(|| {
+                        panic!("case {:?}: no stored {section} metadata", case.case)
+                    }),
+                ),
+                None => assert!(
+                    metadata.get(section).is_none(),
+                    "case {:?}: expected no stored {section} metadata, got {metadata}",
+                    case.case
+                ),
+            }
+        }
     }
 }

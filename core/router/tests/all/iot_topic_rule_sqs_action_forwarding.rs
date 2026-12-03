@@ -1305,8 +1305,9 @@ async fn reported_state(emulator: &Emulator, case: &str) -> Value {
 /// RULE: a call into the IoT data plane is decided against the identity-based policies in force
 /// on the principal the request's credential speaks for and the resource the request addresses —
 /// `topic/<topic>` for a message, `thing/<thingName>` for a shadow — so an allowed `Publish` is
-/// taken and forwarded by the rule that selects it, an allowed `UpdateThingShadow` answers the
-/// MERGED state document and is readable back through `GetThingShadow`, and a call the policies
+/// taken and forwarded by the rule that selects it, an allowed `UpdateThingShadow` is
+/// acknowledged with the state it wrote and merges into the document `GetThingShadow` reads
+/// back, and a call the policies
 /// do not allow is refused with this plane's own refusal envelope and performs nothing.
 #[tokio::test]
 async fn a_data_plane_call_is_decided_against_the_callers_policies() {
@@ -1406,18 +1407,32 @@ async fn a_data_plane_call_is_decided_against_the_callers_policies() {
                 answer.status,
                 answer.text()
             );
-            // A served shadow call answers the stored document itself, which is what makes an
-            // accepted write observable in its own answer rather than only on a later read.
-            if !matches!(row.call, Called::Publish(_)) {
-                if let Some(expected) = &row.reported {
+            // A served shadow call answers a document of its own: a READ answers the merged
+            // document the plane holds, and a WRITE is acknowledged with the state it wrote —
+            // what that write merged into is read back as the account below.
+            match row.call {
+                Called::GetShadow => {
+                    if let Some(expected) = &row.reported {
+                        let answered = answer.json()["state"]["reported"].clone();
+                        assert_eq!(
+                            &answered, expected,
+                            "case {:?}: expected the shadow read to answer the merged state \
+                             {expected}, got {answered}",
+                            row.case
+                        );
+                    }
+                }
+                Called::UpdateShadow(member, value) => {
                     let answered = answer.json()["state"]["reported"].clone();
                     assert_eq!(
-                        &answered, expected,
-                        "case {:?}: expected the shadow call to answer the merged state \
-                         {expected}, got {answered}",
+                        answered,
+                        json!({ member: value }),
+                        "case {:?}: expected the write to be acknowledged with the state it \
+                         wrote, got {answered}",
                         row.case
                     );
                 }
+                Called::Publish(_) => {}
             }
         } else {
             assert_eq!(

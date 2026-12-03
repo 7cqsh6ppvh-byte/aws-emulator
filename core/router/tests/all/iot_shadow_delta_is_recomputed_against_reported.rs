@@ -5,7 +5,8 @@
 //! update rather than accumulated from the keys each request happened to write.
 //!
 //! The rule under test: on every accepted shadow update the service announces
-//! `…/update/accepted` (the response document) and `…/update/documents` (the document
+//! `…/update/accepted` (the update as its writer stated it, with the derived delta) and
+//! `…/update/documents` (the document
 //! before and after the update), and announces `…/update/delta` only when the WHOLE merged
 //! desired state differs from the WHOLE merged reported state at that moment — the delta
 //! holding exactly those differing leaves, whichever request wrote them — with the
@@ -213,9 +214,9 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The RESPONSE document's `state` with its derived `delta` node taken out — the merged
-/// `desired` and `reported` the update left behind, which is what a step's expected
-/// document states. The delta it carries is asserted on its own.
+/// The RESPONSE document's `state` with its derived `delta` node taken out — the sections
+/// the update WROTE, which is what a step states as its write. The delta it carries is
+/// asserted on its own.
 ///
 /// Only the response document (`…/update/accepted`) carries a `delta` node at all: the
 /// `…/update/documents` snapshots are the document before and after the update, so their
@@ -282,16 +283,16 @@ fn the_pushed_delta_is_the_whole_unreported_desired_state_at_each_update() {
                          {expected_topics:?}, got {topics:?}"
                     );
 
-                    // `…/update/accepted` carries the response document: the merged state,
-                    // its derived delta, and the version the update consumed.
+                    // `…/update/accepted` carries the acknowledgement of the update: the
+                    // sections as the request stated them, the derived delta, and the
+                    // version the update consumed.
                     let (_topic, accepted) = &announced[0];
                     let state = member(case, &accepted_topic, accepted, &["state"]);
                     assert_eq!(
                         state_without_delta(state),
-                        step.document,
-                        "case {case:?}: update {version} must answer the merged state \
-                         {}, got {accepted}",
-                        step.document
+                        *written,
+                        "case {case:?}: update {version} must acknowledge the state it wrote \
+                         {written}, got {accepted}"
                     );
                     assert_eq!(
                         state.get("delta"),

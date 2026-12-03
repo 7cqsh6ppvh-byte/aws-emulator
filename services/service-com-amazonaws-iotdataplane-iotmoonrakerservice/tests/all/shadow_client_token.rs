@@ -15,6 +15,11 @@
 //! update is a shadow's first or a later one. A request that names NO token is a row too:
 //! its reply has no `clientToken` member at all, so the member's absence still means
 //! "you sent none".
+//!
+//! A token is also BOUNDED: the service correlates a reply with a token of at most
+//! `state::MAX_CLIENT_TOKEN_BYTES` bytes and refuses a document that names a longer one,
+//! which is the second rule these cases assert — on each side of the bound, and on a
+//! token whose characters are multi-byte, since the bound is in bytes.
 
 use serde_json::{json, Value};
 
@@ -201,6 +206,206 @@ async fn an_update_echoes_its_client_token_and_never_stores_it() {
             "case {:?}: a request with no clientToken must get a reply with none, got {}",
             row.case,
             untokened.json()
+        );
+    }
+}
+
+/// The documented bound on a correlation token, named by the crate so the cases cannot
+/// drift from the bound the handler enforces.
+const MAX_TOKEN_BYTES: usize =
+    service_com_amazonaws_iotdataplane_iotmoonrakerservice::state::MAX_CLIENT_TOKEN_BYTES;
+
+/// One token weighed against that bound: the token a document names and whether the
+/// service will correlate a reply with it.
+struct BoundRow {
+    case: &'static str,
+    token: Value,
+    accepted: bool,
+}
+
+/// The rows span what the SIZE rule generalises over: a token at each side of the bound,
+/// a token whose characters are multi-byte (so a token inside the bound in characters is
+/// outside it in bytes), one far past it, and a token that is not a string at all.
+fn bound_rows() -> Vec<BoundRow> {
+    vec![
+        BoundRow {
+            case: "a one-character token",
+            token: json!("t"),
+            accepted: true,
+        },
+        BoundRow {
+            case: "one byte short of the bound",
+            token: json!("t".repeat(MAX_TOKEN_BYTES - 1)),
+            accepted: true,
+        },
+        BoundRow {
+            case: "exactly at the bound",
+            token: json!("t".repeat(MAX_TOKEN_BYTES)),
+            accepted: true,
+        },
+        BoundRow {
+            case: "two-byte characters filling the bound exactly",
+            token: json!("é".repeat(MAX_TOKEN_BYTES / 2)),
+            accepted: true,
+        },
+        BoundRow {
+            case: "an empty token",
+            token: json!(""),
+            accepted: true,
+        },
+        BoundRow {
+            case: "a token that is not a string",
+            token: json!(42),
+            accepted: true,
+        },
+        BoundRow {
+            case: "one byte past the bound",
+            token: json!("t".repeat(MAX_TOKEN_BYTES + 1)),
+            accepted: false,
+        },
+        BoundRow {
+            case: "two-byte characters one character past the bound",
+            token: json!("é".repeat(MAX_TOKEN_BYTES / 2 + 1)),
+            accepted: false,
+        },
+        BoundRow {
+            case: "twice the bound",
+            token: json!("t".repeat(MAX_TOKEN_BYTES * 2)),
+            accepted: false,
+        },
+        BoundRow {
+            case: "a token of a thousand bytes",
+            token: json!("t".repeat(1000)),
+            accepted: false,
+        },
+    ]
+}
+
+/// RULE: a `clientToken` is bounded in BYTES, and a document whose token is over that
+/// bound is refused with the data plane's 400 `InvalidRequestException` envelope and
+/// changes nothing — a token the service would not correlate a reply with is never echoed
+/// back, and never committed to the shadow.
+#[tokio::test]
+async fn a_client_token_over_the_documented_bound_is_refused_and_writes_nothing() {
+    let harness = Harness::new();
+    let thing = "tokenBoundThing";
+
+    // A shadow with something in it, so a refusal can be shown to have changed neither
+    // the stored state nor the version.
+    let accepted = harness
+        .update(
+            thing,
+            None,
+            serde_json::to_vec(&json!({"state": {"reported": {"kept": "yes"}}}))
+                .expect("a serializable update document"),
+        )
+        .await;
+    assert_eq!(
+        accepted.status,
+        200,
+        "the setup update must be accepted, got {} with body {}",
+        accepted.status,
+        String::from_utf8_lossy(&accepted.body)
+    );
+    let mut version = 1_i64;
+
+    for row in bound_rows() {
+        let document = json!({
+            "clientToken": row.token.clone(),
+            "state": {"reported": {"written": row.case}},
+        });
+        let answer = harness
+            .update(
+                thing,
+                None,
+                serde_json::to_vec(&document).expect("a serializable update document"),
+            )
+            .await;
+
+        if row.accepted {
+            version += 1;
+            assert_eq!(
+                answer.status,
+                200,
+                "case {:?}: expected a token inside the {MAX_TOKEN_BYTES}-byte bound to be \
+                 accepted, got {} with body {}",
+                row.case,
+                answer.status,
+                String::from_utf8_lossy(&answer.body)
+            );
+            assert_eq!(
+                answer.json().get("clientToken"),
+                Some(&row.token),
+                "case {:?}: expected the token echoed, got {}",
+                row.case,
+                answer.json()
+            );
+            continue;
+        }
+
+        assert_eq!(
+            answer.status,
+            400,
+            "case {:?}: expected a token past the {MAX_TOKEN_BYTES}-byte bound to be refused, \
+             got {} with body {}",
+            row.case,
+            answer.status,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.error_code(),
+            "InvalidRequestException",
+            "case {:?}: expected InvalidRequestException, got {}",
+            row.case,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert_eq!(
+            answer.json().get("message").and_then(Value::as_str),
+            Some("invalid client token"),
+            "case {:?}: expected the service's own text for the condition, got {}",
+            row.case,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            answer
+                .json()
+                .get("traceId")
+                .and_then(Value::as_str)
+                .is_some_and(|id| !id.is_empty()),
+            "case {:?}: expected the envelope's correlation id, got {}",
+            row.case,
+            String::from_utf8_lossy(&answer.body)
+        );
+        assert!(
+            answer.error_type.is_some(),
+            "case {:?}: expected the error shape to be announced in x-amzn-errortype, got {:?}",
+            row.case,
+            answer.error_type
+        );
+        assert_eq!(
+            answer.json().get("clientToken"),
+            None,
+            "case {:?}: a refusal carries the error envelope, not the token, got {}",
+            row.case,
+            answer.json()
+        );
+
+        // The refused document was not committed: neither its state nor a version.
+        let read = harness.get_shadow(thing, None).await;
+        let stored = read.json();
+        assert_eq!(
+            stored.get("version").and_then(Value::as_i64),
+            Some(version),
+            "case {:?}: expected the refusal to consume no version, got {stored}",
+            row.case
+        );
+        assert_ne!(
+            stored
+                .pointer("/state/reported/written")
+                .and_then(Value::as_str),
+            Some(row.case),
+            "case {:?}: expected the refused update to have written nothing, got {stored}",
+            row.case
         );
     }
 }

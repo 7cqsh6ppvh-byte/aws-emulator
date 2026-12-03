@@ -86,6 +86,24 @@ fn the_published_data_endpoint_serves_this_planes_routes() {
                 serde_json::to_vec(&second).expect("the document serializes"),
             )
             .await;
+            let acknowledged: Value = serde_json::from_str(&rendered).unwrap_or(Value::Null);
+            let desired = acknowledged
+                .get("state")
+                .and_then(|state| state.get("desired"));
+            assert_eq!(
+                (
+                    status,
+                    desired
+                        .and_then(|desired| desired.get("mode"))
+                        .and_then(Value::as_str),
+                    acknowledged.get("version").and_then(Value::as_i64),
+                ),
+                (200, Some("eco"), Some(2)),
+                "a second write must be acknowledged with what it wrote at the version it \
+                 consumed, got {status} with {rendered}"
+            );
+            // …and the document it merged into is what the next read is answered with.
+            let (status, rendered) = call(&router, "GET", &shadow, "iotdata", Vec::new()).await;
             let merged: Value = serde_json::from_str(&rendered).unwrap_or(Value::Null);
             let desired = merged.get("state").and_then(|state| state.get("desired"));
             assert_eq!(

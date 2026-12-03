@@ -8,7 +8,9 @@
 //! ([`super::package_version_reporting`]) alike — so there is ONE sequence rather than a
 //! copy per caller: the slot cap, the version the slot stands at, the merge of the patch
 //! into a COPY of the stored document, the published state quota, this emulator's own cap
-//! on the whole stored record, and only then the version consumed and the document stored.
+//! on the whole stored record, and only then the version consumed, the document stored and
+//! the acknowledgement the write is answered and announced with
+//! ([`super::update_acknowledgement`]).
 //! A second copy of that sequence is how the two writers come to enforce different
 //! ceilings, which is exactly what this module prevents.
 //!
@@ -28,9 +30,11 @@ use super::{ComAmazonawsIotdataplaneIotmoonrakerserviceState, Shadow};
 /// before, and the two versions and the instant that name the change.
 #[derive(Debug)]
 pub struct AcceptedShadowWrite {
-    /// The stored document as a reader answers with it — `state`, `metadata`, `version`
-    /// and `timestamp`.
-    pub stored_document: Value,
+    /// The document this write is ACKNOWLEDGED with: the update as its writer stated it,
+    /// mirrored in `metadata`, beside the derived delta, the version and the instant —
+    /// see [`super::update_acknowledgement`]. Not the stored document, which is what a
+    /// later READER answers from ([`super::Shadow::document`]).
+    pub acknowledgement: Value,
     /// The document that stood there before this write, or `None` when this write created
     /// the shadow.
     pub previous: Option<Shadow>,
@@ -95,13 +99,21 @@ pub fn apply_shadow_write(
         return Err(ShadowWriteRefusal::StateTooLarge(state_bytes));
     }
     let version = previous_version + 1;
-    let stored_document = merged.document(version);
-    let stored_bytes = ::serde_json::to_vec(&stored_document)
+    let stored_bytes = ::serde_json::to_vec(&merged.document(version))
         .expect("a shadow document serializes to JSON")
         .len();
     if stored_bytes > super::MAX_STORED_SHADOW_BYTES {
         return Err(ShadowWriteRefusal::RecordTooLarge(stored_bytes));
     }
+    // The acknowledgement reports the PATCH its writer stated, and the one thing it adds
+    // to it is the delta of the document the merge left behind.
+    let acknowledgement = super::update_acknowledgement::acknowledgement_document(
+        desired,
+        reported,
+        merged.delta(),
+        version,
+        timestamp_secs,
+    );
 
     let slot = store.shadows.entry(key.clone()).or_default();
     // The slot's counter was read through this same borrow, so the version it consumes
@@ -111,7 +123,7 @@ pub fn apply_shadow_write(
     slot.document = Some(merged);
 
     Ok(AcceptedShadowWrite {
-        stored_document,
+        acknowledgement,
         previous,
         previous_version,
         current,

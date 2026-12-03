@@ -157,7 +157,7 @@ fn merge_reported_state<Eng: Send + Sync + 'static>(
         thing_name,
         Some(shadow_name),
         &super::shadow_topics::AcceptedUpdate {
-            accepted: &written.stored_document,
+            accepted: &written.acknowledgement,
             previous: written.previous.as_ref(),
             previous_version: written.previous_version,
             current: &written.current,

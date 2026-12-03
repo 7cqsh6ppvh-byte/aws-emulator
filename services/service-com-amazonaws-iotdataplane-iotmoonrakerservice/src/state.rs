@@ -45,6 +45,12 @@ pub mod shadow_topics;
 // version reporting go through one sequence rather than a copy each.
 pub mod shadow_writes;
 
+// The document an ACCEPTED update is acknowledged with — the update as the request stated
+// it, mirrored in metadata — lives in `state/update_acknowledgement.rs`, beside the merge
+// whose result it reports the version and the delta of. It is NOT the stored document
+// ([`Shadow::document`]), which is what every later READER answers from.
+pub mod update_acknowledgement;
+
 // The write the SERVICE performs into a thing's reserved `$package` named shadow once a
 // job that names package versions finishes on it — the package version reporting the IoT
 // control plane's package configuration turns on — lives in
@@ -119,6 +125,32 @@ pub fn emulator_size_cap(subject: &str, size: usize, max_allowed: usize) -> Stri
 /// accepted reply echoes and the stored document never keeps — see
 /// [`reply_with_client_token`].
 pub const CLIENT_TOKEN: &str = "clientToken";
+
+/// The largest `clientToken` this service accepts, in BYTES. The AWS IoT Core Device
+/// Shadow quota "Maximum client token size" is 64 bytes, measured inclusively: a token of
+/// exactly this many bytes is accepted and one byte more is refused
+/// ([`INVALID_CLIENT_TOKEN`]).
+pub const MAX_CLIENT_TOKEN_BYTES: usize = 64;
+
+/// The service's fixed rejection of a `clientToken` outside [`MAX_CLIENT_TOKEN_BYTES`].
+/// Entirely fixed text: it names neither the token the caller sent nor the bound it
+/// crossed.
+pub const INVALID_CLIENT_TOKEN: &str = "invalid client token";
+
+/// Why the document's [`CLIENT_TOKEN`] is not one this service will correlate a reply
+/// with, or `None` when it is.
+///
+/// The rule is a SIZE bound on the token, so it is weighed the same way whatever JSON form
+/// the token takes: a string by its own UTF-8 bytes, any other value by the bytes it
+/// occupies in the document. A document that names no token is never refused here — the
+/// token is optional, and its absence means "correlate nothing".
+pub fn client_token_refusal(client_token: Option<&Value>) -> Option<&'static str> {
+    let bytes = match client_token? {
+        Value::String(token) => token.len(),
+        other => other.to_string().len(),
+    };
+    (bytes > MAX_CLIENT_TOKEN_BYTES).then_some(INVALID_CLIENT_TOKEN)
+}
 
 /// The reply document for an accepted update: the document the merge produced, plus the
 /// request's own [`CLIENT_TOKEN`] where it carried one.
@@ -579,9 +611,9 @@ impl ShadowSlot {
 impl Shadow {
     /// Merge one update's `state.desired` / `state.reported` into this shadow, the way
     /// the Device Shadow service merges an update: objects merge key by key, a `null`
-    /// leaf deletes that key, and any other value replaces what was there. Every leaf
-    /// the patch writes takes `timestamp_secs` as its metadata timestamp; untouched
-    /// leaves keep the timestamp they already had.
+    /// leaf deletes that key, a `null` SECTION deletes the whole section, and any other
+    /// value replaces what was there. Every leaf the patch writes takes `timestamp_secs`
+    /// as its metadata timestamp; untouched leaves keep the timestamp they already had.
     pub fn apply(
         &mut self,
         desired: Option<&Value>,
@@ -601,9 +633,11 @@ impl Shadow {
                     patch,
                     timestamp_secs,
                 ),
-                // A section whose patch is not an object cannot be merged key by key;
-                // the handler refuses that before calling in, so this arm only guards
-                // the invariant.
+                // `null` written at the section itself retracts the WHOLE section, the
+                // same rule one level up from a `null` leaf retracting one key: nothing
+                // of it is left to merge into, and the empty section is dropped below.
+                // No other non-object patch reaches here — the handler refuses it before
+                // calling in — so this arm is the section-level retraction.
                 _ => {
                     target.state.clear();
                     target.metadata.clear();
@@ -775,11 +809,16 @@ fn merge_object(
 
 /// The metadata mirror of one written value: the same shape, with each leaf replaced
 /// by its write timestamp.
+///
+/// Every leaf is mirrored, a `null` one included: a leaf the caller wrote `null` is a
+/// write of its own — the retraction of that key — and carries the instant it was
+/// written like any other. What a `null` removes from the STORED state is decided by the
+/// merge ([`merge_object`]) before it ever reaches here, so the mirror of a value always
+/// has exactly that value's shape.
 fn metadata_for(value: &Value, timestamp_secs: i64) -> Value {
     match value {
         Value::Object(map) => Value::Object(
             map.iter()
-                .filter(|(_, member)| !member.is_null())
                 .map(|(key, member)| (key.clone(), metadata_for(member, timestamp_secs)))
                 .collect(),
         ),
