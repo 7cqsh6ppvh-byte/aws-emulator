@@ -14,6 +14,17 @@
 //! `testResult` at all, since there is no case to report on. `endTime` appears only once
 //! the status is terminal.
 //!
+//! ## The ids in the path are RESOLVED, not validated
+//!
+//! `suiteDefinitionId` and `suiteRunId` arrive as `@httpLabel`s, which NAME a run rather
+//! than being values this service stores: whatever they carry is looked up, and a value
+//! that names no run of the store is answered with this operation's
+//! `ResourceNotFoundException` — naming the run it was asked for
+//! ([`crate::state::suite_run_id_not_found_message`]) — rather than with a constraint report, on either
+//! side of the `@length` the label's target publishes. The labels therefore carry
+//! `skip_validation` in `super::types::get_suite_run_types`; see `crate::state` for the
+//! rule.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -169,8 +180,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .run_mut(&input.suite_definition_id, &input.suite_run_id, now)
             .ok_or_else(|| {
                 GetSuiteRunErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                    message: Some(crate::state::not_found_message(
-                        "suiteRunId",
+                    // A read of a run names the RUN it was asked for, under the type-style
+                    // name the suite-run surface states an identifier with
+                    // (`crate::state::suite_run_id_not_found_message`).
+                    message: Some(crate::state::suite_run_id_not_found_message(
                         &input.suite_run_id,
                     )),
                 })

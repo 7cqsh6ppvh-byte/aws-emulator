@@ -283,12 +283,13 @@ async fn updates_outside_the_rules_are_refused() {
             404,
         ),
         (
-            // `UUID` is `len 12..36`: shorter than the minimum is refused by the modelled
-            // constraint before the handler runs.
+            // `UUID` is `len 12..36`, but an id in the PATH is a lookup key rather than a
+            // value the service stores, so one under that minimum resolves to nothing and
+            // is reported as a missing resource.
             "id shorter than the modelled minimum",
             "short".to_string(),
             legal.clone(),
-            400,
+            404,
         ),
         (
             // The model's prose rule: an empty `rootGroup` needs intendedForQualification.

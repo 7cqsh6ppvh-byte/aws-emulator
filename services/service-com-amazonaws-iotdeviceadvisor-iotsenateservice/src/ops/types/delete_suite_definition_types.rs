@@ -11,7 +11,14 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#DeleteSuiteDefinitionRequest")]
+// `skip_validation` names the `@httpLabel` this operation resolves its definition by, for
+// the reason given on `StopSuiteRunInput`: an id read out of the URI is a LOOKUP KEY, so
+// neither end of the `@length` `UUID` publishes is applied to it — a delete naming a value
+// no id of the store deletes nothing, exactly as an id that was never minted does.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#DeleteSuiteDefinitionRequest",
+    skip_validation = ["suiteDefinitionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteSuiteDefinitionInput {
     pub suite_definition_id: String,

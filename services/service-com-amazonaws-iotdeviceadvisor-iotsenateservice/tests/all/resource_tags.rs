@@ -647,7 +647,9 @@ async fn an_unknown_or_foreign_resource_arn_is_refused_by_every_tagging_operatio
 
 /// The one message a refusal carries when the resource the request NAMED does not exist:
 /// `Unable to find resource with <member>: <value>`, with `<member>` the input member that
-/// identified the missing resource and `<value>` the value the caller sent.
+/// identified the missing resource — as the refusing surface spells it, which for the
+/// tagging surface and the definition readers is the lowerCamel wire member name — and
+/// `<value>` the value the caller sent.
 fn not_found_message(member: &str, value: &str) -> String {
     format!("Unable to find resource with {member}: {value}")
 }

@@ -1038,18 +1038,81 @@ pub fn bounded_message(message: String) -> String {
     bounded
 }
 
-/// The message a refusal carries when the resource the request NAMED does not exist.
+// ---------------------------------------------------------------------------
+// What an id carried in the request PATH is held to before the operation resolves it:
+// NOTHING the model declares of its target shape.
+//
+// An id Device Advisor reads out of the URI NAMES a resource rather than being a value it
+// stores: the operation looks the id up and reports what the lookup found, so a value no id
+// of the collection happens to be is simply a value that matches nothing — answered with
+// that operation's own missing-resource refusal (`not_found_message_over` below) and not
+// with a constraint report. Both ends of the `@length` the label's target publishes are
+// therefore left unapplied, which is why every operation that addresses a resource of this
+// service through its path declares `skip_validation` for that label in `src/ops/types/`:
+// it takes the member off the boundary validator's constraint walk, and nothing takes its
+// place. What a refusal may STATE of such a value is still bounded, where every message of
+// this crate is (`echoed_value`, `bounded_message`).
+
+/// The message a refusal carries when the resource the request NAMED does not exist, over
+/// EVERY identifier the lookup that could not find it was keyed by.
 ///
 /// Device Advisor builds this text from the request: the template is
-/// `Unable to find resource with <member>: <value>`, where `<member>` is the input member
-/// that identified the missing resource and `<value>` is the value the caller sent. One
-/// definition for the whole service, so every lookup that cannot find what it was asked
-/// for words it the same way, whichever error shape the operation models for it.
-pub fn not_found_message(member: &str, value: &str) -> String {
+/// `Unable to find resource with <name>: <value>`, one such clause per identifier of the
+/// lookup key and clauses joined with ` and `, where `<name>` is the identifying member as
+/// the refusing SURFACE spells it and `<value>` is the value the caller sent, verbatim.
+/// One definition for the whole service, so every lookup that cannot find what it was asked
+/// for words it the same way, whichever error shape the operation models for it and however
+/// many identifiers it resolved.
+///
+/// The SPELLING is the caller's: the recorded refusals of the suite-RUN surface name their
+/// identifiers in type-style (`SuiteDefinitionId`, `SuiteRunId` — see
+/// [`suite_run_not_found_message`]), while the recorded refusals of the suite-DEFINITION
+/// surface name theirs in the lowerCamel wire spelling (`suiteDefinitionId`), so the member
+/// name arrives here already spelled as the operation states it rather than being re-cased
+/// in one place for both.
+pub fn not_found_message_over(identifiers: &[(&str, &str)]) -> String {
+    let clauses: Vec<String> = identifiers
+        .iter()
+        .map(|(member, value)| format!("{member}: {}", echoed_value(value)))
+        .collect();
     bounded_message(format!(
-        "Unable to find resource with {member}: {}",
-        echoed_value(value)
+        "Unable to find resource with {}",
+        clauses.join(" and ")
     ))
+}
+
+/// [`not_found_message_over`] for a lookup keyed by ONE identifier.
+pub fn not_found_message(member: &str, value: &str) -> String {
+    not_found_message_over(&[(member, value)])
+}
+
+/// How the suite-RUN surface names a suite definition's id in a refusal: the type-style
+/// name its recorded refusals carry, not the lowerCamel wire member name a request does.
+pub const SUITE_DEFINITION_ID_NAME: &str = "SuiteDefinitionId";
+
+/// How the suite-RUN surface names a suite run's id in a refusal, for the same reason.
+pub const SUITE_RUN_ID_NAME: &str = "SuiteRunId";
+
+/// The message a refusal carries when the PAIR of ids a suite-run operation resolved names
+/// no run of this store.
+///
+/// A suite run is a CHILD of the definition it runs — it is addressed as
+/// `(suiteDefinitionId, suiteRunId)` and not apart from its definition — so an operation
+/// that resolves the pair reports the pair: both clauses of [`not_found_message_over`], in
+/// the order the request's path carries them and under the type-style names the suite-run
+/// surface states an identifier with.
+pub fn suite_run_not_found_message(suite_definition_id: &str, suite_run_id: &str) -> String {
+    not_found_message_over(&[
+        (SUITE_DEFINITION_ID_NAME, suite_definition_id),
+        (SUITE_RUN_ID_NAME, suite_run_id),
+    ])
+}
+
+/// The message a refusal carries when the RUN a suite-run operation was asked for names no
+/// run of this store: the one clause naming the run, under the suite-run surface's
+/// type-style name for it.
+pub fn suite_run_id_not_found_message(suite_run_id: &str) -> String {
+    not_found_message(SUITE_RUN_ID_NAME, suite_run_id)
 }
 
 /// The message a suite-RUN operation's refusal carries when the suite definition version
@@ -1058,11 +1121,11 @@ pub fn not_found_message(member: &str, value: &str) -> String {
 /// A run is started against ONE resource — the definition the request path names, at the
 /// version the request pinned — so a pair that resolves to nothing is reported as that
 /// DEFINITION being missing: the [`not_found_message`] template keyed on the definition id
-/// the caller sent, in the type-style casing Device Advisor words a suite run's not-found
-/// with, and naming no version label, which is a pointer into a definition's history
-/// rather than a resource of its own.
+/// the caller sent, in the type-style name the suite-run surface states an identifier with,
+/// and naming no version label, which is a pointer into a definition's history rather than
+/// a resource of its own.
 pub fn suite_definition_not_found_message(suite_definition_id: &str) -> String {
-    not_found_message("SuiteDefinitionId", suite_definition_id)
+    not_found_message(SUITE_DEFINITION_ID_NAME, suite_definition_id)
 }
 
 /// The message a request for the qualification report of a run of a suite definition that
@@ -1589,13 +1652,44 @@ pub enum DeviceNaming {
     Optional,
 }
 
+/// The text Device Advisor refuses a suite run whose `primaryDevice` names no device with.
+///
+/// Entirely FIXED text — it states which of the member's ARNs would have named the device,
+/// the member that had to carry one, and the protocol the run connects its primary device
+/// over, and interpolates nothing from the request. The wording lives here, once, for the
+/// one requirement a run's primary device has to satisfy
+/// (`SuiteRunConfiguration$primaryDevice`: "This requires a thing ARN or a certificate
+/// ARN"), so every operation that accepts a run configuration refuses it the same way.
+pub const PRIMARY_DEVICE_REQUIRED_MESSAGE: &str = "Either thingArn or certificateArn needs \
+     to be provided for primaryDevice for regular MQTT protocol";
+
 impl DeviceNaming {
-    /// What this member requires, worded for the refusal that names it.
-    fn requirement(self) -> &'static str {
+    /// The message a device identity that names no device the way this member requires is
+    /// refused with, or `None` for a member that may name none at all.
+    ///
+    /// The requirement is stated per MEMBER, so the sentence is the one Device Advisor
+    /// words that member's requirement with rather than one composed around the request's
+    /// own member path: a suite run's primary device takes the service's fixed sentence for
+    /// it ([`PRIMARY_DEVICE_REQUIRED_MESSAGE`]), which names the two ARNs that satisfy it
+    /// and the protocol the run connects over. A device under test of a suite DEFINITION is
+    /// a different member with a different requirement (any of the three ARNs) and no
+    /// recorded sentence of its own, so it is stated from the requirement and the position
+    /// in the request that carries it, which is what a caller needs to find the device that
+    /// named nothing in a list of them.
+    fn missing_device_message(self, path: &str) -> Option<String> {
         match self {
-            Self::ThingOrCertificate => "a thing ARN or a certificate ARN",
-            Self::AnyDeviceArn => "a thing ARN, certificate ARN or device role ARN",
-            Self::Optional => "nothing",
+            Self::ThingOrCertificate => Some(PRIMARY_DEVICE_REQUIRED_MESSAGE.to_string()),
+            Self::AnyDeviceArn => {
+                let subject = if path.is_empty() {
+                    "the device under test"
+                } else {
+                    path
+                };
+                Some(format!(
+                    "{subject} requires a thing ARN, certificate ARN or device role ARN"
+                ))
+            }
+            Self::Optional => None,
         }
     }
 
@@ -1654,14 +1748,10 @@ pub fn device_violation(
             }
         }
     }
-    (!naming.satisfied_by(device)).then(|| {
-        let subject = if path.is_empty() {
-            "the device under test"
-        } else {
-            path
-        };
-        format!("{subject} requires {}", naming.requirement())
-    })
+    if naming.satisfied_by(device) {
+        return None;
+    }
+    naming.missing_device_message(path).map(bounded_message)
 }
 
 /// True when a run configuration asks for a run that executes in parallel with others.

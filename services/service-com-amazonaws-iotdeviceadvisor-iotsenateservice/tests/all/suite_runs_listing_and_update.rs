@@ -785,7 +785,10 @@ async fn an_update_records_a_new_version_a_following_read_observes() {
 }
 
 /// Every lookup of something the store does not hold is refused with AWS's template,
-/// `Unable to find resource with <member>: <value>`, built from the request.
+/// `Unable to find resource with <name>: <value>`, built from the request: one clause per
+/// identifier the lookup was keyed by, each naming the member as the refusing surface
+/// spells it — the suite-run surface in type style, the definition surface in the lowerCamel
+/// wire spelling.
 #[tokio::test]
 async fn a_missing_resource_is_refused_with_the_aws_not_found_template() {
     let emulator = Emulator::new();
@@ -865,21 +868,25 @@ async fn a_missing_resource_is_refused_with_the_aws_not_found_template() {
             "GET",
             format!("/suiteDefinitions/{known}/suiteRuns/{never_created}"),
             None,
-            format!("Unable to find resource with suiteRunId: {never_created}"),
+            format!("Unable to find resource with SuiteRunId: {never_created}"),
         ),
         (
             "read of a known run under the wrong definition".to_string(),
             "GET",
             format!("/suiteDefinitions/{never_created}/suiteRuns/{known_run}"),
             None,
-            format!("Unable to find resource with suiteRunId: {known_run}"),
+            format!("Unable to find resource with SuiteRunId: {known_run}"),
         ),
         (
+            // A stop resolves the PAIR the path names, so its refusal states both ids.
             "stop of a run that was never started".to_string(),
             "POST",
             format!("/suiteDefinitions/{known}/suiteRuns/{never_created}/stop"),
             None,
-            format!("Unable to find resource with suiteRunId: {never_created}"),
+            format!(
+                "Unable to find resource with SuiteDefinitionId: {known} and SuiteRunId: \
+                 {never_created}"
+            ),
         ),
     ];
 

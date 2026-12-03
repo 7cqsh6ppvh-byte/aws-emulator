@@ -164,7 +164,7 @@ fn assert_not_found(case: &str, answer: &Answer, run_id: &str) {
         answer.status,
         answer.body
     );
-    let expected = iotdeviceadvisor::state::not_found_message("suiteRunId", run_id);
+    let expected = iotdeviceadvisor::state::suite_run_id_not_found_message(run_id);
     assert_eq!(
         answer.member("message").as_str(),
         Some(expected.as_str()),

@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-iotdeviceadvisor-iotsenateservice.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iotdeviceadvisor#GetSuiteDefinitionRequest")]
+// `skip_validation` names the `@httpLabel` this operation resolves its definition by, for
+// the reason given on `StopSuiteRunInput`: an id read out of the URI is a LOOKUP KEY, so
+// neither end of the `@length` `UUID` publishes is applied to it and the lookup decides the
+// answer. Every other member of this input keeps its constraint traits —
+// `suiteDefinitionVersion`, which travels in the query rather than in the path, among them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.iotdeviceadvisor#GetSuiteDefinitionRequest",
+    skip_validation = ["suiteDefinitionId"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetSuiteDefinitionInput {
     pub suite_definition_id: String,

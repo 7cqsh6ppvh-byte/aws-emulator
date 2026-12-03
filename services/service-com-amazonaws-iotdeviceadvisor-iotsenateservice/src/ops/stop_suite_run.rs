@@ -20,6 +20,17 @@
 //! conflict error). A run that is already `STOPPING` is still in progress, so stopping it
 //! again is accepted and changes nothing.
 //!
+//! ## The ids in the path are RESOLVED, not validated
+//!
+//! `suiteDefinitionId` and `suiteRunId` arrive as `@httpLabel`s, which NAME a run rather
+//! than being values this service stores: whatever they carry is looked up, and a value
+//! that names no run is answered with this operation's `ResourceNotFoundException` — naming
+//! BOTH ids, as a run is addressed under its definition
+//! ([`crate::state::suite_run_not_found_message`]) — rather than with a constraint report,
+//! on either side of the `@length` the label's target publishes. The labels therefore carry
+//! `skip_validation` in `super::types::stop_suite_run_types`; see `crate::state` for the
+//! rule.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -175,8 +186,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 trail.refused(StopSuiteRunErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::not_found_message(
-                            "suiteRunId",
+                        // A stop resolves the PAIR the path names — a run is addressed under
+                        // its definition — so the refusal names both ids
+                        // (`crate::state::suite_run_not_found_message`).
+                        message: Some(crate::state::suite_run_not_found_message(
+                            &input.suite_definition_id,
                             &input.suite_run_id,
                         )),
                     },

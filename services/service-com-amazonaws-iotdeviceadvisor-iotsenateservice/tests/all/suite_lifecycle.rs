@@ -26,6 +26,13 @@ use smithy_server_runtime::MultiServiceRouter;
 #[path = "suite_lifecycle/execution_window.rs"]
 mod execution_window;
 
+/// What the suite-run surface REFUSES a request with — which id a missing resource is
+/// reported by, and the sentence a device-naming member's requirement is stated in — is its
+/// own concern, so it lives in a suite of its own beside this one and shares its harness,
+/// declared the same way [`execution_window`] is.
+#[path = "suite_lifecycle/suite_run_refusal_wording.rs"]
+mod suite_run_refusal_wording;
+
 /// `SuiteDefinitionConfiguration$devicePermissionRoleArn` is `len 20..2048`; this is the
 /// role every row below points at.
 pub(crate) const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/DeviceAdvisorRole";
@@ -922,18 +929,21 @@ async fn unknown_and_malformed_ids_are_refused() {
             "ResourceNotFoundException",
         ),
         (
-            // `UUID` is `len 12..36`: one character short of the lower bound.
+            // `UUID` is `len 12..36`, but an id in the PATH is a lookup key rather than a
+            // value the service stores, so a value under that minimum is resolved like any
+            // other and reported as the resource it names: nothing.
             "id below the modelled minimum length".to_string(),
             "/suiteDefinitions/abcdefghijk".to_string(),
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
         (
-            // One character past the upper bound.
+            // One character past the upper bound: an id in the path is a lookup key, so
+            // this too resolves to nothing rather than breaking a constraint.
             "id above the modelled maximum length".to_string(),
             format!("/suiteDefinitions/{}", "a".repeat(37)),
-            400,
-            "ValidationException",
+            404,
+            "ResourceNotFoundException",
         ),
     ];
 

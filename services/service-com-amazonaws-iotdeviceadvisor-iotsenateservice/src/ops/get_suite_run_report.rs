@@ -188,8 +188,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::QualificationReport::NoSuchRun => {
                 return Err(GetSuiteRunReportErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(crate::state::not_found_message(
-                            "suiteRunId",
+                        // The run the report was asked for, under the type-style name the
+                        // suite-run surface states an identifier with.
+                        message: Some(crate::state::suite_run_id_not_found_message(
                             &input.suite_run_id,
                         )),
                     },
