@@ -1067,7 +1067,13 @@ pub const TAG_VALUE_FIELD: &str = "Tag.Value";
 ///
 /// Fixed text: S3 states which HALF of the tag was not valid and nothing else, interpolating
 /// neither the key, the bound it broke nor the character class.
-const INVALID_TAG_KEY_MESSAGE: &str = "The TagKey you have provided is invalid";
+///
+/// `pub` because the two TAGGING writes answer it from two layers for one fault: the key the
+/// model's own floor refuses (`Tag$Key` targets `ObjectKey`, `length {min 1}`) is refused at
+/// the request boundary (`crate::service::published_refusal`), and every other key this
+/// sentence covers by the handler's own validator through [`TagSetRejection`] — so the two
+/// cannot word one refusal two ways.
+pub const INVALID_TAG_KEY_MESSAGE: &str = "The TagKey you have provided is invalid";
 
 /// The `<Message>` S3 sends for a tag whose VALUE breaks one of those restrictions — the
 /// value half of [`INVALID_TAG_KEY_MESSAGE`], worded the same way.
@@ -1703,6 +1709,9 @@ pub enum AclRejection {
 }
 
 impl std::fmt::Display for AclRejection {
+    /// The rule this rejection reports, naming the value it refused — the DIAGNOSTIC an
+    /// operator reading a log sees, not the sentence S3 sends: that is [`Self::message`],
+    /// which for the schema-class codes is that code's own fixed published text.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::TooManyGrants { count } => write!(
@@ -1745,6 +1754,32 @@ impl std::fmt::Display for AclRejection {
 }
 
 impl AclRejection {
+    /// The `<Message>` S3 sends for this broken rule.
+    ///
+    /// The four rules S3 answers [`MALFORMED_ACL_CODE`] with share that code's own FIXED
+    /// published sentence ([`MALFORMED_ACL_MESSAGE`]): the code says the ACL did not validate
+    /// against the schema the API publishes for one, and that schema is the same whichever of
+    /// its rules the document broke, so nothing of the request is interpolated into it — the
+    /// modelled member path the value travelled on least of all, which is a Smithy name no S3
+    /// client has. The other three codes each publish a sentence about the GRANTEE the request
+    /// named, which is the one this rejection states.
+    ///
+    /// ONE sentence per code for every ACL S3 holds, beside the one code [`Self::code`] gives
+    /// it: the body form, the `x-amz-grant-*` header form and a canned ACL are answered alike,
+    /// and so are a bucket's ACL and an object's. EXHAUSTIVE, as [`Self::code`] is, so a rule
+    /// added to this enum has to state its own sentence rather than inheriting the diagnostic.
+    pub fn message(&self) -> String {
+        match self {
+            Self::TooManyGrants { .. }
+            | Self::UnknownPermission { .. }
+            | Self::UnknownGranteeType { .. }
+            | Self::GranteeMemberMissing { .. } => MALFORMED_ACL_MESSAGE.to_string(),
+            Self::UnknownGroupUri { .. }
+            | Self::EmailGranteeDiscontinued { .. }
+            | Self::EmailGranteeUnresolvable { .. } => self.to_string(),
+        }
+    }
+
     /// The wire error code S3 answers this broken rule with, and the HTTP status its
     /// error-responses list carries for that code ([`Self::status`]).
     ///
@@ -1925,6 +1960,15 @@ pub fn acl_grants_from_header(header: &str, permission: &str) -> Result<Vec<AclG
 /// formed or did not validate against our published schema", HTTP 400 (Amazon S3 "Error
 /// responses", list of error codes).
 pub const MALFORMED_ACL_CODE: &str = "MalformedACLError";
+
+/// The `<Message>` S3 sends with [`MALFORMED_ACL_CODE`]: the FIXED text that code's own entry
+/// in Amazon S3's "Error responses" list publishes, which is the sentence
+/// [`MALFORMED_XML_MESSAGE`] states as well — the two codes say WHICH document did not
+/// validate against the schema published for it, the ACL or the operation's payload, and
+/// neither interpolates anything of the request. Read through this one name so a change to the
+/// published wording cannot leave the two layers that answer this code disagreeing
+/// ([`AclRejection::message`] and the operations that refuse a grant they cannot build).
+pub const MALFORMED_ACL_MESSAGE: &str = MALFORMED_XML_MESSAGE;
 
 /// The code S3 answers a request that carries no body where one is required: "This happens
 /// when the user sends an empty XML document as a request. The error message is, 'Request
@@ -3946,8 +3990,8 @@ pub const MAX_METADATA_TABLE_ROLE_CHARS: usize = 2048;
 /// nothing recorded.
 pub const MAX_METADATA_NAMESPACE_TABLES: usize = 3 * MAX_BUCKETS_PER_ACCOUNT;
 
-/// The `InvalidArgument` message the encryption configuration carried in the request member
-/// `member` earns, or `None` when there is nothing wrong with it.
+/// The [`INVALID_REQUEST_CODE`] message an encryption configuration a metadata table write
+/// carries earns, or `None` when there is nothing wrong with it.
 ///
 /// "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is specified,
 /// you must also specify the KMS key Amazon Resource Name (ARN)"
@@ -3955,20 +3999,19 @@ pub const MAX_METADATA_NAMESPACE_TABLES: usize = 3 * MAX_BUCKETS_PER_ACCOUNT;
 /// that container, so the create that names all three tables and each update that names one
 /// cannot drift apart on it. The other algorithm `TableSseAlgorithm` publishes, `AES256`, is
 /// S3 managed encryption and takes no key.
+///
+/// The document validates as a document and the algorithm is one the enum publishes, so what
+/// is refused is the REQUEST — the configuration asks for a state S3 cannot create it in —
+/// which this family answers with [`INVALID_REQUEST_CODE`] under that refusal's own fixed
+/// sentence ([`METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE`]), naming the member to set
+/// rather than the table the container arrived on.
 pub fn metadata_table_encryption_refusal(
-    member: &str,
     encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
-) -> Option<String> {
+) -> Option<&'static str> {
     let encryption = encryption?;
     (encryption.sse_algorithm == METADATA_TABLE_SSE_KMS_ALGORITHM
         && encryption.kms_key_arn.is_none())
-    .then(|| {
-        format!(
-            "{member}.EncryptionConfiguration names SseAlgorithm {:?} without a \
-             KmsKeyArn; a KMS key ARN is required with that algorithm",
-            encryption.sse_algorithm
-        )
-    })
+    .then_some(METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE)
 }
 
 /// The `InvalidRequest` message the journal table record expiration settings `expiration`

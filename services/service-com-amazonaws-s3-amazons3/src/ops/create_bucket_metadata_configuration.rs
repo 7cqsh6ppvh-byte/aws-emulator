@@ -270,36 +270,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is
         // specified, you must also specify the KMS key Amazon Resource Name (ARN)"
         // (`MetadataTableEncryptionConfiguration$KmsKeyArn`): the same rule for every table
-        // of the configuration, since all three carry that one container.
-        for (member, encryption) in [
-            (
-                "JournalTableConfiguration",
-                configuration
-                    .journal_table_configuration
-                    .encryption_configuration
-                    .as_ref(),
-            ),
-            (
-                "InventoryTableConfiguration",
-                configuration
-                    .inventory_table_configuration
-                    .as_ref()
-                    .and_then(|table| table.encryption_configuration.as_ref()),
-            ),
-            (
-                "AnnotationTableConfiguration",
-                configuration
-                    .annotation_table_configuration
-                    .as_ref()
-                    .and_then(|table| table.encryption_configuration.as_ref()),
-            ),
+        // of the configuration, since all three carry that one container — and the same
+        // class every semantic refusal of this family answers, `InvalidRequest` (HTTP 400),
+        // under that rule's own fixed sentence.
+        for encryption in [
+            configuration
+                .journal_table_configuration
+                .encryption_configuration
+                .as_ref(),
+            configuration
+                .inventory_table_configuration
+                .as_ref()
+                .and_then(|table| table.encryption_configuration.as_ref()),
+            configuration
+                .annotation_table_configuration
+                .as_ref()
+                .and_then(|table| table.encryption_configuration.as_ref()),
         ] {
-            if let Some(message) =
-                crate::state::metadata_table_encryption_refusal(member, encryption)
-            {
+            if let Some(message) = crate::state::metadata_table_encryption_refusal(encryption) {
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
-                    crate::state::INVALID_ARGUMENT_CODE,
-                    crate::state::INVALID_ARGUMENT_STATUS,
+                    crate::state::INVALID_REQUEST_CODE,
+                    crate::state::INVALID_REQUEST_STATUS,
                     message,
                 ));
             }

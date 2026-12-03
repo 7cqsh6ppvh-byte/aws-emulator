@@ -798,6 +798,13 @@ fn element_of(member_path_segment: &str) -> String {
 /// arrived on, so that is what the sentence is chosen by; everything the sentence does
 /// interpolate comes from the request.
 ///
+/// A value inside a request DOCUMENT is here for a second reason: `MalformedXML` says a
+/// document is not well-formed or does not match the published schema, so a value the schema
+/// ADMITS that breaks a rule about the value itself — a closed enum's vocabulary, a key's
+/// length floor, a key an entry requires — is refused with the code and the fixed sentence S3
+/// publishes for THAT rule on the API family the document belongs to, and the schema refusal
+/// [`s3_refusal`] falls through to is left for a document that really does not validate.
+///
 /// Each row's source is the AWS S3 API reference for the operation that binds the field —
 /// `CopyObject`'s two directive headers, `GetObjectAttributes`'
 /// `x-amz-object-attributes`, the `encoding-type` the four listings share
@@ -1036,10 +1043,7 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             // the operation itself judges every document by): a predicate whose key element
             // is misspelled or misnested reaches here as a predicate naming no key, and what
             // is wrong with that document is its SHAPE, which is the refusal below.
-            if matches!(
-                violation.kind,
-                ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
-            ) && violation.path.split('.').any(|segment| segment == "key")
+            if absent_or_empty_key(violation)
                 && wire::request_document()
                     .as_deref()
                     .and_then(crate::state::lifecycle_document_rejection)
@@ -1081,19 +1085,10 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // Nothing else in the container is refused here: every other rule it breaks is one the
         // model cannot state, which the handler refuses itself (the tiering day ranges, the id,
         // and the filter's own shape).
-        "intelligentTieringConfiguration" => {
-            if !matches!(
-                violation.kind,
-                ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
-            ) || !violation.path.split('.').any(|segment| segment == "key")
-            {
-                return None;
-            }
-            (
-                crate::state::INVALID_TAG_CODE,
-                crate::state::NULL_OR_EMPTY_TAG_KEY_MESSAGE.to_string(),
-            )
-        }
+        "intelligentTieringConfiguration" if absent_or_empty_key(violation) => (
+            crate::state::INVALID_TAG_CODE,
+            crate::state::NULL_OR_EMPTY_TAG_KEY_MESSAGE.to_string(),
+        ),
         // `PutBucketReplication`'s container: a tag predicate's KEY is the one member of it
         // the model can refuse by itself (`Tag$Key` targets `ObjectKey`, `length {min 1}`, and
         // is itself `@required`), and a key of no characters is a key the predicate cannot
@@ -1105,19 +1100,10 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         // Nothing else in the container is refused here: every other rule it breaks is one the
         // model cannot state, which the handler's own validator refuses
         // ([`crate::state::replication_configuration_refusal`]).
-        "replicationConfiguration" => {
-            if !matches!(
-                violation.kind,
-                ViolationKind::MinLength(_) | ViolationKind::MissingRequiredMember
-            ) || !violation.path.split('.').any(|segment| segment == "key")
-            {
-                return None;
-            }
-            (
-                crate::state::INVALID_REQUEST_CODE,
-                crate::state::EMPTY_TAG_KEY_MESSAGE.to_string(),
-            )
-        }
+        "replicationConfiguration" if absent_or_empty_key(violation) => (
+            crate::state::INVALID_REQUEST_CODE,
+            crate::state::EMPTY_TAG_KEY_MESSAGE.to_string(),
+        ),
         // `PutBucketLifecycleConfiguration`'s
         // `x-amz-transition-default-minimum-object-size` header: the value "indicates which
         // default minimum object size behavior is applied" (that member's own
@@ -1146,25 +1132,106 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
                 &crate::state::MAX_ANNOTATION_RESULTS_BOUNDS,
             ),
         ),
-        // `CreateBucketMetadataConfiguration`'s `MetadataConfiguration` document: every
-        // member of it whose value the model confines to a published set names a STATE the
-        // configuration is to be created in — which table is enabled
-        // (`AnnotationTableConfiguration$ConfigurationState`,
-        // `InventoryTableConfiguration$ConfigurationState`), whether journal records expire
-        // (`RecordExpiration$Expiration`), and the encryption a table is created under
-        // (`MetadataTableEncryptionConfiguration$SseAlgorithm`). A value outside its set names
-        // no state S3 can create the configuration in, so what is refused is the REQUEST
-        // rather than the shape of the document, which validates as a document: S3 answers it
-        // with the code of a request it cannot carry out
-        // ([`crate::state::INVALID_REQUEST_CODE`]) under that refusal's own terse fixed
-        // sentence, where the generic schema refusal would blame the document's shape and the
-        // generic enum clause would quote the modelled member path.
+        // `PutBucketAcl`'s and `PutObjectAcl`'s `AccessControlPolicy` document: the two members
+        // of it the model confines to a published set are what a grant is made OF —
+        // `Grant$Permission` names the permission granted (`Permission` publishes the five S3
+        // grants) and `Grantee$Type` the kind of grantee it is granted to (`Type` publishes the
+        // three). A value outside its set is no grant S3 can hold, which S3 refuses against the
+        // ACL rather than against the shape of the document: the document validates as a
+        // document and it is the GRANT that is not one, so the code is the one S3 publishes for
+        // an ACL that does not validate ([`crate::state::MALFORMED_ACL_CODE`]) rather than the
+        // schema refusal below, under that code's own FIXED published sentence — the same
+        // refusal the handler's own validator answers these two faults with for a grant named in
+        // the `x-amz-grant-*` headers ([`crate::state::AclRejection::message`]), so the boundary
+        // and the handler cannot word one refusal two ways.
         //
-        // Nothing else in the container is refused here: every other rule it breaks is one the
-        // model cannot state, which the handler refuses itself (the record-expiration range,
-        // the KMS key a KMS algorithm needs, and the role an enabled annotation table is
-        // filled through).
-        "metadataConfiguration" => {
+        // Nothing else in the document is refused here: every other rule it breaks is one the
+        // model cannot state, which the handler refuses itself (the grant count, a grantee
+        // whose `Type` and members disagree, a group URI that is not predefined, and an owner
+        // that does not own the resource).
+        "accessControlPolicy" => {
+            if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
+                return None;
+            }
+            (
+                crate::state::MALFORMED_ACL_CODE,
+                crate::state::MALFORMED_ACL_MESSAGE.to_string(),
+            )
+        }
+        // The `Tagging` document the two TAG-SET writes carry: `Tag$Key` targets `ObjectKey`,
+        // `length {min 1}`, so a key spelled with no characters names no tag the resource could
+        // carry. S3 reports it against the TAG, under the code it answers a tag that does not
+        // pass input validation with ([`crate::state::INVALID_TAG_CODE`]) and that refusal's own
+        // fixed sentence ([`crate::state::INVALID_TAG_KEY_MESSAGE`]), with the key as sent in a
+        // member of its own ([`refused_argument`]) — the same refusal the handler's own
+        // validator answers every other key that sentence covers with
+        // ([`crate::state::TagSetRejection`]) — rather than as a document whose shape is wrong:
+        // the document validates as a document and it is the key that is not one. A tag that
+        // LEAVES the element out is the other refusal, for the reason
+        // [`key_states_nothing`] gives.
+        //
+        // Only a violation INSIDE the document, which is what [`key_states_nothing`] reads:
+        // the same input member binds the `x-amz-tagging` HEADER of the three object writes,
+        // and a header is not a document (see [`violation_is_in_request_document`]).
+        "tagging" if key_states_nothing(violation) => (
+            crate::state::INVALID_TAG_CODE,
+            crate::state::INVALID_TAG_KEY_MESSAGE.to_string(),
+        ),
+        // `PutBucketAnalyticsConfiguration`'s container: a tag predicate's KEY is the one member
+        // of it the model can refuse by itself, and a key of no characters names no tag an
+        // object could carry — which S3 reports against the TAG, under the same
+        // [`crate::state::INVALID_TAG_CODE`] and this family's own sentence for a key outside
+        // the published bounds on one ([`crate::state::analytics_tag_key_bounds_message`]),
+        // rather than as a document whose shape is wrong.
+        //
+        // Nothing else in the container is refused here: a document the published schema does
+        // not admit never reaches the boundary at all — it is withheld from the codec for that
+        // operation to refuse ([`crate::state::analytics_document_rejection`]) — and every other
+        // rule the container breaks is one the handler refuses itself (the conjunction's own
+        // arity, the id, and the destination account).
+        "analyticsConfiguration" if key_states_nothing(violation) => (
+            crate::state::INVALID_TAG_CODE,
+            crate::state::analytics_tag_key_bounds_message(),
+        ),
+        // `DeleteObjects`' `Delete` document: `ObjectIdentifier$Key` carries the same
+        // `length {min 1}` and is `@required`, so an entry whose key states nothing identifies
+        // no object for the batch to delete. S3 reports it against the KEY the entry does not
+        // state ([`crate::state::USER_KEY_MUST_BE_SPECIFIED_CODE`]) rather than as a document
+        // that does not validate: the document validates as a document, and a batch-delete
+        // client reads the difference to decide whether to resend a repaired subset.
+        //
+        // Nothing else in the document is refused here: how many entries one `Delete` may carry
+        // is a bound the model does not state, which the operation refuses itself.
+        "delete" if key_states_nothing(violation) => (
+            crate::state::USER_KEY_MUST_BE_SPECIFIED_CODE,
+            crate::state::USER_KEY_MUST_BE_SPECIFIED_MESSAGE.to_string(),
+        ),
+        // `CreateBucketMetadataConfiguration`'s `MetadataConfiguration` document and the three
+        // table documents the updates of one carry
+        // (`AnnotationTableConfigurationUpdates`, `InventoryTableConfigurationUpdates`,
+        // `JournalTableConfigurationUpdates`): every member of them whose value the model
+        // confines to a published set names a STATE the configuration is to be in — which table
+        // is enabled (`AnnotationTableConfiguration$ConfigurationState`,
+        // `InventoryTableConfiguration$ConfigurationState`), whether journal records expire
+        // (`RecordExpiration$Expiration`), and the encryption a table is held under
+        // (`MetadataTableEncryptionConfiguration$SseAlgorithm`). A value outside its set names
+        // no state S3 can put the configuration in, so what is refused is the REQUEST rather
+        // than the shape of the document, which validates as a document: S3 answers it with the
+        // code of a request it cannot carry out ([`crate::state::INVALID_REQUEST_CODE`]) under
+        // that refusal's own terse fixed sentence, where the generic schema refusal would blame
+        // the document's shape and the generic enum clause would quote the modelled member
+        // path. ONE row for the create and the three updates, because the code and the sentence
+        // belong to the metadata-configuration family rather than to one of its calls.
+        //
+        // Nothing else in those containers is refused here: every other rule they break is one
+        // the model cannot state, which the handlers refuse themselves — each with
+        // [`crate::state::INVALID_REQUEST_CODE`] and that rule's own sentence (the
+        // record-expiration range, the KMS key a KMS algorithm needs, and the role an enabled
+        // annotation table is filled through).
+        "metadataConfiguration"
+        | "annotationTableConfiguration"
+        | "inventoryTableConfiguration"
+        | "journalTableConfiguration" => {
             if !matches!(violation.kind, ViolationKind::EnumValue(_)) {
                 return None;
             }
@@ -1180,6 +1247,52 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
         message,
     })
 }
+
+/// Whether `violation` reports a KEY inside the request's DOCUMENT that STATES NOTHING: the
+/// element spelled empty, which the `length {min 1}` its shape publishes refuses.
+///
+/// Two shapes of this service carry such a key — a tag predicate's `Tag$Key` and a batch
+/// delete's `ObjectIdentifier$Key`, both targeting `ObjectKey` — and several containers reach
+/// them, so the question is asked of the PATH rather than of one container
+/// ([`names_a_document_key`]): the path's FIRST segment is the input member the document
+/// arrived on, which is what chooses that family's own sentence in [`published_refusal`].
+///
+/// An element the container LEAVES OUT is a different fault and not this one: a `Tag` or an
+/// `Object` entry that omits the element the published schema declares required is a document
+/// that does not validate against that schema at all, which is the refusal [`s3_refusal`]
+/// falls through to. The CONFIGURATION families whose filters word both the same way say so at
+/// their own rows ([`absent_or_empty_key`]).
+fn key_states_nothing(violation: &Violation) -> bool {
+    matches!(violation.kind, ViolationKind::MinLength(_)) && names_a_document_key(violation)
+}
+
+/// As [`key_states_nothing`], widened by the key a predicate LEAVES OUT: the reading the three
+/// CONFIGURATION families word the same refusal for, each of whose filters the published schema
+/// admits without that element — a predicate naming no key at all is a predicate that selects
+/// nothing, which those families report against the key rather than against the document.
+fn absent_or_empty_key(violation: &Violation) -> bool {
+    key_states_nothing(violation)
+        || (matches!(violation.kind, ViolationKind::MissingRequiredMember)
+            && names_a_document_key(violation))
+}
+
+/// Whether `violation`'s path names a key that travelled INSIDE the request's document.
+///
+/// Descending past the first segment is the whole of it, for the reason
+/// [`violation_is_in_request_document`] gives: a path that is the member ALONE is a SCALAR
+/// binding of a member whose name another operation uses for its document — `Tagging`, the
+/// `x-amz-tagging` header of the three object writes — and a header carries no key of its own.
+fn names_a_document_key(violation: &Violation) -> bool {
+    violation
+        .path
+        .split('.')
+        .skip(1)
+        .any(|segment| segment == KEY_MEMBER)
+}
+
+/// The member a tag predicate's and a delete entry's key arrive on, as a violation path spells
+/// it (lowerCamel): `Tag$Key` and `ObjectIdentifier$Key`.
+const KEY_MEMBER: &str = "key";
 
 /// The query parameter that addresses S3's Select data plane.
 ///
@@ -1438,8 +1551,11 @@ fn inventory_configuration_id_wording(
     Some(s3_refusal(&restored))
 }
 
-/// The `<ArgumentName>` / `<ArgumentValue>` pair S3's document carries for the request field
-/// `violation` names, or `None` for a field whose refusal carries no member of its own.
+/// The DETAIL members S3's document carries for the request field `violation` names, or `None`
+/// for a field whose refusal carries no member of its own.
+///
+/// Two shapes of detail: the `<ArgumentName>` / `<ArgumentValue>` pair that names a refused
+/// ARGUMENT, and the `<TagKey>` that names the refused TAG of a tag set.
 ///
 /// S3's `InvalidArgument` document names the field it rejected and the value that field
 /// carried (Amazon S3 API Reference, *Error responses*), which for a HEADER is the header as
@@ -1460,6 +1576,23 @@ fn inventory_configuration_id_wording(
 fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDetail> {
     let member = violation.path.split('.').next()?;
     let (name, value) = match member {
+        // The `Tagging` document the two TAG-SET writes carry: a refusal about one TAG of a tag
+        // set is named by the TAG rather than by an argument — S3's document carries the
+        // `<TagKey>` the caller has to fix, which is the only thing that says WHICH tag of the
+        // set was refused, since the sentence [`published_refusal`] states for it is fixed text
+        // naming none. The same member a handler's own tag-set refusal carries
+        // ([`crate::scaffolded::Scaffolded::tag_set`]), so one refusal is named one way
+        // whichever layer makes it. The key is echoed AS SENT, which for the key the model's
+        // own floor refuses is the empty string.
+        //
+        // Only a violation INSIDE the document, for the reason [`key_states_nothing`] gives:
+        // the same input member binds the `x-amz-tagging` header of the three object writes.
+        "tagging" if key_states_nothing(violation) => {
+            return Some(crate::scaffolded::ErrorDetail::Tag {
+                key: violation.value.clone().unwrap_or_default(),
+                value: None,
+            })
+        }
         COPY_SOURCE_MEMBER => (
             crate::state::COPY_SOURCE_ARGUMENT,
             crate::state::COPY_SOURCE_ARGUMENT.to_string(),

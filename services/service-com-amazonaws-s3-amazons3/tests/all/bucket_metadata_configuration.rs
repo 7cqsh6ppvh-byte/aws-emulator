@@ -55,6 +55,16 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
 
+/// The sentence S3 refuses a metadata table whose encryption names the KMS algorithm with no
+/// key ARN beside it with: FIXED text naming the member to set and the two values
+/// `TableSseAlgorithm` publishes, spelled out here rather than read from the service's own
+/// constants so this suite pins the wire sentence and not the implementation's spelling of it.
+///
+/// `pub(crate)`: the two table-update suites assert the same sentence for the same rule.
+pub(crate) const KEYLESS_KMS_MESSAGE: &str =
+    "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
+     set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
+
 /// The XML namespace botocore puts on an S3 request payload.
 ///
 /// `pub(crate)`, like the constants and helpers below it: the inventory-table update suite
@@ -742,8 +752,16 @@ async fn a_kms_algorithm_without_a_key_arn_is_refused_for_every_table() {
         );
         assert_eq!(
             refused.error_code(),
-            "InvalidArgument",
-            "case {member:?}: a KMS algorithm with no key ARN beside it is an InvalidArgument"
+            "InvalidRequest",
+            "case {member:?}: a KMS algorithm with no key ARN beside it asks for a state the \
+             service cannot create the configuration in, which this family answers \
+             InvalidRequest"
+        );
+        assert_eq!(
+            refused.error_message(),
+            KEYLESS_KMS_MESSAGE,
+            "case {member:?}: the refusal states the rule's own published sentence, got {:?}",
+            refused.error_message()
         );
 
         // The same configuration with the key ARN named is accepted, so what the row pins is

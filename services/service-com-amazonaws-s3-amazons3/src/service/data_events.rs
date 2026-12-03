@@ -704,9 +704,35 @@ pub fn serve_object_data_events<Eng: Send + Sync + 'static>(
         put_object_acl::PutObjectAcl,
         put_object_legal_hold::PutObjectLegalHold,
         put_object_retention::PutObjectRetention,
-        put_object_tagging::PutObjectTagging,
         restore_object::RestoreObject,
     );
+
+    // The write of one object's TAG SET, served behind this service's FRONT DOOR as well, for
+    // the refusal only a door can word: a tag whose key states nothing is refused by the
+    // BOUNDARY — `Tag$Key` carries the model's own `length {min 1}` — and S3's document for
+    // that refusal names the tag in a `<TagKey>` of its own
+    // ([`super::refused_argument`]), which this service's own renderer is the only place that
+    // can write ([`super::EmulatedService::detailed_refusal`]). The door stays OUTSIDE the
+    // record, so what it refuses is still answered in this service's envelope and what it
+    // admits is recorded from the operation's own typed call; the row is still ONE served
+    // operation, as every other row of this table is.
+    let name = <crate::ops::put_object_tagging::PutObjectTagging<Eng> as Operation>::NAME;
+    if let Some(kind) = recorded_class(name) {
+        table.add_operation(
+            name,
+            served_as_data_event(
+                recorder,
+                crate::ops::put_object_tagging::PutObjectTagging::new(Arc::clone(engine)),
+                kind,
+                |audited| {
+                    ::service_common::front_door::FrontDoor::worded(
+                        audited,
+                        super::submitted_value_wording,
+                    )
+                },
+            ),
+        );
+    }
 }
 
 #[cfg(test)]

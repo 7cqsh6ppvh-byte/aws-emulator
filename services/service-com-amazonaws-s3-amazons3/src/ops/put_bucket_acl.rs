@@ -466,8 +466,7 @@ fn requested_grants(
                 return Err(crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::MALFORMED_ACL_CODE,
                     ACL_REFUSAL_STATUS,
-                    "every Grant of an AccessControlPolicy carries both a Grantee and a \
-                     Permission",
+                    crate::state::MALFORMED_ACL_MESSAGE,
                 ));
             };
             grants.push(crate::state::AclGrant {
@@ -546,7 +545,7 @@ fn refusal(rejection: crate::state::AclRejection) -> PutBucketAclError {
     crate::scaffolded::Scaffolded::unmodeled(
         rejection.code(),
         rejection.status(),
-        rejection.to_string(),
+        rejection.message(),
     )
 }
 

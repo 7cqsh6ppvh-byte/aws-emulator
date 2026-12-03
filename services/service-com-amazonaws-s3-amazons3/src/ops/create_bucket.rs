@@ -1166,7 +1166,7 @@ fn requested_grants(
         crate::scaffolded::Scaffolded::unmodeled(
             crate::state::MALFORMED_ACL_CODE,
             crate::state::INVALID_ARGUMENT_STATUS,
-            rejection.to_string(),
+            rejection.message(),
         )
     })?;
     Ok(Some(grants))

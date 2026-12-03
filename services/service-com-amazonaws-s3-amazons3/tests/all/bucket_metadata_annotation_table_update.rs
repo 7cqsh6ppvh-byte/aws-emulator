@@ -40,8 +40,9 @@
 //!   `InvalidRequest` (HTTP 400) and records nothing.
 //! * "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is
 //!   specified, you must also specify the KMS key Amazon Resource Name (ARN)"
-//!   (`MetadataTableEncryptionConfiguration$KmsKeyArn`): a keyless KMS algorithm is refused
-//!   with `InvalidArgument` (HTTP 400) and records nothing.
+//!   (`MetadataTableEncryptionConfiguration$KmsKeyArn`): a keyless KMS algorithm asks for a
+//!   state the service cannot hold the table under, so it is refused with `InvalidRequest`
+//!   (HTTP 400) under that rule's own published sentence, and records nothing.
 //! * A bucket carrying no metadata configuration has no annotation table to enable or
 //!   disable, so the call answers `MetadataConfigurationNotFound` (HTTP 404); a bucket this
 //!   emulator does not hold `NoSuchBucket` (HTTP 404), and an `x-amz-expected-bucket-owner`
@@ -52,7 +53,8 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::bucket_lifecycle::{create_bucket, router, send, Answer};
 use super::bucket_metadata_configuration::{
     create_metadata_configuration, get_metadata_configuration, inside, table_arn, text,
-    wait_for_the_tables, ANNOTATION_ROLE, ANNOTATION_TABLE, KMS_KEY_ARN, NOT_THE_OWNER, XMLNS,
+    wait_for_the_tables, ANNOTATION_ROLE, ANNOTATION_TABLE, KEYLESS_KMS_MESSAGE, KMS_KEY_ARN,
+    NOT_THE_OWNER, XMLNS,
 };
 
 /// A second IAM role ARN, of the same shape as [`ANNOTATION_ROLE`], so a row can re-point the
@@ -522,9 +524,16 @@ async fn a_keyless_kms_algorithm_is_refused_and_records_nothing() {
     );
     assert_eq!(
         refused.error_code(),
-        "InvalidArgument",
-        "a KMS algorithm with no key ARN beside it is an InvalidArgument, got {:?}",
+        "InvalidRequest",
+        "a KMS algorithm with no key ARN beside it asks for a state the service cannot hold \
+         the table under, which this family answers InvalidRequest, got {:?}",
         String::from_utf8_lossy(&refused.body)
+    );
+    assert_eq!(
+        refused.error_message(),
+        KEYLESS_KMS_MESSAGE,
+        "the refusal states the rule's own published sentence, got {:?}",
+        refused.error_message()
     );
     let unchanged = get_metadata_configuration(&router, bucket, &[]).await;
     assert_eq!(

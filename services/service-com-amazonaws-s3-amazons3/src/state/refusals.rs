@@ -1500,6 +1500,51 @@ pub const INVALID_REQUEST_CODE: &str = "InvalidRequest";
 /// ([`MALFORMED_XML_CODE`], which is what a document that does not validate is refused with).
 pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
 
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose
+/// encryption names the KMS algorithm and no key ARN beside it.
+///
+/// "If server-side encryption with Key Management Service (KMS) keys (SSE-KMS) is specified,
+/// you must also specify the KMS key Amazon Resource Name (ARN)"
+/// (`MetadataTableEncryptionConfiguration$KmsKeyArn`) is the rule; this is the sentence S3
+/// states it in, FIXED text naming the member to set and the two values
+/// `TableSseAlgorithm` publishes ([`METADATA_TABLE_SSE_KMS_ALGORITHM`] and the S3-managed
+/// `AES256`), with nothing of the request in it. One sentence for every table that carries
+/// that container, worded where the rule is decided
+/// ([`metadata_table_encryption_refusal`]).
+pub const METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE: &str =
+    "When sseAlgorithm is set to \"aws:kms\", you must specify a value for KmsKeyArn. Either \
+     set sseAlgorithm to \"AES256\", or specify the KmsKeyArn value, and then try again.";
+
+/// The code S3 answers a BATCH delete one of whose `Object` entries names no key at all:
+/// `UserKeyMustBeSpecified`, HTTP 400 ([`INVALID_ARGUMENT_STATUS`], the status every refusal
+/// of a value the request carried is rendered at).
+///
+/// Recorded behaviour — the model declares no error shape on `DeleteObjects`
+/// (`smithy_query(query="operation",operation="DeleteObjects")` reports `errors: []`), so it
+/// travels through the unmodelled channel. `ObjectIdentifier$Key` targets `ObjectKey`,
+/// `length {min 1}`, and is `@required`, so an entry whose key states nothing identifies no
+/// object to delete: the document validates as a document and it is the ENTRY that names
+/// nothing, which is why S3 answers the key rather than the document's schema
+/// ([`MALFORMED_XML_CODE`]).
+pub const USER_KEY_MUST_BE_SPECIFIED_CODE: &str = "UserKeyMustBeSpecified";
+/// See [`USER_KEY_MUST_BE_SPECIFIED_CODE`] — FIXED text naming the field that states nothing,
+/// with no entry, position or value of the request in it.
+pub const USER_KEY_MUST_BE_SPECIFIED_MESSAGE: &str = "User key must be specified.";
+
+/// The `<Message>` S3 sends with [`INVALID_TAG_CODE`] for a tag predicate of an ANALYTICS
+/// configuration whose key is outside the published bounds on a tag key.
+///
+/// FIXED text stating those bounds: the floor the model states on `Tag$Key`
+/// (`length {min 1}`) and the ceiling the published tag restrictions state
+/// ([`MAX_TAG_KEY_CHARS`]), with nothing of the request in it. Each configuration family
+/// words that one refusal its own way — [`NULL_OR_EMPTY_TAG_KEY_MESSAGE`] for S3
+/// Intelligent-Tiering, [`EMPTY_TAG_KEY_MESSAGE`] for replication,
+/// [`tag_key_bounds_message`] for lifecycle — which is why this names its own rather than
+/// sharing one.
+pub fn analytics_tag_key_bounds_message() -> String {
+    format!("Tag Key cannot be empty or longer than {MAX_TAG_KEY_CHARS} chars.")
+}
+
 /// The code S3 answers a request whose HEADERS ask for functionality the service does not
 /// implement for the resource addressed: "NotImplemented — A header you provided implies
 /// functionality that is not implemented", HTTP 501 (Amazon S3 "Error responses", list of

@@ -965,12 +965,13 @@ async fn a_refused_object_acl_changes_nothing() {
         (
             // `Grant$Permission` targets the `Permission` enum, so a value outside the
             // published set is refused by the BOUNDARY — before this operation's handler
-            // runs — with the code S3 answers a payload it cannot parse against the schema
-            // it publishes.
+            // runs — and the document it arrived in is one the published schema admits: what
+            // is not a grant S3 can hold is the GRANT, which is the ACL-specific code and not
+            // the one for a payload that does not validate.
             "a body grant naming a Permission outside the published set",
             vec![],
             access_control_policy(None, &[GrantXml::user(&owner, "READ_WRITE")]),
-            "MalformedXML",
+            "MalformedACLError",
         ),
         (
             "more grants than one ACL may hold",

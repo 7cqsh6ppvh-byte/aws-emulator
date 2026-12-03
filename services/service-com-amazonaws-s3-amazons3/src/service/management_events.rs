@@ -432,7 +432,6 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         put_bucket_policy::PutBucketPolicy,
         put_bucket_replication::PutBucketReplication,
         put_bucket_request_payment::PutBucketRequestPayment,
-        put_bucket_tagging::PutBucketTagging,
         put_bucket_versioning::PutBucketVersioning,
         put_bucket_website::PutBucketWebsite,
         put_object_lock_configuration::PutObjectLockConfiguration,
@@ -440,6 +439,32 @@ pub fn audited_table<Eng: Send + Sync + 'static>(engine: &Arc<Eng>) -> Operation
         update_bucket_metadata_annotation_table_configuration::UpdateBucketMetadataAnnotationTableConfiguration,
         update_bucket_metadata_inventory_table_configuration::UpdateBucketMetadataInventoryTableConfiguration,
         update_bucket_metadata_journal_table_configuration::UpdateBucketMetadataJournalTableConfiguration,
+    );
+
+    // The write of a bucket's TAG SET, served behind a door for a reason of its own: a tag
+    // whose key states nothing is refused by the BOUNDARY — `Tag$Key` carries the model's own
+    // `length {min 1}` — and S3's document for that refusal names the tag in a `<TagKey>` of
+    // its own ([`super::refused_argument`]), which this service's own renderer is the only
+    // place that can write ([`super::EmulatedService::detailed_refusal`]). The door is INSIDE
+    // the wrapper that admits the callers this service authenticates itself and outside the
+    // recorder, exactly as every other row of this table is layered, so one operation is still
+    // served once. Its sibling, the write of one OBJECT's tag set, is served behind the same
+    // door where the data-event rows are built ([`super::data_events`]).
+    let tag_set = <crate::ops::put_bucket_tagging::PutBucketTagging<Eng> as Operation>::NAME;
+    let tag_set_kind =
+        recorded_class(tag_set).expect("the bucket tag-set write is a management event");
+    table.serve_behind(
+        crate::ops::put_bucket_tagging::PutBucketTagging::new(Arc::clone(engine)),
+        tag_set_kind,
+        |audited, _| {
+            super::unsigned_request::ServedUnsigned::new(
+                tag_set,
+                Box::new(::service_common::front_door::FrontDoor::worded(
+                    audited,
+                    super::submitted_value_wording,
+                )),
+            )
+        },
     );
 
     // The three configuration calls this service also serves behind a FRONT DOOR, for the

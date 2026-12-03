@@ -228,15 +228,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // exactly the configuration it carried: the one rule an encryption container is
         // judged by, shared with every other write of a metadata table that carries one.
         if let Some(message) = crate::state::metadata_table_encryption_refusal(
-            "InventoryTableConfiguration",
             input
                 .inventory_table_configuration
                 .encryption_configuration
                 .as_ref(),
         ) {
             return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_ARGUMENT_CODE,
-                crate::state::INVALID_ARGUMENT_STATUS,
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
                 message,
             ));
         }

@@ -321,8 +321,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     return Err(crate::scaffolded::Scaffolded::unmodeled(
                         crate::state::MALFORMED_ACL_CODE,
                         MALFORMED_ACL_STATUS,
-                        "every Grant of a BucketLoggingStatus carries both a Grantee and a \
-                         Permission",
+                        crate::state::MALFORMED_ACL_MESSAGE,
                     ));
                 };
                 grants.push(crate::state::AclGrant {
@@ -387,7 +386,7 @@ fn refusal(rejection: crate::state::AclRejection) -> PutBucketLoggingError {
     crate::scaffolded::Scaffolded::unmodeled(
         rejection.code(),
         rejection.status(),
-        rejection.to_string(),
+        rejection.message(),
     )
 }
 
