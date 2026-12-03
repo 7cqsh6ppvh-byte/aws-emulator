@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateVoiceConnectorGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateVoiceConnectorGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateVoiceConnectorGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Writes the stored group the path names: its `Name`, the Voice Connectors it routes to
+//! and the way calls are distributed over them, answered 202 with the group as it now
+//! stands. The members the input does not carry — the group's id, its ARN and its creation
+//! time — survive the write; `UpdatedTimestamp` moves. A group id no record holds is a
+//! `NotFoundException` (404), a routing reference no connector holds is the unresolved
+//! reference (404), and more references than one group may route to is a
+//! `BadRequestException` (400).
 //!
 //! ## Shape of an operation
 //!
@@ -124,6 +122,12 @@ impl From<UpdateVoiceConnectorGroupErrorModeled> for UpdateVoiceConnectorGroupEr
     }
 }
 
+/// The priority a `VoiceConnectorItem` carries when the request names none: the member's
+/// own modelled `@default` (`smithy_query(query="shape", shape="VoiceConnectorItem")` reports
+/// `"default": 1` on `Priority`), where 1 is the highest priority. The same default the
+/// group's create applies, so one group's routing cannot mean two things.
+const DEFAULT_ITEM_PRIORITY: i32 = 1;
+
 /// The `UpdateVoiceConnectorGroup` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -160,18 +164,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateVoiceConnectorGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateVoiceConnectorGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateVoiceConnectorGroup"))
+        // `ctx` carries request metadata only. The emulator verifies the request
+        // signature centrally before dispatch, and this operation models no principal
+        // to authorize against, so nothing here reads it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // `Name`'s bounds, the distribution type's value set and each item's
+        // `VoiceConnectorId` pattern are modelled, so a request that breaks one never reaches
+        // here. What is left is what the model cannot express: the group has to exist, every
+        // connector the NEW routing references has to exist, and one group routes to at most
+        // `MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP` of them. The references are resolved in the
+        // same order, and through the same store question, as the group's create.
+        let items: Vec<(String, i32)> = input
+            .voice_connector_items
+            .into_iter()
+            .map(|item| {
+                (
+                    item.voice_connector_id,
+                    item.priority.unwrap_or(DEFAULT_ITEM_PRIORITY),
+                )
+            })
+            .collect();
+
+        let updated = crate::state::current_timestamp();
+        let mut store = state.lock();
+        if !store
+            .voice_connector_groups
+            .contains_key(&input.voice_connector_group_id)
+        {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
+                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+            )
+            .into());
+        }
+        // A reference the account does not hold is a LOOKUP failure, answered 404 with the
+        // identifier that resolved to nothing — not a 400 about the request's form.
+        if let Some(absent) =
+            store.first_absent_voice_connector(items.iter().map(|(id, _)| id.as_str()))
+        {
+            return Err(crate::scaffolded::Scaffolded::unresolved_reference(absent));
+        }
+        if items.len() > crate::state::MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_items_limit_rejected(items.len()),
+            )
+            .into());
+        }
+
+        let Some(record) = store
+            .voice_connector_groups
+            .get_mut(&input.voice_connector_group_id)
+        else {
+            return Err(UpdateVoiceConnectorGroupErrorModeled::NotFoundException(
+                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+            )
+            .into());
+        };
+
+        // The input declares only `Name`, `VoiceConnectorItems` and `CallDistributionType`
+        // (`smithy_query(query="operation", operation="UpdateVoiceConnectorGroup")`), so the
+        // stored group's id, its ARN and its creation time survive the write and are reported
+        // as they stand. The three written members are REPLACED by what the request carries,
+        // the optional one included: an update that names no distribution type is a group
+        // with none.
+        record.name = input.name;
+        record.voice_connector_items = items;
+        record.call_distribution_type = input.call_distribution_type;
+        record.updated_timestamp = updated;
+        let voice_connector_group = record.to_shape();
+        drop(store);
+
+        Ok(UpdateVoiceConnectorGroupOutput {
+            voice_connector_group: Some(voice_connector_group),
+        })
     }
 }

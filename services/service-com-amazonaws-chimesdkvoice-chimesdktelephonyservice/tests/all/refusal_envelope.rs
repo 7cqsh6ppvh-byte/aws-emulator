@@ -249,8 +249,7 @@ async fn an_unknown_id_states_the_resource_class_and_the_id() {
 
     for id in group_ids {
         let case = format!("GET /voice-connector-groups/{id}");
-        let expected =
-            format!("Could not find VoiceConnectorGroup for voice connector group id '{id}'");
+        let expected = format!("Could not find VoiceConnectorGroup for Id: '{id}'");
         let reply = call(&router, "GET", &format!("/voice-connector-groups/{id}"), None).await;
         assert_eq!(
             reply.status, 404,

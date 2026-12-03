@@ -210,14 +210,14 @@ pub fn voice_connector_not_found(voice_connector_id: &str) -> NotFoundException 
 /// The same two parts as a connector's — the resource class and the quoted id — in the
 /// sentence the wire words for a GROUP, which is not the connector's sentence: a refusal
 /// states the resource class it could not resolve, and each class's sentence is stated here
-/// once rather than per operation. The fixed half is the one the wire answers a
-/// `GetVoiceConnectorGroup` for an id no group holds with, recorded in the
-/// `chime-sdk-voice-voice-connector-group-validation-and-not-found` trace of the
-/// `simparity-wire-aws-v1` corpus; the id is the request's.
+/// once rather than per operation. The fixed half is the one the wire answers a read of a
+/// group id nothing holds with, recorded in the
+/// `chime-sdk-voice.voice-connector-group-with-members-delete-rejected` unit of the
+/// `simparity-behavioral-aws-v1` corpus (which reads a group back after deleting it); the id
+/// is the request's.
 pub fn voice_connector_group_not_found(voice_connector_group_id: &str) -> NotFoundException {
     not_found(format!(
-        "Could not find VoiceConnectorGroup for voice connector group id \
-         '{voice_connector_group_id}'"
+        "Could not find VoiceConnectorGroup for Id: '{voice_connector_group_id}'"
     ))
 }
 
@@ -270,11 +270,50 @@ pub fn voice_connector_group_limit_reached() -> ResourceLimitExceededException {
 pub fn voice_connector_items_limit_reached(requested: usize) -> ResourceLimitExceededException {
     ResourceLimitExceededException {
         code: Some("ResourceLimitExceeded".to_string()),
-        message: Some(format!(
-            "{requested} Voice Connectors were requested for this group, which is more than \
-             the maximum of {MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP} per Voice Connector group"
-        )),
+        message: Some(voice_connector_items_limit_message(requested)),
     }
+}
+
+/// `BadRequestException`'s payload for the SAME ceiling, for an operation whose model
+/// declares no limit error: a group's routing is written by two operations and only one of
+/// them lists `ResourceLimitExceededException` (`smithy_query(query="operation",
+/// operation="UpdateVoiceConnectorGroup")` lists `BadRequestException` and no limit error),
+/// so the two state the one fact under the class each declares.
+pub fn voice_connector_items_limit_rejected(requested: usize) -> BadRequestException {
+    bad_request(voice_connector_items_limit_message(requested))
+}
+
+/// The sentence both refusals of the per-group item ceiling state; `requested` is how many
+/// Voice Connectors the request named. Stated once so the two classes cannot word it
+/// differently.
+fn voice_connector_items_limit_message(requested: usize) -> String {
+    format!(
+        "{requested} Voice Connectors were requested for this group, which is more than \
+         the maximum of {MAX_VOICE_CONNECTOR_ITEMS_PER_GROUP} per Voice Connector group"
+    )
+}
+
+/// `BadRequestException`'s payload for a delete of a Voice Connector group that something
+/// is still attached to: the group names the resources it routes to, and those have to be
+/// removed before the group is.
+///
+/// The RULE is `DeleteVoiceConnectorGroup`'s own documentation — "Any VoiceConnectorItems
+/// and phone numbers associated with the group must be removed before it can be deleted"
+/// (`smithy_query(query="doc", shape="DeleteVoiceConnectorGroup")`) — and the fixed half of
+/// the sentence below is the one the wire states for it, recorded in the
+/// `chime-sdk-voice.voice-connector-group-with-members-delete-rejected` unit of the
+/// `simparity-behavioral-aws-v1` corpus; the quoted id is the request's. The `Code` is the
+/// generic [`BAD_REQUEST_CODE`], because the model's `ErrorCode` enum publishes no value
+/// naming a group's connector associations (`smithy_query(query="shape",
+/// shape="ErrorCode")` lists `PhoneNumberAssociationsExist` and
+/// `VoiceConnectorGroupAssociationsExist`, each of which states a different fact).
+pub fn voice_connector_group_still_associated(
+    voice_connector_group_id: &str,
+) -> BadRequestException {
+    bad_request(format!(
+        "Cannot delete VoiceConnectorGroup '{voice_connector_group_id}' with associated voice \
+         connectors."
+    ))
 }
 
 /// `NotFoundException`'s payload for a tagging call whose `ResourceARN` names no resource

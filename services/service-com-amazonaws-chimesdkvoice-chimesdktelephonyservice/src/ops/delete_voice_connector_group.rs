@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteVoiceConnectorGroup
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteVoiceConnectorGroup`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteVoiceConnectorGroup::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Removes the stored group the path names and answers 204 with an empty body, so a
+//! following `GetVoiceConnectorGroup` reports `NotFoundException`. A group id no record
+//! holds is a `NotFoundException` (404), and a group that STILL routes to Voice Connectors
+//! is refused with `BadRequestException` (400) and left in the store: what is associated
+//! with a group has to be removed before the group itself can be.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +171,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteVoiceConnectorGroup` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteVoiceConnectorGroupErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteVoiceConnectorGroup"))
+        // `ctx` carries request metadata only. The emulator verifies the request
+        // signature centrally before dispatch, and this operation models no principal
+        // to authorize against, so nothing here reads it.
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(DeleteVoiceConnectorGroupErrorModeled::ServiceFailureException(
+                crate::state::store_unavailable(),
+            )
+            .into());
+        };
+
+        // The id's `\S` pattern is modelled, so a blank one never reaches here; an id no
+        // record holds is the 404, read from the SAME store this delete writes, so the
+        // lookup and the removal cannot disagree about whether the group exists.
+        let mut store = state.lock();
+        let Some(record) = store
+            .voice_connector_groups
+            .get(&input.voice_connector_group_id)
+        else {
+            return Err(DeleteVoiceConnectorGroupErrorModeled::NotFoundException(
+                crate::state::voice_connector_group_not_found(&input.voice_connector_group_id),
+            )
+            .into());
+        };
+
+        // A group is removed only once nothing is attached to it: this operation documents
+        // that the `VoiceConnectorItems` associated with the group must be removed before it
+        // can be deleted, so a group that still routes to any Voice Connector is refused and
+        // LEFT in the store, where a later read reports it unchanged. (The rule's other half
+        // — the phone numbers associated with the group — has no state to read yet: every
+        // phone-number operation of this emulator is still a scaffold, so no group holds
+        // one.)
+        if !record.voice_connector_items.is_empty() {
+            return Err(DeleteVoiceConnectorGroupErrorModeled::BadRequestException(
+                crate::state::voice_connector_group_still_associated(
+                    &input.voice_connector_group_id,
+                ),
+            )
+            .into());
+        }
+
+        store
+            .voice_connector_groups
+            .remove(&input.voice_connector_group_id);
+
+        Ok(DeleteVoiceConnectorGroupOutput)
     }
 }
