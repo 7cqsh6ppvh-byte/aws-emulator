@@ -192,8 +192,8 @@ pub enum BinaryOp {
 
 /// The scalar functions an expression may call, each over the record it is evaluated
 /// against: the string and arithmetic functions the query languages define for an expression
-/// that is not an aggregate.
-pub const SCALAR_FUNCTIONS: [&str; 9] = [
+/// that is not an aggregate, and the one that reads a field's JSON text as a structure.
+pub const SCALAR_FUNCTIONS: [&str; 10] = [
     "ispresent",
     "isempty",
     "isblank",
@@ -203,7 +203,17 @@ pub const SCALAR_FUNCTIONS: [&str; 9] = [
     "upper",
     "abs",
     "coalesce",
+    JSON_PARSE,
 ];
+
+/// The function that reads the JSON text of its one argument as a STRUCTURE: "jsonParse —
+/// parses a JSON string into an addressable structure". Lowercased, the way a call's name is
+/// matched.
+///
+/// What it evaluates to is that structure written back as JSON, which is what makes it a value
+/// a record can carry; the members INSIDE it are reached by the paths the stage that defines a
+/// field from such a call puts on the record ([`super::pipeline`]).
+pub const JSON_PARSE: &str = "jsonparse";
 
 /// The functions that group records into spans of time rather than computing a value, which
 /// a `stats` command's `by` clause names and the caller of this module reads
@@ -449,6 +459,13 @@ fn call(name: &str, args: &[Expr], wildcard: bool, record: &Record, budget: &Bud
             .map(|expr| evaluate(expr, record, budget))
             .find(|value| !matches!(value, Value::Null))
             .unwrap_or(Value::Null),
+        // "parses a JSON string into an addressable structure": the structure is the value,
+        // written back as the JSON it is, and text that is no JSON parses to nothing. The
+        // members inside it are reached by the paths the defining stage puts on the record,
+        // which is where a structure becomes addressable.
+        JSON_PARSE => parsed_structure(&argument(0).rendered()).map_or(Value::Null, |structure| {
+            Value::Text(super::discovery::rendered_json(&structure))
+        }),
         // A call this grammar does not define never reaches here: the parse refuses one
         // ([`is_known_function`]). `count(*)` reaches here only outside a `stats` stage,
         // where there is no group to count.
@@ -456,6 +473,25 @@ fn call(name: &str, args: &[Expr], wildcard: bool, record: &Record, budget: &Bud
             let _ = wildcard;
             Value::Null
         }
+    }
+}
+
+/// Whether `expression` answers a STRUCTURE — a call to the function that parses a field's
+/// JSON text — so the stage that defines a field from it makes the structure's members
+/// addressable rather than storing one opaque value ([`super::pipeline`]).
+pub fn parses_a_structure(expression: &Expr) -> bool {
+    matches!(expression, Expr::Call { name, .. } if name.eq_ignore_ascii_case(JSON_PARSE))
+}
+
+/// The JSON structure `text` holds, or `None` when it is no JSON at all.
+///
+/// A bare scalar is JSON too (`"1"` parses as the number one), so what makes a value a
+/// STRUCTURE is being an object or a list: a scalar has no member to address and is the value
+/// it already was.
+pub fn parsed_structure(text: &str) -> Option<::serde_json::Value> {
+    match ::serde_json::from_str::<::serde_json::Value>(text) {
+        Ok(value @ (::serde_json::Value::Object(_) | ::serde_json::Value::Array(_))) => Some(value),
+        _ => None,
     }
 }
 
@@ -501,7 +537,9 @@ impl AggregateFunction {
     pub fn parse(name: &str) -> Option<Self> {
         match name.to_lowercase().as_str() {
             "count" => Some(Self::Count),
-            "count_distinct" | "distinct_count" | "dc" => Some(Self::CountDistinct),
+            "count_distinct" | "countdistinct" | "distinct_count" | "dc" => {
+                Some(Self::CountDistinct)
+            }
             "sum" => Some(Self::Sum),
             "avg" | "average" | "mean" => Some(Self::Average),
             "min" => Some(Self::Minimum),
@@ -723,6 +761,9 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
     let characters: Vec<char> = text.chars().collect();
     let mut tokens: Vec<Token> = Vec::new();
     let mut index = 0usize;
+    // Where the NAME token read last ended, so a name written against it is read as part of
+    // the same dotted path rather than as a name of its own ([`continue_path`]).
+    let mut name_ends_at: Option<usize> = None;
     while index < characters.len() {
         let character = characters[index];
         if character.is_whitespace() {
@@ -745,10 +786,14 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         // A back-quoted identifier is a FIELD whose name the quoting lets carry anything,
-        // which is how PPL writes a field name with a dot or a dash in it.
+        // which is how PPL writes a field name with a dot or a dash in it — and how a member
+        // of a structure whose key is no bare name is reached inside a path.
         if character == '`' {
             let (name, next) = scan_until(&characters, index + 1, '`');
-            tokens.push(Token::Word(name));
+            if !continue_path(&mut tokens, &name, name_ends_at == Some(index)) {
+                tokens.push(Token::Word(name));
+            }
+            name_ends_at = Some(next);
             index = next;
             continue;
         }
@@ -763,8 +808,12 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 .iter()
                 .take_while(|character| is_word_character(**character))
                 .collect();
+            let against_the_last_name = name_ends_at == Some(index);
             index += name.chars().count();
-            tokens.push(Token::Word(name));
+            if !continue_path(&mut tokens, &name, against_the_last_name) {
+                tokens.push(Token::Word(name));
+            }
+            name_ends_at = Some(index);
             continue;
         }
         if let Some(symbol) = SYMBOLS.iter().find(|symbol| {
@@ -779,6 +828,20 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
             continue;
         }
         if matches!(character, '(' | ')' | '[' | ']' | ',') {
+            // A list element INSIDE A PATH is addressed by its index in brackets
+            // (`doc.lines[1].sku`), which names the field that element was flattened under.
+            // The brackets stand against the path with nothing between them and hold a whole
+            // number; a bracket opening a LIST — the one an `in` test carries — follows a
+            // keyword or an operator instead, so it is the punctuation it is.
+            if character == '[' && name_ends_at == Some(index) {
+                if let Some((element, next)) = bracketed_index(&characters, index) {
+                    if continue_path(&mut tokens, &format!(".{element}"), true) {
+                        name_ends_at = Some(next);
+                        index = next;
+                        continue;
+                    }
+                }
+            }
             tokens.push(Token::Symbol(character.to_string()));
             index += 1;
             continue;
@@ -786,6 +849,46 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
         return Err(format!("the expression carries {character}, which is not part of one"));
     }
     Ok(tokens)
+}
+
+/// Append `name` to the dotted PATH the last token holds, when that is what it continues: the
+/// two names stand against each other in the query string (`adjacent`) and one of them carries
+/// the dot that joins them — the path ends in one, or the name opens with one. `true` when the
+/// name was appended, so the caller pushes no token of its own.
+///
+/// This is what reaches a member of a structure whose key is no bare name: ``o.`odd name` ``
+/// and ``o.`odd name`.deeper`` are one field each, named by the whole path.
+fn continue_path(tokens: &mut [Token], name: &str, adjacent: bool) -> bool {
+    if !adjacent {
+        return false;
+    }
+    let Some(Token::Word(path)) = tokens.last_mut() else {
+        return false;
+    };
+    // A keyword is an operator of the grammar rather than a path, so nothing continues one.
+    if KEYWORDS.contains(&path.to_lowercase().as_str()) {
+        return false;
+    }
+    if !path.ends_with('.') && !name.starts_with('.') {
+        return false;
+    }
+    path.push_str(name);
+    true
+}
+
+/// The whole number the brackets opening at `open` hold, and the index just past the closing
+/// bracket — `None` for brackets holding anything else, which open a list rather than name the
+/// element of one.
+fn bracketed_index(characters: &[char], open: usize) -> Option<(String, usize)> {
+    let digits: String = characters[open + 1..]
+        .iter()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        return None;
+    }
+    let close = open + 1 + digits.chars().count();
+    (characters.get(close) == Some(&']')).then_some((digits, close + 1))
 }
 
 /// Whether a VALUE is what comes next, which is how a `/` is told apart from division: at the

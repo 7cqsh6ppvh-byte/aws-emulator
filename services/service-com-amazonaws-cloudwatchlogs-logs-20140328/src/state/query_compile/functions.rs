@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The functions a CloudWatch Logs Insights QL query may CALL, and finding a call to one the
-//! query language does not define.
+//! The functions a CloudWatch Logs Insights QL query may CALL, and finding a call the query
+//! language does not accept.
 //!
 //! A call to a name the language defines no function for is a query that cannot be compiled —
 //! there is nothing to compute — so it is a `MalformedQueryException` at `StartQuery` rather
 //! than a query that runs and produces nothing. The fault is SEMANTIC: `stats bogusfn(ms) as
-//! z` parses as a `stats` command over one call, and only the function's name is wrong.
+//! z` parses as a `stats` command over one call, and only the function's name is wrong. A call
+//! to a function the language DOES define, handing it a number of arguments that function does
+//! not take, is wrong in the same way ([`FUNCTION_ARGUMENT_COUNTS`]) — and so is a call
+//! standing where a command's grammar admits none ([`index_filter_call`]).
 //!
 //! [`NAMED_FUNCTIONS`] is the closed catalogue, read off the operations-and-functions list of
 //! the CloudWatch Logs Insights query syntax `StartQuery` refers to ("For more information,
@@ -30,19 +33,21 @@ use crate::state::insights::expression::{
 /// lists them:
 ///
 /// * aggregation functions a `stats` command computes over a group — with the spellings that
-///   documentation gives as synonyms (`avg`/`average`/`mean`, `count_distinct`/`dc`);
+///   documentation gives as synonyms (`avg`/`average`/`mean`,
+///   `count_distinct`/`countDistinct`/`dc`);
 /// * the non-aggregation `stats` functions, which pick a value out of a group;
 /// * arithmetic functions;
 /// * string functions;
 /// * datetime functions, including the `bin` a `by` clause buckets time with;
 /// * IP-address functions;
-/// * the general functions `ispresent`, `coalesce` and `unmask`.
-const NAMED_FUNCTIONS: [&str; 52] = [
+/// * the general functions `ispresent`, `coalesce`, `jsonParse` and `unmask`.
+const NAMED_FUNCTIONS: [&str; 54] = [
     // Aggregation.
     "avg",
     "average",
     "count",
     "count_distinct",
+    "countdistinct",
     "distinct_count",
     "dc",
     "max",
@@ -96,6 +101,7 @@ const NAMED_FUNCTIONS: [&str; 52] = [
     // General.
     "coalesce",
     "ispresent",
+    JSON_PARSE,
     "unmask",
 ];
 
@@ -109,20 +115,136 @@ fn is_named_function(name: &str) -> bool {
         || AggregateFunction::parse(&lowercased).is_some()
 }
 
-/// The first call in `arguments` to a function the query language does not define, as the
-/// failure the query is refused with — `None` for a stage that calls only functions it
-/// defines, which is every stage that calls none.
+/// The first call in `arguments` the query language does not accept, as the failure the query
+/// is refused with — `None` for a stage whose calls are all calls of the language, which is
+/// every stage that calls none.
+///
+/// Two faults are found here, both SEMANTIC — the text parses as the call it is written as,
+/// and what is wrong is what the language defines for that name: a call to a name the language
+/// defines no function for, and a call to one of its functions with a number of arguments that
+/// function does not take ([`FUNCTION_ARGUMENT_COUNTS`]).
 ///
 /// `command` says which command's arguments these are, because that decides what text inside
 /// them is a LITERAL rather than something to read as a call: the pattern a `parse` or
 /// `filter` command matches with is the caller's own text and names no function
-/// ([`masked_literals`]).
-pub(super) fn unknown_function_call(
+/// ([`masked_literals`]). `clause` is the span of the whole command, which is what a failure
+/// about the CALL'S PLACE in it — rather than about its name — points at.
+pub(super) fn function_call_failure(
     command: &str,
     arguments: &str,
     arguments_offset: usize,
+    clause: (usize, usize),
 ) -> Option<QueryCompileFailure> {
     let characters: Vec<char> = masked_literals(command, arguments).chars().collect();
+    for call in calls(&characters) {
+        if !is_named_function(&call.name) {
+            // The offending clause is the whole CALL — the name, its brackets and the
+            // arguments between them — so the span covers it from the first character of
+            // the name to the bracket that closes it, which is what points a caller (or a
+            // console underlining the span) at the text that is wrong rather than at a
+            // truncated part of it.
+            let (start_char_offset, end_char_offset) =
+                (arguments_offset + call.at, arguments_offset + call.end);
+            return Some(QueryCompileFailure {
+                message: format!("The function {} is not a valid query function.", call.name),
+                // The sentence states the rule the query broke and where in the query
+                // string the call stands: the name parses fine, so a diagnostic naming a
+                // symbol the compiler stopped on would misreport a query that is wrong
+                // about what the language defines. The pair it states is the clause's
+                // FIRST and LAST character, while the modelled location carries one PAST
+                // the last, the way every compile failure of this service reports one.
+                refusal: Some(format!(
+                    "{UNKNOWN_FUNCTION_PREFIX}{} ([{start_char_offset},{}])",
+                    call.name,
+                    end_char_offset.saturating_sub(1)
+                )),
+                start_char_offset,
+                end_char_offset,
+            });
+        }
+        // A function computes over the arguments it is DEFINED to take, so a call handing it
+        // another number of them computes nothing. What is wrong is not the name but the CALL,
+        // so the text at fault is the whole command that writes it — the command word through
+        // the last character of what it acts on — which is the clause this service points such
+        // a failure at ([`super::already_defined_failure`] states one the same way).
+        if let Some(expected) = expected_argument_count(&call.name) {
+            if argument_count(&characters, &call) != expected {
+                let (start_char_offset, end_char_offset) = clause;
+                return Some(QueryCompileFailure {
+                    message: format!("The function {} takes {expected} argument(s).", call.name),
+                    refusal: Some(format!(
+                        "{ARGUMENT_COUNT_PREFIX}{} ([{start_char_offset},{}])",
+                        call.name,
+                        end_char_offset.saturating_sub(1)
+                    )),
+                    start_char_offset,
+                    end_char_offset,
+                });
+            }
+        }
+    }
+    None
+}
+
+/// Refuse a `filterIndex` command whose operand CALLS a function.
+///
+/// That command compares a field with a value or with a list of values, and the comparison is
+/// answered from the index the log group keeps over that field; a call computes a value per
+/// record, which no index holds, so a call is no operand of this command. Such a query PARSES
+/// — the text is the call it is written as — so the diagnostic is the COMPILE FAILURE of that
+/// command ([`super::COMPILE_ERROR_PREFIX`]): what failed to compile, then the rule it broke,
+/// in the form this service states a compile failure in. The location is the clause at fault,
+/// the whole call.
+///
+/// Whether the field the command names is one the group INDEXES is a question about the
+/// account's index policies rather than about the query string, so it is not asked here.
+pub(super) fn index_filter_call(
+    arguments: &str,
+    arguments_offset: usize,
+) -> Result<(), QueryCompileFailure> {
+    let masked: Vec<char> = masked_literals(super::FILTER_INDEX, arguments)
+        .chars()
+        .collect();
+    let Some(call) = calls(&masked).into_iter().next() else {
+        return Ok(());
+    };
+    Err(QueryCompileFailure {
+        message: INDEX_FILTER_FIELD_MESSAGE.to_string(),
+        refusal: Some(format!(
+            "{}{INDEX_FILTER_FIELD_MESSAGE}",
+            super::COMPILE_ERROR_PREFIX
+        )),
+        start_char_offset: arguments_offset + call.at,
+        end_char_offset: arguments_offset + call.end,
+    })
+}
+
+/// The text a `filterIndex` command whose operand is a CALL is refused with, after the prefix
+/// every compile failure of this service opens with: WHAT failed to compile, then the rule it
+/// broke — worded as the sibling failure of the `anomaly` command is
+/// ([`super::ANOMALY_AFTER_PATTERN_MESSAGE`]). It states the fault it is raised for, which is
+/// the operand: fixed text, naming nothing of the query.
+const INDEX_FILTER_FIELD_MESSAGE: &str =
+    "FilterIndex compilation Failed : FilterIndex operation does not support a function \
+     expression as an operand";
+
+/// One function CALL inside a command's arguments: a name the arguments it is given open right
+/// after, which is how every one of the language's functions is written.
+struct Call {
+    /// The name the call used, as the query string wrote it.
+    name: String,
+    /// The character offset of the first character of that name.
+    at: usize,
+    /// The offset of the first character INSIDE the call's brackets.
+    arguments_at: usize,
+    /// One past the bracket that closes the call.
+    end: usize,
+}
+
+/// Every call in `characters`, in the order a left-to-right read finds them — so a call
+/// another call's arguments carry is found as well, after the call that carries it.
+fn calls(characters: &[char]) -> Vec<Call> {
+    let mut found: Vec<Call> = Vec::new();
     let mut index = 0usize;
     while index < characters.len() {
         if !is_name_start(characters[index]) {
@@ -136,37 +258,62 @@ pub(super) fn unknown_function_call(
         // A name is a function CALL only where the arguments it is given open right after it,
         // which is how every one of the language's functions is written.
         if characters.get(end) == Some(&'(') {
-            let name: String = characters[index..end].iter().collect();
-            if !is_named_function(&name) {
-                // The offending clause is the whole CALL — the name, its brackets and the
-                // arguments between them — so the span covers it from the first character of
-                // the name to the bracket that closes it, which is what points a caller (or a
-                // console underlining the span) at the text that is wrong rather than at a
-                // truncated part of it.
-                let (start_char_offset, end_char_offset) = (
-                    arguments_offset + index,
-                    arguments_offset + call_end(&characters, end),
-                );
-                return Some(QueryCompileFailure {
-                    message: format!("The function {name} is not a valid query function."),
-                    // The sentence states the rule the query broke and where in the query
-                    // string the call stands: the name parses fine, so a diagnostic naming a
-                    // symbol the compiler stopped on would misreport a query that is wrong
-                    // about what the language defines. The pair it states is the clause's
-                    // FIRST and LAST character, while the modelled location carries one PAST
-                    // the last, the way every compile failure of this service reports one.
-                    refusal: Some(format!(
-                        "{UNKNOWN_FUNCTION_PREFIX}{name} ([{start_char_offset},{}])",
-                        end_char_offset.saturating_sub(1)
-                    )),
-                    start_char_offset,
-                    end_char_offset,
-                });
-            }
+            found.push(Call {
+                name: characters[index..end].iter().collect(),
+                at: index,
+                arguments_at: end + 1,
+                end: call_end(characters, end),
+            });
         }
         index = end.max(index + 1);
     }
-    None
+    found
+}
+
+/// How many arguments `call` was given: its argument text split on the commas that separate
+/// one argument from the next, which are the commas standing at the call's OWN bracket depth —
+/// a comma inside a nested call separates that call's arguments instead. A call whose brackets
+/// hold nothing but blank space was given none.
+fn argument_count(characters: &[char], call: &Call) -> usize {
+    let inside = call.arguments_at..call.end.saturating_sub(1).max(call.arguments_at);
+    let text: String = characters[inside.start.min(characters.len())..inside.end.min(characters.len())]
+        .iter()
+        .collect();
+    if text.trim().is_empty() {
+        return 0;
+    }
+    let mut depth = 0usize;
+    let mut separators = 0usize;
+    for character in text.chars() {
+        match character {
+            '(' | '[' => depth = depth.saturating_add(1),
+            ')' | ']' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => separators += 1,
+            _ => {}
+        }
+    }
+    separators + 1
+}
+
+/// How many arguments the function `name` takes, or `None` for one whose argument count this
+/// compiler does not judge.
+///
+/// Source for each entry: the operations-and-functions list of the CloudWatch Logs Insights
+/// query syntax `StartQuery` refers to, which writes `jsonParse(logField)` — one field, whose
+/// JSON text the call parses into an addressable structure.
+const FUNCTION_ARGUMENT_COUNTS: [(&str, usize); 1] = [(JSON_PARSE, 1)];
+
+/// The function that parses a field's JSON text into an addressable structure, lowercased the
+/// way a call's name is matched.
+pub const JSON_PARSE: &str = "jsonparse";
+
+/// The entry [`FUNCTION_ARGUMENT_COUNTS`] holds for `name`, matched however the call cased it.
+fn expected_argument_count(name: &str) -> Option<usize> {
+    let lowercased = name.to_lowercase();
+    FUNCTION_ARGUMENT_COUNTS
+        .iter()
+        .find(|(function, _)| *function == lowercased)
+        .map(|(_, count)| *count)
 }
 
 /// One PAST the last character of the function call whose opening bracket stands at `open` in
@@ -194,6 +341,10 @@ fn call_end(characters: &[char], open: usize) -> usize {
 
 /// The fixed text such a refusal opens with, the name the call used following it.
 const UNKNOWN_FUNCTION_PREFIX: &str = "Unrecognized function name: ";
+
+/// The fixed text a call given a number of arguments its function does not take is refused
+/// with, the name the call used following it.
+const ARGUMENT_COUNT_PREFIX: &str = "Invalid number of arguments for function ";
 
 /// `arguments` with every LITERAL in it blanked out, so a scan over the result reads only
 /// text the query means as an expression.
@@ -260,7 +411,10 @@ fn is_name_character(character: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_named_function, masked_literals, unknown_function_call, NAMED_FUNCTIONS};
+    use super::{
+        argument_count, calls, function_call_failure, is_named_function, masked_literals,
+        NAMED_FUNCTIONS,
+    };
     use crate::state::insights::expression::{GROUPING_FUNCTIONS, SCALAR_FUNCTIONS};
 
     /// Every function this emulator EVALUATES compiles: the compiler may not refuse a call the
@@ -325,7 +479,7 @@ mod tests {
             ("a known call", "stats", " count(*) as n by bin(1m)", false),
         ];
         for (case, command, arguments, expected) in cases {
-            let found = unknown_function_call(command, arguments, 0);
+            let found = function_call_failure(command, arguments, 0, (0, arguments.len()));
             assert_eq!(
                 found.is_some(),
                 expected,
@@ -341,5 +495,32 @@ mod tests {
             arguments.chars().count(),
             "masking a literal keeps the arguments' length, got {masked:?}"
         );
+    }
+
+    /// How many arguments a call was given is read off the commas at the call's OWN bracket
+    /// depth, so a nested call's own list is not counted into the call that carries it.
+    #[test]
+    fn a_calls_arguments_are_counted_at_its_own_bracket_depth() {
+        // (case, the arguments text, how many arguments the FIRST call was given)
+        let cases: [(&str, &str, usize); 6] = [
+            ("no arguments at all", " jsonParse()", 0),
+            ("nothing but blank space", " jsonParse(  )", 0),
+            ("one field", " jsonParse(@message)", 1),
+            ("two fields", " jsonParse(@message, 2)", 2),
+            ("one nested call of two arguments", " jsonParse(concat(a, b))", 1),
+            ("a nested call beside a field", " jsonParse(concat(a, b), c)", 2),
+        ];
+        for (case, arguments, expected) in cases {
+            let characters: Vec<char> = arguments.chars().collect();
+            let found = calls(&characters);
+            let call = found
+                .first()
+                .unwrap_or_else(|| panic!("case {case:?}: the text carries a call"));
+            let counted = argument_count(&characters, call);
+            assert_eq!(
+                counted, expected,
+                "case {case:?}: expected {expected} argument(s), got {counted}"
+            );
+        }
     }
 }

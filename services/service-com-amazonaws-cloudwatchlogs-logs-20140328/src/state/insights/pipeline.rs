@@ -310,6 +310,18 @@ fn source_selector_remainder(arguments: &str) -> String {
 /// The command that enriches each record from a lookup table.
 const LOOKUP: &str = "lookup";
 
+/// The command that chooses the columns a result carries, and may define one.
+const FIELDS: &str = "fields";
+
+/// The command that selects records on a field the log group keeps an index over.
+const FILTER_INDEX: &str = "filterindex";
+
+/// The command that reports the anomalous ones among the patterns of the window.
+const ANOMALY: &str = "anomaly";
+
+/// The command that emits one record per element of a list field.
+const UNNEST: &str = "unnest";
+
 /// Apply one stage to the records in hand.
 ///
 /// `requested` is the row bound the start of the query named, when it named one: it is
@@ -341,16 +353,35 @@ fn apply(
                 ))
             }
         }
-        "fields" | "display" | "table" => fields(rows, arguments, dialect, budget),
+        // A `fields` command ADDS the fields it names to the ones the result carries, which is
+        // the one difference between it and a `display`: "if you use more than one display
+        // command, only the last one is used", while a pipeline that projects twice over with
+        // `fields` reports what both projections named. PPL's own projections (`fields`,
+        // `table`) name the columns their result carries and so replace them.
+        FIELDS => fields(rows, arguments, Projection::of(dialect), dialect, budget),
+        "display" | "table" => fields(rows, arguments, Projection::Replaces, dialect, budget),
         "filter" | "where" => filter(rows, arguments, budget),
+        // `filterIndex` selects on a field the log group keeps an index over, comparing it
+        // with a value or with a list of values. An index is an access path to the records
+        // that satisfy such a comparison, not a different answer to it, so the records this
+        // stage keeps are the records the comparison selects — the same selection a `filter`
+        // over that expression makes.
+        FILTER_INDEX => filter(rows, arguments, budget),
         "parse" => parse_stage(rows, arguments, budget),
         "eval" => eval(rows, arguments, budget),
         "rename" => rename(rows, arguments, budget),
         "stats" => stats(rows, arguments, budget),
         "pattern" | "patterns" => pattern(rows, arguments, budget),
+        ANOMALY => anomaly(rows, budget),
+        UNNEST => unnest(rows, arguments, budget),
         "sort" => sort(rows, arguments, dialect, budget),
         "limit" | "head" => {
-            let count = arguments
+            // "limit any <n>" asks for that many of the MATCHING records rather than for the
+            // first that many of an order, so the keyword says which records the bound takes
+            // and the count after it is the bound itself.
+            let counted = query_compile::unordered_limit(arguments)
+                .map_or(arguments, |(count, _)| count);
+            let count = counted
                 .split_whitespace()
                 .next()
                 .and_then(|count| count.parse::<usize>().ok())
@@ -396,6 +427,57 @@ fn store(record: &mut Record, field: &str, value: String, budget: &Budget) {
     }
 }
 
+/// Put the value `expression` computed on `record` under `field`, spending the run's budget
+/// for it.
+///
+/// A value that is a STRUCTURE is addressable inside: an expression that parses a field's JSON
+/// text answers the structure it parsed ([`expression::JSON_PARSE`]), and its members are
+/// reached by the path each one sits at — `<field>` carrying the whole of it, `<field>.<key>` a
+/// member of an object, `<field>.<index>` an element of a list — so a later command of the
+/// pipeline reads any depth of it, and `unnest` walks a list it holds. Every other value is the
+/// one value it is.
+fn define(record: &mut Record, field: &str, expression: &Expr, value: &Value, budget: &Budget) {
+    let rendered = value.rendered();
+    if !expression::parses_a_structure(expression) {
+        store(record, field, rendered, budget);
+        return;
+    }
+    match expression::parsed_structure(&rendered) {
+        Some(structure) => store_structure(record, field, &structure, budget),
+        None => store(record, field, rendered, budget),
+    }
+}
+
+/// Put the members of the structure `value` on `record`, each under the path it is reached by.
+///
+/// The flattening is the ONE walk an event's own fields are discovered by
+/// ([`super::discovery::flattened`]), asked to store the containers as well, so a member of a
+/// structure a query built is reached by the same path as the same member of an ingested
+/// message — and it is bounded by the same ceilings, held to what is left of the fields one
+/// record may carry. Every value it produces is then stored through the run's budget, the way
+/// every other computed value of a stage is.
+fn store_structure(
+    record: &mut Record,
+    path: &str,
+    value: &::serde_json::Value,
+    budget: &Budget,
+) {
+    let room = super::MAX_FIELDS_PER_EVENT.saturating_sub(record.values.len());
+    let flattened = super::discovery::flattened(
+        path,
+        value,
+        super::discovery::Containers::Stored,
+        room,
+    );
+    for (member_path, member) in flattened {
+        // Storing one member is work the run pays for, as every other computed value is.
+        if !budget.tick() {
+            return;
+        }
+        store(record, &member_path, member, budget);
+    }
+}
+
 /// Report the ephemeral fields `names` as columns of the result.
 ///
 /// A stage that DEFINES a field — a `parse`'s captures, an `eval`'s assignment, the columns a
@@ -421,14 +503,40 @@ fn declare_fields<N: IntoIterator<Item = String>>(rows: &mut Rows, names: N) {
     }
 }
 
+/// What a projection does to the columns the result already carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Projection {
+    /// It ADDS the columns it names to them, which is what a Logs Insights QL `fields` command
+    /// does: a pipeline that projects twice over reports what both projections named.
+    Adds,
+    /// It STATES the whole set, which is what a `display` does ("if you use more than one
+    /// display command, only the last one is used") and what PPL's own projections do.
+    Replaces,
+}
+
+impl Projection {
+    /// What a `fields` command does in `dialect`: the dialect is the single source of the
+    /// decision, so the two spellings of the command cannot drift apart.
+    fn of(dialect: Dialect) -> Self {
+        match dialect {
+            Dialect::LogsInsights => Self::Adds,
+            Dialect::Ppl => Self::Replaces,
+        }
+    }
+}
+
 /// `fields` / `display`: choose the columns the result carries, defining one for each item
 /// that is an expression rather than a plain field name.
+///
+/// `projection` says whether the stage ADDS its columns to the ones the result already carries
+/// or states the whole set ([`Projection`]).
 ///
 /// PPL writes a leading `+` to keep the listed fields and a leading `-` to drop them, which
 /// is the one difference between the two languages' spelling of this stage.
 fn fields(
     rows: &mut Rows,
     arguments: &str,
+    projection: Projection,
     dialect: Dialect,
     budget: &Budget,
 ) -> Result<(), ExecutionFailure> {
@@ -452,7 +560,7 @@ fn fields(
                     }
                     let value = expression::evaluate(&expression, record, budget);
                     if !matches!(value, Value::Null) {
-                        store(record, &alias, value.rendered(), budget);
+                        define(record, &alias, &expression, &value, budget);
                     }
                 }
                 alias
@@ -466,7 +574,7 @@ fn fields(
                     }
                     let value = expression::evaluate(&expression, record, budget);
                     if !matches!(value, Value::Null) {
-                        store(record, &text, value.rendered(), budget);
+                        define(record, &text, &expression, &value, budget);
                     }
                 }
                 text
@@ -492,6 +600,12 @@ fn fields(
         if let Some(kept) = rows.columns.as_mut() {
             kept.retain(|column| !columns.contains(column));
         }
+        return Ok(());
+    }
+    if projection == Projection::Adds {
+        // The columns it names join the ones the pipeline already carries, in the order they
+        // were named ([`declare_fields`]), so a projection after a projection reports both.
+        declare_fields(rows, columns);
         return Ok(());
     }
     rows.columns = Some(columns);
@@ -621,7 +735,7 @@ fn eval(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), Executi
             // that defines a field follows: a field the expression answered nothing for is
             // absent from the record, so the row it renders states what the record has.
             if !matches!(value, Value::Null) {
-                store(record, &name, value.rendered(), budget);
+                define(record, &name, &expression, &value, budget);
             }
         }
         declare_fields(rows, [name]);
@@ -1033,6 +1147,135 @@ fn strip_suffix_ignoring_ascii_case(text: &str, suffix: &str) -> Option<String> 
     let tail = text.get(start..)?;
     tail.eq_ignore_ascii_case(suffix)
         .then(|| text[..start].to_string())
+}
+
+/// `unnest`: emit one record per element of a list field, each carrying that element under the
+/// field the command's `into` clause names.
+///
+/// What the elements of a list ARE is what the record carries for that field: a field holding a
+/// JSON list holds its elements, and a structure flattened onto the record addresses them one
+/// per index (`items.0`, `items.1`, …), so both the list a `jsonParse` produced and the list a
+/// structured log event was ingested with unnest the same way. A record carrying NO list under
+/// the field has nothing to emit one record per element of, so it travels on as the one record
+/// it is, without the field the clause names — the rule a `parse` whose pattern matched nothing
+/// follows.
+fn unnest(rows: &mut Rows, arguments: &str, budget: &Budget) -> Result<(), ExecutionFailure> {
+    let Some((list, target)) = query_compile::unnest_clause(arguments) else {
+        return Err(ExecutionFailure::new(
+            "an unnest command names a list field and the field to put one element under",
+        ));
+    };
+    let mut unnested: Vec<Record> = Vec::new();
+    for record in rows.records.drain(..) {
+        // One record of the output is work the run pays for, whether it came from a list or
+        // travelled on whole.
+        if !budget.tick() {
+            break;
+        }
+        let elements = list_elements(&record, &list);
+        if elements.is_empty() {
+            unnested.push(record);
+            continue;
+        }
+        for element in elements {
+            // A pipeline cannot emit more records than a scan may read: the elements come from
+            // the records, so the product of the two is held to the ceiling one run reads.
+            if unnested.len() >= super::MAX_SCANNED_EVENTS || !budget.tick() {
+                break;
+            }
+            let mut emitted = record.clone();
+            // An element that is itself a STRUCTURE is addressable inside, the way the
+            // structure a `jsonParse` produced is: the clause's name carries the whole
+            // element and the paths below it carry its members.
+            match expression::parsed_structure(&element) {
+                Some(structure) => store_structure(&mut emitted, &target, &structure, budget),
+                None => store(&mut emitted, &target, element, budget),
+            }
+            unnested.push(emitted);
+        }
+    }
+    rows.records = unnested;
+    // The field one element is put under is a field of the records this stage produced, so the
+    // result reports it.
+    declare_fields(rows, [target]);
+    Ok(())
+}
+
+/// The elements of the list `record` carries under `field`, in the order the list holds them —
+/// an empty list for a record that carries nothing there.
+///
+/// Three ways a record carries them: the field's own value is a JSON list; the field is the
+/// path a flattened structure addresses its elements under, one per index; or the field holds
+/// ONE value, which is the one element it unnests to — a value that is no list is the single
+/// element of itself, so a record carrying one emits one record and keeps its value.
+fn list_elements(record: &Record, field: &str) -> Vec<String> {
+    if let Some(held) = record.get(field) {
+        if let Some(::serde_json::Value::Array(items)) = expression::parsed_structure(held).as_ref()
+        {
+            return items
+                .iter()
+                .map(super::discovery::rendered_json)
+                .collect();
+        }
+        // A value that is no list is the single element of itself, so a record carrying one
+        // emits one record and keeps that value under the clause's name.
+        return vec![held.to_string()];
+    }
+    // No value of its own: the field may still be the path a flattened structure addresses
+    // its elements under, one per index. A record carrying nothing under the field at all has
+    // no element, which is what leaves it travelling on as the one record it is.
+    let mut elements: Vec<String> = Vec::new();
+    while let Some(element) = record.get(&format!("{field}.{}", elements.len())) {
+        elements.push(element.to_string());
+        if elements.len() >= super::MAX_FIELDS_PER_EVENT {
+            break;
+        }
+    }
+    elements
+}
+
+/// `anomaly`: report the anomalous ones among the patterns of the window.
+///
+/// The stage reads the clusters a `pattern` command produced — the compiler admits it nowhere
+/// else — and keeps the ones that are anomalous.
+///
+/// WHICH patterns those are is THE EMULATOR'S OWN RULE: the service publishes no statistic for
+/// this command, so what stands here is a deterministic one computed from the clusters in hand
+/// rather than a documented threshold — a pattern is anomalous when it accounts for LESS than
+/// an even share of the events the clustering analysed, which is what makes it stand out among
+/// the patterns of the window. Patterns that each account for their even share are all
+/// ordinary, so a window whose events cluster evenly reports no anomaly at all, and a window
+/// holding one pattern reports none either.
+fn anomaly(rows: &mut Rows, budget: &Budget) -> Result<(), ExecutionFailure> {
+    let patterns = rows.records.len();
+    if patterns == 0 {
+        return Ok(());
+    }
+    let shares: Vec<f64> = rows
+        .records
+        .iter()
+        .map(|record| {
+            record
+                .get(FIELD_RATIO)
+                .and_then(|ratio| ratio.parse::<f64>().ok())
+                .unwrap_or_default()
+        })
+        .collect();
+    // The share of the analysed events each pattern would carry if they carried equal shares:
+    // the total the patterns do carry, spread over them.
+    let even = shares.iter().sum::<f64>() / patterns as f64;
+    let mut anomalous: Vec<Record> = Vec::new();
+    for (record, share) in rows.records.drain(..).zip(shares) {
+        // Judging one pattern is work the run pays for, as every other per-record walk is.
+        if !budget.tick() {
+            break;
+        }
+        if share < even {
+            anomalous.push(record);
+        }
+    }
+    rows.records = anomalous;
+    Ok(())
 }
 
 /// `dedup`: keep the FIRST record carrying each distinct combination of the named fields,

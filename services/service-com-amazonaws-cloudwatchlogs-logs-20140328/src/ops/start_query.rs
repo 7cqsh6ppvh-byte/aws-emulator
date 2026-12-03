@@ -405,6 +405,20 @@ fn range_outside_group_data() -> StartQueryError {
     .into()
 }
 
+/// The same refusal for the OTHER end of the range: a range that OPENS outside the log data a
+/// group it reads holds, which a query comparing its window with the window's own history is
+/// judged on. The sentence is the one this class is worded with, naming the end of the range
+/// at fault ([`crate::state::query_admission`]).
+fn range_start_outside_group_data() -> StartQueryError {
+    StartQueryErrorModeled::MalformedQueryException(MalformedQueryException {
+        message: Some(
+            crate::state::query_admission::range_start_outside_group_data_refusal(),
+        ),
+        query_compile_error: None,
+    })
+    .into()
+}
+
 /// Refuse the request with the error this operation models for a log group that is not there,
 /// naming the group that is missing.
 fn log_group_not_found(log_group_name: &str) -> StartQueryError {
@@ -768,6 +782,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.end_time,
         ) {
             return Err(range_outside_group_data());
+        }
+
+        // A query that reports the ANOMALOUS patterns of its window judges the window against
+        // the log data the groups hold for it, so the whole of the window has to be data those
+        // groups could have held: one that OPENS before a log group it reads was created
+        // reaches back past that group's log data, and the query is refused in the same terms a
+        // range that does not reach a group's log data is refused in.
+        if compiled
+            .as_ref()
+            .is_some_and(crate::state::query_compile::CompiledQuery::detects_anomalies)
+            && crate::state::query_admission::window_opens_before_a_group_existed(
+                &store,
+                &log_group_names,
+                input.start_time,
+            )
+        {
+            return Err(range_start_outside_group_data());
         }
 
         // A `lookup` command in the query reads a lookup table of this account, which the

@@ -71,16 +71,58 @@ pub fn discovered_fields(message: &str, budget: usize) -> BTreeMap<String, Strin
             if fields.len() >= budget {
                 break;
             }
-            flatten_json(key, value, 1, budget, &mut fields);
+            flatten_json(key, value, 1, budget, Containers::Omitted, &mut fields);
         }
     }
     fields
 }
 
+/// Whether the flattening stores a CONTAINER under its own path, beside the members below it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Containers {
+    /// It does not: a container contributes no value of its own, which is how an event's own
+    /// fields are discovered — the keys of its message name fields, and the objects on the way
+    /// to them name none.
+    Omitted,
+    /// It does: the path a container sits at carries the whole of it, which is what makes a
+    /// STRUCTURE a query built addressable at every level — the structure itself, a list inside
+    /// it, and the members below them.
+    Stored,
+}
+
+/// The fields the JSON value `value` names under `path`: the dotted paths its members are
+/// reached by, with the containers themselves included when `containers` says so, and at most
+/// `budget` of them.
+///
+/// The walk is the one an event's own fields are discovered by ([`discovered_fields`]), so a
+/// member of a structure a query built is reached by the same path as the same member of an
+/// ingested message, and both are bounded the same way.
+pub fn flattened(
+    path: &str,
+    value: &::serde_json::Value,
+    containers: Containers,
+    budget: usize,
+) -> BTreeMap<String, String> {
+    let mut fields: BTreeMap<String, String> = BTreeMap::new();
+    flatten_json(path, value, 1, budget, containers, &mut fields);
+    fields
+}
+
+/// How a JSON value is written into the value of a field: a string keeps its own text, and
+/// every other value is written the way JSON writes it — which is how a number, a boolean, or
+/// a whole container reads back as the value of a field.
+pub fn rendered_json(value: &::serde_json::Value) -> String {
+    match value {
+        ::serde_json::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 /// Flatten one JSON member into the fields it contributes, under the name `path` it is reached
 /// by: a nested object contributes `parent.child`, a list contributes `parent.0`, and a scalar
-/// contributes its own path. A container contributes no value of its own, so an empty object or
-/// list adds nothing.
+/// contributes its own path. A container contributes a value of its own only where
+/// `containers` says so ([`Containers`]), so an empty object or list adds nothing to a
+/// discovery and adds itself to a structure.
 ///
 /// A path longer than a field name may be ([`MAX_FIELD_NAME_BYTES`]) names no field, and the
 /// members under it name none either — their own names are longer still.
@@ -89,10 +131,14 @@ fn flatten_json(
     value: &::serde_json::Value,
     depth: usize,
     budget: usize,
+    containers: Containers,
     into: &mut BTreeMap<String, String>,
 ) {
     if into.len() >= budget || path.len() > MAX_FIELD_NAME_BYTES {
         return;
+    }
+    if containers == Containers::Stored {
+        into.insert(path.to_string(), rendered_json(value));
     }
     match value {
         ::serde_json::Value::Object(members) if depth < MAX_FIELD_DEPTH => {
@@ -100,7 +146,14 @@ fn flatten_json(
                 if into.len() >= budget {
                     break;
                 }
-                flatten_json(&format!("{path}.{key}"), member, depth + 1, budget, into);
+                flatten_json(
+                    &format!("{path}.{key}"),
+                    member,
+                    depth + 1,
+                    budget,
+                    containers,
+                    into,
+                );
             }
         }
         ::serde_json::Value::Array(items) if depth < MAX_FIELD_DEPTH => {
@@ -108,16 +161,19 @@ fn flatten_json(
                 if into.len() >= budget {
                     break;
                 }
-                flatten_json(&format!("{path}.{index}"), item, depth + 1, budget, into);
+                flatten_json(
+                    &format!("{path}.{index}"),
+                    item,
+                    depth + 1,
+                    budget,
+                    containers,
+                    into,
+                );
             }
         }
-        // A string keeps its own text; every other scalar is rendered the way JSON writes it,
-        // which is how a number or a boolean reads back as the value of a field.
-        ::serde_json::Value::String(text) => {
-            into.insert(path.to_string(), text.clone());
-        }
+        // A scalar, and a container the walk may not descend into, carry their own text.
         other => {
-            into.insert(path.to_string(), other.to_string());
+            into.insert(path.to_string(), rendered_json(other));
         }
     }
 }

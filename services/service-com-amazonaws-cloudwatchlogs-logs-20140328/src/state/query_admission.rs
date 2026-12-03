@@ -135,6 +135,30 @@ pub fn range_outside_group_data_refusal() -> String {
     )
 }
 
+/// The same class of refusal for the OTHER end of the range: a query whose range OPENS outside
+/// the log data a group it reads holds.
+///
+/// Which end of the range is at fault is the one variable part of this class's sentence — the
+/// member of the request the fault is in — so the two ends are worded alike and neither names
+/// the group or the instant.
+pub const RANGE_START_OUTSIDE_GROUP_DATA_MESSAGE: &str =
+    "Query's start date and time is either before the log groups creation time or exceeds the \
+     log groups log retention settings";
+
+/// The whole body of such a refusal, with the marker that stands for the span of a fault in
+/// the query string ([`NO_SPAN_MARKER`]).
+pub fn range_start_outside_group_data_message() -> String {
+    format!("{RANGE_START_OUTSIDE_GROUP_DATA_MESSAGE} {NO_SPAN_MARKER}")
+}
+
+/// That body inside the envelope of the `MalformedQueryException` it is refused under.
+pub fn range_start_outside_group_data_refusal() -> String {
+    super::with_sdk_error_envelope(
+        &range_start_outside_group_data_message(),
+        super::ENVELOPE_MALFORMED_QUERY,
+    )
+}
+
 /// Whether the query range ending at `end_time_secs` closes before one of the log groups the
 /// query reads was created — the condition [`range_outside_group_data_refusal`] words.
 ///
@@ -170,6 +194,30 @@ pub fn spans_two_log_classes(store: &State, names: &[String]) -> bool {
         .map(|group| group.log_group_class.as_str())
         .collect();
     classes.len() > 1
+}
+
+/// Whether the query range OPENING at `start_time_secs` opens before one of the log groups the
+/// query reads was created.
+///
+/// A query over a window that reaches back past a group's creation is served for its own sake —
+/// the window simply covers instants that group holds no events for. A query that COMPARES the
+/// window with what came before it is not: the anomalous patterns of a window are the ones that
+/// stand out against the window's own history, so a window opening before the group existed has
+/// no history for part of itself and the comparison has nothing to stand against. The range is
+/// stated in whole epoch SECONDS and a group's `creationTime` in epoch milliseconds, so a
+/// window opening in the second a group was created in opens at the FIRST instant of that
+/// second and is judged against it. Groups this account does not hold have no creation instant
+/// and count for nothing here.
+pub fn window_opens_before_a_group_existed(
+    store: &State,
+    names: &[String],
+    start_time_secs: i64,
+) -> bool {
+    let first_instant_ms = start_time_secs.saturating_mul(super::MILLIS_PER_SECOND);
+    names
+        .iter()
+        .filter_map(|name| store.log_groups.get(name))
+        .any(|group| first_instant_ms < group.creation_time_ms)
 }
 
 /// Whether a pipelined query string SELECTS ITS OWN log groups: its first stage is the

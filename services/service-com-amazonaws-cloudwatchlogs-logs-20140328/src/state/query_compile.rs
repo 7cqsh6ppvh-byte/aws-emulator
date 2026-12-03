@@ -27,9 +27,17 @@
 //!   projection, which declares the fields of the records that stage produces — because the
 //!   two definitions would name one field. A command that merely READS a field (`display`,
 //!   `stats`, `sort`, `filter`, `dedup`) declares nothing;
-//! * the functions each stage CALLS, which have to be functions the language defines
-//!   ([`functions`]);
-//! * a `limit` command's count, which is a positive integer;
+//! * the functions each stage CALLS, which have to be functions the language defines, each
+//!   given the number of arguments it takes ([`functions`]);
+//! * a `limit` command's count, which is a positive integer — written on its own, or after the
+//!   `any` keyword that asks for that many of the matching records rather than for the first
+//!   that many of an order;
+//! * the clause an `unnest` command puts one element of its list under, which that command
+//!   requires (`unnest <listField> into <target>`);
+//! * the operand of a `filterIndex` command, which compares a field a log group indexes with a
+//!   value and so is no place for a function call;
+//! * where an `anomaly` command stands, which is after the `pattern` command whose clusters it
+//!   reports the anomalous ones among;
 //! * the lookup table each `lookup` command reads, which that command's first argument names
 //!   and which the caller resolves against the account's lookup tables
 //!   ([`CompiledQuery::lookup_tables`]).
@@ -117,6 +125,14 @@ impl CompiledQuery {
     pub fn selects_its_own_sources(&self) -> bool {
         self.commands.iter().any(|command| command == SOURCE)
     }
+
+    /// Whether the query reports the ANOMALOUS patterns of its window, which is what the
+    /// `anomaly` command does — so the window it is asked over is judged against the log data
+    /// the groups hold for it, the anomalous patterns of a window being the ones that stand out
+    /// against the window's own history.
+    pub fn detects_anomalies(&self) -> bool {
+        self.commands.iter().any(|command| command == ANOMALY)
+    }
 }
 
 /// The commands the query language defines, each spelled as a query spells it.
@@ -124,11 +140,12 @@ impl CompiledQuery {
 /// SOURCE from `StartQuery`'s own documentation ("the queryString must include a SOURCE
 /// command to select log groups for the query"); the rest from the CloudWatch Logs Insights
 /// query syntax `StartQuery` refers to ("For more information, see CloudWatch Logs Insights
-/// Query Syntax"), which defines the query commands `display`, `fields`, `filter`, `stats`,
-/// `sort`, `limit`, `parse`, `pattern`, `diff`, `dedup` and `unmask`.
-pub const COMMANDS: [&str; 13] = [
-    SOURCE, "display", "fields", "filter", "stats", "sort", "limit", "parse", "pattern", "diff",
-    "dedup", "unmask", LOOKUP,
+/// Query Syntax"), which defines the query commands `display`, `fields`, `filter`,
+/// `filterIndex`, `stats`, `sort`, `limit`, `parse`, `pattern`, `anomaly`, `diff`, `dedup`,
+/// `unmask` and `unnest`.
+pub const COMMANDS: [&str; 16] = [
+    SOURCE, "display", "fields", "filter", FILTER_INDEX, "stats", "sort", "limit", "parse",
+    PATTERN, ANOMALY, "diff", "dedup", "unmask", LOOKUP, UNNEST,
 ];
 
 /// The command that selects the log groups a query reads, as `StartQuery` spells it.
@@ -141,8 +158,38 @@ const PARSE: &str = "parse";
 /// (`filter @message like /pattern/`).
 const FILTER: &str = "filter";
 
+/// The command that selects records on a field a log group INDEXES, which it compares with a
+/// value or with a list of values (`filterIndex <field> = <value>`, `filterIndex <field> in
+/// [<value>, …]`). Lowercased, the way a command is matched.
+const FILTER_INDEX: &str = "filterindex";
+
 /// The command that gets specific fields, or defines a new ephemeral field.
 const FIELDS: &str = "fields";
+
+/// The command that clusters the records by the shape of a field's text.
+const PATTERN: &str = "pattern";
+
+/// The command that reports the anomalous patterns of the query's window, which reads the
+/// clusters a `pattern` command produced.
+const ANOMALY: &str = "anomaly";
+
+/// The text an `anomaly` command standing before the `pattern` command it reads is refused
+/// with, after the prefix every compile failure of this service opens with
+/// ([`COMPILE_ERROR_PREFIX`]): WHAT failed to compile, then the rule it broke. Fixed text — it
+/// names neither the stage's place in the pipeline nor anything else of the query.
+const ANOMALY_AFTER_PATTERN_MESSAGE: &str =
+    "Anomaly compilation Failed : Anomaly operation has to be used after Pattern";
+
+/// The command that emits one record per element of a list field, under the name its `into`
+/// clause gives that element (`unnest <listField> into <target>`).
+const UNNEST: &str = "unnest";
+
+/// The keyword that names the field one element of an unnested list is put under.
+const INTO: &str = "into";
+
+/// The keyword a row bound may be written with, which asks for that many matching records
+/// rather than the first that many of an order (`limit any <n>`).
+const ANY: &str = "any";
 
 /// The command that bounds how many records the pipeline returns.
 const LIMIT: &str = "limit";
@@ -255,6 +302,42 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
         if lowercased == LIMIT {
             check_limit_count(arguments, arguments_offset)?;
         }
+        // A `filterIndex` command selects on a field an index is kept over, so its operand
+        // compares that field with a VALUE: a call computes a value per record, which no index
+        // holds, so the command cannot be answered from one and the query does not compile.
+        if lowercased == FILTER_INDEX {
+            functions::index_filter_call(arguments, arguments_offset)?;
+        }
+        // An `unnest` command names the field whose list it walks AND the field one element is
+        // put under, so a stage that never wrote the `into` clause is a command the query did
+        // not finish writing — the compiler stops where that clause was owed.
+        if lowercased == UNNEST {
+            unnest_target(query, arguments, arguments_offset)?;
+        }
+        // `anomaly` reports the anomalous ones AMONG THE PATTERNS of the window, so it reads
+        // the clusters the `pattern` command before it produced: it is a command OVER those
+        // clusters, so the stage it follows has to be that command — after anything else, and
+        // with no such command in the pipeline at all, there are no clusters in hand for it to
+        // report the anomalous ones among, and the command does not compile.
+        if lowercased == ANOMALY
+            && compiled.commands.last().map(String::as_str) != Some(PATTERN)
+        {
+            // Such a query PARSES: `anomaly` is a command of the language and the word is a
+            // legal command word where it stands, so the diagnostic is the COMPILE FAILURE of
+            // that command rather than a symbol the parser stopped on — the form this service
+            // states a compile failure in ([`COMPILE_ERROR_PREFIX`]): what failed to compile,
+            // then the rule it broke. The location is the clause at fault, which is the
+            // command word: this command acts on the records the stage before it produced and
+            // carries no operand.
+            let (start_char_offset, end_char_offset) =
+                (command_offset, command_offset + command.chars().count());
+            return Err(QueryCompileFailure {
+                message: ANOMALY_AFTER_PATTERN_MESSAGE.to_string(),
+                refusal: Some(format!("{COMPILE_ERROR_PREFIX}{ANOMALY_AFTER_PATTERN_MESSAGE}")),
+                start_char_offset,
+                end_char_offset,
+            });
+        }
         // A `lookup` command reads one lookup table, which its first argument names. The name
         // is collected here and resolved against state by the caller, so a table this
         // account does hold makes the query a query of it.
@@ -264,13 +347,19 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
                 compiled.lookup_tables.push(table);
             }
         }
-        // Every function a stage calls has to be one the language defines: a call to a name
-        // it defines none for computes nothing, so the query cannot be compiled. The `SOURCE`
+        // The whole COMMAND, as a span: the command word through the last character of what
+        // it acts on. It is the clause a compile failure about the command itself points at
+        // ([`already_defined_failure`], a call given arguments its function does not take).
+        let clause = (command_offset, command_offset + trimmed.chars().count());
+        // Every function a stage calls has to be one the language defines and has to be given
+        // the arguments that function takes: a call to a name it defines none for computes
+        // nothing, and neither does one handed a number of arguments its function does not
+        // take, so the query cannot be compiled. The `SOURCE`
         // command is not read for calls — the `logGroups(…)` inside it SELECTS log groups and
         // is no function of the query language.
         if lowercased != SOURCE {
             if let Some(failure) =
-                functions::unknown_function_call(&lowercased, arguments, arguments_offset)
+                functions::function_call_failure(&lowercased, arguments, arguments_offset, clause)
             {
                 return Err(failure);
             }
@@ -280,11 +369,6 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
         // created declares that one field a second time. The fields of the log events
         // themselves are not declared by naming them: only a name the pipeline itself created
         // is already defined.
-        //
-        // The text at fault is the whole COMMAND that declares the name a second time — the
-        // command word through the last character of what it acts on — which is the clause such
-        // a refusal points at ([`already_defined_failure`]).
-        let clause = (command_offset, command_offset + trimmed.chars().count());
         for field in projected_fields(&lowercased, arguments) {
             if compiled.defined_fields.contains(&field) {
                 return Err(already_defined_failure(&field, clause));
@@ -316,16 +400,28 @@ pub fn compile(query: &str) -> Result<CompiledQuery, QueryCompileFailure> {
 /// followed by what it acts on: the log groups `SOURCE` selects, the fields `display`,
 /// `fields` and `dedup` name, the expression `filter` selects records by, the aggregation
 /// `stats` computes, the field `sort` orders by, the pattern `parse` extracts with, the field
-/// `pattern` clusters and the field `unmask` reveals. None of those operands is optional, so
+/// `pattern` clusters, the field `unmask` reveals, the indexed comparison `filterIndex`
+/// selects by and the list field `unnest` walks. None of those operands is optional, so
 /// a stage holding one of these words alone commands nothing.
 ///
-/// Three commands of [`COMMANDS`] are deliberately absent: `diff`, which that syntax writes
-/// on its own (it compares the stage's records with the previous period and takes no
-/// operand), and `limit` and `lookup`, whose own required argument is judged by the check
-/// that reads it ([`check_limit_count`], [`lookup_table_name`]) and reported in the terms
-/// that check states.
-const COMMANDS_TAKING_AN_OPERAND: [&str; 10] = [
-    SOURCE, "display", FIELDS, FILTER, "stats", "sort", PARSE, "pattern", "dedup", "unmask",
+/// Four commands of [`COMMANDS`] are deliberately absent: `diff` and `anomaly`, which that
+/// syntax writes on their own (`diff` compares the stage's records with the previous period
+/// and `anomaly` reads the patterns the stage before it produced), and `limit` and `lookup`,
+/// whose own required argument is judged by the check that reads it ([`check_limit_count`],
+/// [`lookup_table_name`]) and reported in the terms that check states.
+const COMMANDS_TAKING_AN_OPERAND: [&str; 12] = [
+    SOURCE,
+    "display",
+    FIELDS,
+    FILTER,
+    FILTER_INDEX,
+    "stats",
+    "sort",
+    PARSE,
+    PATTERN,
+    "dedup",
+    "unmask",
+    UNNEST,
 ];
 
 /// The failure a command whose operand the query never wrote is refused with: the compiler
@@ -891,30 +987,127 @@ fn output_clause(arguments: &str) -> Option<String> {
 
 /// Check a `limit` command's count: "limit — Specify the number of log events returned", so
 /// the argument is one positive integer and nothing else.
+///
+/// The count may be preceded by `any`, which asks for that many of the MATCHING records
+/// rather than for the first that many of an order (`limit any <n>`): the keyword says which
+/// records the bound takes, and the bound itself is still one positive integer.
 fn check_limit_count(
     arguments: &str,
     arguments_offset: usize,
 ) -> Result<(), QueryCompileFailure> {
     let trimmed = arguments.trim();
     let offset = arguments_offset + leading_blank_chars(arguments);
-    let valid = trimmed
-        .parse::<u64>()
-        .is_ok_and(|count| count > 0);
+    let (counted, counted_offset) = match unordered_limit(trimmed) {
+        Some((count, after)) => (count, offset + after),
+        None => (trimmed, offset),
+    };
+    let valid = counted.parse::<u64>().is_ok_and(|count| count > 0);
     if valid {
         return Ok(());
     }
     Err(QueryCompileFailure {
-        message: format!("The limit {trimmed} is not a positive number of log events."),
+        message: format!("The limit {counted} is not a positive number of log events."),
         refusal: None,
-        start_char_offset: offset,
-        end_char_offset: offset + trimmed.chars().count(),
+        start_char_offset: counted_offset,
+        end_char_offset: counted_offset + counted.chars().count(),
     })
+}
+
+/// The count of a `limit any <n>` command and how far into `arguments` it starts, or `None`
+/// when the arguments do not open with that keyword — a bound written as a count alone.
+///
+/// The keyword is a WORD of the command, so `anything` is no such keyword and the whole token
+/// is judged as the count it is not.
+pub fn unordered_limit(arguments: &str) -> Option<(&str, usize)> {
+    let trimmed = arguments.trim_start();
+    let leading = arguments.chars().count() - trimmed.chars().count();
+    let keyword: String = trimmed
+        .chars()
+        .take_while(|character| !character.is_whitespace())
+        .collect();
+    if !keyword.eq_ignore_ascii_case(ANY) {
+        return None;
+    }
+    let rest = &trimmed[keyword.len()..];
+    let count = rest.trim_start();
+    let before_count = rest.chars().count() - count.chars().count();
+    Some((
+        count.trim_end(),
+        leading + keyword.chars().count() + before_count,
+    ))
+}
+
+/// The field an `unnest` command puts one element of its list under: the name its `into`
+/// clause gives it, which the command requires (`unnest <listField> into <target>`).
+///
+/// A stage that wrote no such clause — or wrote the keyword and no name after it — is a
+/// command the query did not finish writing, so the compiler stops where the clause was owed
+/// ([`missing_operand_failure`]), the way it stops on any other operand a command still owes.
+fn unnest_target(
+    query: &str,
+    arguments: &str,
+    arguments_offset: usize,
+) -> Result<String, QueryCompileFailure> {
+    let read = tokens(arguments);
+    let keyword = read
+        .iter()
+        .position(|token| token.text.eq_ignore_ascii_case(INTO));
+    let owed = |at: usize| missing_operand_failure(query, UNNEST, at);
+    let Some(keyword) = keyword else {
+        // The clause was owed at the end of what the stage wrote.
+        return Err(owed(arguments_offset + arguments.chars().count()));
+    };
+    let target = read
+        .get(keyword + 1)
+        .map(|token| trimmed_name(&token.text))
+        .filter(|name| is_field_name(name))
+        .ok_or_else(|| {
+            let after = read[keyword].offset + read[keyword].text.chars().count();
+            owed(arguments_offset + after)
+        })?;
+    Ok(target)
+}
+
+/// The list field an `unnest` command walks and the field one element of it is put under, for
+/// a caller that RUNS the command — `None` for a stage that names neither, which the compiler
+/// has already refused ([`unnest_target`]).
+pub fn unnest_clause(arguments: &str) -> Option<(String, String)> {
+    let read = tokens(arguments);
+    let keyword = read
+        .iter()
+        .position(|token| token.text.eq_ignore_ascii_case(INTO))?;
+    let list = read
+        .first()
+        .filter(|_| keyword > 0)
+        .map(|token| trimmed_name(&token.text))
+        .filter(|name| !name.is_empty())?;
+    let target = read
+        .get(keyword + 1)
+        .map(|token| trimmed_name(&token.text))
+        .filter(|name| is_field_name(name))?;
+    Some((list, target))
+}
+
+/// The field an `unnest` command's `into` clause names, as the one-item list of what the
+/// stage defines.
+fn unnest_into_name(arguments: &str) -> Vec<String> {
+    unnest_clause(arguments)
+        .map(|(_, target)| vec![target])
+        .unwrap_or_default()
+}
+
+/// A name as the query string wrote it, without the quoting that lets a field name carry
+/// characters a bare name may not.
+fn trimmed_name(text: &str) -> String {
+    text.trim_matches(|character| matches!(character, '`' | '"' | '\'' | ','))
+        .to_string()
 }
 
 /// The ephemeral fields the stage DEFINES.
 ///
 /// A field is defined by an `as <name>` clause — which `fields`, `parse`, `stats` and
-/// `pattern` all take — and by a named capture group of a `parse` command's regular
+/// `pattern` all take — by the `into` clause of an `unnest`, which names the field one element
+/// of its list is put under, and by a named capture group of a `parse` command's regular
 /// expression, which is how that command names the fields it extracts.
 ///
 /// How many names ONE `as` clause defines depends on the command. A glob `parse` extracts
@@ -944,6 +1137,13 @@ fn defined_fields(command: &str, arguments: &str) -> Vec<String> {
     if command == PARSE {
         // The glob form's one clause names every field the pattern extracts.
         defined.extend(alias_names(arguments));
+        return defined;
+    }
+    // An `unnest` command defines the ONE field its `into` clause names, which the records it
+    // emits carry one element of the list under. The clause is required, so a stage reaching
+    // here has it ([`unnest_target`]).
+    if command == UNNEST {
+        defined.extend(unnest_into_name(arguments));
         return defined;
     }
     defined.extend(item_alias_names(arguments));
