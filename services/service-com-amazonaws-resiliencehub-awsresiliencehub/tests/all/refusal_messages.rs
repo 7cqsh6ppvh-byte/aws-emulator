@@ -20,6 +20,13 @@
 //! 4. a name or a template resource already taken is refused with the conflict
 //!    sentence for that kind of duplicate.
 //!
+//! A fifth rule is about the DOCUMENT those sentences travel in rather than their text:
+//! this model is `restJson1`, which names a failure's error shape in the
+//! `x-amzn-errortype` response header, so the body of a failure carries that error
+//! shape's own modelled members and nothing else — in particular no shape discriminator,
+//! which belongs to the AWS JSON protocol family and is not a member any error shape of
+//! this model declares.
+//!
 //! The harness (`emulator`, `post`, `Reply`, `create_a_policy`) is the one
 //! `application_lifecycle` drives every request of this crate's suites through: the
 //! real wire path, `MultiServiceRouter::dispatch` with a restJson1 request.
@@ -721,4 +728,136 @@ async fn a_resource_already_in_the_template_is_refused_with_the_duplicate_confli
         "case {:?}: expected the three created resources, got {resources:?}",
         "the draft's resources"
     );
+}
+
+/// The member an AWS JSON error envelope names its error shape in — the one this
+/// service's `restJson1` documents must NOT carry, because that protocol names the shape
+/// in `x-amzn-errortype` instead.
+const SHAPE_DISCRIMINATOR: &str = "__type";
+
+/// The modelled members of each error shape this service refuses with
+/// (`smithy_query(query="shape",shape="ResourceNotFoundException,ConflictException,\
+/// ValidationException")`): `ResourceNotFoundException` and `ConflictException` carry
+/// `message`, `resourceId` and `resourceType`; `ValidationException` carries `message`.
+/// NONE of them declares a shape-discriminator member, which is why a document carrying
+/// one is carrying something no client generated from this model can read.
+fn modelled_members(error_class: &str) -> &'static [&'static str] {
+    match error_class {
+        "ResourceNotFoundException" | "ConflictException" => {
+            &["message", "resourceId", "resourceType"]
+        }
+        "ValidationException" => &["message"],
+        other => panic!("no modelled member list for {other:?}"),
+    }
+}
+
+/// A failure of this service names its error class in `x-amzn-errortype` and its body
+/// carries that error shape's own modelled members and NOTHING else — no shape
+/// discriminator, which is the AWS JSON family's way of naming the class and is not a
+/// member any shape of this `restJson1` model declares.
+///
+/// The rows span what the rule generalises over: which operation answered, which error
+/// class it answered with (404 `ResourceNotFoundException`, 409 `ConflictException`, 400
+/// `ValidationException`), which kind of resource did not resolve (an application, a
+/// resiliency policy), and which member of the request did not (`appArn`, `policyArn`,
+/// `name`, `appVersion`).
+///
+/// ONE class of failure is outside the rows: a refusal the DISPATCH WALK renders from the
+/// framework's pre-dispatch envelope (an absent `@required` member, a value outside a
+/// modelled bound, an unauthenticated caller). That envelope is built inside the read-only
+/// framework and is reached by no seam a service owns, so what it writes is not this
+/// crate's to correct;
+/// `a_value_outside_a_modelled_pattern_is_refused_with_the_constraint_report` above covers
+/// its status, class and sentence.
+#[tokio::test]
+async fn an_error_document_carries_the_modelled_members_and_names_its_class_in_the_header() {
+    let router = emulator();
+    let unknown_app = unknown_app_arn("88888888-8888-4888-8888-888888888888");
+    let unknown_policy = unknown_policy_arn("99999999-9999-4999-8999-999999999999");
+    // The conflict row needs the name to be taken, and the assessment row an application
+    // to assess.
+    let taken = "error-document-app";
+    let app_arn = create_an_app(&router, taken).await;
+
+    let rows: [(&str, &str, Value, u16, &str); 5] = [
+        (
+            "DescribeApp of an appArn nothing is stored under",
+            "/describe-app",
+            json!({"appArn": unknown_app}),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "StartResourceGroupingRecommendationTask of that same appArn",
+            "/start-resource-grouping-recommendation-task",
+            json!({"appArn": unknown_app}),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "DescribeResiliencyPolicy of a policyArn nothing is stored under",
+            "/describe-resiliency-policy",
+            json!({"policyArn": unknown_policy}),
+            404,
+            "ResourceNotFoundException",
+        ),
+        (
+            "CreateApp whose name another application already answers to",
+            "/create-app",
+            json!({"name": taken}),
+            409,
+            "ConflictException",
+        ),
+        (
+            "StartAppAssessment of the draft, which cannot be assessed",
+            "/start-app-assessment",
+            json!({
+                "appArn": app_arn,
+                "appVersion": "draft",
+                "assessmentName": "error-document-assessment",
+            }),
+            400,
+            "ValidationException",
+        ),
+    ];
+
+    for (case, path, body, status, class) in rows {
+        let refused = post(&router, path, &body).await;
+        // The class travels in `x-amzn-errortype`, which is what `refused` reads.
+        refused.refused(case, status, class);
+
+        let document = refused.body.as_object().unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: expected a JSON error document, got {:?}",
+                refused.body
+            )
+        });
+        assert!(
+            !document.contains_key(SHAPE_DISCRIMINATOR),
+            "case {case:?}: a restJson1 error body carries no {SHAPE_DISCRIMINATOR:?} \
+             discriminator — the class travels in x-amzn-errortype — got {:?}",
+            refused.body
+        );
+        let modelled = modelled_members(class);
+        for member in document.keys() {
+            assert!(
+                modelled.contains(&member.as_str()),
+                "case {case:?}: expected only {class}'s modelled members {modelled:?}, got \
+                 the member {member:?} ({:?})",
+                refused.body
+            );
+        }
+        let stated = message(&refused);
+        assert!(
+            !stated.is_empty(),
+            "case {case:?}: expected the refusal to state its message member, got {:?}",
+            refused.body
+        );
+        assert!(
+            stated.chars().count() <= MAX_MESSAGE_LENGTH,
+            "case {case:?}: expected a message within the modelled {MAX_MESSAGE_LENGTH} \
+             characters, got {}",
+            stated.chars().count()
+        );
+    }
 }
