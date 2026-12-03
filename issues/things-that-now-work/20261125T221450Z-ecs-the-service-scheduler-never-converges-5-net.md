@@ -60,6 +60,40 @@ Issue-Commit: f520e482964e34c3af4b1cbe916bb0f71c86032d
 
 # ecs: the service scheduler never converges — 5 net-new causes (runningCount stays 0 with failedTasks growing unbounded, no service-deployment records or events, task-protection APIs unobservable, exec sessions unusable, refusal checks never reached)
 
+## Resolution
+
+Causes 1, 3 and 4 (the scheduler's convergence, the task-protection family and the
+`ExecuteCommand` session plane) are FIXED: every replay key they carry passes against the
+emulator as it now stands — the scheduler converges a service to its desired count with the
+PRIMARY deployment COMPLETED and `failedTasks` 0, the protection calls answer and refuse
+synchronously, and `ExecuteCommand` answers a session or the modelled refusal.
+
+Cause 2 is FIXED here: every rollout the ECS scheduler starts is now recorded as a service
+deployment of its own, including one an `UpdateService(forceNewDeployment=true)` starts with
+no change to the service definition, so a service's deployment history grows by one record
+per rollout (newest first, each with its own `createdAt`) and the service reports the newest
+as its current one. The service revision such a rollout targets is still the one the release
+before it captured: the workload configuration is unchanged.
+
+Cause 5 is FIXED here for `StopTask`: a `task` reference whose ARN carries a cluster other
+than the one the request names is refused `InvalidParameterException` with
+`Invalid identifier: cluster identifiers mismatch` — the two identifiers of one request
+disagreeing — rather than answered as a task that could not be found. The `RunTask`
+capacity-provider refusal of the same cause already replays as passed.
+
+One cause remains DECLINED, as it was when it was last filed
+(`issues/things-that-now-work/20261111T010150Z-ecs-4-net-new-causes-essential-container-exit-runtask.md`):
+`ecs.update-task-protection-extends-existing-expiration`, a per-run clock value whose rule
+the emulator already implements. Every call that turns protection on stores the instant of
+that call plus the period it named (120 minutes when it names none), replacing any expiry the
+task held, and every read answers that one stored instant — pinned over the periods the
+member publishes by
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/tests/all/task_protection_scale_in.rs::protecting_a_task_resets_its_expiry_from_the_call_that_protected_it`.
+Its check reaches a RUNNING service task within a second and then holds for over 56 s polling
+`GetTaskProtection` and asserting the date does not drift, which the emulator satisfies, so
+its own 60 s budget ends it before the second `UpdateTaskProtection` is ever made. No
+emulator change shortens that hold.
+
 > _Note: this issue was identified against the code base at commit `f520e482964e34c3af4b1cbe916bb0f71c86032d`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation

@@ -13,9 +13,12 @@
 //! ([`terminal_stop_record`]).
 //!
 //! What the REQUEST carries is judged before any of it is resolved: the SHAPE of the
-//! identifier it names the task by (`crate::state::task_reference_shape_violation`) and the
-//! length of the message the stop carries (`crate::state::stop_reason_length_violation`), so
-//! a malformed identifier is reported as one rather than as a task that is not there.
+//! identifier it names the task by (`crate::state::task_reference_shape_violation`), the
+//! length of the message the stop carries (`crate::state::stop_reason_length_violation`) and
+//! whether the cluster the task's own ARN carries is the cluster the request names
+//! (`crate::state::cluster_from_scoped_arn`), so a malformed identifier, and one naming two
+//! scopes at once, are each reported as what they are rather than as a task that is not
+//! there.
 //!
 //! What the stop owes OUTSIDE this service is settled once the store's guard is released:
 //! the target this task held in the Elastic Load Balancing v2 groups its service binds is
@@ -225,6 +228,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(StopTaskErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message),
+                },
+            )
+            .into());
+        }
+
+        // The task has to be INSIDE the cluster the request names: a task ARN carries the
+        // cluster that holds the task (`task/<cluster>/<id>`), so a reference naming another
+        // cluster than the request's `cluster` names two scopes at once — and so names no
+        // task at all. That is the two IDENTIFIERS of one request disagreeing rather than a
+        // task that could not be found ([`crate::state::cluster_from_scoped_arn`]), which is
+        // how the protection calls already answer a task ARN of another cluster, so it is
+        // answered before either identifier is RESOLVED.
+        if crate::state::cluster_from_scoped_arn(
+            input.task.trim(),
+            crate::state::TASK_RESOURCE_TYPE,
+        )
+        .is_some_and(|from_arn| from_arn != cluster_name)
+        {
+            return Err(StopTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::CLUSTER_IDENTIFIERS_MISMATCH_MESSAGE.to_string()),
                 },
             )
             .into());

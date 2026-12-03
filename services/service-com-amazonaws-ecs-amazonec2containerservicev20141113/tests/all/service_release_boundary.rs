@@ -3,12 +3,13 @@
 //! WHICH `UpdateService` calls RELEASE a service revision, driven end to end over the
 //! shared wire harness in [`crate::ecs_wire`].
 //!
-//! The rule under test: a service deployment is the release of a service REVISION, so
-//! `UpdateService` records one — and mints a revision for it — exactly when the call leaves
-//! the service with a workload configuration it was not already running; a call that only
-//! re-states the configuration the service holds, scales it, or forces its tasks to be
-//! replaced rolls tasks (a new `Deployment` of the revision already deployed) and records
-//! no service deployment at all.
+//! The rule under test: a service deployment is the ROLLOUT a call starts, and a service
+//! REVISION is the workload configuration that rollout deploys — so `UpdateService` records a
+//! service deployment whenever it starts a rollout (a configuration change, or
+//! `forceNewDeployment` on the configuration already deployed) and mints a revision for it
+//! only when the call leaves the service with a workload configuration it was not already
+//! running; a call that only re-states the configuration the service holds, or scales it,
+//! starts no rollout and records nothing at all.
 //!
 //! The docs the rows are read off:
 //!
@@ -67,8 +68,8 @@ struct Release {
 }
 
 /// One row of the release table: the members the update adds to the request, whether the
-/// call RELEASES a revision (and so records a service deployment), and whether it starts a
-/// new rolling update of the service's tasks.
+/// call RELEASES a revision, and whether it starts a new rolling update of the service's
+/// tasks (and so records a service deployment of its own).
 struct Row {
     name: &'static str,
     patch: Value,
@@ -277,19 +278,14 @@ async fn only_an_update_that_changes_the_workload_configuration_releases_a_revis
 
         assert_eq!(
             after.deployments,
-            before.deployments + usize::from(row.releases),
+            before.deployments + usize::from(row.rolls_tasks),
             "case {case:?}: expected {} service deployment(s), got {after:?}",
-            before.deployments + usize::from(row.releases)
+            before.deployments + usize::from(row.rolls_tasks)
         );
         if row.releases {
             assert_ne!(
                 after.current_revision, before.current_revision,
                 "case {case:?}: a released revision is a new one, got {after:?}"
-            );
-            assert_ne!(
-                after.current_deployment, before.current_deployment,
-                "case {case:?}: a release is recorded under a deployment of its own, got \
-                 {after:?}"
             );
         } else {
             assert_eq!(
@@ -297,9 +293,17 @@ async fn only_an_update_that_changes_the_workload_configuration_releases_a_revis
                 "case {case:?}: a call that releases nothing deploys the revision already \
                  deployed, got {after:?}"
             );
+        }
+        if row.rolls_tasks {
+            assert_ne!(
+                after.current_deployment, before.current_deployment,
+                "case {case:?}: a rollout is recorded under a service deployment of its own, \
+                 got {after:?}"
+            );
+        } else {
             assert_eq!(
                 after.current_deployment, before.current_deployment,
-                "case {case:?}: a call that releases nothing leaves the service on the \
+                "case {case:?}: a call that starts no rollout leaves the service on the \
                  service deployment it was on, got {after:?}"
             );
         }

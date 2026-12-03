@@ -1481,21 +1481,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // A RELEASED revision is a new SERVICE DEPLOYMENT: "A service deployment happens
-        // when you release a software update for the service", so the one recorded here is
-        // the rollout of the revision this update released, and it supersedes the rollout it
-        // replaces. The two calls that release nothing record none: scaling the service (the
-        // tasks change but the service revision the service runs does not) and forcing a new
-        // deployment of the revision already deployed, whose tasks are rolled under the
-        // service deployment that released it.
-        if releases_revision {
+        // EVERY rollout the scheduler starts is a SERVICE DEPLOYMENT of its own: "A service
+        // deployment happens when you release a software update for the service", and
+        // `forceNewDeployment` is how a caller releases a software update that the service
+        // definition does not describe — "you can update a service's tasks to use a newer
+        // Docker image with the same image/tag combination (my_image:latest) or to roll
+        // Fargate tasks onto a newer platform version". So the record written here is the
+        // rollout this update started, whether it moved the service onto another workload
+        // configuration or re-rolled the one it already runs, and it supersedes the rollout
+        // it replaces. What a forced redeployment does NOT do is capture a new service
+        // revision: the revision is "a record of the workload configuration Amazon ECS is
+        // attempting to deploy", and that configuration is unchanged, so the rollout targets
+        // the revision the release before it recorded. The call that only scales the service
+        // starts no rollout at all and so records nothing.
+        if redeploy {
             guard.start_service_deployment(&key, &region, updated_at, now);
-        } else if redeploy {
-            // A forced redeployment rolls the service's tasks under the service deployment
-            // that released the revision they run, which is the one the service still
-            // reports as current
-            // ([`crate::state::ComAmazonawsEcsAmazonec2containerservicev20141113State::carry_service_deployment_onto_rollout`]).
-            guard.carry_service_deployment_onto_rollout(&key, &snapshot.deployment_id);
         }
 
         let stored = guard

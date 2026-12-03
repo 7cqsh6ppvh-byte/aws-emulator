@@ -3,11 +3,12 @@
 //! `ListServiceDeployments`, driven end to end over the shared wire harness in
 //! [`crate::ecs_wire`].
 //!
-//! The rule under test: ONE service deployment is recorded by each call that RELEASES a
-//! service revision for a service whose rollout the ECS scheduler owns — the create, and
-//! an update that moves the service onto another workload configuration (another task
-//! definition, or one of the members whose own doc says it triggers a deployment) — and by
-//! no other call, a forced redeployment of the revision already deployed included;
+//! The rule under test: ONE service deployment is recorded by each call that starts a
+//! ROLLOUT for a service whose rollout the ECS scheduler owns — the create, an update that
+//! moves the service onto another workload configuration (another task definition, or one of
+//! the members whose own doc says it triggers a deployment) and an update that forces a new
+//! deployment of the revision already deployed — and by no other call, an update that only
+//! scales the service included;
 //! `ListServiceDeployments` reports that service's own
 //! deployments, newest first, each carrying the rollout's status, the instant it was
 //! created and (once it has ended) the instant it finished, narrowed by the `status` and
@@ -250,7 +251,7 @@ fn assert_history_shape(deployments: &[Value], service_arn: &str, case: &str) {
 }
 
 /// One row of the mutation table: the `UpdateService` members it adds to the request, and
-/// whether the call RELEASES a service revision and so records a new service deployment.
+/// whether the call starts a ROLLOUT and so records a new service deployment.
 struct MutationRow {
     name: &'static str,
     patch: Value,
@@ -343,15 +344,16 @@ async fn each_release_records_one_service_deployment_and_the_history_reads_newes
 
     // The rows differ along WHAT the update changes: a forced redeployment, a new task
     // definition, the same task definition again, the count alone, nothing at all, and a
-    // forced redeployment together with a count change. Only a call that releases another
-    // workload configuration records a service deployment: `forceNewDeployment` "start[s] a
-    // new deployment with no service definition changes", so the revision it rolls out is
-    // the one the release before it recorded.
+    // forced redeployment together with a count change. Every call that starts a ROLLOUT
+    // records a service deployment — `forceNewDeployment` is how a caller "start[s] a new
+    // deployment with no service definition changes", and the rollout it starts is one of
+    // the revision the release before it recorded — while a call that only scales the
+    // service, or states what the service already holds, starts none.
     let rows: [MutationRow; 6] = [
         MutationRow {
             name: "forceNewDeployment with nothing else changed",
             patch: json!({ "forceNewDeployment": true }),
-            records_a_deployment: false,
+            records_a_deployment: true,
         },
         MutationRow {
             name: "a move onto another task definition revision",
@@ -376,7 +378,7 @@ async fn each_release_records_one_service_deployment_and_the_history_reads_newes
         MutationRow {
             name: "forceNewDeployment together with a count change",
             patch: json!({ "forceNewDeployment": true, "desiredCount": 1 }),
-            records_a_deployment: false,
+            records_a_deployment: true,
         },
     ];
 
@@ -412,7 +414,7 @@ async fn each_release_records_one_service_deployment_and_the_history_reads_newes
         if row.records_a_deployment {
             assert!(
                 !previous_arns.contains(&arns[0]),
-                "case {case:?}: a release records a NEW deployment, got {arns:?}"
+                "case {case:?}: a rollout is recorded under a NEW deployment, got {arns:?}"
             );
             // The rollout this one replaced had already settled, so it stays SUCCESSFUL.
             assert_eq!(
@@ -426,7 +428,7 @@ async fn each_release_records_one_service_deployment_and_the_history_reads_newes
         } else {
             assert_eq!(
                 arns, previous_arns,
-                "case {case:?}: a call that releases nothing records no deployment"
+                "case {case:?}: a call that starts no rollout records no deployment"
             );
         }
         previous_arns = arns;
