@@ -13,13 +13,14 @@
 //! it is decided from the submitted VALUE alone before the store is consulted, and it is decided
 //! the SAME WAY on every one of those routes:
 //!
-//! * a value written in the alphabet CloudFront writes an identifier in — decimal digits and
-//!   uppercase letters, no separator and no lower case — is written as an identifier of this
-//!   mint, so it is carried through to the STORE and the profile it holds none under is the
-//!   profile reported ABSENT, at any WIDTH and under any namespace LETTER: WHICH identifier of
-//!   the kind was ever issued is a property of the store rather than of the value;
-//! * a value written OUTSIDE that alphabet claims no namespace of this mint at all, so no stored
-//!   profile could answer to it and the route reports the identifier it cannot READ ("Id format
+//! * a value that could be an identifier CloudFront ISSUED — written in the alphabet it writes
+//!   an identifier in (decimal digits and uppercase letters, no separator and no lower case), at
+//!   the width one is issued at or narrower — is carried through to the STORE and the profile it
+//!   holds none under is the profile reported ABSENT, under any namespace LETTER: WHICH identifier
+//!   of the kind was ever issued is a property of the store rather than of the value;
+//! * a value that could be none — written OUTSIDE that alphabet, or in it WIDER than any
+//!   identifier this service issues — could never have named a profile, so the route reports the
+//!   identifier it cannot READ ("Id format
 //!   is invalid").
 //!
 //! What this suite adds to the siblings that state the same rule is the AGREEMENT: the profile's
@@ -33,8 +34,9 @@
 //! issued so no width and no letter is written out by hand:
 //!
 //! * the WIDTH of a value of the identifier alphabet: one character past the issued width, twice
-//!   it and an uppercase word above it, the issued width itself, one character short of
-//!   it and a single character — each resolved against the store;
+//!   it and an uppercase word above it — each the identifier the routes cannot read — against the
+//!   issued width itself, one character short of
+//!   it and a single character, each resolved against the store;
 //! * the LEADING CHARACTER at the issued width: the profile kind's own letter, each other
 //!   namespace letter this service issues an identifier under, a letter no kind issues under and
 //!   a leading digit — each resolved against the store;
@@ -194,24 +196,33 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
     let mut rows = Vec::new();
 
     // The WIDTH, under the profile kind's own namespace letter: within the alphabet the store is
-    // what answers, above the issued width as much as at it and below it.
-    for (width, width_case) in [
-        (issued + 1, "one character past the issued width"),
-        (issued * 2, "twice the issued width"),
-        (issued, "the issued width"),
-        (issued - 1, "one character short of the issued width"),
-        (1, "a single character"),
+    // what answers up to the issued width, and above it no identifier of this mint is written
+    // that wide.
+    for (width, width_case, expected) in [
+        (
+            issued + 1,
+            "one character past the issued width",
+            UNREADABLE_IDENTIFIER,
+        ),
+        (issued * 2, "twice the issued width", UNREADABLE_IDENTIFIER),
+        (issued, "the issued width", NO_SUCH_PROFILE),
+        (
+            issued - 1,
+            "one character short of the issued width",
+            NO_SUCH_PROFILE,
+        ),
+        (1, "a single character", NO_SUCH_PROFILE),
     ] {
         rows.push(Row {
             case: format!("the kind's own letter over a body of {width_case}"),
             id: format!("{letter}{}", body(width - 1)),
-            expected: NO_SUCH_PROFILE,
+            expected,
         });
     }
     rows.push(Row {
         case: "an uppercase word wider than any identifier is issued at".to_string(),
         id: format!("NONEXISTENTPROFILE{}", body(issued - 1)),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
 
     // The LEADING CHARACTER at the issued width: neither a letter ANOTHER kind issues an

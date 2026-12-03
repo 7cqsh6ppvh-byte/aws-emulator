@@ -1355,6 +1355,31 @@ pub fn identifies_a_namespace(value: &str) -> bool {
 /// mints that way carries (`allocate_field_level_encryption_config_id` and its siblings).
 pub const ISSUED_ENTITY_ID_LEN: usize = ID_BODY_LEN + 1;
 
+/// Whether `value` could be an identifier CloudFront ISSUED at all — all a REQUEST alone
+/// settles about a value bound to the path of a route whose recorded answers read the
+/// identifier's own FORM before they resolve it.
+///
+/// An identifier of this family is a namespace letter over a body of the id alphabet
+/// ([`is_entity_id_form`]) written in [`ISSUED_ENTITY_ID_LEN`] characters, so two different
+/// things disqualify a value:
+///
+/// * it is written OUTSIDE that alphabet — in lower case, around a separator, as a UUID, as a
+///   word — and therefore claims no namespace of this mint at all;
+/// * it is written in the alphabet but runs WIDER than the width an identifier is issued at,
+///   so it is longer than any identifier this service could have handed out.
+///
+/// What is left — the alphabet at the issued width or NARROWER, whatever namespace letter it
+/// opens with — is carried through to the STORE, because WHICH identifier of a kind was ever
+/// issued is a property of the store rather than of the value, and the widths below the issued
+/// one are widths CloudFront writes an identifier in. A route that reads this of a value
+/// reports the identifier it cannot READ for every value it disqualifies
+/// ([`super::id_format_invalid_message`]) and the record that is ABSENT for every other one it
+/// cannot resolve ([`super::unresolved_field_level_encryption_config`],
+/// [`super::unresolved_field_level_encryption_profile`]).
+pub fn could_be_an_issued_identifier(value: &str) -> bool {
+    is_entity_id_form(value) && value.len() <= ISSUED_ENTITY_ID_LEN
+}
+
 /// Whether `value` IS an identifier CloudFront issued for a kind of this service OTHER than the
 /// one minted under `prefix`: the id alphabet at the width an identifier is issued at
 /// ([`is_prefixed_token`]) under one of the other namespace letters this service issues
@@ -1363,10 +1388,11 @@ pub const ISSUED_ENTITY_ID_LEN: usize = ID_BODY_LEN + 1;
 /// Such a value names a record of ANOTHER kind, so no record of the addressed kind could ever
 /// answer to it, whichever route is addressed by it — which is the whole of what the public
 /// key's routes read of an identifier before they resolve it
-/// ([`super::unresolved_public_key`]). A kind whose recorded answers read the identifier
-/// ALPHABET alone reads this not at all: it carries every value of that alphabet through to the
-/// store, whatever letter it opens with, and reports the record the store holds none under as
-/// the record that is ABSENT ([`super::unresolved_field_level_encryption_config`],
+/// ([`super::unresolved_public_key`]). A kind whose recorded answers read the identifier's own
+/// FORM reads this not at all: within the form an identifier is issued in
+/// ([`could_be_an_issued_identifier`]) it carries every value through to the store, whatever
+/// letter it opens with, and reports the record the store holds none under as the record that is
+/// ABSENT ([`super::unresolved_field_level_encryption_config`],
 /// [`super::unresolved_field_level_encryption_profile`]).
 pub fn is_issued_for_another_kind(prefix: char, value: &str) -> bool {
     ID_NAMESPACE_LETTERS

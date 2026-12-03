@@ -8,16 +8,19 @@
 //! operations model no argument error
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig")` reports
 //! `errors: [AccessDenied, NoSuchFieldLevelEncryptionConfig]`) — so the MESSAGE is what tells
-//! the two conditions apart, and what decides it, for the routes that read a form at all, is the
-//! ALPHABET the value is written in. A value written in the identifier alphabet (digits and
-//! uppercase letters, carrying no separator and no lower case) is written as an identifier of
-//! this mint, so it is carried through to the STORE — WHICH identifier was ever issued is a
-//! property of the store, and the width and the namespace letter this service mints in are one
-//! form CloudFront writes an identifier in rather than the only one — and the record the store
+//! the two conditions apart, and what decides it, for the routes that read a form at all, is
+//! whether the value could be an identifier CloudFront ISSUED. A value written in the identifier
+//! alphabet (digits and
+//! uppercase letters, carrying no separator and no lower case), at the width an identifier of
+//! this mint is issued at or narrower, could be one, so it is carried through to the STORE —
+//! WHICH identifier was ever issued is a
+//! property of the store, and the namespace letter this service mints a kind under is one letter
+//! CloudFront writes one under rather than the only one — and the record the store
 //! holds none under is the ABSENT resource ("The specified field level encryption config/profile
 //! does not exist."). A value written OUTSIDE that alphabet — in lower case, around a separator,
-//! as a UUID or as a word — claims no namespace of this mint at all, so no stored record could
-//! answer to it and it earns the unreadable-identifier sentence ("Id format is invalid").
+//! as a UUID or as a word — and a value of that alphabet written WIDER than any identifier this
+//! service issues could never have been one, so no stored record could
+//! answer to either and each earns the unreadable-identifier sentence ("Id format is invalid").
 //! `GetFieldLevelEncryption`, the
 //! configuration's RESOURCE read, reads NO form of the value at all — its own recorded contract
 //! — so there every value is carried through to the store and the absent resource is the only
@@ -33,9 +36,11 @@
 //!   kind's own namespace that was never minted and the minted id with its last character
 //!   changed — each the ABSENT resource on every route;
 //! * the values of the alphabet NARROWER and WIDER than the width this service issues an
-//!   identifier at: this kind's own namespace letter over a body one character short of it, one
-//!   character too long, and an unminted namespace letter over a far longer body — each carried
-//!   through to the store, which reports the record absent, since the width names no kind;
+//!   identifier at: this kind's own namespace letter over a body one character short of it —
+//!   carried through to the store, which reports the record absent, since a narrower width could
+//!   still have been issued — against one
+//!   character too long and an unminted namespace letter over a far longer body, each the
+//!   identifier the route cannot read, since no identifier of this mint is written that wide;
 //! * the values of the alphabet at the ISSUED width that were issued for ANOTHER kind: the
 //!   sibling kind's own minted id, a public key id and the `E`-prefixed namespace the other
 //!   CloudFront entity ids are drawn from — each carried through to the store too, since the
@@ -298,14 +303,14 @@ impl Shape {
     }
 
     /// A value written in the identifier alphabet WIDER than the width this service issues an
-    /// identifier at: the width this service issues at is one width CloudFront writes an
-    /// identifier in rather than the only one, so such a value names no kind of its own either
-    /// and every route carries it through to the store.
+    /// identifier at: no identifier of this mint is written that wide, so such a value could be
+    /// none, and every route that reads the identifier's form reports the identifier it cannot
+    /// read.
     fn too_wide(case: impl Into<String>, id: impl Into<String>, absent: &'static str) -> Self {
         Self {
             case: case.into(),
             id: id.into(),
-            expected: absent,
+            expected: UNREADABLE_IDENTIFIER,
             absent,
         }
     }

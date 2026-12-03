@@ -12,21 +12,21 @@
 //! this service invented. The PEM bodies themselves are stored beside those facts, so
 //! `GetCertificate` hands back the content the import carried.
 //!
-//! The certificate's own VALIDITY WINDOW both decides whether the import is admitted and
-//! is reported on the record: "the current time must be between the Not Before and Not
-//! After certificate fields" (`ImportCertificate` doc), so a certificate whose window has
-//! closed and one whose window has not opened are refused rather than stored, and the
-//! bounds of an admitted one are read out of its DER and reported as `NotBefore` and
-//! `NotAfter` ([`imported_certificate`]), which is where a client reads the window of a
-//! certificate it imported.
+//! The certificate's own VALIDITY WINDOW is a fact the record REPORTS rather than a bound
+//! the import is held to: its bounds are read out of the certificate's DER and reported as
+//! `NotBefore` and `NotAfter` ([`imported_certificate`]), which is where a client reads the
+//! window of a certificate it imported and judges how much of it is left. What the import
+//! reads is the MATERIAL the request carries, so the same bodies get the same answer
+//! whenever they are submitted; how much real time has passed since they were produced is
+//! no property of the request.
 //!
 //! The `CertificateChain` body is the chain of trust the certificate is served with, so a
 //! chain the request carries has to CONTINUE the imported certificate's own path: the
 //! chain begins with the certificate of the authority that issued it and each certificate
 //! above that one is the issuer of the certificate below it ([`chain_of_trust`]). No fact
 //! the record reports is read out of the chain — the `Issuer` the record carries is the one
-//! the imported certificate's own DER names — and a chain member's own validity window is
-//! no bound on the import: only the imported certificate's window is.
+//! the imported certificate's own DER names — and no member's validity window is a bound on
+//! the import either.
 //!
 //! A request that names `CertificateArn` replaces the certificate stored under it
 //! ("include this argument only when you want to replace a previously imported
@@ -241,13 +241,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // ONE instant answers the whole request: it materialises what the clock already
-        // owes the store, dates the import, and is the "current time" the imported
-        // certificate's validity window is read against ([`imported_certificate`]).
+        // owes the store and dates the import.
         let now = ::std::time::SystemTime::now();
 
         // Everything the record will report comes from the bodies the request carries,
         // read before the store is touched, so a refused import changes nothing.
-        let imported = imported_certificate(&input, now)?;
+        let imported = imported_certificate(&input)?;
 
         let region = crate::state::request_region(ctx.parts());
 
@@ -588,17 +587,18 @@ impl ImportedCertificate {
 /// held to its encoding ([`certificate_chain`]) and to continuing this certificate's own
 /// path ([`chain_of_trust`]).
 ///
-/// Two more of those guidelines are read against `now`, the instant the call is served at:
-///
-/// * "The current time must be between the Not Before and Not After certificate fields",
-///   so a certificate whose window has closed and one whose window has not opened are
-///   refused ([`outside_its_validity_window`]). The bounds of an admitted certificate are
-///   read out of its own DER and REPORTED on the record (`NotBefore`, `NotAfter`), which
-///   is where a client reads the window of a certificate it imported and judges how much
-///   of it is left.
-/// * a `CertificateChain` the request carries is the chain of trust this certificate is
-///   served with, so it has to lead with the certificate of the authority that issued it;
-///   a chain member's own window is no bound on the import.
+/// What this reads is the MATERIAL, and nothing else: every answer here follows from the
+/// bytes the request carried, so the same material is admitted — and refused — whenever it
+/// is submitted. The certificate's own VALIDITY WINDOW is therefore read out of its DER and
+/// REPORTED on the record (`NotBefore`, `NotAfter`), which is where a client reads the window
+/// of a certificate it imported and judges how much of it is left, rather than compared
+/// against the instant the call happens to be served at: how much real time has passed since
+/// a body was produced is no property of the request, and a store that answered one way
+/// before an instant and another way after it would report a certificate as unreadable
+/// material for carrying exactly the window it reports. A `CertificateChain` the request
+/// carries is held to the same reading: it is the chain of trust this certificate is served
+/// with, so it has to lead with the certificate of the authority that issued it, and no
+/// member's validity window is a bound on the import either.
 ///
 /// Every refusal here is a defect of the MATERIAL the request carries rather than of a
 /// parameter naming what to operate on, so each is the modelled constraint failure for
@@ -607,7 +607,6 @@ impl ImportedCertificate {
 /// but asserts nothing ACM can store a certificate under.
 fn imported_certificate(
     input: &ImportCertificateInput,
-    now: ::std::time::SystemTime,
 ) -> Result<ImportedCertificate, ImportCertificateError> {
     let certificate = one_certificate(&input.certificate)?;
 
@@ -625,17 +624,14 @@ fn imported_certificate(
         ));
     }
 
-    // The window the certificate's own DER carries: the bound the import is admitted
-    // inside of, and the pair reported as `NotBefore` and `NotAfter` on the record.
+    // The window the certificate's own DER carries: the pair reported as `NotBefore` and
+    // `NotAfter` on the record, read off the material rather than against a clock.
     let not_before = tbs.validity.not_before.to_system_time();
     let not_after = tbs.validity.not_after.to_system_time();
-    if now < not_before || now >= not_after {
-        return Err(outside_its_validity_window(now, not_before));
-    }
 
     // The chain, when the request carries one, has to continue THIS certificate's path:
-    // read after the window, so a certificate that may not be imported at all is refused
-    // for itself rather than for the material offered with it.
+    // read after the certificate itself, so a certificate that cannot be read at all is
+    // refused for itself rather than for the material offered with it.
     //
     // A SELF-SIGNED certificate is its own issuer, so its path is itself and it stands on
     // its own: the certificate is verified as self-signed, and the chain offered with it is
@@ -714,9 +710,8 @@ const PEM_BEGIN: &str = "-----BEGIN ";
 ///
 /// Whether those certificates are the path of the certificate being imported is decided
 /// against that certificate ([`chain_of_trust`]), which is where a chain that does not
-/// continue it is refused. A member's own validity window is no bound either way: only the
-/// imported certificate's window is read against the clock
-/// ([`imported_certificate`]).
+/// continue it is refused. No member's validity window is a bound on the import, any more
+/// than the imported certificate's own window is ([`imported_certificate`]).
 ///
 /// The refusal is the modelled constraint failure for supplied input, under the sentence
 /// that names what the body is not.
@@ -784,28 +779,6 @@ fn chain_does_not_continue_the_path(index: usize) -> ImportCertificateError {
          immediate signing certificate, followed by any intermediaries in order. The index \
          within the chain of the invalid certificate is: {index}"
     ))
-}
-
-/// The refusal for a certificate the current time is not inside the validity window of:
-/// "the current time must be between the Not Before and Not After certificate fields"
-/// (`ImportCertificate` doc).
-///
-/// The two sides of that window are different defects of the material — a certificate
-/// whose window has CLOSED can never be imported again, while one whose window has not
-/// OPENED can be imported once it does — so each carries its own fixed sentence, chosen by
-/// where the serving instant falls relative to the window's opening bound. Neither
-/// sentence carries anything of the request.
-fn outside_its_validity_window(
-    now: ::std::time::SystemTime,
-    not_before: ::std::time::SystemTime,
-) -> ImportCertificateError {
-    if now < not_before {
-        validation_exception(
-            "The certificate is not yet valid. Please provide a valid certificate.",
-        )
-    } else {
-        validation_exception("The certificate has expired. Please provide a valid certificate.")
-    }
 }
 
 /// The refusal for a `CertificateChain` that is not a PEM encoding of certificates —

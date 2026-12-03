@@ -11,16 +11,17 @@
 //! of what tells two conditions apart, and it is decided from the VALUE alone, before the store
 //! is consulted:
 //!
-//! * a value written in the alphabet CloudFront writes an identifier in — decimal digits and
-//!   uppercase letters, no separator and no lower case — is written as an identifier of this
-//!   mint, so it is carried through to the STORE and the record the store holds none under is the
-//!   one reported ABSENT. Neither the WIDTH the value runs to nor the LETTER it opens with keeps
-//!   it from the lookup: WHICH identifier of the kind was ever issued is a property of the store
-//!   rather than of the value, and the width and the letter this service mints in are one form
-//!   CloudFront writes an identifier in rather than the only one;
+//! * a value that could be an identifier CloudFront ISSUED — written in the alphabet it writes
+//!   an identifier in (decimal digits and uppercase letters, no separator and no lower case), at
+//!   the width an identifier of this mint is issued at or NARROWER — is carried through to the
+//!   STORE, and the record the store holds none under is the one reported ABSENT. The LETTER it
+//!   opens with keeps it from no lookup: WHICH identifier of the kind was ever issued is a
+//!   property of the store rather than of the value, and the letter this service mints a kind
+//!   under is one letter CloudFront writes one under rather than the only one;
 //! * a value written OUTSIDE that alphabet — in lower case, around a separator, as a UUID, as a
-//!   caller reference — was never an identifier of this mint at all, so no stored record could
-//!   answer to it and the route reports the identifier it cannot READ ("Id format is invalid").
+//!   caller reference — and a value of that alphabet written WIDER than any identifier this
+//!   service issues could never have been one, so no stored record could answer to either and the
+//!   route reports the identifier it cannot READ ("Id format is invalid").
 //!
 //! Both sentences are fixed text for their class: neither interpolates anything from the request
 //! or from the store, so no row's value appears in the answer.
@@ -29,8 +30,9 @@
 //! rather than computing it, so a change of the rule in either direction fails this suite:
 //!
 //! * the WIDTH of a value of the alphabet: one character past the issued width, four past it,
-//!   twice it, a word well above it, the issued width itself, one character short of it, and a
-//!   single character — each resolved against the store;
+//!   twice it and a word well above it — each the identifier the route cannot read — against the
+//!   issued width itself, one character short of it, and a single character, each resolved
+//!   against the store;
 //! * the LEADING LETTER at each of those widths: the addressed kind's own, the sibling
 //!   field-level encryption kind's, a letter no kind of this service issues an identifier under,
 //!   and a leading digit — so the letter decides nothing within the alphabet, the sibling kind's
@@ -86,8 +88,9 @@ struct Row {
 }
 
 /// The values of the IDENTIFIER ALPHABET this suite submits where an identifier of `kind`
-/// belongs, each paired with the sentence its form earns it: every one of them is resolved against
-/// the store, whatever width it runs to and whatever letter it opens with.
+/// belongs, each paired with the sentence its form earns it: one no wider than the width an
+/// identifier of this mint is issued at is resolved against the store whatever letter it opens
+/// with, and one wider than that is the identifier the route cannot read.
 fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
     let minted = seeded.minted(kind);
     let letter = namespace_letter_of(minted);
@@ -101,7 +104,8 @@ fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
     let mut rows = Vec::new();
 
     // The WIDTH, under every leading character this suite reads: within the alphabet the store is
-    // what answers, above the issued width as much as at it and below it.
+    // what answers up to the issued width, and above it no identifier of this mint is written that
+    // wide.
     for (opening, opening_case) in [
         (letter, "the kind's own letter"),
         (sibling_letter, "the sibling kind's letter"),
@@ -111,17 +115,29 @@ fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
         ),
         ('7', "a leading digit"),
     ] {
-        for (width, width_case) in [
-            (issued + 1, "one character past the issued width"),
-            (issued + 4, "four characters past the issued width"),
-            (issued * 2, "twice the issued width"),
-            (issued, "the issued width"),
-            (issued - 1, "one character short of the issued width"),
-            (1, "a single character"),
+        for (width, width_case, expected) in [
+            (
+                issued + 1,
+                "one character past the issued width",
+                UNREADABLE_IDENTIFIER,
+            ),
+            (
+                issued + 4,
+                "four characters past the issued width",
+                UNREADABLE_IDENTIFIER,
+            ),
+            (issued * 2, "twice the issued width", UNREADABLE_IDENTIFIER),
+            (issued, "the issued width", absent),
+            (
+                issued - 1,
+                "one character short of the issued width",
+                absent,
+            ),
+            (1, "a single character", absent),
         ] {
             rows.push(Row {
                 case: format!("{opening_case} over a body of {width_case}"),
-                expected: absent,
+                expected,
                 id: format!("{opening}{}", body(width - 1)),
             });
         }
@@ -132,7 +148,7 @@ fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
     rows.push(Row {
         case: "an uppercase word wider than any identifier is issued at".to_string(),
         id: format!("NONEXISTENTRECORD{}", body(issued - 1)),
-        expected: absent,
+        expected: UNREADABLE_IDENTIFIER,
     });
     // The sibling record's really-minted identifier: of the alphabet, and this kind's store holds
     // no record under it, so only the store can say nothing answers to it.
@@ -208,10 +224,10 @@ fn values_outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
 }
 
 /// RULE: every operation addressed by a field-level encryption identifier answers its kind's one
-/// not-found code and 404 for an identifier it cannot resolve, and the ALPHABET the value is
-/// written in decides the sentence — the absent record for a value written as an identifier of
-/// this mint, at any width and under any letter, and the identifier it cannot read for a value
-/// written outside that alphabet.
+/// not-found code and 404 for an identifier it cannot resolve, and whether the value could be an
+/// identifier CloudFront ISSUED decides the sentence — the absent record for a value of the
+/// identifier alphabet no wider than the issued width, under any letter, and the identifier it
+/// cannot read for a value written outside that alphabet or wider than any identifier is issued.
 #[tokio::test]
 async fn the_identifier_alphabet_decides_the_sentence_a_route_answers() {
     let router = emulator();

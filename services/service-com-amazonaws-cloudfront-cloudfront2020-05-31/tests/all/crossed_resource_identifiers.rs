@@ -129,9 +129,9 @@ impl Route {
     /// answered with. An origin access control has none of its own: its kind shares [`
     /// ISSUED_NAMESPACES`]'s `E` with the distributions and the origin access identities, so the
     /// letter says nothing about which of them issued the identifier, and its routes read no
-    /// form of the value at all. The field-level encryption kinds' routes read the identifier
-    /// ALPHABET rather than this letter ([`Route::expected`]); it is read here only to pin what
-    /// this emulator MINTS.
+    /// form of the value at all. The field-level encryption kinds' routes read whether the value
+    /// could be an identifier this mint ISSUED rather than this letter ([`Route::expected`]); it
+    /// is read here only to pin what this emulator MINTS.
     fn own_namespace(self) -> Option<char> {
         match self {
             Self::OriginAccessControl | Self::OriginAccessControlConfig => None,
@@ -148,19 +148,20 @@ impl Route {
     /// whether this account really HOLDS a record of another kind under the value (`held`), in
     /// which case the value names that record and is unreadable to them, while every other
     /// identifier they cannot resolve is the control reported ABSENT. The field-level encryption
-    /// routes read the identifier ALPHABET and nothing more: a value written in the characters
-    /// CloudFront writes an identifier in is written as an identifier of this mint, so it is
-    /// carried through to the store at any width and under any leading letter — WHICH identifier
-    /// of the addressed kind was ever issued is a property of the STORE rather than of the value
-    /// — and the record the store holds none under is reported ABSENT, while a value written
-    /// outside that alphabet was never an identifier of this mint and is unreadable to them.
+    /// routes read whether the value could be an identifier CloudFront ISSUED at all: a value
+    /// written in the characters CloudFront writes an identifier in, at the width one is issued at
+    /// or narrower, could be one, so it is carried through to the store whatever leading letter it
+    /// opens with — WHICH identifier of the addressed kind was ever issued is a property of the
+    /// STORE rather than of the value — and the record the store holds none under is reported
+    /// ABSENT, while a value written outside that alphabet, or in it wider than any identifier
+    /// this service issues, could never have been one and is unreadable to them.
     fn expected(self, id: &str, held: bool) -> &'static str {
         if self.own_namespace().is_none() {
             // The shared-namespace family reads no form, so only a value this account really
             // holds another kind's record under is the identifier it cannot read.
             return if held { UNREADABLE_IDENTIFIER } else { self.absent() };
         }
-        if in_the_identifier_alphabet(id) {
+        if in_the_identifier_alphabet(id) && id.len() <= MINTED_ID_WIDTH {
             self.absent()
         } else {
             UNREADABLE_IDENTIFIER

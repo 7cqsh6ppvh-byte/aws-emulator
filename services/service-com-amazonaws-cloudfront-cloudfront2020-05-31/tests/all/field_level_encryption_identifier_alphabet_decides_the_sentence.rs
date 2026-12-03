@@ -17,12 +17,12 @@
 //! this mint: whether the value is WRITTEN in the characters CloudFront writes an entity
 //! identifier in — decimal digits and uppercase ASCII letters, no separator and no lower case.
 //!
-//! * written in that alphabet, the value is written as an identifier of this mint, so it is
-//!   resolved against the STORE and the record the account holds none under is the record that is
-//!   ABSENT. Neither the WIDTH it runs to nor the namespace LETTER it opens with keeps it from
-//!   the lookup: WHICH identifier of a kind was ever issued is a property of the store, and the
-//!   width and the letter this service mints in are one form CloudFront writes an identifier in
-//!   rather than the only one;
+//! * written in that alphabet at the width an identifier of this mint is issued at or narrower,
+//!   the value could be one CloudFront issued, so it is resolved against the STORE and the record
+//!   the account holds none under is the record that is ABSENT. The namespace LETTER it opens
+//!   with keeps it from no lookup: WHICH identifier of a kind was ever issued is a property of the
+//!   store, and the letter this service mints a kind under is one letter CloudFront writes one
+//!   under rather than the only one;
 //! * written outside it, the value was never an identifier of this mint at all, so no stored
 //!   record could answer to it and the route reports the identifier it cannot READ.
 //!
@@ -32,10 +32,11 @@
 //! The rows differ along what the rule generalises over: the CHARACTER that takes a value out of
 //! the alphabet (lower case, a hyphen, an underscore, a dot, a space, a plus, a slash and a
 //! non-ASCII letter), WHERE in the value it sits (first, in the middle, last), the WIDTH of the
-//! value (a single character, the issued width, far above it), the namespace LETTER it opens with
+//! value (a single character, the issued width), the namespace LETTER it opens with
 //! (the addressed kind's own, the sibling kind's, one no kind of this service mints under, and a
 //! digit), both RESOURCE KINDS of this surface and every ROUTE addressed by one of their
-//! identifiers.
+//! identifiers. The width axis above the issued one is
+//! `field_level_encryption_identifier_admission_reads_the_issued_width.rs`'s.
 //!
 //! The issued width and the namespace letters are read off identifiers this emulator really
 //! minted, so nothing here is a width written out by hand, and the records this account really
@@ -65,7 +66,8 @@ fn body(width: usize) -> String {
 }
 
 /// The values of the IDENTIFIER ALPHABET this suite submits where an identifier of `kind`
-/// belongs: `(case, id)`, each one resolved against the store.
+/// belongs: `(case, id)`, each one of a width an identifier of this mint could have been issued
+/// at, so each one is resolved against the store.
 fn written_in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let letter = namespace_letter_of(minted);
@@ -84,8 +86,8 @@ fn written_in_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, String)>
     ] {
         for (width, width_case) in [
             (1, "no body at all"),
+            (issued - 1, "a body one character short of the issued width"),
             (issued, "a body at the issued width"),
-            (issued * 3, "a body three times the issued width"),
         ] {
             rows.push((
                 format!("{opening_case} over {width_case}"),
@@ -164,9 +166,10 @@ fn written_outside_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<(String, Str
     rows
 }
 
-/// RULE: a value written in the identifier alphabet is resolved against the store, so every route
-/// addressed by an identifier of either kind answers the kind's absent-record sentence for it —
-/// whatever width it runs to and whatever letter it opens with.
+/// RULE: a value written in the identifier alphabet, at a width an identifier of this mint could
+/// have been issued at, is resolved against the store, so every route addressed by an identifier
+/// of either kind answers the kind's absent-record sentence for it — whatever letter it opens
+/// with.
 #[tokio::test]
 async fn an_identifier_of_the_alphabet_is_resolved_against_the_store() {
     let router = emulator();

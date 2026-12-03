@@ -1028,7 +1028,7 @@ async fn an_id_no_configuration_holds_is_refused() {
         (
             "an id of this mint's alphabet wider than the issued width",
             format!("{id}00"),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "a token of no configuration id's shape",

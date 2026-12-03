@@ -517,11 +517,11 @@ async fn a_configuration_a_cache_behaviour_names_cannot_be_deleted() {
 
 /// An id the store holds no field-level encryption configuration for is
 /// `NoSuchFieldLevelEncryptionConfig`, whatever shape the id takes — never a 204, which would
-/// claim something was removed — and the identifier's own ALPHABET decides which of that
-/// code's two sentences says so: the unreadable identifier for a value written outside the
-/// alphabet CloudFront writes an identifier in, which could never be an identifier of this mint,
-/// and the absent configuration for every value written in it, at any width and under any
-/// leading letter.
+/// claim something was removed — and the identifier's own FORM decides which of that
+/// code's two sentences says so: the unreadable identifier for a value that could never be one
+/// CloudFront issued (written outside the alphabet it writes an identifier in, or in that
+/// alphabet but wider than the width one is issued at), and the absent configuration for every
+/// value that could be, at the issued width or narrower and under any leading letter.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused() {
     let router = emulator();
@@ -570,7 +570,7 @@ async fn an_id_no_configuration_holds_is_refused() {
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{known}0000"),
-            NO_SUCH_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "the profile's issued identifier, of another kind's namespace",

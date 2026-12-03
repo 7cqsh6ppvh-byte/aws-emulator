@@ -1478,9 +1478,9 @@ async fn the_configuration_reader_reports_the_stored_configuration_document() {
 
 /// An id no stored configuration carries names no configuration for the CONFIGURATION reader
 /// either: it answers `NoSuchFieldLevelEncryptionConfig` (404) whatever shape the id has, with
-/// the sentence that shape earns — the unreadable identifier for a value written outside the
-/// alphabet CloudFront writes an identifier in, the absent configuration for every value written
-/// in it — and the one stored configuration's document is still read at its own id afterwards.
+/// the sentence that shape earns — the unreadable identifier for a value that could never be one
+/// CloudFront issued, the absent configuration for every value that could be — and the one stored
+/// configuration's document is still read at its own id afterwards.
 #[tokio::test]
 async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     let router = emulator();
@@ -1505,11 +1505,12 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     // another kind (the profile's, a different resource under the same surface), the
     // configuration's own id with a character changed, an id of the alphabet narrower than the
     // issued width (a bare digit), and a value
-    // outside the identifier alphabet. Every value written IN the identifier alphabet is carried
-    // through to the store, whatever width it runs to and whatever letter it opens with, because
-    // WHICH identifier was ever issued is the store's to say; a value written outside that
-    // alphabet claims no namespace of this mint, so it is the identifier the route reports it
-    // cannot READ.
+    // outside the identifier alphabet. Every value that could be an identifier CloudFront ISSUED
+    // is carried through to the store — the identifier alphabet at the issued width or narrower,
+    // whatever letter it opens with — because WHICH identifier was ever issued is the store's to
+    // say; a value written outside that alphabet, and one of that alphabet wider than any
+    // identifier this service issues, could never have been one, so each is the identifier the
+    // route reports it cannot READ.
     let mut mangled: Vec<char> = stored_id.chars().collect();
     if let Some(last) = mangled.last_mut() {
         *last = if *last == 'A' { 'B' } else { 'A' };
@@ -1517,7 +1518,7 @@ async fn an_id_no_configuration_holds_is_refused_by_the_configuration_reader() {
     let mangled: String = mangled.into_iter().collect();
     for (case, expected) in [
         ("C3V3PVOY5NSBVE", NO_SUCH_CONFIG_MESSAGE),
-        ("EDFDVBD6EXAMPLE", NO_SUCH_CONFIG_MESSAGE),
+        ("EDFDVBD6EXAMPLE", UNREADABLE_ID_MESSAGE),
         ("E2QWRUHAPOMQZL", NO_SUCH_CONFIG_MESSAGE),
         (profile.as_str(), NO_SUCH_CONFIG_MESSAGE),
         (mangled.as_str(), NO_SUCH_CONFIG_MESSAGE),

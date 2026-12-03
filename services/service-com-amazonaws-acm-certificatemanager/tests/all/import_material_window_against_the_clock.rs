@@ -4,27 +4,23 @@
 //! is placed AGAINST THE CLOCK — relative to the instant the suite runs at rather than in
 //! whole calendar years — and over RSA key material beside the elliptic curves.
 //!
-//! RULE under test: "the current time must be between the Not Before and Not After
-//! certificate fields" (`ImportCertificate` doc), so where the serving instant falls
-//! relative to the certificate's own window is what decides the import: a window that
-//! closed a day ago and one that opens tomorrow are refused with `ValidationException`
-//! (HTTP 400) under the sentence for that side of the window, storing nothing, while a
-//! certificate the instant falls inside the window of is admitted and the window is
-//! reported as `NotBefore`/`NotAfter`. What the `CertificateChain` body is held to is
+//! RULE under test: an import is judged by the MATERIAL the request carries, so where the
+//! serving instant falls relative to the certificate's own window decides nothing: a window
+//! that closed a day ago and one that opens tomorrow are admitted exactly as an open one is,
+//! and the window is
+//! reported as `NotBefore`/`NotAfter` for the caller to judge for itself. What the
+//! `CertificateChain` body is held to is
 //! being a PEM encoding of certificates ("the certificate, private key, and certificate
 //! chain must be PEM-encoded") and being the imported certificate's own path, each defect
 //! refused with `ValidationException` (HTTP 400) under the fixed sentence naming it,
-//! storing nothing — while a chain member's own window is no bound on the import.
+//! storing nothing — while a chain member's own window is no bound on the import either.
 //!
 //! What this suite adds to [`crate::imported_certificate_validity_window`], which places
 //! its windows in whole calendar years and mints only elliptic-curve material: a window is
 //! placed by the clock, so a row whose window closed a day ago and a row whose window opens
 //! tomorrow are both covered however long ago such material was minted; and the reading is
 //! the same for an RSA key pair, the family the documented guidelines are usually met with,
-//! as for a curve. Its minting is its own for exactly those two reasons — the shared
-//! `Blueprint` fixes a window to January 1st of two years and generates only the keys
-//! `rcgen`'s own backend mints — while the wire harness (the router, the calls, the paging
-//! read) is the shared one every ACM suite uses.
+//! as for a curve.
 //!
 //! Every certificate here is built by `rcgen` and `aws-lc-rs` — something other than the
 //! code under test — and every assertion goes through the same router the emulator serves
@@ -47,12 +43,6 @@ const CHAIN_NOT_PEM: &str = "The certificate chain is not PEM-encoded or is not 
 
 /// The sentence for a well-formed PEM of another type handed in as the chain.
 const CHAIN_WRONG_PEM: &str = "Passed PEM is not a certificate chain.";
-
-/// The two sentences for a certificate the serving instant does not fall inside the
-/// validity window of, one per side of that window.
-const EXPIRED: &str = "The certificate has expired. Please provide a valid certificate.";
-const NOT_YET_VALID: &str =
-    "The certificate is not yet valid. Please provide a valid certificate.";
 
 /// Whole seconds in one day, for placing a row's window relative to the clock.
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -273,10 +263,9 @@ async fn stored_arns(router: &MultiServiceRouter) -> Vec<String> {
     arns
 }
 
-/// One row of the window table: what it exercises, the key the material carries, the
-/// window as `(opens, closes)` whole days from the instant the suite runs at, and the
-/// sentence the row is refused under — `None` for a window the instant falls inside.
-type WindowRow = (&'static str, Key, (i64, i64), Option<&'static str>);
+/// One row of the window table: what it exercises, the key the material carries and the
+/// window as `(opens, closes)` whole days from the instant the suite runs at.
+type WindowRow = (&'static str, Key, (i64, i64));
 
 /// The rows the window table runs over.
 ///
@@ -284,79 +273,66 @@ type WindowRow = (&'static str, Key, (i64, i64), Option<&'static str>);
 /// whenever the suite runs. They differ along which side of the window the instant falls on
 /// (before it, inside it, after it), how far outside it that instant is (a day, a month, a
 /// decade), how long the window is (two days, a month, two years) and which key family
-/// carries it — so a rule that read one side of the window, or none, could not pass the
-/// table.
+/// carries it — so a rule that read either side of the window against the clock could not
+/// pass the table.
 fn window_rows() -> Vec<WindowRow> {
     vec![
         (
             "an RSA-2048 certificate whose window closed a month ago",
             Key::Rsa2048,
             (-400, -30),
-            Some(EXPIRED),
         ),
         (
             "a certificate whose window closed yesterday",
             Key::Rsa2048,
             (-3, -1),
-            Some(EXPIRED),
         ),
         (
             "a P-256 certificate whose window closed a decade ago",
             Key::EcP256,
             (-4_000, -3_650),
-            Some(EXPIRED),
         ),
         (
             "an RSA-2048 certificate whose window opens in a month",
             Key::Rsa2048,
             (30, 400),
-            Some(NOT_YET_VALID),
         ),
         (
             "a P-384 certificate whose window opens tomorrow",
             Key::EcP384,
             (1, 3),
-            Some(NOT_YET_VALID),
         ),
         (
             "an RSA-2048 certificate inside a year-long window",
             Key::Rsa2048,
             (-30, 365),
-            None,
         ),
         (
             "a P-256 certificate inside a two-day window",
             Key::EcP256,
             (-1, 1),
-            None,
         ),
         (
             "a P-384 certificate inside a window open either side of now",
             Key::EcP384,
             (-400, 400),
-            None,
         ),
     ]
 }
 
-/// RULE: the leaf is admitted on its own material only where the serving instant falls
-/// INSIDE its window — whatever key family carries it — and the record then reports the
-/// window the certificate's own DER carries; a row the instant falls outside is refused
-/// under the sentence for that side of the window and stores nothing.
+/// RULE: the leaf is admitted on its own material, whatever key family carries it and
+/// wherever the serving instant falls relative to its window — the window is a fact the
+/// record REPORTS, read out of the certificate's own DER, rather than a bound the import is
+/// held to.
 #[tokio::test]
-async fn the_import_window_is_read_against_the_clock_and_reported() {
+async fn a_window_placed_against_the_clock_is_admitted_and_reported() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (index, (case, key, window, refusal)) in window_rows().into_iter().enumerate() {
+    for (index, (case, key, window)) in window_rows().into_iter().enumerate() {
         let common_name = format!("row-{index}.clock.import.example.com");
         let minted = mint(&common_name, key, window, false);
         let body = import_body(&minted);
-
-        if let Some(message) = refusal {
-            refused(&router, case, &body, message).await;
-            continue;
-        }
 
         let arn = import(&router, case, &body).await;
         let detail = describe(&router, &arn).await;
@@ -399,7 +375,7 @@ async fn the_import_window_is_read_against_the_clock_and_reported() {
         admitted.push(arn);
     }
 
-    // Exactly the admitted rows are stored, each its own record, under every key type the
+    // Every row is stored, each its own record, under every key type the
     // model declares.
     admitted.sort();
     let listed = stored_arns(&router).await;

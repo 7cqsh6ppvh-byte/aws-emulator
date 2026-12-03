@@ -13,16 +13,18 @@
 //! MESSAGE is the whole of what tells the two conditions apart, and the ALPHABET is what decides
 //! it:
 //!
-//! * a value written in the identifier alphabet (decimal digits and uppercase letters, no
-//!   separator and no lower case) is written as an identifier of this mint, so it is carried
+//! * a value that could be an identifier CloudFront ISSUED — written in the identifier alphabet
+//!   (decimal digits and uppercase letters, no separator and no lower case), at the width one is
+//!   issued at or narrower — is carried
 //!   through to the store and the profile the store holds none under is the profile that is
-//!   simply ABSENT ("The specified field level encryption profile does not exist.") — at any
-//!   WIDTH and under any namespace LETTER, the letter another kind's identifiers are ISSUED under
+//!   simply ABSENT ("The specified field level encryption profile does not exist.") — under any
+//!   namespace LETTER, the letter another kind's identifiers are ISSUED under
 //!   included, because WHICH profile identifier was ever issued is a property of the store rather
 //!   than of the value. That the account really holds a live resource of another kind under the
 //!   value changes nothing about the profile route: the profile is what is absent;
-//! * a value written OUTSIDE that alphabet claims no namespace of this mint at all, so no stored
-//!   profile could ever answer to it and the route reports the identifier it cannot READ ("Id
+//! * a value that could be no identifier of this mint — written OUTSIDE that alphabet, or in it
+//!   wider than any identifier this service issues — could never have named a profile, so the
+//!   route reports the identifier it cannot READ ("Id
 //!   format is invalid").
 //!
 //! The rows vary what the rule generalises over:
@@ -37,8 +39,9 @@
 //!   `If-Match`, so no refusal below can be the precondition's;
 //! * the NAMESPACE LETTER and the WIDTH of further values of the alphabet: the profile's own
 //!   letter over a body never minted, a letter no kind of this service issues one under, and
-//!   another kind's letter one character short of the issued width and one character past it —
-//!   each the profile reported ABSENT;
+//!   another kind's letter one character short of the issued width —
+//!   each the profile reported ABSENT — against another kind's letter one character PAST it,
+//!   which no identifier is issued at;
 //! * and the values written OUTSIDE the alphabet: the profile's own letter over a lower-cased
 //!   body, another kind's live identifier recased, and a body broken by a separator — each the
 //!   identifier the routes report they cannot read, which is what keeps the two sentences apart
@@ -342,8 +345,8 @@ async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_sto
         }
     }
 
-    // And the same for every other value of the identifier alphabet the store holds no profile
-    // under. The rows vary the namespace letter and the width.
+    // And the same for every other value that could be an identifier of this mint the store holds
+    // no profile under. The rows vary the namespace letter and the width.
     let profile_letter = profile_id.chars().next().expect("a minted identifier");
     let other_letter = live[0].id.chars().next().expect("a minted identifier");
     let body = "A".repeat(issued_width - 1);
@@ -360,10 +363,6 @@ async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_sto
             "another kind's namespace one character short of the issued width".to_string(),
             format!("{other_letter}{}", "A".repeat(issued_width - 2)),
         ),
-        (
-            "another kind's namespace one character past the issued width".to_string(),
-            format!("{other_letter}{body}A"),
-        ),
     ];
     for (case, id) in &carried {
         for route in ROUTES {
@@ -376,11 +375,15 @@ async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_sto
         }
     }
 
-    // And the CONTRAST, the other half of the form these routes read: a value written OUTSIDE
-    // the identifier alphabet claims no namespace of this mint at all, so it is the identifier
-    // these routes report they cannot read, whatever letter it opens with.
+    // And the CONTRAST, the other half of the form these routes read: a value that could be no
+    // identifier this mint ever issued — written OUTSIDE the identifier alphabet, or in it wider
+    // than any identifier is issued at — is the identifier these routes report they cannot read,
+    // whatever letter it opens with.
     let foreign: Vec<(String, String)> = vec![
         (
+            "another kind's namespace one character past the issued width".to_string(),
+            format!("{other_letter}{body}A"),
+        ),        (
             "the profile's own namespace over a lower-cased body".to_string(),
             format!("{profile_letter}{}", body.to_lowercase()),
         ),

@@ -1,17 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! That a slot of a transactional read whose read came to NO name-value pair is the `ItemResponse`
-//! with nothing in it, driven end to end over the wire.
+//! That a slot of a transactional read whose read came to NO name-value pair states WHY in the
+//! shape of its `ItemResponse`, driven end to end over the wire.
 //!
 //! RULE under test: an `ItemResponse` carries one optional `Item` member and nothing else
 //! (`smithy_query(query="shape", shape="ItemResponse")`), holding the pairs that slot's read
-//! projected to; the ENVELOPE is what states the absence — "If a requested item could not be
-//! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
-//! projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — so the OBJECT is the empty one for a read that came to no
-//! pair, and the object with nothing in it is the one whose single member is absent. A key that
-//! held no item and an item whose projection named no location of it are therefore answered with
-//! the SAME slot, byte for byte.
+//! projected to; the ENVELOPE is what states the two conditions under which there are none — "If
+//! a requested item could not be retrieved, the corresponding ItemResponse object is Null, or if
+//! the requested item has no projected attributes, the corresponding ItemResponse object is an
+//! empty Map" (`TransactGetItems$Responses`). They are different answers: a key that held NO item
+//! is the object with nothing in it, while an item whose projection named no location of it
+//! carries the member holding the map with nothing in it.
 //!
 //! The rows differ along what the rule generalises over: why the read came to no pair (a key that
 //! holds no item, an attribute the item does not hold, that attribute behind an alias, a path
@@ -65,6 +64,20 @@ struct Row {
     projection: &'static str,
     /// The aliases the projection is stated through, where it is stated through any.
     names: Option<Value>,
+    /// Whether the key this row addresses HOLDS an item: that is what decides whether the slot
+    /// carries the member holding the empty map or no member at all.
+    retrieved: bool,
+}
+
+impl Row {
+    /// The whole `ItemResponse` this row's read earns.
+    fn slot(&self) -> Value {
+        if self.retrieved {
+            json!({"Item": {}})
+        } else {
+            json!({})
+        }
+    }
 }
 
 /// The rows, over every reason a read of this envelope comes to no pair.
@@ -75,48 +88,56 @@ fn rows() -> Vec<Row> {
             partition: "nothing",
             projection: "note",
             names: None,
+            retrieved: false,
         },
         Row {
             case: "a key that holds no item, projected on an attribute no item holds",
             partition: "nothing",
             projection: "absent",
             names: None,
+            retrieved: false,
         },
         Row {
             case: "an attribute the item does not hold",
             partition: "seed",
             projection: "absent",
             names: None,
+            retrieved: true,
         },
         Row {
             case: "that attribute behind an alias",
             partition: "seed",
             projection: "#a",
             names: Some(json!({"#a": "absent"})),
+            retrieved: true,
         },
         Row {
             case: "a path into a map that holds nothing there",
             partition: "seed",
             projection: "doc.gap",
             names: None,
+            retrieved: true,
         },
         Row {
             case: "a path past the end of a stored list",
             partition: "seed",
             projection: "parts[9]",
             names: None,
+            retrieved: true,
         },
         Row {
             case: "a path through a scalar, which holds no member",
             partition: "seed",
             projection: "note.gap",
             names: None,
+            retrieved: true,
         },
         Row {
             case: "several paths that all come to nothing",
             partition: "seed",
             projection: "absent, doc.gap, parts[9]",
             names: None,
+            retrieved: true,
         },
     ]
 }
@@ -167,16 +188,18 @@ async fn a_read_that_came_to_no_pair_reports_the_empty_item_response() {
         let responses = transacted(&router, vec![element(&row)]).await;
         assert_eq!(
             responses,
-            json!([{}]),
-            "case {:?}: expected one empty ItemResponse, got {responses}",
-            row.case
+            json!([row.slot()]),
+            "case {:?}: expected the slot {}, got {responses}",
+            row.case,
+            row.slot()
         );
-        // The slot carries NO member: the object with nothing in it is what the envelope calls
-        // the empty Map, so a client cannot read an empty `Item` out of it.
+        // Which of the two shapes it is says whether anything was RETRIEVED: an item that was
+        // read carries the member holding no pair, a key that held none carries no member.
         assert_eq!(
-            responses[0].get("Item"),
-            None,
-            "case {:?}: expected no Item member at all, got {responses}",
+            responses[0].get("Item").is_some(),
+            row.retrieved,
+            "case {:?}: the Item member must be there exactly where the key held an item, got \
+             {responses}",
             row.case
         );
     }
@@ -187,18 +210,18 @@ async fn such_a_slot_leaves_its_neighbour_its_own_pairs() {
     let router = seeded().await;
 
     // An `ItemResponse` "corresponds to the TransactGetItem object in the same position", so the
-    // empty slot neither takes the neighbour's member nor lends it one, in either order.
+    // pairless slot neither takes the neighbour's member nor lends it one, in either order.
     for row in rows() {
         for (case, elements, expected) in [
             (
                 format!("{} first", row.case),
                 vec![element(&row), neighbour_element()],
-                json!([{}, neighbour_slot()]),
+                json!([row.slot(), neighbour_slot()]),
             ),
             (
                 format!("{} last", row.case),
                 vec![neighbour_element(), element(&row)],
-                json!([neighbour_slot(), {}]),
+                json!([neighbour_slot(), row.slot()]),
             ),
         ] {
             let responses = transacted(&router, elements).await;
@@ -234,9 +257,10 @@ async fn the_partiql_read_transaction_reports_the_same_empty_slot() {
         .await;
         assert_eq!(
             answered["Responses"],
-            json!([{}]),
-            "case {:?} (ExecuteTransaction): expected one empty ItemResponse, got {answered}",
-            row.case
+            json!([row.slot()]),
+            "case {:?} (ExecuteTransaction): expected the slot {}, got {answered}",
+            row.case,
+            row.slot()
         );
     }
 }
@@ -245,8 +269,8 @@ async fn the_partiql_read_transaction_reports_the_same_empty_slot() {
 async fn a_read_that_came_to_a_pair_still_carries_its_item() {
     let router = seeded().await;
 
-    // The complement of the rule: the member is there wherever the read DID come to a pair, so
-    // the empty slot above is a statement about the read and not about the envelope.
+    // The complement of the rule: the member holds the PAIRS wherever the read came to some, so
+    // the pairless slots above are a statement about the read and not about the envelope.
     for (case, projection, expected) in [
         (
             "one stored attribute",

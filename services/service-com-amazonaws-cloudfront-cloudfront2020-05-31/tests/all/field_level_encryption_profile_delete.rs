@@ -657,7 +657,7 @@ async fn an_id_no_profile_holds_is_refused() {
         (
             "an identifier of this mint's alphabet wider than the issued width",
             format!("{known}0000"),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
             "a public key's issued identifier, of another kind's namespace",

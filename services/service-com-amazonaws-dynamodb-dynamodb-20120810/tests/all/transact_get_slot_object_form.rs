@@ -4,13 +4,14 @@
 //! wire.
 //!
 //! RULE under test: the optional `Item` member of an `ItemResponse` holds the map that slot's
-//! read projected to, and the ENVELOPE states when there is none — "If a requested item could
-//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
-//! has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — so a slot whose projection named no location of the item it
-//! found and a slot whose key held none are both the object with nothing in it. Both readers
-//! that answer in that envelope state it alike, so one transaction answers both slot shapes at
-//! once and the two readers answer the same reads the same way.
+//! read projected to, and the ENVELOPE states when there is no member at all — "If a requested
+//! item could not be retrieved, the corresponding ItemResponse object is Null, or if the
+//! requested item has no projected attributes, the corresponding ItemResponse object is an empty
+//! Map" (`TransactGetItems$Responses`) — so a slot whose key held no item is the object with
+//! nothing in it, while a slot whose projection named no location of the item it FOUND carries
+//! the member holding the map with nothing in it. Both readers that answer in that envelope
+//! state it alike, so one transaction answers both slot shapes at once and the two readers answer
+//! the same reads the same way.
 //!
 //! The suites beside this one pin each shape per reader
 //! (`transactional_item_response_presence`, `item_response_projected_pairs`,
@@ -88,6 +89,9 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
     let router = seeded().await;
 
     let pairs = json!({"Item": {"note": {"S": "hello"}}});
+    // The slot an item that was FOUND and projected to no pair reports: the member, holding the
+    // map with nothing in it.
+    let empty_map = json!({"Item": {}});
     // Each row: the reads, and the whole body BOTH readers must answer with — one rule, so one
     // body per row, read twice.
     let rows: Vec<(&str, Vec<Read>, Value)> = vec![
@@ -98,7 +102,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "gone", projection: "note" },
             ],
-            json!([pairs.clone(), {}, {}]),
+            json!([pairs.clone(), empty_map.clone(), {}]),
         ),
         (
             "a key that holds nothing, an empty projection and pairs",
@@ -107,7 +111,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "other", projection: "note" },
             ],
-            json!([{}, {}, pairs.clone()]),
+            json!([{}, empty_map.clone(), pairs.clone()]),
         ),
         (
             "an empty projection between two keys that hold nothing",
@@ -116,7 +120,7 @@ async fn one_answer_carries_every_slot_shape_in_request_order() {
                 Read { partition: "seed", projection: "absent" },
                 Read { partition: "missing", projection: "absent" },
             ],
-            json!([{}, {}, {}]),
+            json!([{}, empty_map, {}]),
         ),
         (
             "one read alone, which came to its pair",

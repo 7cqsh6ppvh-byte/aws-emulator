@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! The WIDTH axis of a field-level encryption path identifier, in isolation: how wide a value of
-//! the identifier alphabet runs decides NOTHING about which sentence a route answers, end to end
-//! over HTTP.
+//! the identifier alphabet runs is what decides which of the one not-found code's two sentences a
+//! route answers, end to end over HTTP.
 //!
 //! The rule under test: an operation addressed by a field-level encryption `Id` models that
 //! kind's ONE not-found code and no argument error, over an `Id` that is a plain `string`
 //! `@httpLabel` with no `@pattern` and no `@length`
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionConfig,GetFieldLevelEncryptionProfile,UpdateFieldLevelEncryptionConfig,DeleteFieldLevelEncryptionProfile")`),
-//! and what it reads of the value before the lookup is the identifier ALPHABET alone
-//! (`field_level_encryption_identifier_admission_reads_the_alphabet.rs` drives both branches of
-//! that reading). So the width this service happens to MINT an identifier at is one width
-//! CloudFront writes an identifier in rather than the only one: a value of the alphabet is
-//! carried through to the STORE at that width, below it and above it alike, and the record the
-//! store holds none under is the record reported ABSENT.
+//! and what it reads of the value before the lookup is whether the value could be an identifier
+//! CloudFront ISSUED at all
+//! (`field_level_encryption_identifier_admission_reads_the_alphabet.rs` drives the ALPHABET half
+//! of that reading). An identifier of this mint is a namespace letter over a body of that
+//! alphabet written at ONE width, so a value of the alphabet is carried through to the STORE at
+//! that width and below it — the record the store holds none under being the record reported
+//! ABSENT — while a value written WIDER than any identifier this service issues could never have
+//! been one, and is the identifier the route reports it cannot READ.
 //!
 //! The rows span the axis: ONE body of the alphabet, submitted at a single character, one
 //! character short of the width this service issues, at it, one character past it, four past it
@@ -24,12 +26,13 @@
 //! so every refusal answered an identifier rather than a store this suite broke.
 //!
 //! The harness is the one `field_level_encryption_identifier_width_and_namespace.rs` publishes
-//! ([`Kind`], [`seed`], [`address`], [`assert_refusal`]), reused rather than copied.
+//! ([`Kind`], [`seed`], [`address`], [`assert_refusal`], [`unresolved_answer`]), reused rather
+//! than copied.
 
 use crate::distribution_lifecycle::emulator;
 use crate::field_level_encryption_config_lifecycle::get_config;
 use crate::field_level_encryption_identifier_width_and_namespace::{
-    address, assert_refusal, namespace_letter_of, seed, Kind,
+    address, assert_refusal, namespace_letter_of, seed, unresolved_answer, Kind,
 };
 use crate::field_level_encryption_profile_lifecycle::get_profile;
 
@@ -43,11 +46,13 @@ fn body(width: usize) -> String {
         .collect()
 }
 
-/// RULE: the width a value of the identifier alphabet runs to decides nothing — every such value
-/// is resolved against the store, so every route addressed by an identifier of either kind
-/// answers the one absent-record sentence for it, at the issued width, below it and above it.
+/// RULE: a value of the identifier alphabet is resolved against the store at the width an
+/// identifier of this mint is issued at and at every narrower one — so every route addressed by
+/// an identifier of either kind answers the one absent-record sentence for it there — and is the
+/// identifier the route cannot read above that width, because no identifier of this mint is
+/// written that wide.
 #[tokio::test]
-async fn the_issued_width_does_not_decide_the_sentence() {
+async fn the_issued_width_decides_the_sentence() {
     let router = emulator();
     let seeded = seed(&router).await;
 
@@ -73,7 +78,7 @@ async fn the_issued_width_does_not_decide_the_sentence() {
                     &answer,
                     &format!("{operation} with {case} ({id:?})"),
                     kind.code(),
-                    kind.absent(),
+                    unresolved_answer(operation, kind, &id, &minted),
                 );
             }
         }

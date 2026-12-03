@@ -57,10 +57,6 @@ use crate::public_key_lifecycle::{create_key, get_key, pem, Key};
 /// to.
 const NO_SUCH_PUBLIC_KEY: &str = "The specified CloudFront public key does not exist.";
 
-/// The sentence `NoSuchFieldLevelEncryptionProfile` carries for an `Id` the account holds no
-/// profile under.
-const NO_SUCH_PROFILE: &str = "The specified field level encryption profile does not exist.";
-
 /// The sentence those codes carry for a value that could be an identifier of neither form
 /// CloudFront issues one in.
 const UNREADABLE_IDENTIFIER: &str = "Id format is invalid";
@@ -196,14 +192,6 @@ async fn address(
     ]
 }
 
-/// The sentence the kind behind `code` answers for an identifier it holds no record under.
-fn absent(code: &str) -> &'static str {
-    match code {
-        "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
-        _ => NO_SUCH_PROFILE,
-    }
-}
-
 /// Assert one refusal: HTTP 404, the kind's own not-found code, the sentence `expected`, and
 /// that the value submitted is nowhere in the answer.
 fn assert_refusal(answer: &Answer, case: &str, code: &str, expected: &str, id: &str) {
@@ -253,15 +241,16 @@ async fn assert_held_records_survived(router: &MultiServiceRouter, held: &Held) 
     );
 }
 
-/// The sentence the kind behind `code` answers a value written OUTSIDE the alphabet CloudFront
-/// writes an entity identifier in — a UUID among them.
+/// The sentence the kind behind `code` answers a value that could be no identifier CloudFront
+/// ISSUED — written outside the alphabet it writes an entity identifier in, a UUID among them, or
+/// in that alphabet but wider than any identifier of it is issued at.
 ///
 /// How much of such a value a route reads before it resolves it is that resource kind's own
-/// recorded contract: the field-level encryption profile's routes read the identifier ALPHABET,
-/// so a value written outside it is the identifier they report they cannot READ, while the public
-/// key's routes read only whether the value IS an identifier issued for another kind of this
-/// service, so every other value — this one included — is resolved against the store and reported
-/// as the key that is ABSENT.
+/// recorded contract: the field-level encryption profile's routes read whether the value could be
+/// an identifier of this mint at all, so one that could not is the identifier they report they
+/// cannot READ, while the public key's routes read only whether the value IS an identifier issued
+/// for another kind of this service, so every other value — these included — is resolved against
+/// the store and reported as the key that is ABSENT.
 fn unreadable_or_absent(code: &str) -> &'static str {
     match code {
         "NoSuchPublicKey" => NO_SUCH_PUBLIC_KEY,
@@ -332,50 +321,42 @@ async fn a_value_that_is_no_uuid_earns_the_sentence_its_own_form_decides() {
     let held = hold(&router).await;
 
     // One real UUID, broken one way per row: recased, with its separators removed, with a group
-    // of the wrong width, and with a sixth group no UUID carries — then the one row that lands
-    // inside the identifier alphabet, recased AND with its separators removed.
+    // of the wrong width, and with a sixth group no UUID carries — then the row that lands
+    // inside the identifier alphabet, recased AND with its separators removed, which runs far
+    // wider than any identifier of that alphabet is issued at and so could be none either.
     let uuid = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    let rows: Vec<(String, String, bool)> = vec![
-        ("a UUID in upper case".to_string(), uuid.to_uppercase(), false),
+    let rows: Vec<(String, String)> = vec![
+        ("a UUID in upper case".to_string(), uuid.to_uppercase()),
         (
             "a UUID with its separators removed".to_string(),
             uuid.replace('-', ""),
-            false,
         ),
         (
             "a UUID with a group one character short".to_string(),
             "3f2504e0-4f89-41d3-9a0c-0305e82c330".to_string(),
-            false,
         ),
         (
             "a UUID carrying a sixth group".to_string(),
             format!("{uuid}-0305e82c3301"),
-            false,
         ),
         (
             "a UUID in upper case with its separators removed, of the identifier alphabet"
                 .to_string(),
             uuid.to_uppercase().replace('-', ""),
-            true,
         ),
     ];
 
-    for (case, id, in_the_alphabet) in &rows {
+    for (case, id) in &rows {
         assert!(
             !is_minted_uuid(id),
             "case {case:?}: the value submitted must NOT be of the UUID form, got {id:?}"
         );
         for (operation, code, answer) in address(&router, id, &held).await {
-            let expected = if *in_the_alphabet {
-                absent(code)
-            } else {
-                unreadable_or_absent(code)
-            };
             assert_refusal(
                 &answer,
                 &format!("{operation} with {case} ({id:?})"),
                 code,
-                expected,
+                unreadable_or_absent(code),
                 id,
             );
         }

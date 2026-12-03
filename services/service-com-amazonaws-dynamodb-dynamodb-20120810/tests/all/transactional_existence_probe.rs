@@ -4,15 +4,16 @@
 //! to end over the wire.
 //!
 //! RULE under test: the `Item` member of an `ItemResponse` is the MAP the read projected to
-//! and is there exactly where the read came to a PAIR — "If a requested item could not be
+//! and is there exactly where the read RETRIEVED an item — "If a requested item could not be
 //! retrieved, the corresponding ItemResponse object is Null, or if the requested item has no
 //! projected attributes, the corresponding ItemResponse object is an empty Map"
 //! (`TransactGetItems$Responses`) is about the ItemResponse OBJECT, and
 //! `smithy_query(query="shape", shape="ItemResponse")` is one OPTIONAL `Item` and nothing
-//! else), the OBJECT being the empty one. So an item the projection named something of reports
-//! those pairs, while an item whose projection named nothing of it and a key that held no item
-//! both report the slot with nothing in it. A client asking "does this key hold an item"
-//! therefore cannot read it off a PROJECTING slot: it asks a read that projects the whole item.
+//! else). So an item the projection named something of reports those pairs, an item whose
+//! projection named nothing of it reports the member holding the map with nothing in it, and a
+//! key that held no item reports the slot with nothing in it. A client asking "does this key
+//! hold an item" therefore cannot read the ATTRIBUTES off a PROJECTING slot: it asks a read that
+//! projects the whole item.
 //!
 //! The rows span the three reads the shape answers — an item carrying the projected attribute,
 //! an item carrying none of it, and a key holding no item — over what varies between them:
@@ -142,9 +143,10 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
         .await;
         assert_eq!(
             answered,
-            json!([{"Item": carried}, {}, {}]),
-            "case {case:?}: expected the hit to carry its pairs and both reads that came to no \
-             pair the slot with nothing in it, got {answered}"
+            json!([{"Item": carried}, {"Item": {}}, {}]),
+            "case {case:?}: expected the hit to carry its pairs, the item that projected nothing \
+             the empty Item map, and the key that held nothing the slot with nothing in it, got \
+             {answered}"
         );
     }
 
@@ -161,7 +163,7 @@ async fn a_projecting_read_transaction_reports_the_member_its_read_decides() {
     .await;
     assert_eq!(
         answered,
-        json!([{}, {}, {"Item": {"attr": {"S": "v1"}}}]),
+        json!([{}, {"Item": {}}, {"Item": {"attr": {"S": "v1"}}}]),
         "the slots are answered in the order the statements were sent, got {answered}"
     );
 

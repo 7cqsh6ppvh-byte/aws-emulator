@@ -26,13 +26,12 @@
 //! The id travels in the path on four of those operations and in a submitted DOCUMENT on the
 //! other two. An id borne by a document addresses nothing, so any id the store holds no profile
 //! for is the absent profile there; an id that ADDRESSES the operation is read for whether it
-//! could be an identifier issued FOR A PROFILE first, and one that could not — a value of the
-//! identifier alphabet written WIDER than an identifier is issued, and a value written exactly
-//! as an
-//! identifier is ISSUED under another kind's namespace letter — is the identifier reported
-//! unreadable under that same one not-found code; these operations model no argument error. A
-//! value of the alphabet narrower than the issued width names no kind of its own, and a value
-//! written outside that alphabet claims no namespace of this mint at all, so each is carried
+//! could be an identifier CloudFront ISSUED at all first, and one that could not — a value
+//! written outside the alphabet CloudFront writes an identifier in (lower case, a separator, a
+//! UUID, a caller reference), and a value of that alphabet written WIDER than any identifier it
+//! issues — is the identifier reported unreadable under that same one not-found code; these
+//! operations model no argument error. A value of the alphabet at the issued width or narrower
+//! is one this mint could have handed out, whatever letter it opens with, so it is carried
 //! through
 //! to the store and is the absent profile. The rows below span those shapes — another namespace
 //! of this service, a value of no minted id's alphabet, a caller reference — beside well-formed
@@ -269,7 +268,7 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
         (
             "a value of the identifier alphabet wider than one is issued",
             format!("{known}0000"),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
     ];
 
@@ -425,7 +424,7 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
         (
             "a value of the identifier alphabet wider than one is issued",
             format!("{known}0000"),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "the profile's caller reference rather than its id",

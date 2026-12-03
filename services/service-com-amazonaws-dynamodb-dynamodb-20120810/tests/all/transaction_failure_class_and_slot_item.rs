@@ -18,14 +18,16 @@
 //! asserted is the rule and not one request.
 //!
 //! RULE 2 — the `Item` member of the `ItemResponse` a transactional read reports per slot is
-//! the MAP that slot's read projected to, and WHEN it is there is a fact of the PAIRS that read
-//! came to: "If a requested item could not be retrieved, the
+//! the MAP that slot's read projected to, and WHEN it is there is a fact of the KEY that read
+//! addressed: "If a requested item could not be retrieved, the
 //! corresponding ItemResponse object is Null, or if the requested item has no projected
 //! attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`) — the OBJECT being the empty one, so a read that came to no
-//! pair carries no member at all. Both readers that answer in that envelope state it alike, so a
-//! slot that came to pairs reports those pairs, and a found item whose projection named nothing
-//! of it reports the empty slot a key that held no item reports, on either reader.
+//! (`TransactGetItems$Responses`) — two conditions and two answers, so a key that held no item
+//! carries no member at all while an item that WAS retrieved carries the map it projected to.
+//! Both readers that answer in that envelope state it alike, so a slot that came to pairs
+//! reports those pairs, a found item whose projection named nothing of it reports the member
+//! holding the empty map, and a key that held no item reports the slot with nothing in it, on
+//! either reader.
 //! The rows span the slot outcome, the form of a projection that comes to nothing, the
 //! position of such a slot, and both readers that answer in that envelope
 //! (`TransactGetItems` and the PartiQL read transaction), each read beside the single-item
@@ -252,13 +254,11 @@ struct Slot {
 
 impl Slot {
     /// The `Item` member the readers that answer in an `ItemResponse` report for this slot:
-    /// the map the read projected to where it came to a PAIR, and no member at all where it came
-    /// to none — the slot of such a read being the `ItemResponse` with nothing in it, whether
-    /// the key held no item or the projection named no location of the one it found.
+    /// the map the read projected to wherever the key HELD an item — the map with nothing in it
+    /// included — and no member at all for a key that held none, the slot of such a read being
+    /// the `ItemResponse` with nothing in it.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported
-            .clone()
-            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        self.reported.clone()
     }
 
     /// The same member as `TransactGetItems` reports it, which is the same answer: one rule

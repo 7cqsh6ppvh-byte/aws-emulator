@@ -3,18 +3,19 @@
 //! That the TWO readers which answer in the `ItemResponse` envelope answer on the ONE rule
 //! the envelope states, driven end to end over the wire.
 //!
-//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the PAIRS the
-//! read came to, not by the reader — "If a requested item could
+//! RULE under test: whether an `ItemResponse` carries an `Item` is decided by the KEY the
+//! read addressed, not by the reader — "If a requested item could
 //! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item
 //! has no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`), so the OBJECT is the empty one both where the projection
-//! named no location of the item it found and where the key held no item
+//! (`TransactGetItems$Responses`), so the OBJECT is the empty one where the key held no item,
+//! while an item that WAS retrieved carries the member holding the map it projected to — the one
+//! with nothing in it where the projection named no location of it
 //! (`smithy_query(query="shape", shape="ItemResponse")` is one
 //! OPTIONAL `Item` member and nothing else, so the object with nothing in it is the object
 //! whose member is absent). `TransactGetItems` narrowing a get with a `ProjectionExpression` and
 //! `ExecuteTransaction` narrowing a `SELECT` with the same attribute list therefore agree on
-//! every slot outcome: the pairs a read came to, and the empty object a read that came to none
-//! reports.
+//! every slot outcome: the pairs a read came to, the empty map an item that projected none
+//! reports, and the empty object a key that held no item reports.
 //!
 //! Each reader's own axis is driven by a suite of its own — every reason a get comes to no
 //! pair and the position of such a get among its neighbours by
@@ -70,13 +71,13 @@ fn rows() -> Vec<Row> {
             case: "none of the named attributes",
             attributes: "absent",
             partition: "seed",
-            response: json!({}),
+            response: json!({"Item": {}}),
         },
         Row {
             case: "none of two named attributes",
             attributes: "absent, vanished",
             partition: "seed",
-            response: json!({}),
+            response: json!({"Item": {}}),
         },
         Row {
             case: "an attribute of a key that holds no item",
@@ -136,7 +137,7 @@ async fn each_reader_of_the_item_response_envelope_reports_the_same_object() {
         }
     }
 
-    // Neither reader narrows what the store holds, so the item the empty objects above were
+    // Neither reader narrows what the store holds, so the item the empty maps above were
     // read from is still whole.
     let whole = ok(
         &router,

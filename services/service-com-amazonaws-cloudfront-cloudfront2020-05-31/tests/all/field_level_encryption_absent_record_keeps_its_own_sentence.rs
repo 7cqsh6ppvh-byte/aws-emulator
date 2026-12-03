@@ -12,13 +12,15 @@
 //!
 //! * a value that COULD be an identifier CloudFront issued for the addressed kind — one written
 //!   in the identifier alphabet, digits and uppercase letters with no separator and no lower
-//!   case — is carried through to the STORE: WHICH identifier was ever issued is a property of
-//!   the store rather than of the value, and the width and the namespace letter this service
-//!   mints in are one form CloudFront writes an identifier in rather than the only one, so a
-//!   value of that alphabet at any width and under any letter could be one — and the record the
+//!   case, at the width an identifier of this mint is issued at or narrower — is carried through
+//!   to the STORE: WHICH identifier was ever issued is a property of
+//!   the store rather than of the value, and the namespace letter this service
+//!   mints a kind under is one letter CloudFront writes one under rather than the only one, so a
+//!   value of that alphabet under any letter could be one — and the record the
 //!   store holds none under is reported ABSENT;
 //! * only a value that could NEVER be one — written OUTSIDE that alphabet, in lower case, around
-//!   a separator, as a UUID or as a caller reference, so no identifier of this mint at all — is
+//!   a separator, as a UUID or as a caller reference, or written in that alphabet WIDER than any
+//!   identifier this service issues — is
 //!   the identifier the route reports it cannot READ.
 //!
 //! The two sentences are different client contracts: the first tells a caller the record is gone
@@ -28,17 +30,18 @@
 //! The rows vary what the rule generalises over:
 //!
 //! * the WIDTH a value of the identifier alphabet is written at: the width this service issues
-//!   at, one character short of it, one past it, twice it and a word well above it — each
-//!   resolved against the store;
+//!   at and one character short of it, each resolved against the store, against one past it,
+//!   twice it and a word well above it, each the identifier the route cannot read;
 //! * the LEADING LETTER: the addressed kind's own, a letter no kind of this service issues an
 //!   identifier under, a leading digit, the letter the other CloudFront entity ids are drawn
 //!   from, and the sibling field-level encryption kind's and a public key's really-minted
 //!   identifiers — each resolved against the store, since the letter says nothing about which
 //!   identifier of THIS kind was ever issued;
 //! * the CHARACTER CLASSES of the body: digits and letters, zeros alone, one letter repeated;
-//! * the values written OUTSIDE that alphabet: a minted identifier in lower case, a hyphenated
-//!   word, the record's own caller reference and a UUID, the OTHER
-//!   form CloudFront issues an identifier in — each claiming no namespace of this mint, so each
+//! * the values that could be no identifier of this mint: a minted identifier in lower case, a
+//!   hyphenated word, the record's own caller reference, a UUID (the OTHER
+//!   form CloudFront issues an identifier in) and a value of the alphabet wider than any
+//!   identifier is issued at — each
 //!   the identifier the route reports it cannot read;
 //! * both RESOURCE KINDS of this surface, each through every operation addressed by one of its
 //!   identifiers — both readers, the update and the delete — so the configuration's and the
@@ -63,7 +66,8 @@ use crate::field_level_encryption_profile_lifecycle::{get_profile, upload_key};
 
 /// Every value this suite submits where an identifier of `kind` belongs that the store holds no
 /// record under and that COULD be an identifier CloudFront issued for that kind: one written in
-/// the identifier alphabet, whatever its width and whatever letter it opens with.
+/// the identifier alphabet, at the width one is issued at or narrower, whatever letter it opens
+/// with.
 fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, String)> {
     let minted = seeded.minted(kind);
     let letter = namespace_letter_of(minted);
@@ -87,23 +91,11 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
             "the kind's own letter over one letter repeated".to_string(),
             format!("{letter}{}", "Q".repeat(issued_body)),
         ),
-        (
-            "the kind's own letter over a body one character too long".to_string(),
-            format!("{letter}{}", body(issued_body + 1)),
-        ),
-        (
-            "the kind's own letter over a body twice the issued width".to_string(),
-            format!("{letter}{}", body(issued_body * 2)),
-        ),
-        // Values of the alphabet carrying no namespace letter of this service, below and above
-        // the issued width — a shape a caller writes when it makes an identifier up.
+        // Values of the alphabet carrying no namespace letter of this service, below the
+        // issued width — a shape a caller writes when it makes an identifier up.
         (
             "a word of the alphabet shorter than any identifier is issued at".to_string(),
             "NOSUCH1".to_string(),
-        ),
-        (
-            "a word of the alphabet longer than any identifier is issued at".to_string(),
-            format!("NONEXISTENTRECORD{}", body(issued_body)),
         ),
         (
             "a letter no kind of this service issues an identifier under, at the issued width"
@@ -148,7 +140,8 @@ fn could_be_this_kinds_identifier(kind: Kind, seeded: &Seeded) -> Vec<(String, S
 
 /// Every value this suite submits where an identifier of `kind` belongs that could NEVER be an
 /// identifier CloudFront issued for that kind: a value written OUTSIDE the alphabet CloudFront
-/// writes an identifier in, which claims no namespace of this mint at all.
+/// writes an identifier in, which claims no namespace of this mint at all, and a value written in
+/// that alphabet WIDER than any identifier this service issues.
 fn could_never_be_this_kinds_identifier(
     kind: Kind,
     seeded: &Seeded,
@@ -159,6 +152,18 @@ fn could_never_be_this_kinds_identifier(
     let issued_body = minted.len() - 1;
 
     vec![
+        (
+            "the kind's own letter over a body one character too long".to_string(),
+            format!("{letter}{}", body(issued_body + 1)),
+        ),
+        (
+            "the kind's own letter over a body twice the issued width".to_string(),
+            format!("{letter}{}", body(issued_body * 2)),
+        ),
+        (
+            "a word of the alphabet longer than any identifier is issued at".to_string(),
+            format!("NONEXISTENTRECORD{}", body(issued_body)),
+        ),
         (
             "the minted identifier in lower case".to_string(),
             minted.to_lowercase(),

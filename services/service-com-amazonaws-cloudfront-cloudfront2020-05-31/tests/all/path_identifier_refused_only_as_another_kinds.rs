@@ -19,9 +19,11 @@
 //! holds none under is the record reported ABSENT, whatever width the value is written at.
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
-//! contract: the field-level encryption records' routes read the ALPHABET alone, so an identifier
-//! another kind really holds reaches their store too and reports their own record absent, while a
-//! value written outside the alphabet is the identifier they report they cannot read; the public
+//! contract: the field-level encryption records' routes read whether the value could be an
+//! identifier this mint ISSUED at all, so an identifier another kind really holds reaches their
+//! store too and reports their own record absent, while a value written outside the identifier
+//! alphabet, and one of that alphabet wider than any identifier is issued at, are the identifier
+//! they report they cannot read; the public
 //! key's routes read the one claim above and nothing else, and resolve every other value against
 //! the store whatever characters it carries.
 //!
@@ -234,8 +236,10 @@ fn carried_to_the_store(letter: char, issued: usize) -> Vec<(String, String)> {
 const UUID_FORM: &str = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 /// The values of the identifier alphabet written WIDER than `issued`, the width this service
-/// issues an identifier at: `(case, id)`. Within the alphabet the width names no kind, so these
-/// are resolved against the store on every kind's routes.
+/// issues an identifier at: `(case, id)`. No identifier of this mint is written that wide, which
+/// the kinds whose routes read the identifier's form report as the identifier they cannot read,
+/// while the public key's routes — which read only whether the value IS another kind's issued
+/// identifier — resolve them against the store.
 fn wider_than_issued(letter: char, issued: usize) -> Vec<(String, String)> {
     let body = alphabet_body(issued - 1);
     vec![
@@ -364,11 +368,12 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
     assert_held_records_survived(&router, &held).await;
 }
 
-/// RULE, on the field-level encryption records' reads: these routes read the identifier ALPHABET
-/// and nothing more, so every value written in it — at any width, under any letter, an identifier
-/// issued for another kind included — is resolved against the store and reports the record that
-/// is absent, while a value written outside that alphabet is the identifier they report they
-/// cannot read.
+/// RULE, on the field-level encryption records' reads: these routes read whether the value could
+/// be an identifier CloudFront ISSUED, so every value of the identifier alphabet no wider than
+/// the issued width — under any letter, an identifier issued for another kind included — is
+/// resolved against the store and reports the record that is absent, while a value written
+/// outside that alphabet, or in it wider than any identifier is issued at, is the identifier they
+/// report they cannot read.
 #[tokio::test]
 async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
     let router = emulator();
@@ -399,7 +404,7 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
         rows.extend(
             wider_than_issued(letter, issued)
                 .into_iter()
-                .map(|(case, id)| (case, id, absent)),
+                .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
         );
         rows.push((
             "the public key this account holds".to_string(),

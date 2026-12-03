@@ -3745,17 +3745,18 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 /// so one code and one status cover two conditions and the MESSAGE is what tells them apart —
 /// decided from the value alone, and therefore before the store is consulted.
 ///
-/// What the value has to say for the format refusal to be the answer is what it has to say on
-/// the DISTRIBUTION's and the ORIGIN ACCESS CONTROL's routes
-/// ([`unresolved_distribution_id`], [`unresolved_origin_access_control_id`]): these routes read
-/// the identifier ALPHABET and nothing more. A value written in the characters CloudFront writes
-/// an entity identifier in ([`is_entity_id_form`]) is written as an identifier of this mint, and
-/// WHICH identifier was ever issued — and for which kind — is a property of the STORE rather
-/// than of the value, so such a value the account holds no profile under is the profile reported
-/// ABSENT ([`no_such_field_level_encryption_profile`]), at any width and under any leading
-/// letter. A value written OUTSIDE that alphabet — in lower case, around a separator, as a UUID,
-/// as a word or as a hyphenated phrase — was never an identifier of this mint at all, so no
-/// stored record could answer to it and the route reports the identifier it cannot READ
+/// What the value has to say for the format refusal to be the answer is whether it could be an
+/// identifier CloudFront ISSUED at all ([`could_be_an_issued_identifier`]): an identifier of
+/// this family is a namespace letter over a body of the id alphabet, written in the characters
+/// CloudFront writes an entity identifier in ([`is_entity_id_form`]) and no wider than the width
+/// one is issued at ([`ISSUED_ENTITY_ID_LEN`]). Such a value is written as an identifier of this
+/// mint, and WHICH identifier was ever issued — and for which kind — is a property of the STORE
+/// rather than of the value, so one the account holds no profile under is the profile reported
+/// ABSENT ([`no_such_field_level_encryption_profile`]), at the issued width or narrower and under
+/// any leading letter. A value written OUTSIDE that alphabet — in lower case, around a
+/// separator, as a UUID, as a word or as a hyphenated phrase — and one written in the alphabet
+/// but WIDER than any identifier this service issues could never have been one, so no stored
+/// record could answer to it and the route reports the identifier it cannot READ
 /// ([`id_format_invalid_message`]).
 ///
 /// Only an identifier that ADDRESSES the operation is judged this way: a profile id borne by a
@@ -3765,7 +3766,7 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_profile(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionProfile {
-    if is_entity_id_form(id) {
+    if could_be_an_issued_identifier(id) {
         return no_such_field_level_encryption_profile();
     }
     crate::ops::types::NoSuchFieldLevelEncryptionProfile {
@@ -3885,17 +3886,17 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 
 /// The modelled `NoSuchFieldLevelEncryptionConfig` (HTTP 404) the operations addressed by a
 /// field-level encryption configuration `Id` that read or write the CONFIGURATION DOCUMENT —
-/// its `/config` read, its update and its delete — answer an `Id` they cannot resolve: the
-/// ALPHABET reading [`unresolved_field_level_encryption_profile`] gives the other field-level
-/// encryption record's identifiers, and the one the distribution's and the origin access
-/// control's routes give theirs.
+/// its `/config` read, its update and its delete — answer an `Id` they cannot resolve: the SAME
+/// reading [`unresolved_field_level_encryption_profile`] gives the other field-level encryption
+/// record's identifiers.
 ///
-/// A value written in the characters CloudFront writes an entity identifier in
-/// ([`is_entity_id_form`]) is written as an identifier of this mint, so WHICH one was ever
-/// issued is a property of the STORE and the configuration the store holds none under is the
-/// configuration reported ABSENT; a value written outside that alphabet was never an identifier
-/// of this mint, so no stored record could answer to it and the route reports the identifier it
-/// cannot READ ([`id_format_invalid_message`]).
+/// A value that could be an identifier CloudFront issued at all
+/// ([`could_be_an_issued_identifier`] — the id alphabet, no wider than the width one is issued
+/// at) is written as an identifier of this mint, so WHICH one was ever issued is a property of
+/// the STORE and the configuration the store holds none under is the configuration reported
+/// ABSENT; a value written outside that alphabet, or in it but wider than any identifier this
+/// service issues, could never have been one, so no stored record could answer to it and the
+/// route reports the identifier it cannot READ ([`id_format_invalid_message`]).
 ///
 /// The RESOURCE read of the same kind (`GetFieldLevelEncryption`, `GET
 /// /2020-05-31/field-level-encryption/{Id}`) reads NO form of the value at all, as its own
@@ -3906,7 +3907,7 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 pub fn unresolved_field_level_encryption_config(
     id: &str,
 ) -> crate::ops::types::NoSuchFieldLevelEncryptionConfig {
-    if is_entity_id_form(id) {
+    if could_be_an_issued_identifier(id) {
         return no_such_field_level_encryption_config();
     }
     crate::ops::types::NoSuchFieldLevelEncryptionConfig {

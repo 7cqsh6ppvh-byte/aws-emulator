@@ -5,16 +5,17 @@
 //!
 //! RULE under test: the one optional `Item` member of an `ItemResponse`
 //! (`smithy_query(query="shape",shape="ItemResponse")`) holds the map that slot's read
-//! projected to, and the ENVELOPE is what states when there is none — "If a requested item could
-//! not be retrieved, the corresponding ItemResponse object is Null, or if the requested item has
-//! no projected attributes, the corresponding ItemResponse object is an empty Map"
-//! (`TransactGetItems$Responses`): the OBJECT is the empty one for a read that came to no pair,
-//! and `ItemResponse` carries that single member and nothing else, so the member is absent both
-//! for a key that held no item and for an item the projection named no location of. The
-//! single-item reader states the absence in its own member instead ("If there is no matching
+//! projected to, and the ENVELOPE states WHEN there is no member at all — "If a requested item
+//! could not be retrieved, the corresponding ItemResponse object is Null, or if the requested
+//! item has no projected attributes, the corresponding ItemResponse object is an empty Map"
+//! (`TransactGetItems$Responses`): the two conditions are different answers, so the slot of a key
+//! that held NO item is the object with nothing in it, while an item that WAS retrieved carries
+//! the member — holding the map with nothing in it where the projection named no location of it.
+//! The member therefore follows the KEY, and a client reading the slots positionally can still
+//! tell a key that holds nothing from an item its projection said nothing about. The
+//! single-item reader states the same two facts in its own member ("If there is no matching
 //! item, GetItem does not return any data and there will be no Item element in the response"),
-//! so it is the reference for WHAT a read projects to, and the envelope decides whether the slot
-//! carries it.
+//! so it is the reference every slot is held to.
 //!
 //! The rows differ along what the rule generalises over: what the key holds (an item with the
 //! projected attribute, an item without it, no item at all), the FORM of the projection that
@@ -70,13 +71,13 @@ struct Row {
 }
 
 impl Row {
-    /// The `Item` member a slot of the `ItemResponse` ENVELOPE must report for this row: what the
-    /// read projected to, and nothing at all where it came to no pair — the object with nothing
-    /// in it being the whole `ItemResponse` of such a read.
+    /// The `Item` member a slot of the `ItemResponse` ENVELOPE must report for this row: the map
+    /// the read projected to wherever the key HELD an item — the one with nothing in it included
+    /// — and nothing at all for a key that held none, whose whole `ItemResponse` is then the
+    /// object with nothing in it. The same map the single-item reader reports, which is why this
+    /// is that member as it stands.
     fn in_envelope(&self) -> Option<Value> {
-        self.reported
-            .clone()
-            .filter(|pairs| pairs.as_object().is_some_and(|pairs| !pairs.is_empty()))
+        self.reported.clone()
     }
 }
 
@@ -194,8 +195,8 @@ async fn every_slot_reports_the_member_its_own_read_decides() {
             "case {:?} (TransactGetItems): expected Item {in_envelope:?}, got {responses}",
             row.case,
         );
-        // The envelope carries that one member and nothing else, and a read that came to no
-        // pair is the object with nothing in it.
+        // The envelope carries that one member and nothing else, and a key that held no item is
+        // the object with nothing in it.
         assert_eq!(
             responses[0].as_object().map(serde_json::Map::len),
             Some(usize::from(in_envelope.is_some())),
@@ -265,8 +266,8 @@ async fn the_partiql_read_transaction_reports_the_same_member() {
     let router = seeded().await;
 
     // The other reader of this envelope answers the same reads the same way: the rule is the
-    // envelope's, so a statement whose read came to no pair — because the key held no item or
-    // because the projection named no location of the item it found — carries no member at all.
+    // envelope's, so a statement whose key held no item carries no member at all, while one whose
+    // key held an item carries the map it selected — the empty one included.
     for row in rows() {
         let projection = row.projection.unwrap_or("*");
         let answered = ok(

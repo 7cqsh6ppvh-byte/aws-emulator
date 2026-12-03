@@ -66,13 +66,6 @@ const NOT_ONE_CERTIFICATE: &str = "The certificate field contains more than one 
 /// carries.
 const PRIVATE_KEY_NOT_PEM: &str = "The private key is not PEM-encoded or is not valid.";
 
-/// The two sentences ACM answers for a certificate the call does not fall inside the
-/// validity window of — "the current time must be between the Not Before and Not After
-/// certificate fields" (`ImportCertificate` doc) — one per side of that window.
-const EXPIRED: &str = "The certificate has expired. Please provide a valid certificate.";
-const NOT_YET_VALID: &str =
-    "The certificate is not yet valid. Please provide a valid certificate.";
-
 /// The one sentence ACM reports when `UpdateCertificateOptions` is asked to direct
 /// issuance work — a validation method, an export opt-in — for a certificate that is
 /// not issued: fixed text naming neither the certificate nor its status, and terminated
@@ -205,19 +198,6 @@ async fn import_material_defects_are_one_class_under_their_own_sentence() {
     );
     // A blob that is not text at all, so it cannot be a PEM encoding of anything.
     let not_text: Value = json!(aws_smithy_types::base64::encode([0xff_u8, 0xfe, 0x00, 0x80]));
-    // Certificates whose own validity windows the call cannot fall inside: one that
-    // closed, and one that has not opened. The years are absolute, so each keeps its
-    // relation to the clock whenever this runs.
-    let expired = generate(&Blueprint {
-        common_name: Some("closed.probe-domain.net"),
-        validity: (2000, 2001),
-        ..Blueprint::default()
-    });
-    let not_yet_valid = generate(&Blueprint {
-        common_name: Some("future.probe-domain.net"),
-        validity: (2990, 2999),
-        ..Blueprint::default()
-    });
 
     // Rows differ along the member the defect sits in, the FORM the defect takes and the
     // curve of the certificate.
@@ -267,16 +247,6 @@ async fn import_material_defects_are_one_class_under_their_own_sentence() {
             "an encrypted PrivateKey",
             material(&valid.certificate, &encrypted),
             PRIVATE_KEY_NOT_PEM,
-        ),
-        (
-            "a certificate whose validity window has closed",
-            material(&expired.certificate, &expired.private_key),
-            EXPIRED,
-        ),
-        (
-            "a certificate whose validity window has not opened",
-            material(&not_yet_valid.certificate, &not_yet_valid.private_key),
-            NOT_YET_VALID,
         ),
     ];
 

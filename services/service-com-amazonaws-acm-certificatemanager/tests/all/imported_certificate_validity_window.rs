@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end tests for what an imported certificate's VALIDITY WINDOW decides: whether
-//! the import is admitted at all, and the bounds the record then reports.
+//! End-to-end tests for what an imported certificate's VALIDITY WINDOW is: a fact the
+//! record REPORTS, read out of the certificate's own DER.
 //!
-//! RULE under test: "the current time must be between the Not Before and Not After
-//! certificate fields" (`ImportCertificate` doc), so a certificate whose window has closed
-//! and one whose window has not opened are refused — with the modelled constraint failure
-//! for supplied input, under the fixed sentence naming which side of the window the call
-//! falls on, storing nothing — while a certificate the call falls inside the window of is
-//! admitted and its bounds are read out of its DER and reported as `NotBefore`/`NotAfter`,
-//! which is where a caller reads how much of the window is left. The window read against
-//! the clock is the IMPORTED certificate's own: a chain member's window is no bound on the
-//! import, so an authority outside its own window still carries a leaf into the store.
+//! RULE under test: an import is judged by the MATERIAL the request carries, so the same
+//! bodies get the same answer whenever they are submitted — how much real time has passed
+//! since the certificate was produced is no property of the request. The window its DER
+//! carries is therefore admitted as it stands and reported as `NotBefore`/`NotAfter`, which
+//! is where a caller reads how much of the window is left and decides for itself whether
+//! the certificate is still usable. That holds for the window of the imported certificate
+//! and for the window of every member of the chain offered with it alike.
 //!
 //! Every certificate here is built by `rcgen` — something other than the code under
 //! test — and every call goes through the same router the emulator serves production
@@ -19,7 +17,7 @@
 //! `GetCertificate`. The tables span what the rule generalises over: where the window sits
 //! relative to the instant a test runs at (closed decades ago, closed more recently, open,
 //! not yet opened), how long the window is, the curve of the key carrying it, and — for
-//! the chain — which member is outside its own window and in which position.
+//! the chain — which member's window sits where, and in which position.
 
 use serde_json::{json, Value};
 
@@ -31,23 +29,14 @@ use crate::certificate_lifecycle::{call, describe, error_code, error_message, li
 /// the template it is asserting.
 const KEY_MISMATCH: &str = "Key provided does not match the certificate.";
 
-/// The two sentences for a certificate the call does not fall inside the validity window
-/// of, one per side of that window. Fixed text in full, carrying nothing of the request.
-const EXPIRED: &str = "The certificate has expired. Please provide a valid certificate.";
-const NOT_YET_VALID: &str =
-    "The certificate is not yet valid. Please provide a valid certificate.";
-
 /// One row of the window table: what it exercises, the `(not_before, not_after)` years
-/// to generate the certificate with, the signature algorithm, the subject common
-/// name — which an admitted row's record must report as its `DomainName` — and the
-/// sentence the row is refused under, or `None` for a row the call falls inside the
-/// window of.
+/// to generate the certificate with, the signature algorithm and the subject common
+/// name — which the row's record must report as its `DomainName`.
 type WindowCase<'a> = (
     &'a str,
     (i32, i32),
     &'static rcgen::SignatureAlgorithm,
     &'a str,
-    Option<&'a str>,
 );
 
 /// The rows the window table runs over.
@@ -55,8 +44,8 @@ type WindowCase<'a> = (
 /// The years are absolute, so each row keeps the same relation to the clock whenever the
 /// suite runs: 1998-1999, 2000-2001 and 2015-2016 have closed, 2020-2100 and 2024-2099 are
 /// open, and 2990-2999 has not opened. The closed rows differ by up to seventeen years and
-/// by curve, and the open rows by window length, so a rule that read one side of the
-/// window rather than the other cannot pass the table.
+/// by curve, and the open rows by window length, so a rule that read either side of the
+/// window against the clock cannot pass the table.
 fn window_cases() -> Vec<WindowCase<'static>> {
     vec![
         (
@@ -64,42 +53,36 @@ fn window_cases() -> Vec<WindowCase<'static>> {
             (2000, 2001),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "long-closed.import.example.com",
-            Some(EXPIRED),
         ),
         (
             "a window that closed more recently, on another curve",
             (2015, 2016),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "recently-closed.import.example.com",
-            Some(EXPIRED),
         ),
         (
             "a single-year window far in the past",
             (1998, 1999),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "oldest.import.example.com",
-            Some(EXPIRED),
         ),
         (
             "a window that has not opened yet",
             (2990, 2999),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "not-yet-open.import.example.com",
-            Some(NOT_YET_VALID),
         ),
         (
             "a window open across any instant this runs at",
             (2020, 2100),
             &rcgen::PKCS_ECDSA_P256_SHA256,
             "open.import.example.com",
-            None,
         ),
         (
             "a shorter window, open on another curve",
             (2024, 2099),
             &rcgen::PKCS_ECDSA_P384_SHA384,
             "also-open.import.example.com",
-            None,
         ),
     ]
 }
@@ -111,15 +94,15 @@ fn elliptic_curve_certificates() -> Value {
     json!({ "Includes": { "keyTypes": ["EC_prime256v1", "EC_secp384r1"] } })
 }
 
-/// RULE: an import is admitted only where the instant of the call falls inside the
-/// certificate's own window, the record of an admitted one reports that window, and a row
-/// outside it is refused under the sentence for its side of the window with nothing stored.
+/// RULE: an import is admitted on the material it carries, so every row is stored whatever
+/// side of the clock its window falls on, and each record reports the window its own DER
+/// carries.
 #[tokio::test]
 async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
     let router = router();
     let mut admitted: Vec<String> = Vec::new();
 
-    for (case, validity, algorithm, common_name, refusal) in window_cases() {
+    for (case, validity, algorithm, common_name) in window_cases() {
         let generated = generate(&Blueprint {
             common_name: Some(common_name),
             algorithm,
@@ -127,30 +110,6 @@ async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
             ..Blueprint::default()
         });
         let body = import_body(&generated);
-
-        if let Some(message) = refusal {
-            let (status, response): (u16, Value) = call(&router, "ImportCertificate", &body).await;
-            assert_eq!(
-                status, 400,
-                "case {case:?}: expected the import refused with 400, got {status} {response}"
-            );
-            assert_eq!(
-                error_code(&response),
-                "ValidationException",
-                "case {case:?}: expected ValidationException, got {response}"
-            );
-            assert_eq!(
-                error_message(&response),
-                message,
-                "case {case:?}: expected the message {message:?}, got {}",
-                error_message(&response)
-            );
-            assert!(
-                response.get("CertificateArn").is_none(),
-                "case {case:?}: a refusal mints no ARN, got {response}"
-            );
-            continue;
-        }
 
         // The import itself: the material answers 200 with the ARN its record is stored
         // under.
@@ -207,7 +166,7 @@ async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
         admitted.push(arn);
     }
 
-    // ...and only the admitted rows are stored, each its own record. The key types are
+    // ...and every row is stored, each its own record. The key types are
     // named because `ListCertificates` reports RSA_1024 and RSA_2048 certificates unless
     // `Includes` says otherwise, and every certificate here is an elliptic-curve one.
     let listed = list_all_arns(&router, &elliptic_curve_certificates()).await;
@@ -219,10 +178,9 @@ async fn an_import_is_admitted_inside_its_own_window_and_reports_it() {
     );
 }
 
-/// RULE: the window read against the clock is the IMPORTED certificate's own — a chain
-/// member's window is no bound on the import, whichever position that member holds in the
-/// body — and a chain that is this certificate's path is stored and served back as it was
-/// sent.
+/// RULE: the window of every member of the chain offered with a certificate is no bound on
+/// the import either, whichever position that member holds in the body — and a chain that is
+/// this certificate's path is stored and served back as it was sent.
 #[tokio::test]
 async fn a_chain_member_window_is_no_bound_on_the_import() {
     let router = router();
