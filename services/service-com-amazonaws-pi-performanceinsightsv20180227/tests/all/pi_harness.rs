@@ -304,3 +304,30 @@ pub fn is_modelled_next_token(token: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'=' || b == b'-')
 }
+
+/// `NextToken` values this service never handed out, each satisfying the
+/// modelled pattern `^[a-zA-Z0-9_=-]+$` and the `length` bound 1..8192 so the
+/// validation stage admits them and the HANDLER is what answers them: two
+/// base64-looking cursors of the shape an SDK paginator carries, a hex token of
+/// the form this crate's paged operations mint, and the shortest and longest
+/// values the length bound admits.
+///
+/// ONE list for every suite that presents a token nothing issued.
+pub fn forged_next_tokens() -> Vec<String> {
+    vec![
+        "Zm9yZ2VkLW1ldHJpY3MtcGFnZS10b2tlbi0wMDAx".to_string(),
+        "c2ltMnJlYWwtbmV2ZXItaXNzdWVkLXRva2Vu".to_string(),
+        "307c6e6f742d612d7265616c2d73636f7065".to_string(),
+        "A".to_string(),
+        "A".repeat(8192),
+    ]
+}
+
+/// The same list with the "no token at all" row in front, so one loop covers a
+/// request that carries no `NextToken` and every request that carries one the
+/// service never issued.
+pub fn absent_then_forged_next_tokens() -> Vec<Option<String>> {
+    let mut rows = vec![None];
+    rows.extend(forged_next_tokens().into_iter().map(Some));
+    rows
+}

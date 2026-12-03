@@ -5,8 +5,8 @@
 //! RULE under test: for every requested metric type, the operation reports the
 //! dimension groups the service publishes for the request's `ServiceType`, each
 //! with the dimensions that group holds — a CAPABILITY catalog, identical for
-//! every data source the account may read, paged by `MaxResults` over the
-//! (metric type, group) records and persisting nothing.
+//! every data source the account may read, answered WHOLE in one response
+//! whatever `MaxResults` and `NextToken` ask for, and persisting nothing.
 //!
 //! The catalog the rows below expect is this service's own model documentation,
 //! stated independently of the handler's copy of it:
@@ -17,12 +17,12 @@
 //! ```
 //!
 //! The recorded unit (`db.load` on `RDS`) is ONE row; the rows vary the metric
-//! list, the metric count, the service type, the data source, the page size and
-//! the `AuthorizedActions` set.
+//! list, the metric count, the service type, the data source, the bound a
+//! caller asks for and the `AuthorizedActions` set.
 
 use serde_json::{json, Value};
 
-use crate::pi_harness::{call, emulator, is_modelled_next_token, Answer};
+use crate::pi_harness::{absent_then_forged_next_tokens, call, emulator, Answer};
 
 /// Which `ServiceType` values the model documents a group for: `ALL` for a group
 /// whose documentation names Amazon DocumentDB among other engines or restricts
@@ -126,10 +126,6 @@ const ONLY_DB_LOAD: &str = concat!(
     "ListAvailableResourceDimensions supports only the db.load metric. ",
     "Set Metrics to [\"db.load\"], and try again.",
 );
-
-/// The whole sentence a `NextToken` this service never issued is refused with, written
-/// out for the same reason.
-const INVALID_TOKEN: &str = "Specify a valid token.";
 
 /// The three values of the modelled `FineGrainedAction` enum.
 const FINE_GRAINED_ACTIONS: &[&str] = &[
@@ -246,7 +242,7 @@ async fn the_published_catalog_is_reported_per_metric_type_and_service_type() {
 
     // The rows differ along what the rule generalises over: the service type
     // (both modelled values), the supported metric type on its own and named
-    // twice, the data source, and the page size (the suite below).
+    // twice, the data source, and the bound a caller asks for (the suite below).
     let metric_lists: Vec<Vec<&str>> = vec![
         vec![DIMENSIONED_METRIC],
         vec![DIMENSIONED_METRIC, DIMENSIONED_METRIC],
@@ -348,101 +344,73 @@ async fn the_published_catalog_is_reported_per_metric_type_and_service_type() {
     }
 }
 
-/// RULE: `MaxResults` pages the (metric type, group) records — the pages
-/// concatenate to exactly the unpaged answer, each record once, and the last page
-/// carries no `NextToken`.
+/// RULE: the published catalog is answered WHOLE in one response — it is the
+/// capability of the addressed data source, not a record set read out of a
+/// store, so `MaxResults` does not truncate it, no `NextToken` is issued, and a
+/// `NextToken` this operation never handed out selects nothing.
 #[tokio::test]
-async fn max_results_pages_the_records_exactly_once_each() {
+async fn the_whole_catalog_is_answered_in_one_page_whatever_max_results_asks() {
     let emulator = emulator();
 
     let metric_lists: &[&[&str]] = &[&["db.load"], &["db.load", "db.load"]];
 
     for service_type in ["RDS", "DOCDB"] {
         for metrics in metric_lists {
-            let unpaged = call(
+            let unbounded = call(
                 &emulator,
                 "ListAvailableResourceDimensions",
                 request(service_type, MONITORED[0], metrics),
             )
             .await;
-            let whole = records(&unpaged);
+            let whole = records(&unbounded);
             assert!(
                 !whole.is_empty(),
                 "case {service_type} / {metrics:?}: expected a non-empty catalog, got {:?}",
-                unpaged.body
+                unbounded.body
             );
 
-            // `MaxResults` is modelled `range 0..25`: both published bounds, a
-            // size of one, and sizes around the record count.
-            for page_size in [0, 1, 2, 3, 7, 11, 24, 25] {
-                let case = format!("{service_type} / {metrics:?} / MaxResults={page_size}");
-                let mut collected: Vec<(String, String, Vec<String>)> = Vec::new();
-                let mut token: Option<String> = None;
-                let mut pages = 0;
-
-                loop {
+            // The rows differ along the two members a caller could bound the
+            // answer with: `MaxResults` (absent, both modelled `range 0..25`
+            // bounds, a size of one and sizes under the record count) and a
+            // `NextToken` nothing issued (absent, or one of the forged forms
+            // the harness lists).
+            for page_size in [None, Some(0), Some(1), Some(2), Some(13), Some(25)] {
+                for token in absent_then_forged_next_tokens() {
+                    let case = format!(
+                        "{service_type} / {metrics:?} / MaxResults={page_size:?} / \
+                         NextToken={:?}",
+                        token.as_deref().map(|token| &token[..token.len().min(16)])
+                    );
                     let mut input = request(service_type, MONITORED[0], metrics);
-                    input["MaxResults"] = json!(page_size);
+                    if let Some(page_size) = page_size {
+                        input["MaxResults"] = json!(page_size);
+                    }
                     if let Some(token) = &token {
                         input["NextToken"] = json!(token);
                     }
-                    let answer =
-                        call(&emulator, "ListAvailableResourceDimensions", input).await;
+                    let answer = call(&emulator, "ListAvailableResourceDimensions", input).await;
                     assert_eq!(
                         answer.status, 200,
-                        "case {case}: expected 200 on page {pages}, got {} {:?}",
+                        "case {case}: expected 200, got {} {:?}",
                         answer.status, answer.body
                     );
-
-                    let page = records(&answer);
-                    if page_size > 0 {
-                        assert!(
-                            page.len() <= page_size,
-                            "case {case}: expected at most {page_size} records on page {pages}, \
-                             got {}",
-                            page.len()
-                        );
-                    }
-                    collected.extend(page);
-                    pages += 1;
-
-                    token = answer
-                        .member("NextToken")
-                        .as_str()
-                        .map(|token| token.to_string());
-                    match &token {
-                        Some(token) => assert!(
-                            is_modelled_next_token(token),
-                            "case {case}: expected a modelled NextToken, got {token:?}"
-                        ),
-                        None => break,
-                    }
+                    assert_eq!(
+                        records(&answer),
+                        whole,
+                        "case {case}: expected the same whole catalog as the unbounded call"
+                    );
                     assert!(
-                        pages <= whole.len() + 1,
-                        "case {case}: paging did not terminate after {pages} pages"
+                        answer.member("NextToken").is_null(),
+                        "case {case}: expected no NextToken, got {:?}",
+                        answer.member("NextToken")
                     );
                 }
-
-                assert_eq!(
-                    collected, whole,
-                    "case {case}: expected the pages to concatenate to the unpaged answer"
-                );
-                let expected_pages = if page_size == 0 {
-                    1
-                } else {
-                    whole.len().div_ceil(page_size)
-                };
-                assert_eq!(
-                    pages, expected_pages,
-                    "case {case}: expected {expected_pages} page(s) for {} records, got {pages}",
-                    whole.len()
-                );
             }
         }
     }
 
-    // One past the published upper bound is refused at the boundary, by the
-    // validation stage rather than by the handler.
+    // One past the published upper bound is still refused at the boundary, by
+    // the validation stage rather than by the handler.
     let mut too_many = request("RDS", MONITORED[0], &["db.load"]);
     too_many["MaxResults"] = json!(26);
     let refused = call(&emulator, "ListAvailableResourceDimensions", too_many).await;
@@ -457,39 +425,6 @@ async fn max_results_pages_the_records_exactly_once_each() {
         "case MaxResults=26: expected the validation stage's refusal, got {:?}",
         refused.body
     );
-
-    // A cursor is bound to the result set it was handed out for: one issued for
-    // a different metric type set is not honoured under another.
-    let mut first = request("RDS", MONITORED[0], &["db.load"]);
-    first["MaxResults"] = json!(1);
-    let first = call(&emulator, "ListAvailableResourceDimensions", first).await;
-    let token = first
-        .member("NextToken")
-        .as_str()
-        .unwrap_or_else(|| panic!("a paged answer carries a cursor, got {:?}", first.body))
-        .to_string();
-    for (case, service_type, identifier, metrics) in [
-        ("another service type", "DOCDB", MONITORED[0], &["db.load"][..]),
-        ("another data source", "RDS", MONITORED[1], &["db.load"][..]),
-    ] {
-        let mut input = request(service_type, identifier, metrics);
-        input["MaxResults"] = json!(1);
-        input["NextToken"] = json!(token);
-        let answer = call(&emulator, "ListAvailableResourceDimensions", input).await;
-        assert_eq!(
-            answer.error_code(),
-            "InvalidArgumentException",
-            "case a cursor reused for {case}: expected InvalidArgumentException, got {} {:?}",
-            answer.status,
-            answer.body
-        );
-        assert_eq!(
-            answer.error_message(),
-            INVALID_TOKEN,
-            "case a cursor reused for {case}: expected the service's token sentence, got {:?}",
-            answer.body
-        );
-    }
 }
 
 /// RULE: a metric type the service publishes no dimensions for is refused with
@@ -686,7 +621,7 @@ async fn listing_the_available_dimensions_persists_nothing() {
         first.status, first.body
     );
 
-    // A paged walk in between, so any cursor bookkeeping would have had its
+    // A bounded call in between, so any cursor bookkeeping would have had its
     // chance to leave a trace.
     let mut paged = request("RDS", identifier, &["db.load"]);
     paged["MaxResults"] = json!(2);

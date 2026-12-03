@@ -47,3 +47,33 @@ In THIS run the three checks never reach those assertions: each aborts in its ow
 2. pi.get_resource_metrics(ServiceType='RDS', Identifier=dbi, MetricQueries=[{'Metric':'db.load.avg'},{'Metric':'db.load.max'}], StartTime=now-10min, EndTime=now, PeriodInSeconds=60, MaxResults=1) -> assert both metric keys are present and 'NextToken' is absent. Repeat the identical call with NextToken='Zm9yZ2VkLW1ldHJpY3MtcGFnZS10b2tlbi0wMDAx' -> assert the same keys, the same AlignedStartTime/AlignedEndTime, the same Identifier and no NextToken.
 3. pi.list_available_resource_dimensions(ServiceType='RDS', Identifier=dbi, Metrics=['db.load']) and then the same call with MaxResults=1 -> assert both answers list the identical set of dimension Groups and neither carries a NextToken.
 4. pi.list_available_resource_metrics(ServiceType='RDS', Identifier=dbi, MetricTypes=['db'], MaxResults=1) and the same call with NextToken='c2ltMnJlYWwtbmV2ZXItaXNzdWVkLXRva2Vu' -> assert one page, the same catalog, no NextToken.
+
+## Resolution
+
+Cause 1 of 1 is FIXED. `GetResourceMetrics`, `ListAvailableResourceDimensions` and
+`ListAvailableResourceMetrics` now answer the whole queried set in one response: the series of
+every `MetricQueries` element, every dimension group of every named metric type, and the whole
+catalog of every named metric type. None of the three issues a `NextToken`, none truncates its
+answer to `MaxResults`, and a `NextToken` presented to one of them — which it never handed out —
+selects nothing, so the same request is answered with the same `Identifier`, the same
+`AlignedStartTime`/`AlignedEndTime` and the same series or catalog with or without it. The
+cursor-scope digest and the page-token decode remain where cursors ARE issued: the operations
+paging a stored record set (`DescribeDimensionKeys`, `ListPerformanceAnalysisReports`,
+`ListPerformanceAnalysisReportRecommendations`), which still refuse a token they did not issue
+with `state::INVALID_PAGE_TOKEN_MESSAGE`. The data-point budget `GetResourceMetrics` holds its
+grid to is now measured against every metric query of the request, and its sentence no longer
+advises `MaxResults`, which can no longer bring a response back inside it.
+
+The rule is pinned by tables in the three suites
+(`tests/all/resource_metrics.rs`, `tests/all/resource_dimensions.rs`,
+`tests/all/available_resource_metrics.rs`), spanning the query/metric-type lists, both
+`ServiceType` values, `MaxResults` absent and on and inside both modelled range bounds, and a
+`NextToken` absent or one of the pattern-valid forgeries the shared harness lists.
+
+NOT part of this issue: all three recorded checks still abort in their own `_source_instance`
+provisioning wait ("the source instance was still 'creating' at its deadline"), which this
+report names as the already-DECLINED Cause 1 of
+`20261127T145356Z-pi-5-net-new-causes-a-performance-insights.md` — the checks' own wait window
+can be zero, so only a zero provisioning span would satisfy their first poll, and a new DB
+instance is never reported available to the first read. The convergence itself stays pinned by
+`core/router/tests/all/pi_source_db_instance_reaches_available.rs`.

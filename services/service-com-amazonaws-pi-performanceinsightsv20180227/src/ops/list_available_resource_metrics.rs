@@ -44,6 +44,17 @@
 //! authorization refusal whatever metric types it names, exactly as
 //! `ListAvailableResourceDimensions` answers its own metric list.
 //!
+//! The catalog is answered WHOLE, in one response: it is the published
+//! capability of the addressed data source rather than a record set read out of
+//! a store, so the metric types the request names are the whole of the answer
+//! and there is never a remainder to continue onto. `MaxResults` does not
+//! truncate it, no `NextToken` is issued, and a `NextToken` presented here —
+//! which this operation never handed out — selects nothing, so the same request
+//! is answered with the same catalog with or without it. The operations that DO
+//! hand out a cursor are the ones paging a stored record set
+//! (`DescribeDimensionKeys`, the analysis-report listings), which refuse a
+//! cursor they did not issue ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -313,26 +324,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // `MaxResults` pages the catalog. A page size of zero could never advance
-        // a cursor, so 0 — which the modelled `range` 0..25 admits — reads as "no
-        // caller-imposed page size".
-        let page_size = match input.max_results {
-            Some(max) if max > 0 => max as usize,
-            _ => available.len(),
-        };
-        let scope = page_scope(&input.service_type, &input.identifier, &requested);
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => match crate::state::decode_page_token(token, &scope) {
-                Some(offset) => offset,
-                None => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
-            },
-        };
-
+        // Every metric of the requested types is answered at once (see the
+        // module docs on `MaxResults` and `NextToken`).
         let metrics: Vec<ResponseResourceMetric> = available
             .iter()
-            .skip(offset)
-            .take(page_size)
             .map(|metric| ResponseResourceMetric {
                 metric: Some(metric.metric.to_string()),
                 description: Some(metric.description.to_string()),
@@ -340,13 +335,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let resumed_at = offset.saturating_add(metrics.len());
-        let next_token = (resumed_at < available.len())
-            .then(|| crate::state::encode_page_token(&scope, resumed_at));
-
         Ok(ListAvailableResourceMetricsOutput {
             metrics: Some(metrics),
-            next_token,
+            // No cursor: the answer above holds the whole catalog of the metric
+            // types the request named, so there is no further page.
+            next_token: None,
         })
     }
 }
@@ -1067,24 +1060,4 @@ fn not_authorized() -> ListAvailableResourceMetricsError {
         message: Some(crate::state::NOT_AUTHORIZED_MESSAGE.to_string()),
     })
     .into()
-}
-
-/// The result set a `NextToken` was handed out for, as a digest: the service
-/// type, the data source and the requested metric types — the members that fix
-/// which metrics are listed and in which order. Hashed so the token stays far
-/// inside the modelled `NextToken` length bound however many types were asked
-/// for.
-fn page_scope(service_type: &str, identifier: &str, requested: &[&MetricTypeCatalog]) -> String {
-    use sha2::Digest as _;
-
-    let mut hasher = sha2::Sha256::new();
-    hasher.update(service_type.as_bytes());
-    hasher.update([0u8]);
-    hasher.update(identifier.as_bytes());
-    hasher.update([0u8]);
-    for catalog in requested {
-        hasher.update(catalog.name.as_bytes());
-        hasher.update([0u8]);
-    }
-    hex::encode(hasher.finalize())
 }

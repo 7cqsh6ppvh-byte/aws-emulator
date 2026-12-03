@@ -44,6 +44,19 @@
 //! refused with the modelled `InvalidArgumentException` before any window
 //! arithmetic runs.
 //!
+//! The answer carries one entry per `MetricQueries` element — the WHOLE queried
+//! set, in one response. Every series this operation reports is computed from
+//! the request and the clock rather than read a record at a time out of a store,
+//! so the request's own query list is the whole of the answer and there is never
+//! a remainder to continue onto: `MaxResults` does not truncate the series set,
+//! no `NextToken` is issued, and a `NextToken` presented here — which this
+//! operation never handed out — selects nothing, so the same request is answered
+//! with the same `Identifier`, the same aligned window and the same series with
+//! or without it. The operations that DO hand out a cursor are the ones paging a
+//! stored record set (`DescribeDimensionKeys`, the analysis-report listings),
+//! which refuse a cursor they did not issue
+//! ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
+//!
 //! A request that addresses no data source this account may see is refused with
 //! the modelled `NotAuthorizedException`, the uniform answer the real service
 //! gives for an absent, another account's or a wrong-`ServiceType` data source
@@ -336,69 +349,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(invalid_argument)?;
 
-        // `MaxResults` pages the metric keys. A page size of zero could never
-        // advance a cursor, so 0 reads as "no caller-imposed page size".
-        let page_size = match input.max_results {
-            Some(max) if max > 0 => max as usize,
-            _ => input.metric_queries.len(),
-        };
-        // The result set a cursor is handed out for: the resource, the effective
-        // period, the REQUESTED window and the metric queries, through the
-        // service's one cursor-scope digest. The requested window rather than
-        // the aligned one, because `AlignedEndTime` moves with the service's
-        // clock (see [`crate::state::aligned_window`]) while the metric-key list
-        // a cursor walks does not — a scope that moved would refuse a cursor the
-        // caller was handed moments earlier.
-        let period_text = window.period.to_string();
-        let requested_start_text = format!(
-            "{}.{}",
-            input.start_time.secs(),
-            input.start_time.subsec_nanos()
-        );
-        let requested_end_text = format!(
-            "{}.{}",
-            input.end_time.secs(),
-            input.end_time.subsec_nanos()
-        );
-        let mut scope_parts: Vec<&str> = vec![
-            &input.service_type,
-            &input.identifier,
-            &period_text,
-            &requested_start_text,
-            &requested_end_text,
-        ];
-        scope_parts.extend(
-            input
-                .metric_queries
-                .iter()
-                .map(|query| query.metric.as_str()),
-        );
-        let scope = crate::state::page_scope(&scope_parts);
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => match crate::state::decode_page_token(token, &scope) {
-                // A cursor this operation issued always resumes INSIDE the
-                // metric-query list (it is handed out only for a page that
-                // stopped short of the end), so an offset at or past the list's
-                // length is not one it issued either — told so, rather than
-                // answered as an empty page that claimed to resume something.
-                Some(offset) if offset < input.metric_queries.len() => offset,
-                _ => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
-            },
-        };
-
-        // How many series this page answers — one per metric key on it. The
-        // grid is the one part of a response whose SIZE the caller chooses, so
-        // the whole response's data-point budget is checked here, before a
-        // single point is allocated. The check is total: it refuses every
-        // window whose own period count is past the budget, whatever the key
-        // count (see [`crate::state::data_point_budget_refusal`]).
-        let keys_on_page = input
-            .metric_queries
-            .len()
-            .saturating_sub(offset)
-            .min(page_size);
-        if let Some(refusal) = crate::state::data_point_budget_refusal(window, keys_on_page) {
+        // How many series the answer carries — one per metric query the request
+        // named, because the whole queried set is answered at once (see the
+        // module docs on `MaxResults` and `NextToken`). The grid is the one part
+        // of a response whose SIZE the caller chooses, so the whole response's
+        // data-point budget is checked here, before a single point is
+        // allocated. The check is total: it refuses every window whose own
+        // period count is past the budget, whatever the key count (see
+        // [`crate::state::data_point_budget_refusal`]).
+        if let Some(refusal) =
+            crate::state::data_point_budget_refusal(window, input.metric_queries.len())
+        {
             return Err(invalid_argument(refusal));
         }
 
@@ -424,8 +385,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let metric_list: Vec<MetricKeyDataPoints> = input
             .metric_queries
             .iter()
-            .skip(offset)
-            .take(page_size)
             .map(|query| MetricKeyDataPoints {
                 key: Some(ResponseResourceMetricKey {
                     metric: query.metric.clone(),
@@ -440,16 +399,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        let resumed_at = offset.saturating_add(metric_list.len());
-        let next_token = (resumed_at < input.metric_queries.len())
-            .then(|| crate::state::encode_page_token(&scope, resumed_at));
-
         Ok(GetResourceMetricsOutput {
             aligned_start_time: Some(::aws_smithy_types::DateTime::from_secs(window.start)),
             aligned_end_time: Some(::aws_smithy_types::DateTime::from_secs(window.end)),
             identifier: Some(input.identifier.clone()),
             metric_list: Some(metric_list),
-            next_token,
+            // No cursor: the answer above holds every series the request asked
+            // for, so there is no further page to continue onto.
+            next_token: None,
         })
     }
 }

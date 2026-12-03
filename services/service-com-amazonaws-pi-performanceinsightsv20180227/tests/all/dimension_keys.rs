@@ -441,42 +441,23 @@ async fn an_unmonitored_data_source_is_refused_as_not_authorized() {
     }
 }
 
-/// RULE: this operation hands out no `NextToken` (there is never a partial
-/// page), so a token presented to it was not issued for the result set it
+/// RULE: this operation hands out no `NextToken` for a result set it answered
+/// whole, so a token presented to it was not issued for the result set it
 /// claims to resume and is refused rather than silently ignored.
 #[tokio::test]
 async fn a_cursor_this_operation_never_issued_is_refused() {
     let emulator = emulator();
 
-    // The rows differ in where the token came from: one this service issued for
-    // a DIFFERENT operation's result set, and one that is merely inside the
-    // modelled `NextToken` pattern.
+    // The rows differ in the FORM of the token nothing issued: the shared list
+    // of pattern-valid forgeries (base64-looking, hex of this service's own
+    // cursor form, the shortest and the longest the member admits), plus one
+    // carrying the pattern's remaining characters.
     let t0 = past_start(3_600);
-    let mut paged = json!({
-        "ServiceType": "RDS",
-        "Identifier": IDENTIFIER,
-        "MetricQueries": [{"Metric": "db.load.avg"}, {"Metric": "db.sampledload.avg"}],
-        "StartTime": t0,
-        "EndTime": t0 + 3_600,
-        "PeriodInSeconds": 3_600,
-    });
-    paged["MaxResults"] = json!(1);
-    let issued_elsewhere = call(&emulator, "GetResourceMetrics", paged)
-        .await
-        .member("NextToken")
-        .as_str()
-        .expect("a truncated GetResourceMetrics page hands back a cursor")
-        .to_string();
+    let mut tokens = crate::pi_harness::forged_next_tokens();
+    tokens.push("abc123_=-".to_string());
 
-    for (label, token) in [
-        ("a cursor issued for another operation", issued_elsewhere),
-        ("a pattern-valid token nothing issued", "abc123_=-".to_string()),
-        ("a hex token of the service's own form", "307c6e6f74".to_string()),
-        (
-            "a long pattern-valid token nothing issued",
-            "A".repeat(512),
-        ),
-    ] {
+    for token in tokens {
+        let label = &token[..token.len().min(16)];
         let mut input =
             dimension_keys_input(IDENTIFIER, "db.sql", "db.load.avg", t0, t0 + 3_600, Some(60));
         input["NextToken"] = json!(token);

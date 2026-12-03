@@ -13,20 +13,20 @@
 //! publish, are refused with the modelled `InvalidArgumentException`; a data
 //! source the account does not monitor is refused with the modelled
 //! `NotAuthorizedException`; and because availability is a published property
-//! rather than a measurement, the answer is the same every time and `MaxResults`
-//! /`NextToken` page it so every metric is visited exactly once.
+//! rather than a measurement, the answer is the same every time and is answered
+//! WHOLE in one response whatever `MaxResults` and `NextToken` ask for.
 //!
 //! Each table below spans the class the rule generalises over — both
 //! `ServiceType` values, every published metric type, requests naming one type,
-//! several types and a repeated type, and every page size on and around the
-//! modelled `MaxResults` bounds. The metric type the recorded unit asks for is
+//! several types and a repeated type, and every bound on and around the
+//! modelled `MaxResults` range. The metric type the recorded unit asks for is
 //! ONE row among them.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::pi_harness::{
-    call, emulator, emulator_with_engine, is_modelled_next_token, register_data_source,
+    absent_then_forged_next_tokens, call, emulator, emulator_with_engine, register_data_source,
 };
 
 /// A data source addressed by an immutable DB resource id, so the service's
@@ -34,8 +34,8 @@ use crate::pi_harness::{
 /// `Identifier` member: "specify db-ABCDEFGHIJKLMNOPQRSTU1VW2X").
 const IDENTIFIER: &str = "db-ABCDEFGHIJKLMNOPQRSTU1VW2X";
 
-/// A second monitored data source, for the rows that check a cursor is bound to
-/// the result set it was handed out for.
+/// A second monitored data source, for the rows that check every data source
+/// answers its own whole catalog.
 const OTHER_IDENTIFIER: &str = "cluster-ABCDEFGHIJKL";
 
 /// A monitored data source owned by Amazon DocumentDB, for the rows that address
@@ -269,8 +269,8 @@ async fn each_published_metric_type_answers_its_catalog() {
                 "case {case}: expected every metric listed once, got {names:?}"
             );
 
-            // The whole catalog fits in one answer when the caller imposes no page
-            // size, so there is nothing left to resume from.
+            // The whole catalog is answered in one response, so there is
+            // nothing left to resume from.
             assert!(
                 answer.member("NextToken").is_null(),
                 "case {case}: expected no NextToken on a complete answer, got {:?}",
@@ -382,25 +382,32 @@ async fn several_metric_types_answer_their_catalogs_in_order() {
     }
 }
 
-/// RULE: `MaxResults` bounds a page and `NextToken` resumes after it, so paging
-/// visits every metric of the result set exactly once, in the unpaged order, and
-/// a cursor is handed out only while metrics remain.
+/// RULE: the published catalog is answered WHOLE in one response — availability
+/// is the addressed data source's published capability rather than a record set
+/// read out of a store, so `MaxResults` does not truncate the answer, no
+/// `NextToken` is issued, and a `NextToken` this operation never handed out
+/// selects nothing.
 #[tokio::test]
-async fn paging_visits_every_metric_exactly_once() {
+async fn the_whole_catalog_is_answered_in_one_response_whatever_bounds_it_carries() {
     let emulator = monitored_emulator();
 
-    // The rows differ along the page size — including both published
-    // `MaxResults` bounds, 0 and 25 — and along the result set being paged.
+    // The rows differ along the result set asked for, the bound asked for
+    // (`MaxResults` absent, both published bounds of the modelled range 0..25,
+    // and sizes well under the catalog's size) and the cursor presented (absent,
+    // or one of the tokens nothing issued).
     for metric_types in [vec!["os"], vec!["db"], vec!["db", "os"]] {
         let expected = whole_catalog(&emulator, "RDS", &metric_types).await;
+        assert!(
+            !expected.is_empty(),
+            "case {metric_types:?}: expected a non-empty catalog to bound"
+        );
 
-        for page_size in [0_i64, 1, 2, 3, 7, 24, 25] {
-            let case = format!("{metric_types:?} / MaxResults={page_size}");
-            let mut seen: Vec<String> = Vec::new();
-            let mut token: Option<String> = None;
-            // Bounded: each page carries at least one metric when a page size is
-            // imposed, and the whole catalog when it is not.
-            for _ in 0..=expected.len() {
+        for page_size in [None, Some(0_i64), Some(1), Some(2), Some(7), Some(25)] {
+            for token in absent_then_forged_next_tokens() {
+                let case = format!(
+                    "{metric_types:?} / MaxResults={page_size:?} / NextToken={:?}",
+                    token.as_deref().map(|token| &token[..token.len().min(16)])
+                );
                 let answer = call(
                     &emulator,
                     "ListAvailableResourceMetrics",
@@ -408,7 +415,7 @@ async fn paging_visits_every_metric_exactly_once() {
                         "RDS",
                         IDENTIFIER,
                         &metric_types,
-                        Some(page_size),
+                        page_size,
                         token.as_deref(),
                     ),
                 )
@@ -418,47 +425,61 @@ async fn paging_visits_every_metric_exactly_once() {
                     "case {case}: expected 200, got {} {:?}",
                     answer.status, answer.body
                 );
-
-                let page = metric_names(&answer.body);
-                if page_size > 0 {
-                    assert!(
-                        page.len() <= page_size as usize,
-                        "case {case}: expected at most {page_size} metrics in a page, \
-                         got {page:?}"
-                    );
-                }
-                seen.extend(page);
-
-                match answer.member("NextToken").as_str() {
-                    Some(next) => {
-                        assert!(
-                            is_modelled_next_token(next),
-                            "case {case}: expected a modelled NextToken, got {next:?}"
-                        );
-                        assert!(
-                            seen.len() < expected.len(),
-                            "case {case}: expected no cursor once every metric was \
-                             answered, got {next:?}"
-                        );
-                        token = Some(next.to_string());
-                    }
-                    None => {
-                        token = None;
-                        break;
-                    }
-                }
+                assert_eq!(
+                    metric_names(&answer.body),
+                    expected,
+                    "case {case}: expected the whole catalog in one response, got {:?}",
+                    answer.body
+                );
+                assert!(
+                    answer.member("NextToken").is_null(),
+                    "case {case}: expected no NextToken, got {:?}",
+                    answer.member("NextToken")
+                );
             }
-
-            assert!(
-                token.is_none(),
-                "case {case}: expected paging to finish, still holding {token:?}"
-            );
-            assert_eq!(
-                seen, expected,
-                "case {case}: expected paging to visit the whole catalog once, in order, \
-                 got {seen:?}"
-            );
         }
+    }
+
+    // And across the pairs a cursor could have been replayed between: each
+    // (ServiceType, Identifier) pair answers its own whole catalog, bounded or
+    // not, with no cursor.
+    let forged = absent_then_forged_next_tokens()
+        .into_iter()
+        .flatten()
+        .next()
+        .expect("the harness lists at least one token nothing issued");
+    for (case, service_type, identifier) in [
+        ("another data source", "RDS", OTHER_IDENTIFIER),
+        ("a DocumentDB data source", "DOCDB", DOCDB_IDENTIFIER),
+    ] {
+        let unbounded = call(
+            &emulator,
+            "ListAvailableResourceMetrics",
+            list_input(service_type, identifier, &["os"], None, None),
+        )
+        .await;
+        let bounded = call(
+            &emulator,
+            "ListAvailableResourceMetrics",
+            list_input(service_type, identifier, &["os"], Some(1), Some(&forged)),
+        )
+        .await;
+        assert_eq!(
+            bounded.status, 200,
+            "case {case}: expected 200, got {} {:?}",
+            bounded.status, bounded.body
+        );
+        assert_eq!(
+            metric_names(&bounded.body),
+            metric_names(&unbounded.body),
+            "case {case}: expected the same whole catalog as the unbounded call, got {:?}",
+            bounded.body
+        );
+        assert!(
+            bounded.member("NextToken").is_null(),
+            "case {case}: expected no NextToken, got {:?}",
+            bounded.member("NextToken")
+        );
     }
 }
 
@@ -488,83 +509,6 @@ async fn a_page_size_past_the_published_bound_is_refused() {
             answer.body
         );
     }
-}
-
-/// RULE: a cursor is bound to the result set it was handed out for, so a token
-/// replayed against another service type, data source or metric type set — or
-/// one this service never issued — is refused with the modelled
-/// `InvalidArgumentException`.
-#[tokio::test]
-async fn a_cursor_from_another_result_set_is_refused() {
-    let emulator = monitored_emulator();
-
-    let first = call(
-        &emulator,
-        "ListAvailableResourceMetrics",
-        list_input("RDS", IDENTIFIER, &["os"], Some(2), None),
-    )
-    .await;
-    let token = first
-        .member("NextToken")
-        .as_str()
-        .unwrap_or_else(|| panic!("a bounded first page carries a cursor, got {:?}", first.body))
-        .to_string();
-
-    // Each row is a request the cursor was NOT issued for, plus a token this
-    // service never issued at all.
-    let cases: Vec<(&str, Value)> = vec![
-        (
-            "another data source",
-            list_input("RDS", OTHER_IDENTIFIER, &["os"], Some(2), Some(&token)),
-        ),
-        (
-            "another service type",
-            list_input("DOCDB", IDENTIFIER, &["os"], Some(2), Some(&token)),
-        ),
-        (
-            "another metric type set",
-            list_input("RDS", IDENTIFIER, &["os", "db"], Some(2), Some(&token)),
-        ),
-        (
-            "a token this service never issued",
-            list_input("RDS", IDENTIFIER, &["os"], Some(2), Some("ZZZZ")),
-        ),
-    ];
-
-    for (label, input) in cases {
-        let answer = call(&emulator, "ListAvailableResourceMetrics", input).await;
-        assert_eq!(
-            answer.status, 400,
-            "case {label}: expected 400, got {} {:?}",
-            answer.status, answer.body
-        );
-        assert_eq!(
-            answer.error_code(),
-            "InvalidArgumentException",
-            "case {label}: expected InvalidArgumentException, got {:?}",
-            answer.body
-        );
-    }
-
-    // The cursor still resumes the result set it WAS issued for.
-    let resumed = call(
-        &emulator,
-        "ListAvailableResourceMetrics",
-        list_input("RDS", IDENTIFIER, &["os"], Some(2), Some(&token)),
-    )
-    .await;
-    assert_eq!(
-        resumed.status, 200,
-        "case the issuing result set: expected 200, got {} {:?}",
-        resumed.status, resumed.body
-    );
-    let first_page = metric_names(&first.body);
-    let second_page = metric_names(&resumed.body);
-    assert!(
-        !second_page.is_empty() && second_page.iter().all(|m| !first_page.contains(m)),
-        "case the issuing result set: expected the metrics after the first page, \
-         got {second_page:?} after {first_page:?}"
-    );
 }
 
 /// RULE: a metric type Performance Insights does not publish, and one the

@@ -880,8 +880,9 @@ const PERIOD_CHOICE_MAX_POINTS: i64 = 200;
 /// period is 100-200 — so a client charting a series never meets it. A request
 /// past it is refused with the operation's modelled `InvalidArgumentException`,
 /// never answered with a truncated grid a client could not tell from a complete
-/// one, and the refusal names the two request members that bring it back inside
-/// the budget (`MaxResults`, which pages the keys, and `PeriodInSeconds`).
+/// one, and the refusal names the request members that bring it back inside the
+/// budget (`MetricQueries`, whose length is the number of series, the window,
+/// and `PeriodInSeconds`).
 pub const MAX_DATA_POINTS_PER_RESPONSE: i64 = 100_000;
 
 /// The window a time-series request reports back: the effective period, the
@@ -1022,15 +1023,14 @@ pub fn aligned_window(
 ///
 /// Asked BEFORE any point is built, so a request past the budget allocates
 /// nothing: the grid is the one thing in this service whose size a caller
-/// chooses, and `MaxResults` bounds the number of metric KEYS rather than the
-/// points under each of them.
+/// chooses, and it is the request's own query list and window that choose it.
 ///
 /// The budget is taken against AT LEAST ONE series, whatever `series` says,
-/// because that is what makes it total: a page carrying no key at all still
-/// computes the window, and `periods × 0` would be inside any budget however
-/// wide the window a caller asked for. So this answers `Some` for every window
-/// whose own period count is past the budget, and a caller that proceeds on
-/// `None` knows `window.period_count()` fits it.
+/// because that is what makes it total: an answer carrying no series at all
+/// still computes the window, and `periods × 0` would be inside any budget
+/// however wide the window a caller asked for. So this answers `Some` for every
+/// window whose own period count is past the budget, and a caller that proceeds
+/// on `None` knows `window.period_count()` fits it.
 pub fn data_point_budget_refusal(window: AlignedWindow, series: usize) -> Option<String> {
     let series = series.max(1);
     let periods = window.period_count();
@@ -1039,8 +1039,8 @@ pub fn data_point_budget_refusal(window: AlignedWindow, series: usize) -> Option
         format!(
             "this request asks for {series} series of {periods} data points each, {points} in \
              all; this emulator materialises at most {MAX_DATA_POINTS_PER_RESPONSE} data points \
-             per response, so page the metric queries with MaxResults, ask for a shorter window, \
-             or ask for a coarser PeriodInSeconds."
+             per response, so ask for fewer MetricQueries, a shorter window, or a coarser \
+             PeriodInSeconds."
         )
     })
 }

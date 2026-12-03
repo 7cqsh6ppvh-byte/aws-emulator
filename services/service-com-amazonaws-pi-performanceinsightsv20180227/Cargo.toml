@@ -21,8 +21,9 @@ bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-# Digest behind the minted `AnalysisReportId` suffix and behind the
-# `GetResourceMetrics` pagination scope.
+# Digest behind the minted `AnalysisReportId` suffix and behind the pagination
+# scope of the operations that page a stored record set (`DescribeDimensionKeys`,
+# the analysis-report listings).
 sha2 = { workspace = true }
 # Hex for the report-id suffix and for the opaque, self-describing `NextToken`
 # (hex stays inside the modelled `^[a-zA-Z0-9_=-]+$` pattern).

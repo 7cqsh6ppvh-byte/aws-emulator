@@ -27,6 +27,17 @@
 //! that names no action at all. Nothing is invented for it and nothing is
 //! silently dropped.
 //!
+//! The catalog is answered WHOLE, in one response: it is the published
+//! capability of the addressed data source rather than a record set read out of
+//! a store, so the metric types the request names are the whole of the answer
+//! and there is never a remainder to continue onto. `MaxResults` does not
+//! truncate it, no `NextToken` is issued, and a `NextToken` presented here —
+//! which this operation never handed out — selects nothing, so the same request
+//! is answered with the same groups with or without it. The operations that DO
+//! hand out a cursor are the ones paging a stored record set
+//! (`DescribeDimensionKeys`, the analysis-report listings), which refuse a
+//! cursor they did not issue ([`crate::state::INVALID_PAGE_TOKEN_MESSAGE`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -231,11 +242,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // The records this response pages over: one per (metric type, dimension
-        // group) pair, in the order the request named the metric types and the
-        // catalog lists the groups. `MaxResults` tops out at 25 while `Metrics`
-        // holds at most 5 entries, so the GROUP is the record a page is measured
-        // in — paging per metric type could never fill a page.
+        // The records the answer carries: one per (metric type, dimension group)
+        // pair, in the order the request named the metric types and the catalog
+        // lists the groups. Every one of them is answered at once (see the
+        // module docs on `MaxResults` and `NextToken`).
         let records: Vec<(&str, &DimensionGroupSpec)> = metric_types
             .iter()
             .flat_map(|metric| {
@@ -246,40 +256,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .collect();
 
-        // A page size of zero could never advance a cursor, so 0 reads as "no
-        // caller-imposed page size" — the same reading `GetResourceMetrics` gives
-        // this member.
-        let page_size = match input.max_results {
-            Some(max) if max > 0 => max as usize,
-            _ => records.len(),
-        };
-        // The result set a cursor is handed out for: the data source and the
-        // metric types whose groups the page sequence enumerates.
-        // `AuthorizedActions` is deliberately NOT part of it — every Performance
-        // Insights action is authorized for the caller here, so naming more or
-        // fewer of them selects the same records and a cursor stays valid across
-        // the change.
-        let mut scope_parts: Vec<&str> = vec![&input.service_type, &input.identifier];
-        scope_parts.extend_from_slice(&metric_types);
-        let scope = crate::state::page_scope(&scope_parts);
-        let offset = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => match crate::state::decode_page_token(token, &scope) {
-                // A cursor is only ever handed out for a position this request's
-                // records still hold, so one naming a position past them did not
-                // come from this service either, however well its scope digests.
-                Some(offset) if offset < records.len() => offset,
-                _ => return Err(invalid_argument(crate::state::INVALID_PAGE_TOKEN_MESSAGE)),
-            },
-        };
-
-        // Collapse the page's records back into one `MetricDimensionGroups` per
-        // metric type, so a page that straddles two metric types reports each
-        // type once with the groups of that type the page holds.
+        // One `MetricDimensionGroups` per metric type, carrying every dimension
+        // group that type can be queried by on the addressed data source.
         let mut metric_dimensions: Vec<MetricDimensionGroups> = Vec::new();
-        let mut page_len = 0usize;
-        for (metric, spec) in records.iter().skip(offset).take(page_size) {
-            page_len += 1;
+        for (metric, spec) in &records {
             let detail = DimensionGroupDetail {
                 group: Some(spec.group.to_string()),
                 dimensions: Some(
@@ -303,13 +283,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let resumed_at = offset.saturating_add(page_len);
-        let next_token = (resumed_at < records.len())
-            .then(|| crate::state::encode_page_token(&scope, resumed_at));
-
         Ok(ListAvailableResourceDimensionsOutput {
             metric_dimensions: Some(metric_dimensions),
-            next_token,
+            // No cursor: the answer above holds every dimension group of every
+            // metric type the request named, so there is no further page.
+            next_token: None,
         })
     }
 }

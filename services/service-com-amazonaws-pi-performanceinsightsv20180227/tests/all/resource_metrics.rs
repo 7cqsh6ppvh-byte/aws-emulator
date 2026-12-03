@@ -13,16 +13,13 @@
 //! `AlignedStartTime` across the requested window, never past the latest
 //! boundary the service holds, and `PeriodAlignment` decides whether a point is
 //! stamped with its period's start or its end (`END_TIME` by default); one
-//! `MetricList` entry per `MetricQueries` element; and a repeated call answers
-//! the same series because nothing is stored.
+//! `MetricList` entry per `MetricQueries` element, the whole queried set in one
+//! response; and a repeated call answers the same series because nothing is
+//! stored.
 
 use serde_json::{json, Value};
 
-use crate::pi_harness::{call, emulator, is_modelled_next_token};
-
-/// The whole sentence a `NextToken` this service never issued is refused with, written
-/// out here rather than read off the handler so a reworded refusal fails this suite.
-const INVALID_TOKEN: &str = "Specify a valid token.";
+use crate::pi_harness::{absent_then_forged_next_tokens, call, emulator};
 
 /// The granularities `PeriodInSeconds` documents: 1 (one second), 60 (one
 /// minute), 300 (five minutes), 3600 (one hour), 86400 (twenty-four hours).
@@ -119,6 +116,24 @@ fn data_points(answer: &Value, index: usize) -> Vec<Value> {
         .and_then(|entry| entry.get("DataPoints"))
         .and_then(Value::as_array)
         .cloned()
+        .unwrap_or_default()
+}
+
+/// The `MetricList` entries' metric keys, in the order answered.
+fn metric_keys(answer: &Value) -> Vec<&str> {
+    answer
+        .get("MetricList")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|entry| {
+                    entry
+                        .get("Key")
+                        .and_then(|key| key.get("Metric"))
+                        .and_then(Value::as_str)
+                })
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -362,84 +377,119 @@ async fn every_metric_key_carries_the_same_grid() {
     }
 }
 
-/// RULE: a cursor this operation did not issue is refused — including one whose
-/// scope it would accept but whose offset is at or past the metric-query list,
-/// which it never hands out. A refusal is what keeps the answer's SIZE bounded
-/// by the budget: an out-of-range offset must not be answered as an empty page
-/// over an arbitrarily wide window.
+/// RULE: the queried series set is answered WHOLE in one response — every
+/// series is computed from the request and the clock rather than read a record
+/// at a time out of a store, so `MaxResults` does not truncate the set, no
+/// `NextToken` is issued, and a `NextToken` this operation never handed out
+/// selects nothing: the same request is answered with the same identifier, the
+/// same aligned window and the same series with or without it.
 #[tokio::test]
-async fn a_cursor_whose_offset_is_past_the_query_list_is_refused() {
+async fn the_whole_queried_series_set_is_answered_in_one_response() {
     let emulator = emulator();
-    let metrics = ["db.load.avg", "db.sampledload.avg"];
 
-    // A legitimately paged request, to obtain a cursor whose scope IS this
-    // request's. The cursor is `hex("<offset>|<scope>")`, so the rows below
-    // rewrite only the offset and keep the scope the service accepted.
-    let t0 = past_start(3_600);
-    let mut paged = metrics_input(IDENTIFIER, &metrics, t0, t0 + 3_600, Some(60), None);
-    paged["MaxResults"] = json!(1);
-    let issued = call(&emulator, "GetResourceMetrics", paged.clone())
-        .await
-        .member("NextToken")
-        .as_str()
-        .expect("a truncated page hands back a cursor")
-        .to_string();
-    let decoded = String::from_utf8(hex::decode(&issued).expect("the cursor is hex"))
-        .expect("the cursor is UTF-8");
-    let scope = decoded
-        .split_once('|')
-        .expect("the cursor carries an offset and a scope")
-        .1
-        .to_string();
+    // The rows differ along the query list the rule generalises over: one
+    // metric, the two the recorded unit asks for, and five.
+    let query_lists: &[&[&str]] = &[
+        &["db.load.avg"],
+        &["db.load.avg", "db.load.max"],
+        &[
+            "db.load.avg",
+            "db.sampledload.avg",
+            "os.cpuUtilization.total.avg",
+            "db.Transactions.xact_commit.avg",
+            "db.SQL.Innodb_rows_read.avg",
+        ],
+    ];
 
-    // The rows differ in how far past the two-query list the offset sits.
-    for offset in [2_usize, 3, 99, usize::MAX] {
-        let crafted = hex::encode(format!("{offset}|{scope}"));
-        let mut input = paged.clone();
-        input["NextToken"] = json!(crafted);
-        let answer = call(&emulator, "GetResourceMetrics", input).await;
+    for metrics in query_lists {
+        // A window wholly in the past, so the series the grid holds is fixed by
+        // the request and only `AlignedEndTime` tracks the service's clock.
+        let t0 = past_start(3_600);
+        let unbounded = call(
+            &emulator,
+            "GetResourceMetrics",
+            metrics_input(IDENTIFIER, metrics, t0, t0 + 3_600, Some(60), None),
+        )
+        .await;
         assert_eq!(
-            answer.error_code(),
-            "InvalidArgumentException",
-            "case offset={offset}: expected InvalidArgumentException, got {} {:?}",
-            answer.status,
-            answer.body
+            unbounded.status, 200,
+            "case {metrics:?} unbounded: expected 200, got {} {:?}",
+            unbounded.status, unbounded.body
         );
-        assert!(
-            answer.member("MetricList").is_null(),
-            "case offset={offset}: expected no MetricList in a refusal, got {:?}",
-            answer.body
-        );
-        // One sentence for the rule, on every operation that pages: it names
-        // neither the token nor the result set it was presented to.
-        assert_eq!(
-            answer.error_message(),
-            INVALID_TOKEN,
-            "case offset={offset}: expected the service's token sentence, got {:?}",
-            answer.body
-        );
+
+        // The rows differ along the two members a caller could bound the answer
+        // with: `MaxResults` (absent, both published bounds of the modelled
+        // range 0..25, and sizes under the query count) and a `NextToken`
+        // nothing issued (absent, or one of the forged forms the harness lists).
+        for page_size in [None, Some(0), Some(1), Some(2), Some(25)] {
+            for token in absent_then_forged_next_tokens() {
+                let case = format!(
+                    "{metrics:?} / MaxResults={page_size:?} / NextToken={:?}",
+                    token.as_deref().map(|token| &token[..token.len().min(16)])
+                );
+                let mut input =
+                    metrics_input(IDENTIFIER, metrics, t0, t0 + 3_600, Some(60), None);
+                if let Some(page_size) = page_size {
+                    input["MaxResults"] = json!(page_size);
+                }
+                if let Some(token) = &token {
+                    input["NextToken"] = json!(token);
+                }
+                let answer = call(&emulator, "GetResourceMetrics", input).await;
+                assert_eq!(
+                    answer.status, 200,
+                    "case {case}: expected 200, got {} {:?}",
+                    answer.status, answer.body
+                );
+                assert_eq!(
+                    metric_keys(&answer.body),
+                    metrics.to_vec(),
+                    "case {case}: expected one entry per query, in request order, got {:?}",
+                    answer.body
+                );
+                for member in ["Identifier", "AlignedStartTime", "MetricList"] {
+                    assert_eq!(
+                        answer.member(member),
+                        unbounded.member(member),
+                        "case {case}: expected the same {member} as the unbounded call, got \
+                         {:?} against {:?}",
+                        answer.member(member),
+                        unbounded.member(member)
+                    );
+                }
+                // `AlignedEndTime` is the latest period boundary the service
+                // HOLDS metrics through — its own clock floored to the period —
+                // so a later call may only carry it forward, never back.
+                assert!(
+                    answer.member("AlignedEndTime").as_i64()
+                        >= unbounded.member("AlignedEndTime").as_i64(),
+                    "case {case}: expected the end bound to track the clock forward, got {:?} \
+                     after {:?}",
+                    answer.member("AlignedEndTime"),
+                    unbounded.member("AlignedEndTime")
+                );
+                assert!(
+                    answer.member("NextToken").is_null(),
+                    "case {case}: expected no NextToken, got {:?}",
+                    answer.member("NextToken")
+                );
+            }
+        }
     }
 
-    // The offset the service DID issue still resumes the page.
-    let mut resumed = paged;
-    resumed["NextToken"] = json!(issued);
-    let answer = call(&emulator, "GetResourceMetrics", resumed).await;
+    // One past the published upper bound is still refused at the boundary, by
+    // the validation stage rather than by the handler.
+    let t0 = past_start(3_600);
+    let mut too_many =
+        metrics_input(IDENTIFIER, &["db.load.avg"], t0, t0 + 3_600, Some(60), None);
+    too_many["MaxResults"] = json!(26);
+    let refused = call(&emulator, "GetResourceMetrics", too_many).await;
     assert_eq!(
-        answer.status, 200,
-        "case the issued cursor: expected 200, got {} {:?}",
-        answer.status, answer.body
-    );
-    assert_eq!(
-        answer
-            .member("MetricList")
-            .as_array()
-            .and_then(|list| list.first())
-            .and_then(|entry| entry.get("Key"))
-            .and_then(|key| key.get("Metric"))
-            .and_then(Value::as_str),
-        Some(metrics[1]),
-        "case the issued cursor: expected the second metric's page, got {:?}",
-        answer.body
+        refused.error_code(),
+        "ValidationException",
+        "case MaxResults=26: expected the validation stage's refusal, got {} {:?}",
+        refused.status,
+        refused.body
     );
 }
 
@@ -447,9 +497,9 @@ async fn a_cursor_whose_offset_is_past_the_query_list_is_refused() {
 /// the modelled 400, never answered with a truncated series a client could not
 /// tell from a complete one. The budget is this emulator's own (one data point
 /// per period per metric key has to fit in memory), so what is pinned here is
-/// the SHAPE of the answer at the bound: served at it, refused past it, taken
-/// over the WHOLE response rather than per series, and paged back inside the
-/// bound by `MaxResults`.
+/// the SHAPE of the answer at the bound: served at it, refused past it, and
+/// taken over the WHOLE response rather than per series — `MaxResults` cannot
+/// bring a request back inside it, because the whole queried set is answered.
 #[tokio::test]
 async fn a_response_past_the_emulators_data_point_budget_is_refused() {
     let emulator = emulator();
@@ -513,56 +563,35 @@ async fn a_response_past_the_emulators_data_point_budget_is_refused() {
     }
 
     // The budget is over the whole response: a window half the budget wide is
-    // served for one metric key and refused for three, and `MaxResults` pages
-    // it back inside.
+    // served for one metric key and refused for three, whatever `MaxResults`
+    // asks for — a caller cannot bound its way back inside a budget the whole
+    // queried set is measured against.
     let half = budget / 2;
     let half_window_start = past_start(half * 60);
     for (keys, expected_status) in [(1_usize, 200), (2, 200), (3, 400)] {
         let metrics: Vec<String> = (0..keys).map(|index| format!("db.sql.stat{index}.avg")).collect();
         let metrics: Vec<&str> = metrics.iter().map(String::as_str).collect();
-        let answer = call(
-            &emulator,
-            "GetResourceMetrics",
-            metrics_input(
+        for page_size in [None, Some(1), Some(25)] {
+            let mut input = metrics_input(
                 IDENTIFIER,
                 &metrics,
                 half_window_start,
                 half_window_start + half * 60,
                 Some(60),
                 None,
-            ),
-        )
-        .await;
-        assert_eq!(
-            answer.status, expected_status,
-            "case {keys} series of {half} points: expected {expected_status}, got {} {:?}",
-            answer.status, answer.body
-        );
+            );
+            if let Some(page_size) = page_size {
+                input["MaxResults"] = json!(page_size);
+            }
+            let answer = call(&emulator, "GetResourceMetrics", input).await;
+            assert_eq!(
+                answer.status, expected_status,
+                "case {keys} series of {half} points / MaxResults={page_size:?}: expected \
+                 {expected_status}, got {} {:?}",
+                answer.status, answer.body
+            );
+        }
     }
-
-    let metrics: Vec<String> = (0..3).map(|index| format!("db.sql.stat{index}.avg")).collect();
-    let metrics: Vec<&str> = metrics.iter().map(String::as_str).collect();
-    let mut paged = metrics_input(
-        IDENTIFIER,
-        &metrics,
-        half_window_start,
-        half_window_start + half * 60,
-        Some(60),
-        None,
-    );
-    paged["MaxResults"] = json!(1);
-    let answer = call(&emulator, "GetResourceMetrics", paged).await;
-    assert_eq!(
-        answer.status, 200,
-        "case the same request paged to one key: expected 200, got {} {:?}",
-        answer.status, answer.body
-    );
-    assert_eq!(
-        answer.member("MetricList").as_array().map(Vec::len),
-        Some(1),
-        "case the same request paged to one key: expected one entry, got {:?}",
-        answer.body
-    );
 }
 
 /// RULE: with no `PeriodInSeconds` the service picks the finest documented
@@ -838,131 +867,6 @@ async fn repeating_the_same_request_answers_the_same_series() {
             series.len()
         );
     }
-}
-
-/// RULE: `MaxResults` pages the metric keys, and the cursor resumes exactly
-/// where the page stopped.
-#[tokio::test]
-async fn max_results_pages_the_metric_keys_exactly_once() {
-    let emulator = emulator();
-    let metrics = [
-        "db.load.avg",
-        "db.sampledload.avg",
-        "os.cpuUtilization.total.avg",
-        "db.Transactions.xact_commit.avg",
-        "db.SQL.Innodb_rows_read.avg",
-    ];
-
-    for page_size in [1, 2, 3, 5, 6, 25] {
-        let t0 = past_start(3_600);
-        let mut seen: Vec<String> = Vec::new();
-        let mut next_token: Option<String> = None;
-        let mut pages = 0;
-
-        loop {
-            let mut input = metrics_input(
-                IDENTIFIER,
-                &metrics,
-                t0,
-                t0 + 3_600,
-                Some(3_600),
-                Some("END_TIME"),
-            );
-            input["MaxResults"] = json!(page_size);
-            if let Some(token) = &next_token {
-                input["NextToken"] = json!(token);
-            }
-
-            let answer = call(&emulator, "GetResourceMetrics", input).await;
-            assert_eq!(
-                answer.status, 200,
-                "case page_size={page_size} page {pages}: expected 200, got {} {:?}",
-                answer.status, answer.body
-            );
-            let page = answer
-                .member("MetricList")
-                .as_array()
-                .cloned()
-                .unwrap_or_default();
-            assert!(
-                page.len() <= page_size,
-                "case page_size={page_size} page {pages}: expected at most {page_size} entries, \
-                 got {}",
-                page.len()
-            );
-            for entry in &page {
-                seen.push(
-                    entry
-                        .get("Key")
-                        .and_then(|key| key.get("Metric"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                );
-            }
-
-            next_token = answer
-                .member("NextToken")
-                .as_str()
-                .map(ToString::to_string);
-            if let Some(token) = &next_token {
-                assert!(
-                    is_modelled_next_token(token),
-                    "case page_size={page_size} page {pages}: expected a NextToken matching \
-                     ^[a-zA-Z0-9_=-]+$, got {token:?}"
-                );
-            }
-            pages += 1;
-            if next_token.is_none() || pages > 10 {
-                break;
-            }
-        }
-
-        assert_eq!(
-            seen,
-            metrics.to_vec(),
-            "case page_size={page_size}: expected every metric key exactly once in request \
-             order, got {seen:?}"
-        );
-    }
-
-    // A cursor from one window does not resume another: the result set it was
-    // issued for is part of the token.
-    let t0 = past_start(90_000);
-    let mut first = metrics_input(
-        IDENTIFIER,
-        &metrics,
-        t0,
-        t0 + 3_600,
-        Some(3_600),
-        Some("END_TIME"),
-    );
-    first["MaxResults"] = json!(1);
-    let token = call(&emulator, "GetResourceMetrics", first)
-        .await
-        .member("NextToken")
-        .as_str()
-        .expect("a truncated page hands back a cursor")
-        .to_string();
-
-    let mut elsewhere = metrics_input(
-        IDENTIFIER,
-        &metrics,
-        t0 + 86_400,
-        t0 + 90_000,
-        Some(3_600),
-        Some("END_TIME"),
-    );
-    elsewhere["MaxResults"] = json!(1);
-    elsewhere["NextToken"] = json!(token);
-    let reused = call(&emulator, "GetResourceMetrics", elsewhere).await;
-    assert_eq!(
-        reused.error_code(),
-        "InvalidArgumentException",
-        "case another window's cursor: expected InvalidArgumentException, got {} {:?}",
-        reused.status,
-        reused.body
-    );
 }
 
 /// RULE: documented on `StartTime` — "The value for StartTime must be earlier
