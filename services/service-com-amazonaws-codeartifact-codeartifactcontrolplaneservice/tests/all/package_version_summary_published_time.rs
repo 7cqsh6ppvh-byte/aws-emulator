@@ -26,9 +26,19 @@
 //! 3. The ordering the operation sorts by reads the stored publish instant: under
 //!    `sortBy=PUBLISHED_TIME` the most recently published version comes first, so the
 //!    instants the listed entries themselves report are non-increasing down the page.
+//! 4. The projection is the whole listing's, not one page's: every entry of every page
+//!    carries the same reading of its own stored version, whichever page size cut the
+//!    listing, whichever filter selected the entry and whichever order the page is in.
 
 use serde_json::Value;
 use smithy_server_runtime::MultiServiceRouter;
+
+// The status and origin-type catalogs come from the model's own generated constants, so a
+// model change moves the values the rows below name rather than leaving a hand-copied list
+// behind.
+use service_com_amazonaws_codeartifact_codeartifactcontrolplaneservice::ops::types::{
+    PACKAGE_VERSION_ORIGIN_TYPE_VALUES, PACKAGE_VERSION_STATUS_VALUES,
+};
 
 // The HTTP harness the crate's suites share, the publish helpers from the suite that owns
 // `PublishPackageVersion`, and the status-move helpers from the suite that owns the updates.
@@ -52,9 +62,16 @@ const SUMMARY_MEMBERS: [&str; 5] = ["version", "revision", "status", "origin", "
 /// instant CodeArtifact reports on every listed version.
 const REQUIRED_SUMMARY_MEMBERS: [&str; 3] = ["version", "status", "publishedTime"];
 
-/// `ListPackageVersions` for the package a [`Publish`] addresses; `sort_by` is sent only
-/// when a case pins the ordering. Every member is `httpQuery`-bound, so the body is empty.
-async fn list(router: &MultiServiceRouter, request: &Publish, sort_by: Option<&str>) -> Answer {
+/// The `PackageVersionStatus` a publish stores and the `PackageVersionOriginType` of a
+/// version published straight into the repository — the two values the filter rows below
+/// name. Both are checked against the model's own value sets by the row that uses them.
+const PUBLISHED: &str = "Published";
+const INTERNAL: &str = "INTERNAL";
+
+/// `ListPackageVersions` for the package a [`Publish`] addresses, carrying whatever further
+/// `httpQuery`-bound members a row pins (the filters, the ordering, the paging) as `query`.
+/// Every member is `httpQuery`-bound, so the body is empty.
+async fn list_with(router: &MultiServiceRouter, request: &Publish, query: &str) -> Answer {
     let mut uri = format!(
         "/v1/package/versions?domain={}&repository={}&format={}&package={}",
         request.domain, request.repository, request.format, request.package
@@ -62,9 +79,7 @@ async fn list(router: &MultiServiceRouter, request: &Publish, sort_by: Option<&s
     if let Some(namespace) = &request.namespace {
         uri.push_str(&format!("&namespace={namespace}"));
     }
-    if let Some(sort_by) = sort_by {
-        uri.push_str(&format!("&sortBy={sort_by}"));
-    }
+    uri.push_str(query);
     let answer = call(router, "POST", &uri, Some(serde_json::json!({}))).await;
     assert_eq!(
         (answer.status, answer.code()),
@@ -73,6 +88,55 @@ async fn list(router: &MultiServiceRouter, request: &Publish, sort_by: Option<&s
         request.package
     );
     answer
+}
+
+/// [`list_with`], sending `sortBy` only when a case pins the ordering.
+async fn list(router: &MultiServiceRouter, request: &Publish, sort_by: Option<&str>) -> Answer {
+    let query = sort_by
+        .map(|sort_by| format!("&sortBy={sort_by}"))
+        .unwrap_or_default();
+    list_with(router, request, &query).await
+}
+
+/// Follow the listing's own cursor to exhaustion, handing back the entries of every page in
+/// the order the pages reported them. `page_size` is the `max-results` the row pinned, if
+/// any: a page is asserted to be at most that long, so a row that names a page size cannot
+/// pass against a listing that ignored it.
+async fn walk_pages(
+    router: &MultiServiceRouter,
+    request: &Publish,
+    query: &str,
+    page_size: Option<usize>,
+    case: &str,
+) -> Vec<Value> {
+    let mut collected: Vec<Value> = Vec::new();
+    let mut token: Option<String> = None;
+    for page in 0..32 {
+        let paged = match &token {
+            Some(cursor) => format!("{query}&next-token={cursor}"),
+            None => query.to_string(),
+        };
+        let answer = list_with(router, request, &paged).await;
+        let entries = summaries(&answer);
+        if let Some(limit) = page_size {
+            assert!(
+                entries.len() <= limit,
+                "case {case:?}: page {page} carries {} versions, more than the {limit} it \
+                 asked for, got {answer:?}",
+                entries.len()
+            );
+        }
+        collected.extend(entries);
+        token = answer
+            .body
+            .get("nextToken")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if token.is_none() {
+            return collected;
+        }
+    }
+    panic!("case {case:?}: the listing never ran out of pages, collected {collected:?}")
 }
 
 /// The `versions` entries of a successful listing, in the order they were returned.
@@ -400,5 +464,104 @@ async fn a_publish_time_sorted_page_is_ordered_by_the_stored_instant() {
             Some(Value::String("2.0.0".to_string())),
             "expected the last-published version first, got {sorted:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rule 4: the projection is the listing's, not one page's.
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn every_page_of_every_filtered_listing_reports_the_stored_instant() {
+    // The two filter values the rows name are the model's own: a publish stores the
+    // `Published` status and an `INTERNAL` origin type for a version published straight
+    // into the repository.
+    assert!(
+        PACKAGE_VERSION_STATUS_VALUES.contains(&PUBLISHED),
+        "expected {PUBLISHED:?} among the modelled statuses, got \
+         {PACKAGE_VERSION_STATUS_VALUES:?}"
+    );
+    assert!(
+        PACKAGE_VERSION_ORIGIN_TYPE_VALUES.contains(&INTERNAL),
+        "expected {INTERNAL:?} among the modelled origin types, got \
+         {PACKAGE_VERSION_ORIGIN_TYPE_VALUES:?}"
+    );
+
+    let router = emulator_with_repository().await;
+    let versions = ["1.0.0", "2.0.0", "3.0.0", "10.0.0", "20240101"];
+    let published = publish_versions(&router, "paged", "team-a", &versions).await;
+
+    // What each version's own description reports: the reading every listed entry of that
+    // version has to repeat, on whichever page it lands.
+    let mut stored: Vec<(String, Value)> = Vec::new();
+    for version in versions {
+        let described = description(&router, &published[0], version).await;
+        published_time(&described, version);
+        stored.push((version.to_string(), described["publishedTime"].clone()));
+    }
+
+    // Rows differ along what the rule generalises over: the page size that cuts the
+    // listing (the whole listing in one page, one, two and three versions per page), the
+    // filter that selects the entries, and the order the pages are in. Every row selects
+    // all five versions, so each walk must report each of them exactly once.
+    let cases: [(&str, String, Option<usize>); 6] = [
+        ("the whole listing in one page", String::new(), None),
+        (
+            "one version per page",
+            "&max-results=1".to_string(),
+            Some(1),
+        ),
+        (
+            "two versions per page",
+            "&max-results=2".to_string(),
+            Some(2),
+        ),
+        (
+            "the published versions, three per page",
+            format!("&status={PUBLISHED}&max-results=3"),
+            Some(3),
+        ),
+        (
+            "the internally published versions",
+            format!("&originType={INTERNAL}"),
+            None,
+        ),
+        (
+            "newest first, two per page",
+            format!("&sortBy={SORT_BY_PUBLISHED_TIME}&max-results=2"),
+            Some(2),
+        ),
+    ];
+
+    for (case, query, page_size) in cases {
+        let entries = walk_pages(&router, &published[0], &query, page_size, case).await;
+        let mut listed: Vec<String> = entries
+            .iter()
+            .map(|summary| summary["version"].as_str().unwrap_or_default().to_string())
+            .collect();
+        listed.sort();
+        let mut expected: Vec<String> = versions.iter().map(|v| (*v).to_string()).collect();
+        expected.sort();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: expected every version exactly once, got {listed:?}"
+        );
+
+        for summary in &entries {
+            let version = summary["version"].as_str().unwrap_or_default().to_string();
+            let case = format!("{case}/{version}");
+            assert_modelled_members(summary, &case);
+            published_time(summary, &case);
+            let instant = stored
+                .iter()
+                .find(|(named, _)| *named == version)
+                .map(|(_, instant)| instant.clone())
+                .unwrap_or(Value::Null);
+            assert_eq!(
+                summary["publishedTime"], instant,
+                "case {case:?}: expected the stored instant {instant:?}, got {:?}",
+                summary["publishedTime"]
+            );
+        }
     }
 }
