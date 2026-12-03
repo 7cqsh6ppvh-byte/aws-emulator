@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::command_fan_out_per_node_invocations::online;
 use super::ec2_instance_managed_nodes::{
     launched_long_enough_ago, Emulator, Grant, AL2023_NAME_PATTERN, REGION, SSM_CORE_POLICY_ARN,
 };
@@ -45,21 +46,30 @@ const VPC_CIDR: &str = "10.91.0.0/16";
 const SUBNET_CIDRS: [&str; 2] = ["10.91.1.0/24", "10.91.2.0/24"];
 
 /// The addresses the endpoint is created on, one per subnet.
-const ENDPOINT_IPS: [&str; 2] = ["10.91.1.10", "10.91.2.10"];
+///
+/// `pub(crate)` for the reason [`estate`] is: the suite about the same DNS reached with nothing
+/// but API calls asks the same addresses, and a second spelling of them would be a second
+/// answer to where the endpoint is.
+pub(crate) const ENDPOINT_IPS: [&str; 2] = ["10.91.1.10", "10.91.2.10"];
 
 /// The address every VPC's own resolver answers at.
-const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
+pub(crate) const LINK_LOCAL_RESOLVER: &str = "169.254.169.253";
 
 /// The same resolver at the base of this VPC's range plus two, which is the address its DHCP
 /// option set publishes.
-const VPC_RANGE_RESOLVER: &str = "10.91.0.2";
+pub(crate) const VPC_RANGE_RESOLVER: &str = "10.91.0.2";
 
 /// The private zone the records live in.
-const ZONE: &str = "example.internal";
+pub(crate) const ZONE: &str = "example.internal";
+
+/// The role the estate's instance profile carries, which is also what a node registered from
+/// that instance reports as its own `IamRole` (`InstanceInformation$IamRole`). `pub(crate)` for
+/// the reason [`ENDPOINT_IPS`] is: one spelling of it, here.
+pub(crate) const ROLE: &str = "guest-dns-role";
 
 /// The address the zone's own record resolves to, from the documentation range RFC 5737
 /// reserves — so it names no host of anything.
-const RECORD_ADDRESS: &str = "192.0.2.10";
+pub(crate) const RECORD_ADDRESS: &str = "192.0.2.10";
 
 /// The `AAAA` record's address, from the documentation range RFC 3849 reserves.
 const RECORD_ADDRESS_V6: &str = "2001:db8::10";
@@ -78,10 +88,10 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const TERMINAL: &[&str] = &["Success", "Cancelled", "Failed", "TimedOut"];
 
 /// The status `dig` exits with when nothing answered it (dig(1), Return Codes).
-const NO_SERVERS_REACHED: i64 = 9;
+pub(crate) const NO_SERVERS_REACHED: i64 = 9;
 
 /// The one line a script branches on when nothing came back.
-const NO_SERVERS_LINE: &str = ";; no servers could be reached";
+pub(crate) const NO_SERVERS_LINE: &str = ";; no servers could be reached";
 
 /// The status a shell answers for a command it could not run, which is what a guest answers for
 /// an invocation of a program written in a form that program does not perform (POSIX, and
@@ -90,17 +100,27 @@ const COULD_NOT_RUN: i64 = 127;
 
 /// The estate every case of this suite queries from: the node, the endpoint's addresses and
 /// the security group gating them.
-struct Estate {
-    emulator: Emulator,
-    vpc: String,
-    instance: String,
-    security_group: String,
+pub(crate) struct Estate {
+    pub(crate) emulator: Emulator,
+    pub(crate) vpc: String,
+    pub(crate) instance: String,
+    pub(crate) security_group: String,
+    /// Whether the spans this estate's cases cross are brought FORWARD through the store
+    /// ([`finish_due`]) or waited out on the clock, which is the one thing the two suites
+    /// sharing this estate differ in.
+    nudge_spans: bool,
 }
 
 /// Build it: a VPC with two subnets, a security group admitting DNS from the VPC, a node
 /// whose profile lets its agent register, a private hosted zone with records, and an inbound
 /// Resolver endpoint on [`ENDPOINT_IPS`].
-async fn estate(case: &str) -> Estate {
+///
+/// `nudge_spans` says how the clock-owed moves of the estate and of the invocations run in it
+/// are crossed: a suite about WHAT the DNS answers brings them forward through the store so it
+/// is not spent waiting them out, and the suite about a client that can do nothing but call
+/// waits for every one of them. `pub(crate)` so that one estate — and the one answer table of
+/// the DNS a guest reads — is stated here rather than a second time beside it.
+pub(crate) async fn estate(case: &str, nudge_spans: bool) -> Estate {
     let emulator = Emulator::new();
     let vpc = Emulator::answered(
         &emulator
@@ -148,10 +168,10 @@ async fn estate(case: &str) -> Estate {
     }
 
     // The node: an instance in the first subnet whose instance profile's role lets its agent
-    // register, moved past the registration span so the suite is not spent waiting it out.
+    // register.
     let image = emulator.image(case, AL2023_NAME_PATTERN).await;
     let profile = emulator
-        .profile(case, "guest-dns-role", &Grant::Attached(SSM_CORE_POLICY_ARN))
+        .profile(case, ROLE, &Grant::Attached(SSM_CORE_POLICY_ARN))
         .await;
     let instance = Emulator::answered(
         &emulator
@@ -172,13 +192,21 @@ async fn estate(case: &str) -> Estate {
         "instanceId",
     )
     .unwrap_or_else(|| panic!("case {case:?}: RunInstances must mint an instance"));
-    emulator.launched_ago(&instance, launched_long_enough_ago());
-    let reported = emulator.nodes(case, REGION).await;
-    assert!(
-        reported.contains_key(&instance),
-        "case {case:?}: the launched instance must become a managed node first, got {:?}",
-        reported.keys().collect::<Vec<_>>()
-    );
+    if nudge_spans {
+        // The launch instant is moved past the registration span so the suite is not spent
+        // waiting it out.
+        emulator.launched_ago(&instance, launched_long_enough_ago());
+        let reported = emulator.nodes(case, REGION).await;
+        assert!(
+            reported.contains_key(&instance),
+            "case {case:?}: the launched instance must become a managed node first, got {:?}",
+            reported.keys().collect::<Vec<_>>()
+        );
+    } else {
+        // Nothing is moved: the registration is waited out through the read a client waiting
+        // for its agent makes, which is the one place that wait lives.
+        online(&emulator, case, &instance).await;
+    }
 
     // The zone and its records, created over Route 53's own front door.
     let created = emulator
@@ -283,11 +311,12 @@ async fn estate(case: &str) -> Estate {
         vpc,
         instance,
         security_group,
+        nudge_spans,
     }
 }
 
 /// Authorize DNS on `protocol` from the whole VPC into `group`.
-async fn authorize(emulator: &Emulator, case: &str, group: &str, protocol: &str) {
+pub(crate) async fn authorize(emulator: &Emulator, case: &str, group: &str, protocol: &str) {
     emulator
         .ec2(
             case,
@@ -304,7 +333,7 @@ async fn authorize(emulator: &Emulator, case: &str, group: &str, protocol: &str)
 }
 
 /// Revoke that same rule, which is the one change the denial case makes.
-async fn revoke(emulator: &Emulator, case: &str, group: &str, protocol: &str) {
+pub(crate) async fn revoke(emulator: &Emulator, case: &str, group: &str, protocol: &str) {
     emulator
         .ec2(
             case,
@@ -342,7 +371,9 @@ async fn ran(estate: &Estate, case: &str, script: &str) -> Value {
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: the send must mint a command id: {answered}"))
         .to_string();
-    finish_due(&estate.emulator, &command_id);
+    if estate.nudge_spans {
+        finish_due(&estate.emulator, &command_id);
+    }
     let deadline = Instant::now() + DEADLINE;
     loop {
         let (status, answered) = estate
@@ -370,7 +401,7 @@ async fn ran(estate: &Estate, case: &str, script: &str) -> Value {
 }
 
 /// What the guest wrote, and the exit code its shell ended on.
-async fn output(estate: &Estate, case: &str, script: &str) -> (String, i64) {
+pub(crate) async fn output(estate: &Estate, case: &str, script: &str) -> (String, i64) {
     let answered = ran(estate, case, script).await;
     let written = answered["StandardOutputContent"]
         .as_str()
@@ -385,7 +416,7 @@ async fn output(estate: &Estate, case: &str, script: &str) -> (String, i64) {
 #[tokio::test]
 async fn every_address_the_vpcs_dns_answers_at_answers_its_private_zone() {
     let case = "the address table";
-    let estate = estate(case).await;
+    let estate = estate(case, true).await;
     // (case, the address the query is sent to, what comes back, the exit code)
     let rows: &[(&str, &str, &str, i64)] = &[
         (
@@ -507,7 +538,7 @@ async fn every_address_the_vpcs_dns_answers_at_answers_its_private_zone() {
 #[tokio::test]
 async fn the_answer_is_what_the_zone_holds_for_the_name_asked_for() {
     let case = "the name table";
-    let estate = estate(case).await;
+    let estate = estate(case, true).await;
     /// One row: the name and type asked for, and the values that come back.
     struct NameRow {
         case: &'static str,
@@ -636,7 +667,7 @@ async fn the_answer_is_what_the_zone_holds_for_the_name_asked_for() {
 #[tokio::test]
 async fn revoking_the_endpoints_dns_rule_denies_the_query_from_inside_the_vpc() {
     let case = "the security group gate";
-    let estate = estate(case).await;
+    let estate = estate(case, true).await;
     let query = format!("dig +short @{} app.{ZONE} A", ENDPOINT_IPS[0]);
     let over_tcp = format!("dig +short +tcp @{} app.{ZONE} A", ENDPOINT_IPS[0]);
     let through_vpc_resolver = format!("dig +short @{LINK_LOCAL_RESOLVER} app.{ZONE} A");
@@ -727,7 +758,7 @@ async fn revoking_the_endpoints_dns_rule_denies_the_query_from_inside_the_vpc() 
 #[tokio::test]
 async fn the_guests_lookup_client_reads_the_same_dns() {
     let case = "the lookup client";
-    let estate = estate(case).await;
+    let estate = estate(case, true).await;
     let (written, code) = output(
         &estate,
         "a name the zone holds",
