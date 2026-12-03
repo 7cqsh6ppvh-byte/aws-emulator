@@ -152,6 +152,7 @@ pub mod list_trust_stores_types;
 pub mod list_vpc_origins_types;
 pub mod publish_connection_function_types;
 pub mod publish_function_types;
+pub mod origin_access_control_wire;
 pub mod put_resource_policy_types;
 pub mod security_headers_wire;
 pub mod shared_types;
@@ -460,6 +461,8 @@ pub use list_vpc_origins_types::*;
 pub use publish_connection_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use publish_function_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use origin_access_control_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_resource_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

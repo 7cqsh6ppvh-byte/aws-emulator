@@ -1552,15 +1552,9 @@ pub struct RealtimeMetricsSubscriptionConfig {
     pub realtime_metrics_subscription_status: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#OriginAccessControlConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct OriginAccessControlConfig {
-    pub name: String,
-    pub description: Option<String>,
-    pub signing_protocol: String,
-    pub signing_behavior: String,
-    pub origin_access_control_origin_type: String,
-}
+// `OriginAccessControlConfig` is declared in `origin_access_control_wire`, from this crate's
+// overlay model: its `OriginAccessControlOriginType` targets the one enum whose published
+// value set is not the set the service admits (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#OriginAccessControl")]
 #[derive(Debug, Clone, Default)]

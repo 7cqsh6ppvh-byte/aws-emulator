@@ -615,11 +615,12 @@ const STATED_VALUE_ORDERS: &[&[&str]] = &[
     &["always-amz-auth", "never", "always", "no-override"],
     // `OriginAccessControlOriginTypes`, the kind of origin an origin access control signs
     // requests to, which this API publishes as the signing name of that origin's own service:
-    // the service lists the object store first and then the compute and media origins, which is
-    // not the order the schema declares
-    // (`smithy_query(query="shape",shape="OriginAccessControlOriginTypes")` -> s3, mediastore,
-    // mediapackagev2, lambda).
-    &["s3", "lambda", "mediastore", "mediapackagev2"],
+    // the service lists the object store first, then the API and the compute origins and the
+    // media ones last, which is not the order this crate's own model declares them in
+    // (`crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`, the snapshot's
+    // `s3`, `mediastore`, `mediapackagev2`, `lambda` plus the API Gateway origin type the
+    // service admits beyond it — see `smithy-model/LOCAL-ADDITIONS.md`).
+    &["s3", "execute-api", "lambda", "mediastore", "mediapackagev2"],
 ];
 
 /// `refusal` with the enum's admitted values listed in the order this service publishes that

@@ -105,9 +105,9 @@ struct OriginType {
 }
 
 /// Every origin type the model admits
-/// (`smithy_query(query="shape",shape="OriginAccessControlOriginTypes")`: `s3`, `mediastore`,
-/// `mediapackagev2`, `lambda`), each at an address its own service publishes.
-const ORIGIN_TYPES: [OriginType; 4] = [
+/// (`crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`: `s3`, `mediastore`,
+/// `mediapackagev2`, `lambda`, `execute-api`), each at an address its own service publishes.
+const ORIGIN_TYPES: [OriginType; 5] = [
     OriginType {
         origin_type: "s3",
         domain_name: "reports.s3.us-east-1.amazonaws.com",
@@ -123,6 +123,10 @@ const ORIGIN_TYPES: [OriginType; 4] = [
     OriginType {
         origin_type: "lambda",
         domain_name: "0123456789abcdef0123456789abcdef.lambda-url.us-east-1.on.aws",
+    },
+    OriginType {
+        origin_type: "execute-api",
+        domain_name: "a1b2c3d4e5.execute-api.us-east-1.amazonaws.com",
     },
 ];
 

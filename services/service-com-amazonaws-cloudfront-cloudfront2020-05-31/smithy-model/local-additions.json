@@ -1,0 +1,120 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.cloudfront#OriginAccessControlOriginTypes": {
+      "type": "enum",
+      "members": {
+        "s3": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "s3" }
+        },
+        "mediastore": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "mediastore" }
+        },
+        "mediapackagev2": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "mediapackagev2" }
+        },
+        "lambda": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "lambda" }
+        },
+        "execute_api": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "execute-api" }
+        }
+      }
+    },
+    "com.amazonaws.cloudfront#OriginAccessControlSigningProtocols": {
+      "type": "enum",
+      "members": {
+        "sigv4": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "sigv4" }
+        },
+        "sigv4a": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "sigv4a" }
+        }
+      }
+    },
+    "com.amazonaws.cloudfront#OriginAccessControlSigningBehaviors": {
+      "type": "enum",
+      "members": {
+        "never": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "never" }
+        },
+        "always": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "always" }
+        },
+        "no_override": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "no-override" }
+        },
+        "always_amz_auth": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "always-amz-auth" }
+        }
+      }
+    },
+    "com.amazonaws.cloudfront#OriginAccessControlConfig": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.cloudfront#string",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.cloudfront#string"
+        },
+        "SigningProtocol": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlSigningProtocols",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SigningBehavior": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlSigningBehaviors",
+          "traits": { "smithy.api#required": {} }
+        },
+        "OriginAccessControlOriginType": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlOriginTypes",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.cloudfront#OriginAccessControlSummary": {
+      "type": "structure",
+      "members": {
+        "Id": {
+          "target": "com.amazonaws.cloudfront#string",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": {
+          "target": "com.amazonaws.cloudfront#string",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Name": {
+          "target": "com.amazonaws.cloudfront#string",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SigningProtocol": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlSigningProtocols",
+          "traits": { "smithy.api#required": {} }
+        },
+        "SigningBehavior": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlSigningBehaviors",
+          "traits": { "smithy.api#required": {} }
+        },
+        "OriginAccessControlOriginType": {
+          "target": "com.amazonaws.cloudfront#OriginAccessControlOriginTypes",
+          "traits": { "smithy.api#required": {} }
+        }
+      }
+    },
+    "com.amazonaws.cloudfront#string": {
+      "type": "string"
+    }
+  }
+}

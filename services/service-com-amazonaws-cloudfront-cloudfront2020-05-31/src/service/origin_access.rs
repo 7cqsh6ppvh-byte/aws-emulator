@@ -96,15 +96,16 @@ const SIGNS_EVERY_REQUEST: [&str; 2] = ["always", "always-amz-auth"];
 const SIGNS_UNLESS_THE_VIEWER_PRESENTED_ONE: &str = "no-override";
 
 /// The signing name of the service each `OriginAccessControlOriginType` names
-/// (`smithy_query(query="shape",shape="OriginAccessControlOriginTypes")`: `s3`, `mediastore`,
-/// `mediapackagev2`, `lambda`) — the service the origin belongs to, which is the
-/// name the origin request's own credential scope carries. Each origin type IS that signing
-/// name, which is how this API publishes the member.
-const ORIGIN_TYPE_SIGNING_NAMES: [(&str, &str); 4] = [
+/// ([`crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`]: `s3`, `mediastore`,
+/// `mediapackagev2`, `lambda`, `execute-api`) — the service the origin belongs to, which is
+/// the name the origin request's own credential scope carries. Each origin type IS that
+/// signing name, which is how this API publishes the member.
+const ORIGIN_TYPE_SIGNING_NAMES: [(&str, &str); 5] = [
     ("s3", "s3"),
     ("mediastore", "mediastore"),
     ("mediapackagev2", "mediapackagev2"),
     ("lambda", "lambda"),
+    ("execute-api", "execute-api"),
 ];
 
 /// The `OriginAccessControlOriginType` whose origin is an Amazon S3 bucket, and so the one
@@ -1108,6 +1109,38 @@ mod tests {
              \"Principal\":{{\"Service\":\"{principal}\"}},\"Action\":\"{action}\",\
              \"Resource\":\"{resource}\"{condition}}}]}}"
         )
+    }
+
+    /// Every origin type the service admits names a service, and the signing name it names is
+    /// the origin type itself — "the type of origin that this origin access control is for",
+    /// published as that origin's own signing name. Read over the whole admitted catalogue
+    /// ([`crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES`], the set the request
+    /// boundary enforces), so a type the service admits can never be one this module cannot
+    /// place — and over the map itself, so it names no type the boundary would refuse.
+    #[test]
+    fn every_admitted_origin_type_names_the_service_it_is_the_signing_name_of() {
+        let admitted = crate::ops::types::ADMITTED_ORIGIN_ACCESS_CONTROL_ORIGIN_TYPES;
+        for origin_type in admitted {
+            assert_eq!(
+                signing_name(origin_type),
+                Some(*origin_type),
+                "case {origin_type:?}: expected the admitted origin type to name its own \
+                 service, got {:?}",
+                signing_name(origin_type)
+            );
+        }
+        for (origin_type, named) in ORIGIN_TYPE_SIGNING_NAMES {
+            assert!(
+                admitted.contains(&origin_type),
+                "case {origin_type:?}: the map names an origin type no request may carry \
+                 (admitted: {admitted:?})"
+            );
+            assert_eq!(
+                origin_type, named,
+                "case {origin_type:?}: expected the origin type to be the signing name, got \
+                 {named:?}"
+            );
+        }
     }
 
     /// `SigningBehavior` decides which requests are signed; the rows are the enum's own

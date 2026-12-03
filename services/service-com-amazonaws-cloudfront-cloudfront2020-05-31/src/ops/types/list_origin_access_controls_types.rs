@@ -35,14 +35,7 @@ pub struct OriginAccessControlList {
     pub items: Option<Vec<OriginAccessControlSummary>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudfront#OriginAccessControlSummary")]
-#[derive(Debug, Clone, Default)]
-pub struct OriginAccessControlSummary {
-    pub id: String,
-    pub description: String,
-    pub name: String,
-    pub signing_protocol: String,
-    pub signing_behavior: String,
-    pub origin_access_control_origin_type: String,
-}
+// `OriginAccessControlSummary` is declared in `origin_access_control_wire`, from this crate's
+// overlay model: its `OriginAccessControlOriginType` targets the one enum whose published
+// value set is not the set the service admits (see `smithy-model/LOCAL-ADDITIONS.md`).
 
