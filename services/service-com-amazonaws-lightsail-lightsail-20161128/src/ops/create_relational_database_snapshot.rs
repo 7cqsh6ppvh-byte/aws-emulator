@@ -201,9 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already holds is refused rather than silently replacing a record a
             // restore may already be using.
             if store.relational_database_snapshot(&name).is_some() {
-                return Err(invalid(format!(
-                    "a relational database snapshot named '{name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if let Some(message) = store.relational_database_snapshot_capacity_refusal() {
                 return Err(invalid(message));

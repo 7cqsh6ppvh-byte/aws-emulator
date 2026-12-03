@@ -65,10 +65,10 @@ const DISTRIBUTION_BUNDLE: &str = "small_1_0";
 const INVALID_INPUT: &str = "InvalidInputException";
 
 /// The wire error code of Lightsail's rejection of a name that addresses
-/// nothing, and the `code` its body carries.
+/// nothing — and, for a bucket READER, the `code` its body carries too: a reader
+/// states that the identifier it was handed resolves to nothing and reports the
+/// modelled exception's own name in both places (`bucket_refusal_wording.rs`).
 const NOT_FOUND: &str = "NotFoundException";
-/// See [`NOT_FOUND`].
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// One distribution a case stands up: its name, the origin resource it pulls
 /// from and the Region that origin is named in.
@@ -494,8 +494,8 @@ async fn delete_bucket_gates_on_the_distributions_that_pull_from_it() {
                 );
                 assert_eq!(
                     missing["code"].as_str(),
-                    Some(DOES_NOT_EXIST),
-                    "case {case:?}: expected the body code {DOES_NOT_EXIST}, got {missing:?}"
+                    Some(NOT_FOUND),
+                    "case {case:?}: expected the body code {NOT_FOUND}, got {missing:?}"
                 );
             }
         }

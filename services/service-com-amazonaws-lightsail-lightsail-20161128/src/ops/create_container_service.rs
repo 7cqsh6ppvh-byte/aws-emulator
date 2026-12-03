@@ -255,10 +255,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .container_service(&region, &input.service_name)
                 .is_some()
             {
-                return Err(invalid(format!(
-                    "a container service named '{}' already exists in {region}",
-                    input.service_name
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    input.service_name.as_str(),
+                ])));
             }
             if store.container_services.len() >= crate::state::MAX_CONTAINER_SERVICES {
                 return Err(invalid(format!(

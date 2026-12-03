@@ -197,7 +197,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if crate::state::with_state(&*self.engine, |store| store.key_pair(&name).is_some())
             .ok_or_else(unavailable)?
         {
-            return Err(invalid(crate::state::names_already_in_use_message(&name)));
+            return Err(invalid(crate::state::names_already_in_use_message(&[&name])));
         }
 
         // Generating an RSA key pair is hundreds of milliseconds of CPU, so it runs
@@ -238,7 +238,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // store, so concurrent creates of one name cannot both be served:
             // exactly one wins and the rest are refused.
             if store.key_pair(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&name)));
+                return Err(invalid(crate::state::names_already_in_use_message(&[&name])));
             }
             if store.key_pairs.len() >= crate::state::MAX_KEY_PAIRS {
                 return Err(invalid(format!(

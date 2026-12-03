@@ -201,9 +201,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // delete that cannot take the final snapshot it was asked for
                 // must not delete the data either.
                 if store.relational_database_snapshot(snapshot_name).is_some() {
-                    return Err(invalid(format!(
-                        "a relational database snapshot named '{snapshot_name}' already exists"
-                    )));
+                    return Err(invalid(crate::state::names_already_in_use_message(&[
+                        snapshot_name,
+                    ])));
                 }
                 if let Some(message) = store.relational_database_snapshot_capacity_refusal() {
                     return Err(invalid(message));

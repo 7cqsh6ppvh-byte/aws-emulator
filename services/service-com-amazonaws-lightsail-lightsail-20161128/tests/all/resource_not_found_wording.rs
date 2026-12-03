@@ -171,7 +171,14 @@ const RESOURCE_ADDRESSED: &[Row] = &[
     ),
     ("GetDomain", "domainName", "Domain", MISSING_DOMAINS),
     ("DeleteDomain", "domainName", "Domain", MISSING_DOMAINS),
-    ("GetBuckets", "bucketName", "Bucket", MISSING_BUCKETS),
+    // `GetBuckets` is deliberately absent: a bucket READER states that the
+    // identifier it was handed resolves to nothing ("Requested resource not
+    // found: {<bucketName>}") rather than naming the resource type, which is the
+    // other wording this service has for the condition — pinned, for both bucket
+    // readers, by `bucket_refusal_wording.rs`. The bucket operations that act ON
+    // the record keep the wording this suite is about, so the bucket row is one of
+    // those (`bucket_error_envelope.rs` is the whole table for them).
+    ("DeleteBucket", "bucketName", "Bucket", MISSING_BUCKETS),
     (
         "GetContainerServices",
         "serviceName",

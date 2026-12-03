@@ -389,16 +389,17 @@ pub fn resource_not_found_within_types_message(resource_types: &[&str], name: &s
 /// `code` is the one those recorded refusals carry.
 pub const REQUESTED_RESOURCE_NOT_FOUND_MESSAGE: &str = "Requested resource not found.";
 
-/// The message the BUCKET metric read refuses a request naming a bucket this account
-/// does not hold with: the same fixed opening as
-/// [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`], then the identifier the request carried,
-/// braced.
+/// The message a BUCKET READER refuses a request naming a bucket this account does not
+/// hold with: the same fixed opening as [`REQUESTED_RESOURCE_NOT_FOUND_MESSAGE`], then
+/// the identifier the request carried, braced.
 ///
 /// A third missing-resource wording, and it belongs to the operation rather than to the
-/// resource kind — the bucket operations that act ON the record
-/// (`DeleteBucket`, `GetBucketAccessKeys`, …) word theirs with
-/// [`resource_does_not_exist_message`]. The braces are fixed text too: they are what
-/// the recorded sentence puts around the identifier.
+/// resource kind: the operations that REPORT a bucket's state — `GetBuckets` and the
+/// bucket metric read — are handed a bucket name and state that it resolves to nothing,
+/// while the bucket operations that act ON the record (`DeleteBucket`,
+/// `GetBucketAccessKeys`, …) word theirs with [`resource_does_not_exist_message`]. The
+/// braces are fixed text too: they are what the recorded sentence puts around the
+/// identifier.
 pub fn requested_resource_not_found_message(name: &str) -> String {
     format!("Requested resource not found: {{{name}}}")
 }

@@ -89,10 +89,17 @@
 use aws_smithy_runtime_api::http::{Response as RtResponse, StatusCode};
 use aws_smithy_schema_server::constraints::ViolationKind;
 use aws_smithy_types::body::SdkBody;
-use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use service_common::audited_operation::AuditedDefinition;
+use smithy_server_runtime::{
+    http, ErasedOperation, ErasedServiceDefinition, Refusal, Refused, Service,
+};
 use std::sync::Arc;
 
 pub mod container_image_registry;
+
+/// This front door's AUDIT leg: every call it serves is a management event of this
+/// service, recorded where CloudTrail's `LookupEvents` reads it.
+pub mod management_events;
 
 /// The `com-amazonaws-lightsail-lightsail-20161128` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
@@ -100,7 +107,16 @@ pub mod container_image_registry;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    /// The generated entry, routing through the AUDITED table: every call this service
+    /// serves is recorded as a management event of `lightsail.amazonaws.com` (see
+    /// [`management_events`]).
+    ///
+    /// The audit wrapper leaves identity, protocol and every framework-level error
+    /// renderer exactly as the generated entry carries them and answers with the audited
+    /// routing table, whose keys are the same modelled operation names — so every layer
+    /// that resolves an operation for a request reaches the audited operation and no
+    /// request can be served by a path that records nothing.
+    entry: AuditedDefinition<crate::ServiceDefinition<Eng>>,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because a container service's public endpoint is served from
@@ -116,7 +132,12 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: AuditedDefinition::new(
+                crate::ServiceDefinition::new(Arc::clone(&engine)),
+                // Every modelled operation, each constructed from this same shared engine
+                // and served behind the audit recorder.
+                management_events::audited_table(&engine),
+            ),
             engine,
         }
     }

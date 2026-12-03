@@ -1376,12 +1376,11 @@ async fn a_name_that_is_already_taken_is_refused() {
         INVALID_INPUT,
         "case a taken name: expected {INVALID_INPUT}, got {body:?}"
     );
-    assert!(
-        body["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("distributionName"),
-        "case a taken name: expected a message naming the member, got {body:?}"
+    assert_eq!(
+        body["message"].as_str(),
+        Some(format!("Some names are already in use: {name}").as_str()),
+        "case a taken name: expected the sentence Lightsail refuses a name the account \
+         already holds with, naming it, got {body:?}"
     );
 
     let stored = read(&emulator, name).await;

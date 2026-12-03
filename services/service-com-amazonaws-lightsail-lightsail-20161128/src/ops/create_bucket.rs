@@ -190,11 +190,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // name must still be free in this region. Each is checked BEFORE the
         // first write, so a refused request creates nothing.
         let bundle = crate::state::applicable_bucket_bundle(&input.bundle_id).ok_or_else(|| {
-            invalid(format!(
-                "bundleId '{}' is not an active bucket bundle this service offers; use \
-                 GetBucketBundles to list the bundle IDs you can specify",
-                input.bundle_id
-            ))
+            invalid(crate::state::invalid_bucket_bundle_message(&input.bundle_id))
         })?;
         // The request's list BECOMES the tags this resource carries, so it is
         // bounded AND collapsed by key here: the tags of a resource obey one

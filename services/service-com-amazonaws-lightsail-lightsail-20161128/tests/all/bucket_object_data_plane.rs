@@ -193,11 +193,12 @@ impl Emulator {
             200 => body["buckets"]
                 .as_array()
                 .is_some_and(|buckets| !buckets.is_empty()),
-            // The service's not-found refusal: Lightsail answers HTTP 400 with the
-            // body's `code` set to `DoesNotExist`. 400 is also the status of a
-            // constraint refusal, so the `code` is what tells them apart — anything
-            // else at 400 is a failure of the call, not an absent bucket.
-            400 if body["code"].as_str() == Some("DoesNotExist") => false,
+            // The bucket reader's not-found refusal: Lightsail answers HTTP 400
+            // with the body's `code` set to the modelled exception's own name
+            // (`bucket_refusal_wording.rs`). 400 is also the status of a
+            // constraint refusal, so the `code` is what tells them apart —
+            // anything else at 400 is a failure of the call, not an absent bucket.
+            400 if body["code"].as_str() == Some("NotFoundException") => false,
             other => panic!("GetBuckets for {name:?} answered {other}: {body:?}"),
         }
     }

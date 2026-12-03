@@ -187,9 +187,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already holds is refused rather than silently replacing the zone and
             // every entry in it.
             if store.domain(&name).is_some() {
-                return Err(invalid(format!(
-                    "domainName '{name}' already names a domain recordset of this account"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.domains.len() >= crate::state::MAX_DOMAINS {
                 return Err(invalid(format!(

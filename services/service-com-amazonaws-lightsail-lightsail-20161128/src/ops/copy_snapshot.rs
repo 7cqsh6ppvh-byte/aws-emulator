@@ -222,9 +222,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already be using. The same question the two creates ask, asked in
             // the one place that answers it.
             if store.holds_snapshot_named(&target_name) {
-                return Err(invalid(format!(
-                    "a snapshot named '{target_name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    target_name.as_str(),
+                ])));
             }
 
             let copied = copied_snapshot(store, &source, &source_region)?;

@@ -17,11 +17,17 @@
 //! every resource type the service serves.
 //!
 //! So every case is a TABLE: one row per bucket operation that resolves an
-//! identifier, crossed with names that differ in length (the modelled minimum,
-//! the modelled maximum and lengths between), digits and separators; plus the
-//! identifier a bucket holds INSIDE it (an access key id), the Region dimension
-//! a bucket's name is only reachable through, and the deleted-then-read path.
-//! Refusals are also asserted to change nothing a later caller sees.
+//! identifier against the bucket RECORD, crossed with names that differ in length
+//! (the modelled minimum, the modelled maximum and lengths between), digits and
+//! separators; plus the identifier a bucket holds INSIDE it (an access key id), the
+//! Region dimension a bucket's name is only reachable through, and the
+//! deleted-then-read path. Refusals are also asserted to change nothing a later
+//! caller sees.
+//!
+//! The bucket READERS are the one exception to the wording above and have their own
+//! suite (`bucket_refusal_wording.rs`): an operation that REPORTS a bucket's state
+//! states that the identifier it was handed resolves to nothing rather than naming
+//! the resource type.
 //!
 //! The HTTP harness is the one `instance_lifecycle.rs` already has.
 
@@ -86,11 +92,17 @@ fn names_outside_the_bounds() -> Vec<String> {
 }
 
 /// The bucket operations that resolve `bucketName` against the store, as
-/// `(operation, the rest of the request body)` — every implemented one,
-/// reporting and mutating alike.
+/// `(operation, the rest of the request body)` — every implemented one that acts
+/// ON the bucket record, reporting and mutating alike.
+///
+/// The bucket READERS — `GetBuckets` and the bucket metric read — are deliberately
+/// absent: an operation that REPORTS a bucket's state states that the identifier
+/// it was handed resolves to nothing instead of naming the resource type, which is
+/// the other wording this service has for the condition
+/// (`Requested resource not found: {<bucketName>}`, pinned by
+/// `bucket_refusal_wording.rs` for both readers).
 fn bucket_operations() -> Vec<(&'static str, Value)> {
     vec![
-        ("GetBuckets", json!({})),
         ("GetBucketAccessKeys", json!({})),
         ("CreateBucketAccessKey", json!({})),
         (
@@ -300,12 +312,10 @@ async fn a_bucket_of_another_region_answers_the_same_envelope() {
     let name = "regional-only-bucket";
     create_bucket(&emulator, Some("us-east-2"), name).await;
 
-    // Reporting operations only, so the bucket the case depends on survives every
-    // row; the mutating paths are covered by the table above.
-    let reporting: &[(&str, Value)] = &[
-        ("GetBuckets", json!({})),
-        ("GetBucketAccessKeys", json!({})),
-    ];
+    // Reporting operations that act on the bucket record only, so the bucket the
+    // case depends on survives every row; the mutating paths are covered by the
+    // table above, and the bucket READERS by `bucket_refusal_wording.rs`.
+    let reporting: &[(&str, Value)] = &[("GetBucketAccessKeys", json!({}))];
     for region in ["us-east-1", "eu-central-1", "ap-southeast-2"] {
         for (operation, extra) in reporting {
             let case = format!("{operation} in {region}");

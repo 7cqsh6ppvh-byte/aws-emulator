@@ -176,9 +176,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // record — and so replacing the address an attached instance is
             // reachable at.
             if store.static_ip(&name).is_some() {
-                return Err(invalid(format!(
-                    "a static IP named '{name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.static_ips.len() >= crate::state::MAX_STATIC_IPS {
                 return Err(invalid(format!(

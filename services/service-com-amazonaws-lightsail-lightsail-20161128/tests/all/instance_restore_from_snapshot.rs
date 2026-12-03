@@ -1170,7 +1170,7 @@ async fn a_disk_mapping_names_a_captured_path_and_a_created_instance() {
                     "newDiskName": row.source_disks[0].0,
                 }],
             }),
-            "already exists",
+            "already in use",
         ),
     ];
     for (case, instance_names, mapping, names_member) in cases {
@@ -1338,13 +1338,13 @@ async fn a_restore_that_cannot_stand_leaves_the_store_as_it_was() {
             "a name the account already holds",
             json!([row.source_name]),
             json!({}),
-            "already exists",
+            "already in use",
         ),
         (
             "an existing name beside a free one",
             json!([row.source_name, "would-be-created"]),
             json!({}),
-            "already exists",
+            "already in use",
         ),
         (
             "one name twice",

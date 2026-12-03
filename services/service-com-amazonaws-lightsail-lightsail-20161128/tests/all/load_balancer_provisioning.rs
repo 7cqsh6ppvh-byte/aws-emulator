@@ -818,10 +818,10 @@ async fn a_load_balancer_name_is_unique_within_one_region() {
         "case duplicate name: expected the modelled InvalidInputException, got {body:?}"
     );
     let message = body["message"].as_str().unwrap_or_default();
-    assert!(
-        message.contains("regional-lb") && message.contains("us-east-1"),
-        "case duplicate name: expected a message naming the load balancer and the Region, \
-         got {message:?}"
+    assert_eq!(
+        message, "Some names are already in use: regional-lb",
+        "case duplicate name: expected the sentence Lightsail refuses a name the account \
+         already holds with, naming it, got {message:?}"
     );
 }
 

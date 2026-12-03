@@ -316,9 +316,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // creating one that is already there is refused rather than silently
             // replacing the record instances may already be attached to.
             if store.load_balancer(&region, &name).is_some() {
-                return Err(invalid(format!(
-                    "a load balancer named '{name}' already exists in {region}"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.load_balancers_in(&region).len()
                 >= crate::state::MAX_LOAD_BALANCERS_PER_REGION

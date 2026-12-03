@@ -398,9 +398,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // silently replacing the record a caller may already be serving
             // content through.
             if store.distribution(&name).is_some() {
-                return Err(invalid(format!(
-                    "distributionName '{name}' already names a distribution of this account"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.distributions.len() >= crate::state::MAX_DISTRIBUTIONS {
                 return Err(invalid(format!(
@@ -418,10 +418,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // service cannot serve the subdomain for creates nothing at all.
             if let Some(subdomain_name) = &subdomain_name {
                 if !store.subdomain_is_available(subdomain_name) {
-                    return Err(invalid(format!(
-                        "subdomainName '{subdomain_name}' already names a subdomain of this \
-                         account"
-                    )));
+                    return Err(invalid(crate::state::names_already_in_use_message(&[
+                        subdomain_name.as_str(),
+                    ])));
                 }
                 if store.subdomains_toward_quota() >= crate::state::MAX_SUBDOMAINS {
                     return Err(invalid(format!(

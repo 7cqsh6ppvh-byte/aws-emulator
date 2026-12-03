@@ -252,7 +252,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // already holds is refused rather than silently replacing the record
             // an instance may already be using.
             if store.disk(&name).is_some() {
-                return Err(invalid(format!("a disk named '{name}' already exists")));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.disks.len() >= crate::state::MAX_DISKS {
                 return Err(invalid(format!(

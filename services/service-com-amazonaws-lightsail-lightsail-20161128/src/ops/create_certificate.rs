@@ -226,9 +226,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this account already holds is refused rather than silently
             // replacing the record a distribution may already have attached.
             if store.certificate(&name).is_some() {
-                return Err(invalid(format!(
-                    "certificateName '{name}' already names a certificate of this account"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.certificates.len() >= crate::state::MAX_CERTIFICATES {
                 return Err(invalid(format!(

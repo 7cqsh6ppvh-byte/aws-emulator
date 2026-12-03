@@ -50,8 +50,11 @@ const INSTANCE_BUNDLE: &str = "micro_3_0";
 const LONGEST_BUCKET_NAME: &str = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd";
 
 /// The wire error a Lightsail request for a resource the account does not hold is
-/// refused with, and the `code` its body carries (pinned for every operation in
-/// `instance_error_envelope.rs`).
+/// refused with, and the `code` the body of a resource-addressed refusal carries
+/// (pinned for every operation in `instance_error_envelope.rs`). A bucket READER
+/// reports the modelled exception's own name — [`NOT_FOUND`] — in the body `code`
+/// too, since it states that the identifier it was handed resolves to nothing
+/// (`bucket_refusal_wording.rs`).
 const NOT_FOUND: &str = "NotFoundException";
 /// See [`NOT_FOUND`].
 const DOES_NOT_EXIST: &str = "DoesNotExist";
@@ -442,7 +445,7 @@ async fn a_bucket_whose_only_grantee_was_deleted_deletes_without_force() {
                     .await;
                 assert_eq!(
                     (status, error_code(&gone).as_str(), gone["code"].as_str()),
-                    (400, NOT_FOUND, Some(DOES_NOT_EXIST)),
+                    (400, NOT_FOUND, Some(NOT_FOUND)),
                     "case {case}: expected the deleted bucket to be gone, got {status} {gone:?}"
                 );
             }

@@ -240,10 +240,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // the domains the first request asked for away from a
                 // certificate something may already have attached.
                 if balancer.certificate(&certificate_name).is_some() {
-                    return Err(invalid(format!(
-                        "a certificate named '{certificate_name}' is already associated with the \
-                         load balancer '{load_balancer_name}'"
-                    )));
+                    return Err(invalid(crate::state::names_already_in_use_message(&[
+                        certificate_name.as_str(),
+                    ])));
                 }
                 if balancer.certificates.len() >= crate::state::MAX_CERTIFICATES_PER_LOAD_BALANCER
                 {

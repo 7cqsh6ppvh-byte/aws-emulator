@@ -276,9 +276,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // account already holds is refused rather than silently replacing a
             // record that holds data.
             if store.relational_database(&name).is_some() {
-                return Err(invalid(format!(
-                    "a relational database named '{name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.relational_databases.len() >= crate::state::MAX_RELATIONAL_DATABASES {
                 return Err(invalid(format!(
@@ -525,9 +525,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // binding, so the conflict is answered again here rather than
             // overwriting a stored database.
             if store.relational_database(&name).is_some() {
-                return Err(invalid(format!(
-                    "a relational database named '{name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             store.insert_relational_database(record, plane);
             // `operations` is a list because other Lightsail creates act on

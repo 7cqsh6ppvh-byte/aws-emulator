@@ -204,7 +204,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // concurrent imports of one name elect exactly one winner and the
             // rest are refused.
             if store.key_pair(&name).is_some() {
-                return Err(invalid(crate::state::names_already_in_use_message(&name)));
+                return Err(invalid(crate::state::names_already_in_use_message(&[&name])));
             }
             if store.key_pairs.len() >= crate::state::MAX_KEY_PAIRS {
                 return Err(invalid(format!(

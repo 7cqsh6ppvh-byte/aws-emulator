@@ -238,9 +238,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // two records and a record a restore may already be using
             // unreachable.
             if store.holds_snapshot_named(&name) {
-                return Err(invalid(format!(
-                    "a snapshot named '{name}' already exists"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             if store.disk_snapshots.len() >= crate::state::MAX_DISK_SNAPSHOTS {
                 return Err(invalid(format!(

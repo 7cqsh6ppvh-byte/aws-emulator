@@ -198,9 +198,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // state is the one "you can … create … with the `CreateSubdomain`
             // action".
             if !store.subdomain_is_available(&name) {
-                return Err(invalid(format!(
-                    "subdomainName '{name}' already names a subdomain of this account"
-                )));
+                return Err(invalid(crate::state::names_already_in_use_message(&[
+                    name.as_str()
+                ])));
             }
             // "You can have up to 30 subdomains in your account. Nested
             // subdomains … count toward this quota. Subdomains in the IMPLICIT

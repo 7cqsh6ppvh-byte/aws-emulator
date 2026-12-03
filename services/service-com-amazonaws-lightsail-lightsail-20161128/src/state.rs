@@ -4229,16 +4229,32 @@ pub fn support_code(id: &str) -> String {
 }
 
 /// How Lightsail words the refusal of a create whose name the account already
-/// holds, naming the name the request asked for: "Some names are already in use:
-/// <name>".
+/// holds, naming the name(s) the request asked for: "Some names are already in
+/// use: <names>".
 ///
 /// Plural because the sentence is the one Lightsail answers whether the create
 /// names one resource or several (`CreateInstances` takes a list of names), so
-/// the wording does not change with the count — only the names it reports do.
-/// The owner of that wording for the key-pair create, and where another create
-/// of this crate adopts it rather than keeping a second copy.
-pub fn names_already_in_use_message(name: &str) -> String {
-    format!("Some names are already in use: {name}")
+/// the wording does not change with the count — only the names it reports do,
+/// which is why it takes the conflicting names as a list and states them in the
+/// order the request carried them, comma-separated.
+///
+/// The ONE owner of that wording: it belongs to the CONDITION — this account
+/// already holds a resource under a name the call would create — and not to any
+/// one resource kind, so every create of this crate that meets the condition
+/// states it from here rather than keeping a sentence of its own.
+pub fn names_already_in_use_message(names: &[&str]) -> String {
+    format!("Some names are already in use: {}", names.join(", "))
+}
+
+/// How Lightsail words the refusal of a request naming a bucket bundle it does
+/// not offer: "The bundle id <bundleId> you provided is not valid."
+///
+/// The fixed text is AWS's — "The bundle id ", " you provided is not valid." —
+/// and the one variable part is the `bundleId` copied verbatim and unquoted from
+/// the request. The ONE owner of that wording, so the bucket create and the
+/// bucket bundle change cannot word the same refusal differently.
+pub fn invalid_bucket_bundle_message(bundle_id: &str) -> String {
+    format!("The bundle id {bundle_id} you provided is not valid.")
 }
 
 /// How a refusal words the condition "the resource is the origin of a

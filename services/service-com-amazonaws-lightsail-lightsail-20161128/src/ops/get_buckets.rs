@@ -265,11 +265,21 @@ fn invalid(message: String) -> GetBucketsError {
     .into()
 }
 
-/// No bucket of that name is stored in this Region: Lightsail's `DoesNotExist`
-/// rejection — HTTP 400, wire error `NotFoundException`, body `code`
-/// `DoesNotExist` and a message naming the resource type and the requested name.
+/// No bucket of that name is stored in this Region: the wire error `NotFoundException` at
+/// the status this service answers it with (`crate::scaffolded::NOT_FOUND_WIRE_STATUS`,
+/// which is the recorded endpoint's 400 rather than the `@httpError(404)` the model
+/// declares), and the identifier-only sentence Lightsail's bucket READERS answer such a
+/// request with — `Requested resource not found: {<bucketName>}`
+/// (`crate::scaffolded::requested_resource_not_found_message`), with the modelled
+/// exception's own name in the body `code`.
+///
+/// Not the resource-addressed wording the operations that act on the bucket
+/// RECORD carry (`DeleteBucket`, `GetBucketAccessKeys`, …): a reader that is
+/// handed a bucket name and finds no record states that the identifier resolves
+/// to nothing, which is the same sentence the bucket metric reader
+/// (`crate::ops::get_bucket_metric_data`) answers with.
 fn not_found(name: &str) -> GetBucketsError {
-    crate::scaffolded::Scaffolded::resource_does_not_exist(crate::state::RESOURCE_TYPE_BUCKET, name)
+    crate::scaffolded::Scaffolded::requested_resource_not_found(name)
 }
 
 /// The store is unreachable — the engine is not the shared in-memory one. A

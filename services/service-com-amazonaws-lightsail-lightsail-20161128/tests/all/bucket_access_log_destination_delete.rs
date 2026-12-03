@@ -45,11 +45,10 @@ const BUCKET_BUNDLE: &str = "small_1_0";
 const LONGEST_BUCKET_NAME: &str = "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd";
 
 /// The wire error a Lightsail request for a resource the account does not hold is
-/// refused with, and the `code` its body carries (pinned for every operation in
-/// `instance_error_envelope.rs`).
+/// refused with — and, for a bucket READER, the `code` its body carries too: a
+/// reader states that the identifier it was handed resolves to nothing and reports
+/// the modelled exception's own name in both places (`bucket_refusal_wording.rs`).
 const NOT_FOUND: &str = "NotFoundException";
-/// See [`NOT_FOUND`].
-const DOES_NOT_EXIST: &str = "DoesNotExist";
 
 /// The Region a request made with no credential scope at all is resolved to.
 const DEFAULT_REGION: &str = "us-east-1";
@@ -328,7 +327,7 @@ async fn deleting_a_bucket_releases_every_access_log_that_named_it() {
             .await;
         assert_eq!(
             (status, error_code(&gone).as_str(), gone["code"].as_str()),
-            (400, NOT_FOUND, Some(DOES_NOT_EXIST)),
+            (400, NOT_FOUND, Some(NOT_FOUND)),
             "case {case}: expected the deleted bucket to be gone, got {status} {gone:?}"
         );
 

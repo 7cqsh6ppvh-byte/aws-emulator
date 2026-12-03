@@ -290,12 +290,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         crate::state::with_state(&*self.engine, |store| {
             // Every name is checked before anything is written, so a request
-            // that names one instance that already exists creates none of the
-            // others either — and never silently overwrites the existing record.
+            // that names one instance the account already holds creates none of
+            // the others either — and never silently overwrites the existing
+            // record. The refusal names EVERY conflicting name the request
+            // carried, in the order it carried them.
+            let already_in_use: Vec<&str> = input
+                .instance_names
+                .iter()
+                .filter(|name| store.instances.contains_key(*name))
+                .map(String::as_str)
+                .collect();
+            if !already_in_use.is_empty() {
+                return Err(invalid(crate::state::names_already_in_use_message(
+                    &already_in_use,
+                )));
+            }
             for (position, name) in input.instance_names.iter().enumerate() {
-                if store.instances.contains_key(name) {
-                    return Err(invalid(format!("an instance named '{name}' already exists")));
-                }
                 if input.instance_names[..position].contains(name) {
                     return Err(invalid(format!(
                         "instanceNames names '{name}' more than once"
@@ -365,10 +375,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             ))
                         })?;
                     if store.disk(&disk.new_disk_name).is_some() {
-                        return Err(invalid(format!(
-                            "a disk named '{}' already exists",
-                            disk.new_disk_name
-                        )));
+                        return Err(invalid(crate::state::names_already_in_use_message(&[
+                            disk.new_disk_name.as_str(),
+                        ])));
                     }
                     disk.size_in_gb = captured.size_in_gb;
                     new_disks += 1;
