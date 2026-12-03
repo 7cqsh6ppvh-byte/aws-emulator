@@ -47,7 +47,7 @@ use x509_cert::Certificate;
 /// The account id every emulated ARN carries (`emulator_server::EMULATOR_ACCOUNT_ID`).
 const ACCOUNT_ID: &str = "000000000000";
 /// The region the harness signs for unless a case names another.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The member a registration carries the device certificate at, which an unreadable-material
 /// refusal names (`smithy_query(query="operation",operation="RegisterCertificate")`).
@@ -69,15 +69,15 @@ fn signed_for_iot(region: &str) -> String {
 
 /// One response, reduced to what a client branches on.
 #[derive(Debug)]
-struct Reply {
-    status: u16,
+pub(crate) struct Reply {
+    pub(crate) status: u16,
     error_code: Option<String>,
     body: Value,
 }
 
 impl Reply {
     /// A string member of the body, or `None` when it is absent or not a string.
-    fn text(&self, name: &str) -> Option<String> {
+    pub(crate) fn text(&self, name: &str) -> Option<String> {
         self.body
             .get(name)
             .and_then(Value::as_str)
@@ -85,14 +85,14 @@ impl Reply {
     }
 
     /// The `message` of an error body.
-    fn message(&self) -> String {
+    pub(crate) fn message(&self) -> String {
         self.text("message").unwrap_or_default()
     }
 
     /// The error shape the answer names, as a client reads it: the `x-amzn-errortype`
     /// header up to the `:` that introduces the shape's documentation URI, which this
     /// protocol appends for some shapes and an SDK strips.
-    fn code(&self) -> Option<&str> {
+    pub(crate) fn code(&self) -> Option<&str> {
         self.error_code
             .as_deref()
             .map(|value| value.split(':').next().unwrap_or(value))
@@ -122,12 +122,12 @@ impl Reply {
 
 /// The emulator under test: ONE shared engine with the IoT service mounted on it, reached
 /// the way the production router reaches it.
-struct Emulator {
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -170,7 +170,7 @@ impl Emulator {
     /// `RegisterCACertificate`: `POST /cacertificate`. A `SNI_ONLY` registration carries no
     /// verification certificate and a `DEFAULT` one must carry one, which is the rule that
     /// operation documents.
-    async fn register_ca(&self, region: &str, ca_certificate: &str, mode: &str) -> Reply {
+    pub(crate) async fn register_ca(&self, region: &str, ca_certificate: &str, mode: &str) -> Reply {
         let mut body = json!({
             "caCertificate": ca_certificate,
             "certificateMode": mode,
@@ -185,7 +185,7 @@ impl Emulator {
     /// `RegisterCertificate`: `POST /certificate/register`, with `setAsActive` bound as the
     /// one `@httpQuery` parameter — absent from the query when the case names none — and
     /// everything else in the body.
-    async fn register(&self, request: &Registration) -> Reply {
+    pub(crate) async fn register(&self, request: &Registration) -> Reply {
         let path = match request.set_as_active {
             Some(set_as_active) => format!("/certificate/register?setAsActive={set_as_active}"),
             None => "/certificate/register".to_string(),
@@ -201,7 +201,7 @@ impl Emulator {
     }
 
     /// `DescribeCertificate`: `GET /certificates/{certificateId}`.
-    async fn describe(&self, region: &str, certificate_id: &str) -> Reply {
+    pub(crate) async fn describe(&self, region: &str, certificate_id: &str) -> Reply {
         self.call("GET", region, &format!("/certificates/{certificate_id}"), None)
             .await
     }
@@ -215,7 +215,7 @@ impl Emulator {
 }
 
 /// One `RegisterCertificate` request, as a case names it.
-struct Registration {
+pub(crate) struct Registration {
     certificate_pem: String,
     ca_certificate_pem: Option<String>,
     status: Option<&'static str>,
@@ -226,7 +226,7 @@ struct Registration {
 impl Registration {
     /// The shortest legal request: the certificate material alone, with the signing CA
     /// left to be resolved by the certificate's own issuer.
-    fn of(certificate_pem: &str) -> Self {
+    pub(crate) fn of(certificate_pem: &str) -> Self {
         Self {
             certificate_pem: certificate_pem.to_string(),
             ca_certificate_pem: None,
@@ -236,12 +236,12 @@ impl Registration {
         }
     }
 
-    fn signed_by(mut self, ca_certificate_pem: &str) -> Self {
+    pub(crate) fn signed_by(mut self, ca_certificate_pem: &str) -> Self {
         self.ca_certificate_pem = Some(ca_certificate_pem.to_string());
         self
     }
 
-    fn with_status(mut self, status: &'static str) -> Self {
+    pub(crate) fn with_status(mut self, status: &'static str) -> Self {
         self.status = Some(status);
         self
     }
@@ -251,7 +251,7 @@ impl Registration {
         self
     }
 
-    fn in_region(mut self, region: &'static str) -> Self {
+    pub(crate) fn in_region(mut self, region: &'static str) -> Self {
         self.region = region;
         self
     }
@@ -263,13 +263,13 @@ impl Registration {
 /// Every call generates a fresh key pair, so two authorities under one common name are
 /// different material carrying the SAME subject field — which is what leaves a certificate's
 /// signer ambiguous when the request names no CA.
-struct Authority {
+pub(crate) struct Authority {
     key: ::rcgen::KeyPair,
     certificate: ::rcgen::Certificate,
 }
 
 impl Authority {
-    fn new(common_name: &str) -> Self {
+    pub(crate) fn new(common_name: &str) -> Self {
         let key = ::rcgen::KeyPair::generate().expect("a key pair is generated");
         let mut params = certificate_params(common_name, 2020, 2040);
         params.is_ca = ::rcgen::IsCa::Ca(::rcgen::BasicConstraints::Unconstrained);
@@ -278,14 +278,14 @@ impl Authority {
     }
 
     /// The CA material a caller registers.
-    fn pem(&self) -> String {
+    pub(crate) fn pem(&self) -> String {
         self.certificate.pem()
     }
 
     /// An END-ENTITY certificate signed BY this authority, valid over the period the case
     /// names: a device certificate whose issuer is this authority's subject field, which is
     /// what makes this authority its signer.
-    fn signed_device_certificate(
+    pub(crate) fn signed_device_certificate(
         &self,
         common_name: &str,
         not_before_year: i32,
@@ -330,7 +330,7 @@ fn verification_certificate() -> String {
 /// The `certificateId` a registration of `pem` must report: the SHA-256 digest of the
 /// certificate's own DER, hex encoded — computed here from the material the case
 /// registered, so the assertion does not read it back out of the answer it is checking.
-fn expected_certificate_id(pem: &str) -> String {
+pub(crate) fn expected_certificate_id(pem: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(parsed(pem).to_der().expect("the certificate re-encodes"));
     ::hex::encode(hasher.finalize())
@@ -338,7 +338,7 @@ fn expected_certificate_id(pem: &str) -> String {
 
 /// The ARN a registered device certificate carries: the `cert/` resource type AWS IoT
 /// device certificate ARNs use.
-fn expected_certificate_arn(region: &str, certificate_id: &str) -> String {
+pub(crate) fn expected_certificate_arn(region: &str, certificate_id: &str) -> String {
     format!("arn:aws:iot:{region}:{ACCOUNT_ID}:cert/{certificate_id}")
 }
 
@@ -424,9 +424,11 @@ fn unsettable_status_message(status: &str) -> String {
     format!("Not allowed to update to {status} status using RegisterCertificate call")
 }
 
-/// The message a registration of material the account already holds is refused with.
-fn already_exists_message(certificate_id: &str) -> String {
-    format!("Certificate already exists (certificateId: {certificate_id})")
+/// The message a registration of material the account already holds is refused with: the
+/// device-certificate plane's own sentence, whose text is FIXED — the existing record is
+/// reported through `resourceId`/`resourceArn`, not inside the message.
+fn already_exists_message() -> String {
+    "The certificate is already provisioned or registered".to_string()
 }
 
 /// The message every reader of a certificate this account holds none of states.
@@ -1047,8 +1049,8 @@ async fn repeat_registration_of_one_certificate_is_a_collision() {
     );
     assert_eq!(
         repeated.message(),
-        already_exists_message(&expected_id),
-        "expected the certificate family's collision sentence, got {repeated:?}"
+        already_exists_message(),
+        "expected the device-certificate plane's collision sentence, got {repeated:?}"
     );
     assert_eq!(
         repeated.text("resourceId"),

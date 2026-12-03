@@ -34,6 +34,13 @@
 //! * The CERTIFICATE PROVIDER family BRACKETS the name and scopes the collision to the
 //!   account: `Certificate provider [<name>] already exists for this account`
 //!   ([`existing_certificate_provider_message`]).
+//! * The CERTIFICATE families state the collision in their OWN plane's words, the way
+//!   every refusal of those two planes does: a CA certificate the CA registry already
+//!   holds names the member that identifies the existing record
+//!   ([`existing_ca_certificate_message`]), while a DEVICE certificate the account has
+//!   already provisioned or registered is stated with a sentence carrying no variable part
+//!   at all ([`EXISTING_REGISTERED_CERTIFICATE_MESSAGE`]), the existing record being
+//!   reported through the exception's `resourceId`/`resourceArn` members instead.
 //! * The SOFTWARE PACKAGE family does not report an existing resource at all: it reports
 //!   a duplicate REQUEST, as a conditional-check failure
 //!   ([`existing_package_message`]).
@@ -191,18 +198,36 @@ pub fn existing_certificate_provider_message(certificate_provider_name: &str) ->
     format!("Certificate provider [{certificate_provider_name}] already exists for this account")
 }
 
-/// How this service refuses a registration of certificate MATERIAL the account already
-/// holds a certificate for — a `RegisterCACertificate` of a CA certificate that is
-/// registered already.
+/// How this service refuses a `RegisterCACertificate` of CA certificate MATERIAL the
+/// account's CA registry already holds a record for.
 ///
 /// A certificate is not named by the caller: its identity is its own fingerprint
-/// ([`super::certificate_id`]), so this family states the collision by naming the MEMBER
+/// ([`super::certificate_id`]), so this plane states the collision by naming the MEMBER
 /// that identifies the existing record, `certificateId`, parenthesised after the fixed
-/// clause — the same way every certificate refusal names the certificate it is about
-/// ([`super::missing_certificate_message`]).
-pub fn existing_certificate_message(certificate_id: &str) -> String {
+/// clause — the same way every CA-plane refusal names the certificate it is about.
+///
+/// The DEVICE certificate plane words its own collision differently
+/// ([`EXISTING_REGISTERED_CERTIFICATE_MESSAGE`]), exactly as the two planes word their
+/// state preconditions differently
+/// ([`super::ca_certificates::active_ca_certificate_deletion_message`] against
+/// [`super::active_certificate_deletion_message`]): the two registries are reached through
+/// different URIs and are remediated by different operations.
+pub fn existing_ca_certificate_message(certificate_id: &str) -> String {
     format!("Certificate already exists (certificateId: {certificate_id})")
 }
+
+/// How this service refuses a `RegisterCertificate` of DEVICE certificate MATERIAL the
+/// account already holds a certificate for.
+///
+/// FIXED text with NO variable part: this plane states the CONDITION the material is in —
+/// already provisioned or registered — rather than naming the record, and the record that
+/// exists is reported through `ResourceAlreadyExistsException`'s `resourceId` and
+/// `resourceArn` members, which the shape carries for exactly that
+/// (`smithy_query(query="shape",shape="ResourceAlreadyExistsException")`). So no id of one
+/// call is interpolated into the sentence, and a client matching on the text matches it
+/// whatever material was refused.
+pub const EXISTING_REGISTERED_CERTIFICATE_MESSAGE: &str =
+    "The certificate is already provisioned or registered";
 
 /// How this service refuses a `CreateMitigationAction` under a name the account already
 /// holds a mitigation action under: the Device Defender family's clause, naming the

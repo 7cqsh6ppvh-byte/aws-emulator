@@ -22,10 +22,10 @@
 //! have before, which is what "has been deleted" distinguishes from "you already have one".
 //! Deriving it from the account or the region would hand back the deleted value instead.
 //!
-//! How a delete of a code the account does NOT hold is refused is worded with the rest of
-//! this service's not-found sentences
-//! ([`super::MISSING_REGISTRATION_CODE_MESSAGE`]), so this family's miss is stated in the
-//! one place every other family's is.
+//! How a delete of a code the account does NOT hold is answered follows from the resource
+//! being the account's single code and the request naming nothing: there is no resource the
+//! request could have missed, so the delete leaves the account holding no code and reports
+//! the empty success either way.
 
 use super::ComAmazonawsIotAwsiotserviceState;
 
@@ -73,13 +73,19 @@ impl ComAmazonawsIotAwsiotserviceState {
         Some(minted)
     }
 
-    /// Delete the account's registration code, answering whether there was one to delete.
+    /// Delete the account's registration code, answering whether it was holding one.
     ///
-    /// `false` is the account that holds none: the delete models
-    /// `ResourceNotFoundException` while the read models no not-found error at all, and the
-    /// account's registration code is the only resource either of them addresses, so that
-    /// is the condition the refusal is about. After a code IS deleted the account holds
-    /// none again, which is the state the next read mints a new code from.
+    /// "Deletes a CA certificate registration code" (`DeleteRegistrationCode`): the
+    /// request names nothing — the operation's input is an empty structure and the code is
+    /// the account's single one — so there is no resource a call could have named and
+    /// missed, and the delete states the one post-condition it has, that the account holds
+    /// no code, whether or not it held one before. A repeat of the delete, and a delete by
+    /// an account that was never asked for a code, therefore leave the same state, the way
+    /// the other account-wide delete of this service does
+    /// ([`super::AccountAuditConfiguration`]); the account holds none afterwards, which is
+    /// the state the next read mints a new code from. What the answer is FOR is attribution
+    /// — a caller is told nothing about it — since the value the call cleared cannot be read
+    /// back afterwards.
     pub fn delete_registration_code(&mut self) -> bool {
         self.registration_code.take().is_some()
     }

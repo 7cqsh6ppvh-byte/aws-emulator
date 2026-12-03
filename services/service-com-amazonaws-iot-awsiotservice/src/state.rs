@@ -3679,7 +3679,7 @@ pub use not_found::{
     thing_write_not_found_message,
     unauthorized_topic_rule_message,
     unrecognized_index_name_message, unresolved_resource_message,
-    MISSING_REGISTRATION_CODE_MESSAGE, MISSING_THING_REGISTRATION_TASK_MESSAGE,
+    MISSING_THING_REGISTRATION_TASK_MESSAGE,
 };
 
 // How a create whose name is already taken is REFUSED — the fixed sentence each resource
@@ -3689,12 +3689,12 @@ pub use not_found::{
 pub mod already_exists;
 pub use already_exists::{
     existing_audit_suppression_message, existing_audit_suppression_token_message,
-    existing_billing_group_message, existing_certificate_message,
+    existing_billing_group_message, existing_ca_certificate_message,
     existing_certificate_provider_message, existing_command_message, existing_job_message,
     existing_job_template_message, existing_mitigation_action_message, existing_package_message,
     existing_policy_message, existing_role_alias_message, existing_scheduled_audit_message,
     existing_thing_group_message, existing_thing_message, existing_thing_type_message,
-    existing_topic_rule_message,
+    existing_topic_rule_message, EXISTING_REGISTERED_CERTIFICATE_MESSAGE,
 };
 
 // What an AWS-MANAGED JOB TEMPLATE is — the published catalog `ListManagedJobTemplates`

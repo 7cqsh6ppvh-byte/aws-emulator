@@ -7,12 +7,14 @@
 //! read documents ("IoT will create a registration code as part of this API call if the
 //! registration code doesn't exist or has been deleted").
 //!
-//! An account that holds NO registration code has nothing to delete, which is the one
-//! resource either operation addresses and so the condition this operation's modelled
-//! `ResourceNotFoundException` (HTTP 404) is about; the read models no not-found error at
-//! all because it creates what it reports. The account's code lives in this service's state
-//! ([`crate::state::registration_code`]), beside the mint, so the two cannot drift about
-//! what holding a code means.
+//! The request names NO resource — `DeleteRegistrationCodeRequest` is an empty structure
+//! and the code is the account's single one — so there is nothing a call could have named
+//! and missed: the delete states its one post-condition, that the account holds no code,
+//! and reports the modelled empty success whether or not a code was held, which leaves this
+//! operation's modelled `ResourceNotFoundException` (HTTP 404) unstated. The read models no
+//! not-found error at all because it creates what it reports. The account's code lives in
+//! this service's state ([`crate::state::registration_code`]), beside the mint, so the two
+//! cannot drift about what holding a code means.
 //!
 //! ## Shape of an operation
 //!
@@ -102,6 +104,29 @@ impl From<DeleteRegistrationCodeErrorModeled> for DeleteRegistrationCodeError {
     }
 }
 
+/// Record this state-changing call for attribution: the operation, the identity the
+/// request PRESENTED (the SigV4 access key id, a public identifier and never a secret),
+/// the request target, and whether the account was holding a code when the call ran.
+///
+/// The delete takes the account's registration code away and the call reports nothing, so
+/// without a record nothing afterwards says which call cleared it — the value it removed is
+/// gone, and the code itself is never recorded here. Every request-derived field goes
+/// through [`crate::state::audit_field`], which bounds it and strips the control characters
+/// that would otherwise forge a second record; the subscriber supplies the timestamp.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, outcome: &'static str) {
+    let parts = ctx.parts();
+    ::tracing::info!(
+        target: "emulator::audit",
+        service = ctx.identity().signing_name(),
+        operation = "DeleteRegistrationCode",
+        access_key_id = %crate::state::audit_field(&::engine::extract_akid(&parts.headers)),
+        request_target =
+            %crate::state::audit_field(&format!("{} {}", parts.method, parts.uri.path())),
+        outcome,
+        "state-changing operation"
+    );
+}
+
 /// The `DeleteRegistrationCode` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -139,8 +164,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // `DeleteRegistrationCodeRequest` is an empty structure and the registration code
-        // is account-wide, so neither the request nor its metadata selects what is deleted.
-        let _ = (&input, ctx);
+        // is account-wide, so the request selects nothing about what is deleted.
+        let _ = &input;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DeleteRegistrationCodeErrorModeled::InternalFailureException(InternalFailureException {
@@ -148,17 +173,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        // The delete is answered from what the store HELD: an account carrying a code has it
-        // taken away — so the next read mints a new one — and an account carrying none is
-        // refused rather than told that something was deleted.
-        if !state.lock().delete_registration_code() {
-            return Err(DeleteRegistrationCodeErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::MISSING_REGISTRATION_CODE_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
+        // The request names no resource, so there is none it could have missed: the delete
+        // leaves the account holding no registration code — the state the next
+        // `GetRegistrationCode` mints a new one from — and reports the empty success
+        // whether or not a code was held, so a repeat of the call is the same answer as the
+        // first one.
+        let held = state.lock().delete_registration_code();
+
+        // What the call DID, which is the one thing a later reader cannot recover: the code
+        // it cleared is gone, and the next read mints another one.
+        audit(ctx, if held { "deleted" } else { "no-code-held" });
 
         Ok(DeleteRegistrationCodeOutput {})
     }

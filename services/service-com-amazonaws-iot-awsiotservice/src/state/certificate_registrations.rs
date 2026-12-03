@@ -31,10 +31,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use x509_cert::der::Encode;
 
 use super::{
-    certificate_arn, certificate_id, existing_certificate_message, fresh_uuid,
-    read_certificate_material, unreadable_certificate_material_message, RegisteredCertificate,
-    CERTIFICATE_STATUS_ACTIVE, CERTIFICATE_STATUS_INACTIVE, FIRST_CERTIFICATE_CUSTOMER_VERSION,
-    INTERNAL_CERTIFICATE_STATUSES, MAX_CERTIFICATES,
+    certificate_arn, certificate_id, fresh_uuid, read_certificate_material,
+    unreadable_certificate_material_message, RegisteredCertificate, CERTIFICATE_STATUS_ACTIVE,
+    CERTIFICATE_STATUS_INACTIVE, EXISTING_REGISTERED_CERTIFICATE_MESSAGE,
+    FIRST_CERTIFICATE_CUSTOMER_VERSION, INTERNAL_CERTIFICATE_STATUSES, MAX_CERTIFICATES,
 };
 
 /// The member a registration carries the DEVICE certificate at, which is what a refusal of
@@ -83,9 +83,13 @@ pub enum CertificateRegistrationRefusal {
     /// the class this operation models for a status it will not record.
     UnsettableStatus(String),
     /// Material the account has already registered: `ResourceAlreadyExistsException`
-    /// (HTTP 409), which also reports the record that already exists.
+    /// (HTTP 409), whose sentence carries no variable part
+    /// ([`EXISTING_REGISTERED_CERTIFICATE_MESSAGE`]) and which reports the record that
+    /// already exists through its own members instead.
     AlreadyRegistered {
-        /// The sentence the refusal states.
+        /// The sentence the refusal states, carried like every other variant's so that
+        /// [`CertificateRegistrationRefusal::message`] answers for all of them and the
+        /// handler never has to know which of them words its sentence from a constant.
         message: String,
         /// `resourceId` — the id the existing record is held under.
         certificate_id: String,
@@ -200,7 +204,9 @@ impl super::ComAmazonawsIotAwsiotserviceState {
     ///   the certificate's issuer. The record carries that CA's id and is registered "in
     ///   the same certificate mode as the signing CA";
     /// * the material's own fingerprint is the record's id, so material already registered
-    ///   is a collision rather than a second record of one certificate;
+    ///   is a collision rather than a second record of one certificate, stated in this
+    ///   plane's own sentence ([`EXISTING_REGISTERED_CERTIFICATE_MESSAGE`]) rather than in
+    ///   the CA plane's ([`super::existing_ca_certificate_message`]);
     /// * the account holds at most [`MAX_CERTIFICATES`] certificates altogether, this
     ///   emulator's own ceiling on a store a caller grows.
     pub fn register_certificate(
@@ -304,7 +310,7 @@ impl super::ComAmazonawsIotAwsiotserviceState {
 
         if let Some(existing) = self.certificates.get(&registered_id) {
             return Err(CertificateRegistrationRefusal::AlreadyRegistered {
-                message: existing_certificate_message(&existing.certificate_id),
+                message: EXISTING_REGISTERED_CERTIFICATE_MESSAGE.to_string(),
                 certificate_id: existing.certificate_id.clone(),
                 certificate_arn: existing.certificate_arn.clone(),
             });

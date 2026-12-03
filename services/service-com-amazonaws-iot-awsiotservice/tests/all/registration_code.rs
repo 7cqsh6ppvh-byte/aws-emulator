@@ -20,27 +20,24 @@
 //! * the code is DRAWN, not derived from the account or the region: a code deleted and asked
 //!   for again is a NEW value, over any number of rounds, and two accounts that never shared
 //!   a store hold different codes;
-//! * `DeleteRegistrationCode` deletes the held code and answers 200, and an account that
-//!   holds none is refused with the modelled `ResourceNotFoundException` (404) — the delete
-//!   is the only one of the two operations that models a not-found error, because the read
-//!   creates what it reports — leaving the account able to mint a code again.
+//! * `DeleteRegistrationCode` leaves the account holding no code and answers 200 with an
+//!   empty body — the request names no resource (`DELETE /registrationcode` carries an
+//!   empty input and the code is the account's single one), so there is nothing a call
+//!   could have named and missed, and a repeat of the delete, or a delete by an account
+//!   that was never asked for a code, is the same empty success — leaving the account able
+//!   to mint a code again.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bytes::Bytes;
 use serde_json::Value;
-use service_com_amazonaws_iot_awsiotservice::state::{
-    MISSING_REGISTRATION_CODE_MESSAGE, REGISTRATION_CODE_LENGTH,
-};
+use service_com_amazonaws_iot_awsiotservice::state::REGISTRATION_CODE_LENGTH;
 use service_com_amazonaws_iot_awsiotservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The URI the model binds both operations of this resource to.
 const REGISTRATION_CODE_PATH: &str = "/registrationcode";
-
-/// The error code a request for a resource this account does not hold is refused with.
-const NOT_FOUND: &str = "ResourceNotFoundException";
 
 /// One emulator: the shared engine plus a router with this service mounted.
 struct Emulator {
@@ -120,7 +117,8 @@ impl Emulator {
         code
     }
 
-    /// Delete the held code and require the call to succeed.
+    /// Delete the account's code and require the call to succeed, reporting nothing:
+    /// `DeleteRegistrationCodeResponse` carries no member, so the body is empty.
     async fn delete(&self, case: &str) {
         let reply = self.delete_registration_code().await;
         assert_eq!(
@@ -130,27 +128,10 @@ impl Emulator {
             reply.status,
             reply.text()
         );
-    }
-
-    /// Require a delete to be refused as a miss of the account's registration code.
-    async fn expect_delete_not_found(&self, case: &str) {
-        let reply = self.delete_registration_code().await;
-        assert_eq!(
-            reply.status,
-            404,
-            "case {case}: expected DeleteRegistrationCode to answer 404, got {} body {}",
-            reply.status,
-            reply.text()
-        );
-        let code = reply.error_code();
+        let body = reply.text();
         assert!(
-            code.ends_with(NOT_FOUND),
-            "case {case}: expected error code {NOT_FOUND}, got {code:?}"
-        );
-        let message = reply.error_message();
-        assert_eq!(
-            message, MISSING_REGISTRATION_CODE_MESSAGE,
-            "case {case}: expected message {MISSING_REGISTRATION_CODE_MESSAGE:?}, got {message:?}"
+            body.is_empty() || body == "{}",
+            "case {case}: expected DeleteRegistrationCode to report nothing, got {body:?}"
         );
     }
 }
@@ -176,22 +157,6 @@ impl Reply {
     fn json(&self) -> Value {
         serde_json::from_slice(&self.body)
             .unwrap_or_else(|e| panic!("response body is not JSON ({e}): {}", self.text()))
-    }
-
-    /// The error code a restJson1 error response carries.
-    fn error_code(&self) -> String {
-        self.json()["__type"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no __type in {}", self.text()))
-            .to_string()
-    }
-
-    /// The `message` member a modelled error response carries.
-    fn error_message(&self) -> String {
-        self.json()["message"]
-            .as_str()
-            .unwrap_or_else(|| panic!("no message in {}", self.text()))
-            .to_string()
     }
 }
 
@@ -295,26 +260,63 @@ async fn two_separate_accounts_hold_different_codes() {
     );
 }
 
+/// RULE: the delete of this resource names nothing, so it has no resource to miss: however
+/// many times it is called, and whether or not the account ever held a code, it answers the
+/// empty success and leaves the account holding none.
 #[tokio::test]
-async fn deleting_a_code_the_account_does_not_hold_is_refused() {
-    // The rows differ in HOW the account came to hold no code: one that was never asked for
-    // a code, one whose code was deleted, and one that was refused a delete already — the
-    // refusal changes nothing, so it is still a miss.
-    let never_asked = Emulator::new();
-    never_asked.expect_delete_not_found("never asked for a code").await;
-    never_asked
-        .expect_delete_not_found("refused a delete already")
-        .await;
+async fn deleting_the_code_is_the_same_empty_success_however_the_account_got_there() {
+    // The rows differ in HOW the account came to hold no code and in HOW MANY deletes run
+    // back to back — what the rule generalises over — from an account that was never asked
+    // for a code to one whose code was read several times first.
+    for (case, reads_before, deletes) in [
+        ("never asked for a code, one delete", 0_usize, 1_usize),
+        ("never asked for a code, five deletes", 0, 5),
+        ("one read, one delete", 1, 1),
+        ("one read, two deletes", 1, 2),
+        ("three reads, four deletes", 3, 4),
+    ] {
+        let emulator = Emulator::new();
+        let mut held = None;
+        for _ in 0..reads_before {
+            held = Some(emulator.code(case).await);
+        }
+        for _ in 0..deletes {
+            emulator.delete(case).await;
+        }
 
-    let deleted = Emulator::new();
-    let first = deleted.code("deleted its code").await;
-    deleted.delete("deleted its code").await;
-    deleted.expect_delete_not_found("deleted its code").await;
+        // The account holds none afterwards, which the next read shows by minting a code
+        // that is not the one the deletes took away.
+        let minted = emulator.code(case).await;
+        if let Some(held) = held {
+            assert_ne!(
+                minted, held,
+                "case {case}: expected a new code after the deletes, got {minted:?}"
+            );
+        }
+    }
+}
 
-    // A refused delete leaves the account able to mint again, and what it mints is new.
-    let minted = deleted.code("deleted its code").await;
-    assert_ne!(
-        minted, first,
-        "case deleted its code: expected a new code after the delete, got {minted:?}"
+#[tokio::test]
+async fn repeating_the_delete_never_blocks_the_next_round() {
+    // One account driven through the CA-registration workflow's own sequence several times
+    // over: read the code, delete it, delete it again, read again. Every delete is served,
+    // and every read mints a code the account has not held before.
+    let emulator = Emulator::new();
+    let mut seen = BTreeSet::new();
+    for round in 1..=3_usize {
+        let case = format!("round {round}");
+        let minted = emulator.code(&case).await;
+        assert!(
+            seen.insert(minted.clone()),
+            "case {case}: expected a code the account has not held before, got {minted:?} among \
+             {seen:?}"
+        );
+        emulator.delete(&case).await;
+        emulator.delete(&case).await;
+    }
+    assert_eq!(
+        seen.len(),
+        3,
+        "case repeated rounds: expected one distinct code per round, got {seen:?}"
     );
 }

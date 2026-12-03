@@ -582,7 +582,7 @@ impl super::ComAmazonawsIotAwsiotserviceState {
 
         if let Some(existing) = self.ca_certificates.get(&certificate_id) {
             return Err(CaCertificateRegistrationRefusal::AlreadyRegistered {
-                message: super::existing_certificate_message(&existing.certificate_id),
+                message: super::existing_ca_certificate_message(&existing.certificate_id),
                 certificate_id: existing.certificate_id.clone(),
                 certificate_arn: existing.certificate_arn.clone(),
             });
