@@ -70,6 +70,8 @@ pub enum PageOf {
     ScannedResources,
     /// `ListStackRefactorActions`'s `StackRefactorActions`.
     StackRefactorActions,
+    /// `ListStackRefactors`'s `StackRefactorSummaries`.
+    StackRefactorSummaries,
 }
 
 impl PageOf {
@@ -105,6 +107,7 @@ impl PageOf {
             Self::RelatedResources => "related-resources",
             Self::ScannedResources => "scanned-resources",
             Self::StackRefactorActions => "stack-refactor-actions",
+            Self::StackRefactorSummaries => "stack-refactor-summaries",
         }
     }
 }

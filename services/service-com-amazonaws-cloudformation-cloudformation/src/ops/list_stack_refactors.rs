@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListStackRefactors
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListStackRefactors`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListStackRefactors::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports "all account stack refactor operations and their statuses": one
+//! `StackRefactorSummary` per refactor this account and Region holds
+//! ([`crate::state::stack_refactors`]), read off the records `CreateStackRefactor` wrote and
+//! `ExecuteStackRefactor` advanced rather than off the request.
+//!
+//! A refactor belongs to the Region the call that created it was signed for, so this read
+//! reports the refactors of ITS Region, in the order the account created them — the order the
+//! store holds them in, which is what makes a page cursor count into the collection exactly
+//! once. `ExecutionStatusFilter` narrows that set to the execution status codes the request
+//! names, and the response carries one bounded page, as large as `MaxResults` asks for.
+//!
+//! So nothing here is a function of this call: a refactor appears in the list because a
+//! create recorded it, with the statuses that record rests in, and reading the list leaves
+//! every record exactly as the next reader finds it.
 //!
 //! ## Shape of an operation
 //!
@@ -143,18 +149,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListStackRefactors` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListStackRefactorsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListStackRefactors"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // Not the shared in-memory engine: there are no refactors to list, so this
+            // answers 501 rather than an empty, truthful-looking list.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "ListStackRefactors",
+            ));
+        };
+        let region = crate::state::request_region(ctx.parts());
+
+        let mut store = state.lock();
+        // Reporting operation: the only write is materialising a transition the clock had
+        // already made due — a refactor's creation or its execution concluding, which was owed
+        // at the same instant whether or not anybody listed them.
+        store.settle(::std::time::SystemTime::now());
+
+        // "Execution status to use as a filter. Specify one or more execution status codes to
+        // list only stack refactors with the specified execution status codes", so a request
+        // naming none lists them all. Every value is a modelled
+        // `StackRefactorExecutionStatus` by the time this runs: the boundary validator refuses
+        // one outside the enum before the handler.
+        let filter = input.execution_status_filter.as_deref().unwrap_or_default();
+        let summaries: Vec<StackRefactorSummary> = store
+            .stack_refactors_in(&region)
+            .filter(|refactor| filter.is_empty() || filter.contains(&refactor.execution_status))
+            .map(stack_refactor_summary)
+            .collect();
+
+        // `@paginated(inputToken: NextToken, outputToken: NextToken,
+        // items: StackRefactorSummaries, pageSize: MaxResults)`: one response carries one
+        // bounded page, as large as "the maximum number of results to be returned with a
+        // single call" asks for, and the token resumes just past it.
+        let (stack_refactor_summaries, next_token) = crate::state::paginate_at_most(
+            crate::state::PageOf::StackRefactorSummaries,
+            summaries,
+            input.next_token.as_deref(),
+            input.max_results.and_then(|max| usize::try_from(max).ok()),
+        )
+        .map_err(crate::scaffolded::Scaffolded::validation_error)?;
+
+        Ok(ListStackRefactorsOutput {
+            stack_refactor_summaries,
+            next_token,
+        })
+    }
+}
+
+/// "The summary of a stack refactor operation", as ONE stored record reports it: the id it is
+/// addressed by, the description it was created with, and the two statuses the feature carries
+/// beside the reason each one has, where it has one.
+///
+/// The same record `DescribeStackRefactor` reads, so a refactor's summary and its own read
+/// cannot disagree about what became of it.
+fn stack_refactor_summary(
+    refactor: &crate::state::stack_refactors::StoredStackRefactor,
+) -> StackRefactorSummary {
+    StackRefactorSummary {
+        stack_refactor_id: Some(refactor.stack_refactor_id.clone()),
+        // "A description to help you identify the refactor" — absent for a refactor created
+        // without one.
+        description: refactor.description.clone(),
+        execution_status: Some(refactor.execution_status.clone()),
+        execution_status_reason: refactor.execution_status_reason.clone(),
+        status: Some(refactor.status.clone()),
+        status_reason: refactor.status_reason.clone(),
     }
 }

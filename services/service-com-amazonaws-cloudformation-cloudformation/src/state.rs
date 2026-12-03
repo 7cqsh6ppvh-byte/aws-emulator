@@ -2975,6 +2975,24 @@ impl ComAmazonawsCloudformationCloudformationState {
             .find(|refactor| refactor.is_addressed_by(region, stack_refactor_id))
     }
 
+    /// The stack refactors of one Region, in the order the account created them: the set
+    /// `ListStackRefactors` reports, since "all account stack refactor operations" are the
+    /// refactors of the Region the request was signed for, the same rule every other read of
+    /// this service follows.
+    ///
+    /// The order is the records' own: a refactor is appended as it is created and nothing
+    /// reorders them, so a walk resuming at an offset sees each refactor exactly once.
+    /// Accurate only once [`Self::settle`] has materialised the conclusions the clock already
+    /// made due; every caller settles first.
+    pub fn stack_refactors_in<'a>(
+        &'a self,
+        region: &'a str,
+    ) -> impl Iterator<Item = &'a stack_refactors::StoredStackRefactor> {
+        self.stack_refactors
+            .iter()
+            .filter(move |refactor| refactor.region == region)
+    }
+
     /// What one stack a refactor NAMES looks like in this store right now: its id, if this
     /// Region holds a live stack of that name, and the resources it currently holds.
     ///

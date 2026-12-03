@@ -52,6 +52,11 @@ const UPDATED_TEMPLATE: &str =
 /// The form fields of one call, owned so a table row can hold them.
 type Form = Vec<(String, String)>;
 
+/// One row of the recording table: what the call is, the operation it names, its fields, the
+/// HTTP status the caller sees, the `errorCode` the record has to carry, and whether the front
+/// door SERVED the call and so records it at all.
+type RecordingRow<'a> = (&'a str, &'a str, Form, u16, Option<&'a str>, bool);
+
 /// The emulator one case drives: the router the calls go through, and the engine whose
 /// shared management-event log they are recorded in.
 struct Audited {
@@ -151,23 +156,28 @@ fn create_params(name: &str) -> Form {
 }
 
 /// RULE: every call this front door SERVES is recorded, whatever it answered — and one it
-/// has not implemented is recorded as nothing.
+/// did not serve is recorded as nothing.
 ///
 /// The rows differ along the kind of call (create, read, list, write, delete), along the
-/// outcome (served, refused), along which fault shape refused it, and along whether the
-/// operation is implemented at all, which is what the rule generalises over.
+/// outcome (served, refused), along which fault shape refused it, and along whether the front
+/// door served the call at all, which is what the rule generalises over. The unserved row is
+/// an `Action` this service has no operation for; it was a scaffolded operation's 501 until
+/// this service ran out of scaffolds (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`
+/// now finds none), and a later scaffold belongs in a row of its own beside it.
 #[tokio::test]
 async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
     let audited = Audited::new();
 
-    // (case, operation, fields, the HTTP status the caller sees, the recorded errorCode)
-    let rows: Vec<(&str, &str, Form, u16, Option<&str>)> = vec![
+    // (case, operation, fields, the HTTP status the caller sees, the recorded errorCode,
+    //  whether the front door SERVED the call and so records it)
+    let rows: Vec<RecordingRow<'_>> = vec![
         (
             "a create",
             "CreateStack",
             create_params("audit-served"),
             200,
             None,
+            true,
         ),
         (
             "a read of one stack",
@@ -175,9 +185,17 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             vec![member("StackName", "audit-served")],
             200,
             None,
+            true,
         ),
-        ("a read of every stack", "DescribeStacks", vec![], 200, None),
-        ("a list", "ListStacks", vec![], 200, None),
+        (
+            "a read of every stack",
+            "DescribeStacks",
+            vec![],
+            200,
+            None,
+            true,
+        ),
+        ("a list", "ListStacks", vec![], 200, None, true),
         (
             // The service's own refusal: HTTP 400 under the wire code `ValidationError`,
             // whose fault shape is the synthetic `ValidationException`.
@@ -186,6 +204,7 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             vec![member("StackName", "audit-no-such-stack")],
             400,
             Some("ValidationException"),
+            true,
         ),
         (
             // A MODELLED error, whose shape name and wire code agree.
@@ -194,6 +213,7 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             create_params("audit-served"),
             400,
             Some("AlreadyExistsException"),
+            true,
         ),
         (
             "a write",
@@ -207,6 +227,7 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             ],
             200,
             None,
+            true,
         ),
         (
             "a template question that touches no stack",
@@ -214,6 +235,7 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             vec![member("TemplateBody", TEMPLATE)],
             200,
             None,
+            true,
         ),
         (
             "a delete",
@@ -221,21 +243,21 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             vec![member("StackName", "audit-served")],
             200,
             None,
+            true,
         ),
         (
-            // Still a stub in this emulator: it answers 501, so nothing was served and
-            // nothing is recorded. This row named `ActivateOrganizationsAccess` until that
-            // one was implemented (`organizations_access.rs`), so it names a stub that IS
-            // still one (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`).
-            "an unimplemented operation",
-            "ListStackRefactors",
+            // An `Action` naming no operation of this service: the front door refuses it
+            // before any handler runs, so nothing was served and nothing is recorded.
+            "a call this service has no operation for",
+            "NotAnActionAtAll",
             vec![],
-            501,
+            400,
             None,
+            false,
         ),
     ];
 
-    for (case, action, members, expected_status, expected_error) in &rows {
+    for (case, action, members, expected_status, expected_error, recorded) in &rows {
         let before = audited.records().len();
         let (status, body) = audited.call(action, members).await;
         assert_eq!(
@@ -243,11 +265,12 @@ async fn every_served_call_is_recorded_and_an_unimplemented_one_is_not() {
             "case {case:?}: expected HTTP {expected_status}, got {status} with {body}"
         );
         let records = audited.records();
-        if *expected_status == 501 {
+        if !*recorded {
             assert_eq!(
                 records.len(),
                 before,
-                "case {case:?}: an unimplemented call records nothing, got {records:?}"
+                "case {case:?}: a call this front door did not serve records nothing, got \
+                 {records:?}"
             );
             continue;
         }

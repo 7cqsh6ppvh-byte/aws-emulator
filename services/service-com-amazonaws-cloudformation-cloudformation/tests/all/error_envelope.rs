@@ -11,9 +11,15 @@
 //!
 //! The table below is therefore keyed on the CLASS of failure, not on the operation: a
 //! value outside a declared bound, an undeclared enum value, a string under its declared
-//! length, an absent required member, a handler's own refusal, a modelled error, the
-//! scaffold's 501 and an unknown `Action`. Each row names the status and the wire code it
-//! expects as well, so a row cannot pass by failing for a different reason.
+//! length, an absent required member, a handler's own refusal, a modelled error and an
+//! unknown `Action`. Each row names the status and the wire code it expects as well, so a row
+//! cannot pass by failing for a different reason.
+//!
+//! The scaffold's 501 had a row of its own until this service ran out of scaffolds: the row
+//! named whichever operation was still a stub, and the census
+//! (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`) is now empty, so there is no
+//! operation of this service that can drive that class. Restore the row, naming that
+//! operation, if a later scaffold is ever added.
 
 use crate::harness::{call, create_stack, member, router, xml_text, xml_texts};
 
@@ -113,17 +119,6 @@ const ERROR_CASES: &[ErrorCase] = &[
         members: &[("StackName", "no-such-stack"), ("TemplateBody", "{}")],
         status: 400,
         code: "ValidationError",
-    },
-    ErrorCase {
-        // Any operation this emulator has not implemented yet serves this row; it named
-        // `DescribeOrganizationsAccess` until that one was implemented
-        // (`organizations_access.rs`), so it names a stub that IS still one
-        // (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' src/ops/`).
-        case: "scaffolded operation, which answers the 501 channel",
-        action: "ListStackRefactors",
-        members: &[],
-        status: 501,
-        code: "NotImplemented",
     },
     ErrorCase {
         case: "unknown Action, which names no modelled operation",
