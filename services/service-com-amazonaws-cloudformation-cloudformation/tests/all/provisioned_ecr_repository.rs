@@ -464,7 +464,11 @@ async fn lifecycle_policy(router: &MultiServiceRouter, name: &str) -> Result<Val
 /// `imageCountMoreThan` keeping a number of images, and a `sinceImagePushed` counting in
 /// days — read off ECR's own policy parse
 /// (`smithy_query(query="doc",shape="LifecyclePolicyText")` carries the member's own text).
-fn lifecycle_rule(priority: i64, description: &str, selection: Value) -> Value {
+///
+/// Shared with the suite beside this one that deploys a toolkit's container-assets
+/// repository (`toolkit_container_assets_lifecycle_policy.rs`), for the reason [`ecr`] is:
+/// one spelling of a rule of that format, so the suites cannot drift from each other.
+pub(crate) fn lifecycle_rule(priority: i64, description: &str, selection: Value) -> Value {
     json!({
         "rulePriority": priority,
         "description": description,
