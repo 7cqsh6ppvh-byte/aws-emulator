@@ -3,20 +3,25 @@
 //! The S3 key a finished export reports as its `exportManifest`.
 //!
 //! RULE: `exportManifest` is "the name of the manifest summary file for the export"
-//! (`smithy_query(query="doc",shape="GetExportResponse",member="exportManifest")`), and a
-//! finished export's manifest summary is the fixed `manifest-summary.json` inside that one
-//! export's own key space: the `s3KeyPrefix` the start named, reproduced verbatim and
-//! joined to the rest with one separator, then the service's fixed `AmazonSimpleDB`
-//! segment, then the exported `domainName`, then the `exportArn` the service minted for
-//! the export. A start that named no prefix has nothing to join to, so its key space
-//! begins at the fixed segment.
+//! (`smithy_query(query="doc",shape="GetExportResponse",member="exportManifest")`), and
+//! this API publishes that name as a fixed RENDERING: the `s3KeyPrefix` the start named,
+//! reproduced verbatim and joined to the rest with one separator, then the `AmazonSimpleDB`
+//! segment, then the exported `domainName`, then the `exportArn` the service minted for the
+//! export, then the fixed `manifest-summary.json`. A start that named no prefix has nothing
+//! to join to, so the rendering begins at that segment.
 //!
-//! The rows below span what the rule generalises over — whether a prefix was named at all,
+//! That rendering is NOT the key space the export writes its artifacts under — which
+//! carries the segment `AWSSimpleDB` and orders the export's own id before the domain — so
+//! the published value addresses no object of the caller's bucket, and a client locates an
+//! export's artifacts by listing the prefix it asked for. The divergence is asserted on
+//! every row below.
+//!
+//! The rows span what the rule generalises over — whether a prefix was named at all,
 //! the form it takes (a trailing separator, none, nested elements, dots and a space, the
 //! modelled 850-character maximum) and the form of the exported domain name — because the
-//! variable parts of the key are exactly the request's prefix, the request's domain name
-//! and the ARN this service minted; `AmazonSimpleDB` and `manifest-summary.json` are the
-//! same for every export.
+//! variable parts of the published value are exactly the request's prefix, the request's
+//! domain name and the ARN this service minted; `AmazonSimpleDB` and
+//! `manifest-summary.json` are the same for every export.
 
 use serde_json::{json, Value};
 
@@ -24,12 +29,14 @@ use crate::domain_export_lifecycle::{
     emulator_with_domains, member, ok_call, poll_until_succeeded, LONGEST_KEY_PREFIX,
 };
 
-/// The service-fixed segment of an export's key space, and the fixed name of the manifest
-/// summary file inside it — spelled out here rather than taken from the service's own
-/// constants, so a change to either is a failing assertion rather than a silently
-/// agreeing one. Both are the same for every export of every domain; the recorded AWS
-/// answer for a SUCCEEDED export is where this layout is published.
+/// The segment the PUBLISHED `exportManifest` rendering carries, the segment the export's
+/// artifacts are really WRITTEN under, and the fixed name of the manifest summary file —
+/// spelled out here rather than taken from the service's own constants, so a change to any
+/// of them is a failing assertion rather than a silently agreeing one. All three are the
+/// same for every export of every domain; the recorded AWS answer for a SUCCEEDED export is
+/// where this layout is published.
 const SERVICE_SEGMENT: &str = "AmazonSimpleDB";
+const WRITE_SERVICE_SEGMENT: &str = "AWSSimpleDB";
 const MANIFEST_FILE: &str = "manifest-summary.json";
 
 /// The bucket every export below is pointed at — a name the modelled `S3BucketName`
@@ -67,10 +74,22 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The key space the export `export_arn` of `domain` writes under, as the rule composes
-/// it from the request's own values.
+/// The key space the export `export_arn` of `domain` is PUBLISHED under, as the rule
+/// renders it from the request's own values.
 fn expected_key_space(prefix: Option<&str>, domain: &str, export_arn: &str) -> String {
     let space = format!("{SERVICE_SEGMENT}/{domain}/{export_arn}/");
+    match prefix {
+        Some(prefix) => format!("{prefix}/{space}"),
+        None => space,
+    }
+}
+
+/// The key space the export `export_arn` of `domain` really WRITES its artifacts under:
+/// the same prefix, the other service segment, then the export's own id (the last element
+/// of its ARN) before the domain.
+fn written_key_space(prefix: Option<&str>, domain: &str, export_arn: &str) -> String {
+    let export_id = export_arn.rsplit('/').next().unwrap_or_default();
+    let space = format!("{WRITE_SERVICE_SEGMENT}/{export_id}/{domain}/");
     match prefix {
         Some(prefix) => format!("{prefix}/{space}"),
         None => space,
@@ -130,6 +149,18 @@ async fn a_finished_exports_manifest_key_is_the_summary_file_of_its_own_key_spac
                 || actual.starts_with(&format!("{SERVICE_SEGMENT}/")),
             "case {case:?}: the key must carry the service-fixed segment \
              {SERVICE_SEGMENT:?}, got {actual:?}"
+        );
+        // The published value is a rendering, not the address of the export's manifest:
+        // it is not the key the artifacts are written at, and carries neither that key
+        // space's segment nor its ordering.
+        let written = format!(
+            "{}{MANIFEST_FILE}",
+            written_key_space(prefix, domain, &export_arn)
+        );
+        assert!(
+            actual != written && !actual.contains(WRITE_SERVICE_SEGMENT),
+            "case {case:?}: the published key must not be the written manifest key \
+             {written:?}, got {actual:?}"
         );
         if let Some(prefix) = prefix {
             assert!(

@@ -4,13 +4,17 @@
 //!
 //! `StartDomainExport` "initiates the export of a SimpleDB domain to an S3 bucket"
 //! (`smithy_query(query="operation",operation="StartDomainExport")`), so the export IS the
-//! write: the items the exported domain holds are serialized into data objects under the
-//! `s3KeyPrefix` the request named, beside the manifest summary the finished export reports
-//! as its `exportManifest` ("the name of the manifest summary file for the export"). A
-//! client that lists that prefix finds them, because they are objects this emulator's own
-//! Amazon S3 holds — written through the in-process transport every emulated service
-//! reaches another over ([`::service_common::s3_client`]), which opens no socket and
-//! reaches nothing outside this process.
+//! write: the items the exported domain holds are serialized into data objects inside this
+//! one export's key space under the `s3KeyPrefix` the request named
+//! ([`super::StoredExport::export_key_prefix`]), beside a manifest file enumerating those
+//! data objects and a manifest summary describing the export. A client LISTS the prefix it
+//! asked for to find them, because they are objects this emulator's own Amazon S3 holds —
+//! written through the in-process transport every emulated service reaches another over
+//! ([`::service_common::s3_client`]), which opens no socket and reaches nothing outside
+//! this process. The value `GetExport` publishes for `exportManifest` is a different
+//! rendering of the summary's name and addresses none of these objects
+//! ([`super::StoredExport::reported_manifest_key`]), which is why the listing is the way
+//! in.
 //!
 //! The run is performed by the start itself, with the serialized items read off the domain
 //! while the store is locked and the write made after the guard is dropped. What the run
@@ -36,12 +40,9 @@ use super::StoredExport;
 /// The media type the export's objects are stored under: each is a JSON document.
 const JSON_MEDIA_TYPE: &str = "application/json";
 
-/// The directory, inside the export's own prefix, its data files are written under — so a
-/// listing of the prefix tells the export's data apart from its manifest.
-const DATA_DIRECTORY: &str = "data";
-
 /// The name of the one data file an export of this emulator writes: every item of the
-/// domain, in one object.
+/// domain, in one object, inside the export's own written key space beside its manifests
+/// — which is the data object the manifest file enumerates.
 const DATA_FILE: &str = "items.json";
 
 /// The version the manifest states for the form its data file is written in: the version
@@ -145,35 +146,40 @@ impl ExportDestination {
     }
 }
 
-/// The objects the export `export` writes for `domain`: its data file, and the manifest
-/// summary the finished export reports.
+/// The objects the export `export` writes for `domain`: its data file, the manifest file
+/// that enumerates that data file, and the manifest summary describing the export.
 ///
-/// Both keys sit inside the export's own key space
-/// ([`StoredExport::export_key_prefix`]), so two exports of one domain into one prefix
-/// never overwrite each other, and the manifest key is the ONE the record reports
-/// ([`StoredExport::manifest_key`]) rather than a second rendering of it.
+/// Every key sits inside the export's own written key space
+/// ([`StoredExport::export_key_prefix`]), which carries the export's own id, so two
+/// exports of one domain into one prefix never overwrite each other. The summary carries
+/// the exported domain and the total of items this export really carried, and the manifest
+/// file names each data object under `dataFileS3Key` — which is how a client that listed
+/// the prefix learns which objects hold the data, rather than from anything the API
+/// publishes.
 pub fn export_objects(export: &StoredExport, domain: &Domain) -> Vec<ExportObject> {
     let items: Vec<::serde_json::Value> = domain
         .items()
         .map(|(name, attributes)| item_document(name, attributes))
         .collect();
-    let data_key = format!(
-        "{prefix}{DATA_DIRECTORY}/{DATA_FILE}",
-        prefix = export.export_key_prefix(),
-    );
+    let item_count = items.len();
+    let data_key = format!("{prefix}{DATA_FILE}", prefix = export.export_key_prefix());
     // ONE document carrying the exported items in order, so a reader parses the data file
     // whole and walks the items it holds; a domain holding none is an empty list rather
     // than no file, because the export of an empty domain is still an export that ran.
-    let data = ::serde_json::Value::Array(items.clone()).to_string();
-    let manifest = ::serde_json::json!({
+    let data_files: Vec<(String, usize)> = vec![(data_key.clone(), item_count)];
+    let data = ::serde_json::Value::Array(items).to_string();
+    // One entry per data object this export wrote, each naming the object's own key and
+    // how many items travel in it — the list a reader parses whole and walks, however many
+    // data objects an export writes.
+    let manifest_file = data_file_entries(&data_files);
+    let summary = ::serde_json::json!({
         "version": EXPORT_FORMAT_VERSION,
         "exportArn": export.export_arn,
         "exportId": export.export_id,
         "domainName": export.domain_name,
         "s3Bucket": export.s3_bucket,
         "s3KeyPrefix": export.s3_key_prefix,
-        "itemCount": items.len(),
-        "dataFileS3Keys": [data_key.clone()],
+        "itemsCount": item_count,
     });
     vec![
         ExportObject {
@@ -181,10 +187,27 @@ pub fn export_objects(export: &StoredExport, domain: &Domain) -> Vec<ExportObjec
             body: data,
         },
         ExportObject {
+            key: export.manifest_file_key(),
+            body: manifest_file,
+        },
+        ExportObject {
             key: export.manifest_key(),
-            body: manifest.to_string(),
+            body: summary.to_string(),
         },
     ]
+}
+
+/// The body of an export's manifest file: one document per data object, each naming that
+/// object's key under `dataFileS3Key` and the number of items it carries, carried as a
+/// list so a reader walks the entries the export wrote.
+fn data_file_entries(data_files: &[(String, usize)]) -> String {
+    let entries: Vec<::serde_json::Value> = data_files
+        .iter()
+        .map(|(key, item_count)| {
+            ::serde_json::json!({ "dataFileS3Key": key, "itemCount": item_count })
+        })
+        .collect();
+    ::serde_json::Value::Array(entries).to_string()
 }
 
 /// One item of the export's data: the item's own name, and one entry per attribute NAME
@@ -330,11 +353,13 @@ mod tests {
         &'a [(&'a str, &'a [(&'a str, &'a str)])],
     );
 
-    /// RULE: the objects an export writes are its data file and its manifest, keyed under
-    /// the prefix the start named and the export's own id, and the data file carries one
-    /// record per item of the domain with that item's own attributes.
+    /// RULE: the objects an export writes are its data file, the manifest file naming that
+    /// data file and the manifest summary, all keyed under the prefix the start named, the
+    /// service-fixed segment, the export's own id and the exported domain; the data file
+    /// carries one record per item of the domain with that item's own attributes, and the
+    /// summary counts those items.
     #[test]
-    fn the_written_objects_are_the_domains_items_and_the_manifest() {
+    fn the_written_objects_are_the_domains_items_and_the_manifests() {
         let rows: &[ObjectsRow<'_>] = &[
             (
                 "one item with one pair, under a prefix",
@@ -357,7 +382,7 @@ mod tests {
             let domain = store.domain("orders").expect("the seeded domain");
             let objects = export_objects(&export, domain);
             let keyed = |key: &str| objects.iter().find(|object| object.key == key).cloned();
-            let data_key = format!("{}{DATA_DIRECTORY}/{DATA_FILE}", export.export_key_prefix());
+            let data_key = format!("{}{DATA_FILE}", export.export_key_prefix());
             let data = keyed(&data_key).unwrap_or_else(|| {
                 panic!("case {case:?}: the data object {data_key:?} must be written, got {objects:?}")
             });
@@ -398,15 +423,51 @@ mod tests {
             let summary: ::serde_json::Value = ::serde_json::from_str(&manifest.body)
                 .unwrap_or_else(|error| panic!("case {case:?}: {:?}: {error}", manifest.body));
             assert_eq!(
-                summary["itemCount"],
+                summary["itemsCount"],
                 ::serde_json::json!(items.len()),
-                "case {case:?}: the manifest counts the exported items, got {summary}"
+                "case {case:?}: the summary counts the exported items, got {summary}"
             );
             assert_eq!(
-                summary["dataFileS3Keys"],
-                ::serde_json::json!([data_key]),
-                "case {case:?}: the manifest names the data file it was written beside, \
-                 got {summary}"
+                summary["domainName"],
+                ::serde_json::json!(export.domain_name),
+                "case {case:?}: the summary names the domain it is an export of, got {summary}"
+            );
+            let listing = keyed(&export.manifest_file_key()).unwrap_or_else(|| {
+                panic!(
+                    "case {case:?}: the manifest file {:?} must be written, got {objects:?}",
+                    export.manifest_file_key()
+                )
+            });
+            let named: Vec<String> = ::serde_json::from_str::<Vec<::serde_json::Value>>(
+                &listing.body,
+            )
+            .unwrap_or_else(|error| panic!("case {case:?}: {:?}: {error}", listing.body))
+            .iter()
+            .map(|entry| {
+                entry["dataFileS3Key"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: every entry names its data file, got {entry}")
+                    })
+                    .to_string()
+            })
+            .collect();
+            assert_eq!(
+                named,
+                vec![data_key.clone()],
+                "case {case:?}: the manifest file enumerates the data objects written, got \
+                 {:?}",
+                listing.body
+            );
+            // The key the API PUBLISHES is a rendering, not an address: none of the objects
+            // the run wrote is keyed at it.
+            assert!(
+                objects
+                    .iter()
+                    .all(|object| object.key != export.reported_manifest_key()),
+                "case {case:?}: no object may be written at the published rendering {:?}, \
+                 got {objects:?}",
+                export.reported_manifest_key()
             );
         }
     }

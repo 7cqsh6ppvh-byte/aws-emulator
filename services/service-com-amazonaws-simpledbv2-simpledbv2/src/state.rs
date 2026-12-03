@@ -129,18 +129,33 @@ pub const DOMAIN_ARN_RESOURCE_PREFIX: &str = "domain/";
 /// The resource-path element an export ARN carries before the export's own id.
 pub const EXPORT_ARN_RESOURCE_KEYWORD: &str = "export";
 
-/// File name of the manifest summary an export writes beside its data, which
-/// `exportManifest` reports once the export has succeeded.
+/// File name of the manifest summary an export writes beside its data: the object that
+/// describes the export, carrying the exported domain and the total of items it carried.
 pub const MANIFEST_SUMMARY_FILE: &str = "manifest-summary.json";
 
-/// The service-fixed key segment every export's objects sit under, between the
-/// caller's `s3KeyPrefix` and the exported domain's own part of the key.
+/// File name of the manifest file an export writes beside that summary: the object that
+/// ENUMERATES the export's data objects, one entry per object, which is how a client
+/// learns which data objects to fetch ([`domain_export_run::export_objects`]).
+pub const MANIFEST_FILE_OBJECT: &str = "manifest-file.json";
+
+/// The service-fixed key segment every export WRITES its objects under, between the
+/// caller's `s3KeyPrefix` and this one export's own part of the key.
 ///
-/// It is the service's name as the export key layout spells it, and it is the same for
-/// every export of every domain: the only variable parts of an export's key space are
-/// the prefix the request named, the domain it exported and the ARN this service minted
-/// for the export ([`StoredExport::export_key_prefix`]).
-pub const EXPORT_KEY_SERVICE_SEGMENT: &str = "AmazonSimpleDB";
+/// It is the same for every export of every domain: the only variable parts of an
+/// export's written key space are the prefix the request named, the export's own id and
+/// the domain it exported ([`StoredExport::export_key_prefix`]).
+pub const EXPORT_KEY_SERVICE_SEGMENT: &str = "AWSSimpleDB";
+
+/// The service segment the PUBLISHED `exportManifest` value carries, which is a
+/// different spelling from the one the export's objects are written under
+/// ([`EXPORT_KEY_SERVICE_SEGMENT`]).
+///
+/// The published value is a RENDERING of the export's manifest summary, not an address
+/// of it: the key space it describes is not the one the artifacts live in, so the value
+/// resolves to no object of the bucket and a client locates an export's artifacts by
+/// listing the prefix it asked for rather than by fetching this value
+/// ([`StoredExport::reported_manifest_key`]).
+pub const REPORTED_MANIFEST_SERVICE_SEGMENT: &str = "AmazonSimpleDB";
 
 /// The number a completed export answers for its `itemsCount` member.
 ///
@@ -210,7 +225,7 @@ impl StoredExport {
                 return;
             }
             self.export_status = STATUS_SUCCEEDED.to_string();
-            self.export_manifest = Some(self.manifest_key());
+            self.export_manifest = Some(self.reported_manifest_key());
             // "All data inserted or modified before this time will be present in the
             // exported data": the cutoff is the instant the export finished, which is
             // when the clock made the move due, not when somebody looked.
@@ -231,11 +246,11 @@ impl StoredExport {
         (self.export_status == STATUS_SUCCEEDED).then_some(REPORTED_ITEMS_COUNT)
     }
 
-    /// The S3 key space this one export's objects are written under: the stored
+    /// The S3 key space this one export WRITES its objects under: the stored
     /// `s3KeyPrefix` (absent when the start named none), then the service-fixed
-    /// [`EXPORT_KEY_SERVICE_SEGMENT`], then the exported domain's name, then this
-    /// export's own ARN — so one export's objects never collide with another's and a
-    /// client reading a key back recovers the domain and the export it belongs to.
+    /// [`EXPORT_KEY_SERVICE_SEGMENT`], then this export's own id, then the exported
+    /// domain's name — so one export's objects never collide with another's and a client
+    /// reading a key back recovers the export and the domain it belongs to.
     ///
     /// The caller's prefix is reproduced VERBATIM — never trimmed, never normalised —
     /// and the fixed segment is joined to it with one separator, so a prefix that already
@@ -246,9 +261,9 @@ impl StoredExport {
     /// inside this export's space.
     pub fn export_key_prefix(&self) -> String {
         let space = format!(
-            "{EXPORT_KEY_SERVICE_SEGMENT}/{domain}/{arn}/",
+            "{EXPORT_KEY_SERVICE_SEGMENT}/{id}/{domain}/",
+            id = self.export_id,
             domain = self.domain_name,
-            arn = self.export_arn,
         );
         match self.s3_key_prefix.as_deref() {
             Some(prefix) => format!("{prefix}/{space}"),
@@ -256,14 +271,44 @@ impl StoredExport {
         }
     }
 
-    /// The S3 key of this export's manifest summary: the summary file name inside this
-    /// export's own key space ([`Self::export_key_prefix`]).
+    /// The S3 key the export's own run WRITES this export's manifest summary to: the
+    /// summary file name inside this export's written key space
+    /// ([`Self::export_key_prefix`]).
     ///
-    /// It is the key the export's own run WRITES the manifest to
-    /// ([`domain_export_run::export_objects`]), so an `exportManifest` a finished export
-    /// reports names an object a caller of the bucket fetches.
+    /// This is an address of a real object of the caller's bucket, and it is NOT the
+    /// value `exportManifest` publishes ([`Self::reported_manifest_key`]).
     pub fn manifest_key(&self) -> String {
         format!("{}{MANIFEST_SUMMARY_FILE}", self.export_key_prefix())
+    }
+
+    /// The S3 key the export's own run writes this export's manifest file to — the object
+    /// enumerating the export's data objects — beside the summary in the same written key
+    /// space ([`Self::export_key_prefix`]).
+    pub fn manifest_file_key(&self) -> String {
+        format!("{}{MANIFEST_FILE_OBJECT}", self.export_key_prefix())
+    }
+
+    /// What a finished export PUBLISHES for its `exportManifest` member: "the name of the
+    /// manifest summary file for the export", rendered the way this API renders it — the
+    /// caller's `s3KeyPrefix` verbatim, then [`REPORTED_MANIFEST_SERVICE_SEGMENT`], then
+    /// the exported domain, then this export's ARN, then the summary file name.
+    ///
+    /// That rendering is deliberately NOT this export's manifest key
+    /// ([`Self::manifest_key`]): the published value spells the service segment
+    /// differently and orders the export and the domain the other way round, so it names
+    /// no object of the bucket and a fetch of it is answered as the absent key it is. A
+    /// client finds an export's artifacts by listing the prefix it asked the export to
+    /// write under, which is where the run really put them.
+    pub fn reported_manifest_key(&self) -> String {
+        let rendering = format!(
+            "{REPORTED_MANIFEST_SERVICE_SEGMENT}/{domain}/{arn}/{MANIFEST_SUMMARY_FILE}",
+            domain = self.domain_name,
+            arn = self.export_arn,
+        );
+        match self.s3_key_prefix.as_deref() {
+            Some(prefix) => format!("{prefix}/{rendering}"),
+            None => rendering,
+        }
     }
 
     /// Whether this export was started with exactly the parameters now being asked

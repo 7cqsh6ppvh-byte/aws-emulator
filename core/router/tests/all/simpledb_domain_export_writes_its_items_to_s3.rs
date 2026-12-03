@@ -8,11 +8,11 @@
 //! export artifacts" (`smithy_query(query="operation",operation="StartDomainExport")`), so
 //! the export IS the write: the items the domain holds — the ones a client wrote with the
 //! Amazon SimpleDB 2009-04-15 `PutAttributes` this same endpoint serves — are serialized
-//! into data objects inside that one export's key space, beside the manifest summary the
-//! finished export reports as its `exportManifest` ("the name of the manifest summary file
-//! for the export"). That key space is the prefix the start named (verbatim, joined with
-//! one separator), the service's fixed `AmazonSimpleDB` segment, the exported domain name
-//! and the export's own ARN, so a client that reads the reported key back recovers both.
+//! into data objects inside that one export's key space, beside the manifest file naming
+//! them and the manifest summary describing the export. That key space is the prefix the
+//! start named (verbatim, joined with one separator), the service's fixed `AWSSimpleDB`
+//! segment, the export's own id and the exported domain name, so a client that lists the
+//! prefix it asked for finds every artifact of the export and recovers both.
 //! An export pointed at a bucket the object store does not hold writes nothing and reaches
 //! `FAILED` carrying that refusal instead of `SUCCEEDED`.
 //!
@@ -44,10 +44,10 @@ use crate::cloudfront_key_value_store_handshake::segment as form_encode;
 
 /// The Region every call here is signed for, which is where the bucket is created and the
 /// Region the export addresses the object store in.
-const REGION: &str = "us-west-2";
+pub(crate) const REGION: &str = "us-west-2";
 
 /// The bucket the exports are written into, and one no create ever makes.
-const BUCKET: &str = "simpledb-export-bucket";
+pub(crate) const BUCKET: &str = "simpledb-export-bucket";
 const ABSENT_BUCKET: &str = "simpledb-export-bucket-missing";
 
 /// The Amazon SimpleDB API version a 2009-04-15 request names.
@@ -73,7 +73,7 @@ const POLL_STEP: Duration = Duration::from_millis(50);
 
 /// Amazon S3 and SimpleDBv2 over ONE shared engine, as `router/src/lib.rs` mounts them —
 /// so the export's in-process callback reaches this very object store.
-fn emulator() -> MultiServiceRouter {
+pub(crate) fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -97,7 +97,12 @@ fn authorization(service: &str) -> String {
 
 /// One raw request to the emulator's Amazon S3 front door: path-style, so the bucket and
 /// key live in the URI.
-async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+pub(crate) async fn s3(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> (u16, String) {
     let request = http::Request::builder()
         .method(method)
         .uri(path)
@@ -116,10 +121,7 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) 
 
 /// One Amazon SimpleDB 2009-04-15 call: `POST "/"` on the `sdb` endpoint with the
 /// parameters in the form body, which is the wire that API publishes.
-async fn sdb(
-    router: &MultiServiceRouter,
-    parameters: &[(&str, &str)],
-) -> (u16, String) {
+pub(crate) async fn sdb(router: &MultiServiceRouter, parameters: &[(&str, &str)]) -> (u16, String) {
     let mut form = format!("Version={SDB_API_VERSION}");
     for (name, value) in parameters {
         form.push('&');
@@ -147,7 +149,11 @@ async fn sdb(
 }
 
 /// One modelled SimpleDBv2 call: restJson1 under `/v2/`, as the model binds them.
-async fn simpledbv2(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn simpledbv2(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri(format!("/v2/{operation}"))
@@ -171,7 +177,7 @@ async fn simpledbv2(router: &MultiServiceRouter, operation: &str, body: &Value) 
 }
 
 /// `PUT /<bucket>` with the location constraint a bucket outside `us-east-1` carries.
-async fn given_bucket(router: &MultiServiceRouter) {
+pub(crate) async fn given_bucket(router: &MultiServiceRouter) {
     let configuration = format!(
         "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
          <LocationConstraint>{REGION}</LocationConstraint></CreateBucketConfiguration>"
@@ -191,7 +197,11 @@ async fn given_bucket(router: &MultiServiceRouter) {
 
 /// Every key the bucket holds under `prefix`, as `ListObjectsV2` reports them — the call a
 /// client makes to find a finished export's artifacts.
-async fn listed_keys(router: &MultiServiceRouter, case: &str, prefix: &str) -> Vec<String> {
+pub(crate) async fn listed_keys(
+    router: &MultiServiceRouter,
+    case: &str,
+    prefix: &str,
+) -> Vec<String> {
     let (status, body) = s3(
         router,
         "GET",
@@ -212,7 +222,11 @@ async fn listed_keys(router: &MultiServiceRouter, case: &str, prefix: &str) -> V
 
 /// Poll `GetExport` the way a client does until the export reports a terminal status, and
 /// hand back the document that first reported it.
-async fn poll_until_terminal(router: &MultiServiceRouter, case: &str, arn: &str) -> Value {
+pub(crate) async fn poll_until_terminal(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+) -> Value {
     let started = Instant::now();
     let mut seen: Vec<String> = Vec::new();
     loop {
@@ -414,37 +428,46 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
         // What the client does next: list the prefix it named, and read the export's data
         // out of the objects it finds there.
         let keys = listed_keys(&router, case, prefix).await;
-        let manifest_key = settled
-            .get("exportManifest")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        assert!(
-            keys.contains(&manifest_key),
-            "case {case:?}: the manifest the export reports ({manifest_key:?}) must be an \
-             object of the bucket, got {keys:?}"
-        );
         // The key space one export's objects sit in: the prefix the start named (verbatim,
         // joined to the fixed segment with one separator), the service's own fixed
-        // segment, the exported domain and the export's ARN.
+        // segment, the export's own id and the exported domain.
         let domain = row.domain;
         let export_space = match row.prefix {
-            Some(prefix) => format!("{prefix}/AmazonSimpleDB/{domain}/{arn}/"),
-            None => format!("AmazonSimpleDB/{domain}/{arn}/"),
+            Some(prefix) => format!("{prefix}/AWSSimpleDB/{export_id}/{domain}/"),
+            None => format!("AWSSimpleDB/{export_id}/{domain}/"),
         };
-        let data_keys: Vec<&String> = keys
+        let summary_key = format!("{export_space}manifest-summary.json");
+        let manifest_file_key = format!("{export_space}manifest-file.json");
+        assert!(
+            keys.contains(&summary_key) && keys.contains(&manifest_file_key),
+            "case {case:?}: the export writes its manifests at {summary_key:?} and \
+             {manifest_file_key:?}, got {keys:?}"
+        );
+        // The data objects are the ones the manifest file names, which is how a client
+        // that listed the prefix learns what to fetch.
+        let (_, listing) = s3(
+            &router,
+            "GET",
+            &format!("/{BUCKET}/{manifest_file_key}"),
+            &[],
+        )
+        .await;
+        let data_keys: Vec<String> = serde_json::from_str::<Vec<Value>>(&listing)
+            .unwrap_or_else(|error| {
+                panic!("case {case:?}: the manifest file is not a list of entries: {error}: {listing}")
+            })
             .iter()
-            .filter(|key| key.starts_with(&export_space) && **key != manifest_key)
+            .filter_map(|entry| {
+                entry
+                    .get("dataFileS3Key")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
             .collect();
         assert!(
-            !data_keys.is_empty(),
-            "case {case:?}: the export writes its data under {export_space:?}, got {keys:?}"
-        );
-        assert_eq!(
-            manifest_key,
-            format!("{export_space}manifest-summary.json"),
-            "case {case:?}: the reported manifest is the summary file of the export's own \
-             key space {export_space:?}, got {manifest_key:?}"
+            !data_keys.is_empty() && data_keys.iter().all(|key| keys.contains(key)),
+            "case {case:?}: the manifest file names the export's data objects under \
+             {export_space:?}, got {listing:?} against {keys:?}"
         );
 
         let mut exported: Vec<Value> = Vec::new();
@@ -487,8 +510,9 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             }
         }
 
-        // The manifest the export reports describes the very objects that were written.
-        let (status, summary) = s3(&router, "GET", &format!("/{BUCKET}/{manifest_key}"), &[]).await;
+        // The manifest summary the export wrote describes the very objects that were
+        // written.
+        let (status, summary) = s3(&router, "GET", &format!("/{BUCKET}/{summary_key}"), &[]).await;
         assert_eq!(
             status, 200,
             "case {case:?}: the manifest object must be readable, got {status} with {summary:?}"
@@ -502,7 +526,7 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
         // The authoritative per-export total: the manifest the export wrote counts the
         // items it carried, which is what a client reads when it needs the real number.
         assert_eq!(
-            summary["itemCount"],
+            summary["itemsCount"],
             json!(row.items.len()),
             "case {case:?}: the manifest counts the exported items, got {summary}"
         );
@@ -512,20 +536,17 @@ async fn a_domain_export_writes_the_items_the_domain_holds_into_the_bucket() {
             "case {case:?}: this row's domain size differs from the published itemsCount, \
              so the response member must not be carrying it, got {settled:?}"
         );
-        let named: Vec<String> = summary["dataFileS3Keys"]
-            .as_array()
-            .map(|keys| {
-                keys.iter()
-                    .filter_map(|key| key.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for key in &named {
-            assert!(
-                keys.contains(key),
-                "case {case:?}: every data file the manifest names must be an object of the \
-                 bucket, got {keys:?} for {summary}"
-            );
-        }
+        // The value the API publishes for `exportManifest` is a rendering of the summary's
+        // name, not an address of it: it is none of the keys the export wrote.
+        let published = settled
+            .get("exportManifest")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            !published.is_empty() && !keys.contains(&published),
+            "case {case:?}: the published exportManifest {published:?} names no object of \
+             the bucket, got {keys:?}"
+        );
     }
 }
