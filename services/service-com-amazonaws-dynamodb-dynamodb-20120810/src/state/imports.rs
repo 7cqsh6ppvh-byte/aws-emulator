@@ -252,6 +252,14 @@ impl Import {
         self.ended_at.filter(|end| now >= *end)
     }
 
+    /// The import's own id: the last segment of its ARN ([`new_import_arn`]), which is what
+    /// names the log stream its task reports itself in ([`import_log_stream_name`]), the way
+    /// an export's own id names the folder its snapshot is written under
+    /// ([`Export::export_id`]).
+    pub fn import_id(&self) -> &str {
+        self.arn.rsplit('/').next().unwrap_or(&self.arn)
+    }
+
     /// This import as `ListImports` reports it, as it stands at `now`: every member read
     /// from the record.
     pub fn summary(&self, now: SystemTime) -> ImportSummary {

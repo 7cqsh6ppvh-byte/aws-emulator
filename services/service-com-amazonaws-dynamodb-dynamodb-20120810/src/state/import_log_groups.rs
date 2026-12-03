@@ -17,6 +17,11 @@
 //! so a caller holding this service's own guard may call it — the one lock order this
 //! emulator uses, the same way a table's Contributor Insights rules are minted
 //! ([`super::contributor_insights`]). That service never reaches into this store.
+//!
+//! What the import task then PUBLISHES into this group — the record of it beginning, one per
+//! row it could not apply, and the record of how it ended — is [`super::import_logs`], which
+//! goes through CloudWatch Logs' own ingest path and must therefore be called with no guard
+//! of this store held.
 
 use super::*;
 

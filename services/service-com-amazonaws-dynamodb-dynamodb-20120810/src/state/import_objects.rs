@@ -122,13 +122,134 @@ pub fn read_import_source<Eng: Send + Sync + 'static>(
     Ok(selected)
 }
 
+/// How many of one import's per-record errors are kept with their reason.
+///
+/// This emulator's own ceiling on what one task HOLDS, not an AWS quota, like the ceilings
+/// on what one import reads ([`MAX_IMPORTED_ITEMS`]): a source every record of which fails
+/// would otherwise be held twice over, once as the source and once as the diagnosis of it.
+/// The figure `ErrorCount` reports is counted whatever this is, so a task past it reports
+/// every error it hit and explains the first [`MAX_LOGGED_IMPORT_ERRORS`] of them.
+///
+/// Together with [`MAX_LOGGED_REASON_CHARS`] and the ONE key each object's records share
+/// ([`ImportRecordLocation`]), this is what bounds the diagnostics of one task by CONSTANTS
+/// rather than by the source: whatever a source is shaped like, what the task holds to
+/// explain it comes to at most this many reasons of that many characters.
+pub const MAX_LOGGED_IMPORT_ERRORS: usize = 10_000;
+
+/// How much of one reason a task keeps.
+///
+/// A reason states a defect, and the longest of them carry a name the REQUEST or the SOURCE
+/// supplied (a key attribute's name, a CSV column's) — so what is kept of one is bounded
+/// here rather than by the length of that name, which is what keeps
+/// [`MAX_LOGGED_IMPORT_ERRORS`] reasons bounded by constants. Every sentence this module
+/// states fits inside it; one that does not is kept up to it.
+pub const MAX_LOGGED_REASON_CHARS: usize = 256;
+
+/// How much of a request-supplied NAME a reason carries, inside the
+/// [`MAX_LOGGED_REASON_CHARS`] of the reason itself: enough to find the column in the
+/// source, and no more.
+const MAX_LOGGED_NAME_CHARS: usize = 64;
+
+/// WHERE one record an import read came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRecordLocation {
+    /// The key of the source object the record was read out of, as the source bucket holds
+    /// it. SHARED by every record of that object, so one key is held once however many of
+    /// its records the task keeps.
+    pub s3_key: ::std::sync::Arc<str>,
+    /// The record's ordinal inside that object, counting from 1 — the line of a DynamoDB
+    /// JSON source and the row of a CSV one. `None` where the failure is the OBJECT's own
+    /// rather than one record's, so nothing names a record that was never read.
+    pub record_index: Option<i64>,
+}
+
+impl ImportRecordLocation {
+    /// The location of the `index`th record of the object under `s3_key`.
+    fn record(s3_key: &::std::sync::Arc<str>, index: i64) -> Self {
+        Self {
+            s3_key: ::std::sync::Arc::clone(s3_key),
+            record_index: Some(index),
+        }
+    }
+
+    /// The location of the object under `s3_key` AS A WHOLE, for a failure that is the
+    /// object's rather than one record's.
+    fn object(s3_key: &::std::sync::Arc<str>) -> Self {
+        Self {
+            s3_key: ::std::sync::Arc::clone(s3_key),
+            record_index: None,
+        }
+    }
+}
+
+/// ONE record an import read and could not write: where it came from, and why.
+///
+/// What the import's own log reports per row ([`super::import_logs`]) — the only record of
+/// which rows an import dropped — so the reason is the sentence this service states for
+/// that defect wherever it states one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportItemError {
+    /// Where the record the task could not write came from.
+    pub location: ImportRecordLocation,
+    /// Why it could not be written.
+    pub reason: String,
+}
+
+/// One item an import decoded, with where it was read from kept beside it: an item the
+/// TABLE then turns out not to be able to hold is reported against the record it came from
+/// ([`keyed_items`]), which is what the import's log names.
+#[derive(Debug, Clone)]
+pub struct ImportedItem {
+    /// Where this item's record came from.
+    pub location: ImportRecordLocation,
+    /// The item itself, as the source carried it.
+    pub item: Item,
+}
+
+/// Count one record the task could not write, and keep WHY where the task still has room
+/// for a reason ([`MAX_LOGGED_IMPORT_ERRORS`]).
+///
+/// The ONE place a per-record error is counted, so the figure `ErrorCount` reports and the
+/// rows the import's log explains cannot disagree about what failed — and the one place what
+/// is KEPT of a reason is bounded ([`MAX_LOGGED_REASON_CHARS`]), so no sentence carrying a
+/// name out of the request or the source can grow what the task holds.
+fn failed_record(
+    error_count: &mut i64,
+    errors: &mut Vec<ImportItemError>,
+    location: ImportRecordLocation,
+    reason: String,
+) {
+    *error_count = error_count.saturating_add(1);
+    if errors.len() < MAX_LOGGED_IMPORT_ERRORS {
+        errors.push(ImportItemError {
+            location,
+            reason: clipped_to(&reason, MAX_LOGGED_REASON_CHARS),
+        });
+    }
+}
+
+/// Why a record the source carries in a form this import cannot read was not written, as
+/// the import's log reports it: the format the request named is the form every record of
+/// the source has to be in.
+fn unreadable_record_reason(input_format: &str) -> String {
+    format!("The record is not an item in the {input_format} format.")
+}
+
+/// Why an OBJECT whose bytes do not carry the compression the request named was not read.
+fn uncompressed_object_reason(input_compression_type: &str) -> String {
+    format!(
+        "The object is not compressed with the {input_compression_type} compression the \
+         import names."
+    )
+}
+
 /// What one import's task made of the objects it read.
 #[derive(Debug, Clone, Default)]
 pub struct ImportedData {
     /// The items the task decoded, in the order it read them. The caller keys them
     /// against the new table's own key schema, so an item the schema cannot key is
     /// counted among the errors there rather than here.
-    pub items: Vec<Item>,
+    pub items: Vec<ImportedItem>,
     /// "The total number of items processed from the source file"
     /// (`ImportTableDescription$ProcessedItemCount`): every record the task read,
     /// including the ones it could not decode.
@@ -136,6 +257,9 @@ pub struct ImportedData {
     /// "The number of errors occurred on importing the source file into the target
     /// table" (`$ErrorCount`): the records the task read and could not decode.
     pub error_count: i64,
+    /// Why each of those records could not be read, for the first
+    /// [`MAX_LOGGED_IMPORT_ERRORS`] of them.
+    pub errors: Vec<ImportItemError>,
     /// "The total size of data processed from the source file, in Bytes"
     /// (`$ProcessedSizeBytes`): the bytes of the objects the task read, as the object
     /// store holds them.
@@ -212,18 +336,27 @@ pub fn imported_items(
             .processed_size_bytes
             .saturating_add(i64::try_from(object.body.len()).unwrap_or(i64::MAX));
         let decoded = decompressed(&object.body, input_compression_type, budget.remaining())?;
+        // The key every record of THIS object is located by, held once for all of them
+        // ([`ImportRecordLocation`]).
+        let s3_key: ::std::sync::Arc<str> = ::std::sync::Arc::from(object.key.as_str());
         // An object whose compression the request named and whose bytes do not carry it
         // is one record's worth of error rather than a refusal: the task read it and
         // could not make items of it.
         let Some(decoded) = decoded else {
             read.processed_item_count = read.processed_item_count.saturating_add(1);
-            read.error_count = read.error_count.saturating_add(1);
+            failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                ImportRecordLocation::object(&s3_key),
+                uncompressed_object_reason(input_compression_type),
+            );
             continue;
         };
         budget.spend(decoded.len())?;
         match input_format {
             INPUT_FORMAT_CSV => read_csv_object(
                 &decoded,
+                &s3_key,
                 input_format_options.and_then(|options| options.csv.as_ref()),
                 key_attribute_types,
                 &mut read,
@@ -233,7 +366,7 @@ pub fn imported_items(
             // this reader falls back to: `InputFormat` is a modelled enum, so the only
             // values that reach here are the ones the model declares, and `ION` is
             // refused before the import is recorded.
-            _ => read_dynamodb_json_object(&decoded, &mut read, &mut budget)?,
+            _ => read_dynamodb_json_object(&decoded, &s3_key, &mut read, &mut budget)?,
         }
     }
     Ok(read)
@@ -253,16 +386,22 @@ pub fn imported_items(
 /// the item COUNT allows rather than as much as the budget does.
 fn retained(
     item: Item,
+    location: ImportRecordLocation,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
 ) -> Result<(), ImportTooLarge> {
     let size = item_size(&item);
     if size > MAX_ITEM_SIZE_BYTES {
-        read.error_count = read.error_count.saturating_add(1);
+        failed_record(
+            &mut read.error_count,
+            &mut read.errors,
+            location,
+            ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
+        );
         return Ok(());
     }
     budget.spend(usize::try_from(size).unwrap_or(usize::MAX))?;
-    read.items.push(item);
+    read.items.push(ImportedItem { location, item });
     Ok(())
 }
 
@@ -280,6 +419,10 @@ pub struct KeyedImport {
     /// The items that could not be written: one the table's key schema cannot key, one
     /// carrying a value the store does not hold, or one past the documented item size.
     pub error_count: i64,
+    /// Why each of those items could not be written, for the first
+    /// [`MAX_LOGGED_IMPORT_ERRORS`] of them — the sentence this service states for that
+    /// defect, against the record the item was read from.
+    pub errors: Vec<ImportItemError>,
 }
 
 /// The items `table` HOLDS once `items` are written into it, and how many of them could
@@ -295,20 +438,42 @@ pub struct KeyedImport {
 ///
 /// Two source records with the SAME primary key are one item, the later one: that is what
 /// a key means, so the import reports the second as imported and the table holds one.
-pub fn keyed_items(table: &Table, items: Vec<Item>) -> KeyedImport {
+pub fn keyed_items(table: &Table, items: Vec<ImportedItem>) -> KeyedImport {
     let mut keyed = KeyedImport::default();
-    for mut item in items {
-        if canonicalize_item(&mut item).is_err() {
-            keyed.error_count = keyed.error_count.saturating_add(1);
+    for ImportedItem {
+        location,
+        mut item,
+    } in items
+    {
+        if let Err(defect) = canonicalize_item(&mut item) {
+            failed_record(
+                &mut keyed.error_count,
+                &mut keyed.errors,
+                location,
+                defect.message().to_string(),
+            );
             continue;
         }
         let size = item_size(&item);
-        let Ok(key) = table.key_of_item(&item) else {
-            keyed.error_count = keyed.error_count.saturating_add(1);
-            continue;
+        let key = match table.key_of_item(&item) {
+            Ok(key) => key,
+            Err(defect) => {
+                failed_record(
+                    &mut keyed.error_count,
+                    &mut keyed.errors,
+                    location,
+                    defect.message().to_string(),
+                );
+                continue;
+            }
         };
         if size > MAX_ITEM_SIZE_BYTES {
-            keyed.error_count = keyed.error_count.saturating_add(1);
+            failed_record(
+                &mut keyed.error_count,
+                &mut keyed.errors,
+                location,
+                ITEM_SIZE_EXCEEDED_MESSAGE.to_string(),
+            );
             continue;
         }
         let replaced = keyed.items.insert(key, item);
@@ -374,23 +539,34 @@ fn decompressed(
 /// import task does with a record it cannot read.
 fn read_dynamodb_json_object(
     body: &[u8],
+    s3_key: &::std::sync::Arc<str>,
     read: &mut ImportedData,
     budget: &mut ImportBudget,
 ) -> Result<(), ImportTooLarge> {
+    // The record's own ordinal inside THIS object, which is what names it in the import's
+    // log: a blank line carries no record, so it is not one.
+    let mut record_index: i64 = 0;
     for line in body.split(|byte| *byte == b'\n') {
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
+        record_index = record_index.saturating_add(1);
         read.processed_item_count = read.processed_item_count.saturating_add(1);
         if read.processed_item_count > MAX_IMPORTED_ITEMS {
             return Err(ImportTooLarge);
         }
+        let location = ImportRecordLocation::record(s3_key, record_index);
         match ::serde_json::from_slice::<::serde_json::Value>(line)
             .ok()
             .and_then(|value| item_from_json(&value))
         {
-            Some(item) => retained(item, read, budget)?,
-            None => read.error_count = read.error_count.saturating_add(1),
+            Some(item) => retained(item, location, read, budget)?,
+            None => failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                location,
+                unreadable_record_reason(INPUT_FORMAT_DYNAMODB_JSON),
+            ),
         }
     }
     Ok(())
@@ -412,6 +588,7 @@ fn read_dynamodb_json_object(
 /// does not match the headers, is counted as an error.
 fn read_csv_object(
     body: &[u8],
+    s3_key: &::std::sync::Arc<str>,
     options: Option<&CsvOptions>,
     key_attribute_types: &BTreeMap<String, String>,
     read: &mut ImportedData,
@@ -440,21 +617,41 @@ fn read_csv_object(
             Err(_) => return Ok(()),
         },
     };
+    // The row's own ordinal inside THIS object, which is what names it in the import's log.
+    let mut record_index: i64 = 0;
     for row in reader.records() {
+        record_index = record_index.saturating_add(1);
+        let location = ImportRecordLocation::record(s3_key, record_index);
         read.processed_item_count = read.processed_item_count.saturating_add(1);
         if read.processed_item_count > MAX_IMPORTED_ITEMS {
             return Err(ImportTooLarge);
         }
         let Ok(row) = row else {
-            read.error_count = read.error_count.saturating_add(1);
+            failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                location,
+                unreadable_record_reason(INPUT_FORMAT_CSV),
+            );
             continue;
         };
         if row.len() != names.len() {
-            read.error_count = read.error_count.saturating_add(1);
+            failed_record(
+                &mut read.error_count,
+                &mut read.errors,
+                location,
+                format!(
+                    "The record carries {} fields and the source's header names {}.",
+                    row.len(),
+                    names.len()
+                ),
+            );
             continue;
         }
         let mut item = Item::default();
-        let mut readable = true;
+        // The first cell the declared type does not read, where one does not: the column it
+        // was under is what the import's log names, because that is the value to fix.
+        let mut unreadable: Option<String> = None;
         for (name, cell) in names.iter().zip(row.iter()) {
             if cell.is_empty() {
                 continue;
@@ -463,16 +660,40 @@ fn read_csv_object(
                 Some(value) => {
                     item.insert(name.clone(), value);
                 }
-                None => readable = false,
+                None => {
+                    unreadable = unreadable.or_else(|| {
+                        Some(mistyped_cell_reason(
+                            name,
+                            key_attribute_types.get(name.as_str()),
+                        ))
+                    });
+                }
             }
         }
-        if readable {
-            retained(item, read, budget)?;
-        } else {
-            read.error_count = read.error_count.saturating_add(1);
+        match unreadable {
+            None => retained(item, location, read, budget)?,
+            Some(reason) => {
+                failed_record(&mut read.error_count, &mut read.errors, location, reason)
+            }
         }
     }
     Ok(())
+}
+
+/// Why a CSV cell the table's own `AttributeDefinitions` declare a type for was not read as
+/// one, as the import's log reports it: the declared type is what the column's value has to
+/// carry ([`csv_attribute_value`]).
+fn mistyped_cell_reason(column: &str, declared_type: Option<&String>) -> String {
+    // The column's name is the SOURCE's or the request's, so only as much of it as finds the
+    // column is carried ([`MAX_LOGGED_NAME_CHARS`]).
+    let column = clipped_to(column, MAX_LOGGED_NAME_CHARS);
+    match declared_type {
+        Some(declared) => format!(
+            "The {column} field does not carry a value of the {declared} type the table \
+             declares for it."
+        ),
+        None => format!("The {column} field does not carry a value the table can hold."),
+    }
 }
 
 /// One CSV cell as the attribute value it stands for: the type the table DECLARES for

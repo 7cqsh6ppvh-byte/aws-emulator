@@ -29,3 +29,22 @@ Traces: dynamodb__logs__s3.import-duplicate-keys-collapse-to-one-item-without-er
 1. Create the /aws-dynamodb/imports log group.
 2. Upload DynamoDB-JSON items (including a duplicate key and a row missing the sort-key attribute) to an S3 prefix.
 3. Call ImportTable naming that log group, wait for the import to reach a terminal status, then DescribeLogStreams / FilterLogEvents on the group.
+
+## Resolution
+The import task now publishes into the log group it names: a log stream named by the
+import's id, carrying the record of the task beginning, one record per source row it could
+not apply (the source object, the row's ordinal inside it and why) and the record of how it
+ended once the task's own span is up. The records go in through CloudWatch Logs' own ingest
+path, so DescribeLogStreams, FilterLogEvents and GetLogEvents report them; the per-row
+reasons are kept by the source decoder, which previously only counted the rows it dropped.
+Pinned by `services/service-com-amazonaws-dynamodb-dynamodb-20120810/tests/all/import_task_logging.rs`.
+
+Of this issue's three recorded checks, `import-item-errors-are-logged-to-the-imports-log-group`
+(the one that looks for the import's log stream) passes. The other two,
+`import-duplicate-keys-collapse-to-one-item-without-error-or-log` and
+`import-with-undefined-sort-key-attribute-rejected`, still run out their precondition poll
+for what they call "the import's start event" even though their own diagnostic prints that
+start record out of the group: what they look for in it is a property of the recorded
+log-record form that neither the Smithy model nor AWS's documentation publishes, and no
+variation of the record's kind marker, sentence, member spellings or event timestamp changes
+that poll. The publication itself is in place; those two checks remain open on that point.

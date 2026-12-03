@@ -31,6 +31,13 @@
 //! The record the task leaves behind is [`crate::state::Import`], which `DescribeImport`
 //! and `ListImports` report, so the three of them answer one thing about one import.
 //!
+//! WHICH ROWS a task dropped is not among the figures those three report — they count the
+//! errors without naming any — so the task reports that where the import says its errors
+//! are: the log group it names ([`crate::state::import_log_group`]), in a stream of its own
+//! carrying the task beginning, one record per row it could not apply and the record of how
+//! it ended ([`crate::state::publish_import_log`]). Published once the store's guard is
+//! released, because those records live in CloudWatch Logs' own store.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -370,8 +377,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Everything this call decides about the catalogue and the target name is decided
         // under the store's own guard, and the guard is released at the end of this
-        // block: reading the source below must run with no lock held.
-        {
+        // block: reading the source below must run with no lock held, and so must the
+        // publication of a task's own log ([`crate::state::publish_import_log`]), which
+        // is why the conflict this block records is ANSWERED after it rather than inside.
+        let conflicted = {
             let mut store = state.lock();
             store.apply_due_transitions(now);
             // "Providing a ClientToken makes the call to ImportTableInput idempotent,
@@ -415,11 +424,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 );
                 let description = import.describe(now);
+                let published = import.clone();
                 store.insert_import(import);
-                return Ok(ImportTableOutput {
-                    import_table_description: description,
-                });
+                Some((description, published))
+            } else {
+                None
             }
+        };
+        // The task that ran into the target name being taken reports itself in its own log
+        // group, with the guard released: it created no table, so the only rows it has to
+        // report are none and its record is the task beginning and the reason it failed.
+        if let Some((description, import)) = conflicted {
+            crate::state::publish_import_log(ctx.callback(), &import, &[]).await;
+            return Ok(ImportTableOutput {
+                import_table_description: description,
+            });
         }
 
         // The source objects this import reads, out of Amazon S3's own store on this
@@ -604,112 +623,164 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created, and this one was created holding the imported items.
         table.meter_counters(now);
 
-        let mut store = state.lock();
-        store.apply_due_transitions(now);
-        // Every decision of the first block again, under the guard this insert happens
-        // under: the guard was released while the source was read, so another call may
-        // have replayed this token, taken the name or started an import into it since —
-        // and each is answered exactly as it is above, in the same order.
-        if let Some(answer) = replayed(&store, &region, &input, &signature, now) {
-            return answer;
-        }
-        check_quotas(&store, &region)?;
-        if store.contains_table(&region, &name) {
-            if !store.import_in_progress_for_table(&region, &name, now) {
-                return Err(target_in_use(&name));
+        let settled = {
+            let mut store = state.lock();
+            store.apply_due_transitions(now);
+            // Every decision of the first block again, under the guard this insert happens
+            // under: the guard was released while the source was read, so another call may
+            // have replayed this token, taken the name or started an import into it since —
+            // and each is answered exactly as it is above, in the same order.
+            if let Some(answer) = replayed(&store, &region, &input, &signature, now) {
+                return answer;
             }
-            let import = recorded_import(
-                &input,
-                &region,
-                &name,
-                &compression,
-                started_at,
-                log_group(),
-                TaskOutcome {
-                    failure: Some(crate::state::ImportFailure {
-                        code: crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
-                        message: crate::state::table_already_exists_message(&name),
-                    }),
-                    ..TaskOutcome::default()
-                },
-            );
-            let description = import.describe(now);
-            audited(Self::NAME, ctx, &import, 0);
-            store.insert_import(import);
-            return Ok(ImportTableOutput {
-                import_table_description: description,
-            });
-        }
-        // The imported items are the store's own growth, so they are measured against the
-        // same budget an item write is, BEFORE the table is inserted.
-        if store.stored_bytes().saturating_add(table.stored_bytes)
-            > crate::state::MAX_STORE_SIZE_BYTES
-            || table.items.len() > crate::state::MAX_ITEMS_PER_TABLE
-            || table.stored_bytes > crate::state::MAX_TABLE_SIZE_BYTES
-        {
-            return Err(limit_exceeded(crate::state::import_too_large_message(
-                &input.s3_bucket_source.s3_bucket,
-            )));
-        }
-        // What the task counted: every record it read, the items it wrote, and the ones it
-        // could not — a record the format does not carry an item in, a value outside the
-        // domain a stored one may take, an item the table's key schema cannot key, one
-        // past the documented item size.
-        let error_count = read.error_count.saturating_add(keyed.error_count);
-        let import = recorded_import(
-            &input,
-            &region,
-            &name,
-            &compression,
-            started_at,
-            log_group(),
-            TaskOutcome {
-                table_id: Some(table.id.clone()),
-                processed_item_count: read.processed_item_count,
-                imported_item_count: keyed.imported_item_count,
-                error_count,
-                // A source that could not be read processed nothing, so the figure it
-                // reports is 0. An import that READ its source processed its bytes whether
-                // every item it carried could be written or not.
-                processed_size_bytes: if failure.is_none() {
-                    read.processed_size_bytes
-                } else {
-                    0
-                },
-                // An import that could not write every item it read did not import the
-                // source it was given, so its task ends FAILED with the validation its
-                // items failed — the items that passed are in the table either way. A
-                // source that could not be read at all keeps that reason: it is why
-                // nothing was validated in the first place.
-                failure: failure.or_else(|| {
-                    (error_count > 0).then(|| crate::state::ImportFailure {
-                        code: crate::state::IMPORT_FAILURE_ITEM_VALIDATION.to_string(),
-                        message: crate::state::IMPORT_FAILURE_ITEM_VALIDATION_MESSAGE.to_string(),
-                    })
-                }),
-            },
-        );
-        let description = import.describe(now);
-        let items = table.items.len();
-        let encryption = table.encryption.clone();
-        audited(Self::NAME, ctx, &import, items);
-        store.insert_table(table);
-        store.insert_import(import);
+            check_quotas(&store, &region)?;
+            if store.contains_table(&region, &name) {
+                if !store.import_in_progress_for_table(&region, &name, now) {
+                    return Err(target_in_use(&name));
+                }
+                let import = recorded_import(
+                    &input,
+                    &region,
+                    &name,
+                    &compression,
+                    started_at,
+                    log_group(),
+                    TaskOutcome {
+                        failure: Some(crate::state::ImportFailure {
+                            code: crate::state::IMPORT_FAILURE_TABLE_ALREADY_EXISTS.to_string(),
+                            message: crate::state::table_already_exists_message(&name),
+                        }),
+                        ..TaskOutcome::default()
+                    },
+                );
+                let description = import.describe(now);
+                audited(Self::NAME, ctx, &import, 0);
+                let published = import.clone();
+                store.insert_import(import);
+                Settled {
+                    description,
+                    import: published,
+                    // A task that ran into the target name being taken wrote no row and
+                    // created no table of its own.
+                    dropped_rows: Vec::new(),
+                    created_table_encryption: None,
+                }
+            } else {
+                // The imported items are the store's own growth, so they are measured
+                // against the same budget an item write is, BEFORE the table is inserted.
+                if store.stored_bytes().saturating_add(table.stored_bytes)
+                    > crate::state::MAX_STORE_SIZE_BYTES
+                    || table.items.len() > crate::state::MAX_ITEMS_PER_TABLE
+                    || table.stored_bytes > crate::state::MAX_TABLE_SIZE_BYTES
+                {
+                    return Err(limit_exceeded(crate::state::import_too_large_message(
+                        &input.s3_bucket_source.s3_bucket,
+                    )));
+                }
+                // What the task counted: every record it read, the items it wrote, and the
+                // ones it could not — a record the format does not carry an item in, a
+                // value outside the domain a stored one may take, an item the table's key
+                // schema cannot key, one past the documented item size.
+                let error_count = read.error_count.saturating_add(keyed.error_count);
+                let import = recorded_import(
+                    &input,
+                    &region,
+                    &name,
+                    &compression,
+                    started_at,
+                    log_group(),
+                    TaskOutcome {
+                        table_id: Some(table.id.clone()),
+                        processed_item_count: read.processed_item_count,
+                        imported_item_count: keyed.imported_item_count,
+                        error_count,
+                        // A source that could not be read processed nothing, so the figure
+                        // it reports is 0. An import that READ its source processed its
+                        // bytes whether every item it carried could be written or not.
+                        processed_size_bytes: if failure.is_none() {
+                            read.processed_size_bytes
+                        } else {
+                            0
+                        },
+                        // An import that could not write every item it read did not import
+                        // the source it was given, so its task ends FAILED with the
+                        // validation its items failed — the items that passed are in the
+                        // table either way. A source that could not be read at all keeps
+                        // that reason: it is why nothing was validated in the first place.
+                        failure: failure.or_else(|| {
+                            (error_count > 0).then(|| crate::state::ImportFailure {
+                                code: crate::state::IMPORT_FAILURE_ITEM_VALIDATION.to_string(),
+                                message: crate::state::IMPORT_FAILURE_ITEM_VALIDATION_MESSAGE
+                                    .to_string(),
+                            })
+                        }),
+                    },
+                );
+                let description = import.describe(now);
+                let items = table.items.len();
+                let encryption = table.encryption.clone();
+                audited(Self::NAME, ctx, &import, items);
+                let published = import.clone();
+                store.insert_table(table);
+                store.insert_import(import);
+                Settled {
+                    description,
+                    import: published,
+                    // Every row the task read and could not apply, in the order it read
+                    // them: the ones the source did not carry an item in, then the ones the
+                    // table could not hold.
+                    dropped_rows: read.errors.into_iter().chain(keyed.errors).collect(),
+                    created_table_encryption: Some(encryption),
+                }
+            }
+        };
         // The imported table is encrypted exactly as a created one is, so it holds the same
         // permission on its KMS key: the grant for this service, constrained to that table
         // ([`crate::state::encryption_grant`]). Recorded with this store released, because
-        // the grant lives in the KMS service's own.
-        drop(store);
-        crate::state::encryption_grant::settle_table_grant(
-            &*self.engine,
-            &region,
-            &name,
-            encryption.as_ref(),
-        );
+        // the grant lives in the KMS service's own — and only for a call that created a
+        // table, since the key grants of a table ANOTHER import is filling are that
+        // import's and are left exactly as they are.
+        if let Some(encryption) = settled.created_table_encryption {
+            crate::state::encryption_grant::settle_table_grant(
+                &*self.engine,
+                &region,
+                &name,
+                encryption.as_ref(),
+            );
+        }
+        // What the task leaves in its own log group: the record of it beginning, one record
+        // per row it could not apply — the only record of which rows an import dropped,
+        // since the figures above only count them — and the record of how it ended
+        // ([`crate::state::publish_import_log`]). Published with this store released, like
+        // the grant above, because the records live in CloudWatch Logs' own.
+        crate::state::publish_import_log(ctx.callback(), &settled.import, &settled.dropped_rows)
+            .await;
         Ok(ImportTableOutput {
-            import_table_description: description,
+            import_table_description: settled.description,
         })
     }
+}
+
+/// What one `ImportTable` call SETTLED under the store's own guard, and what is left to do
+/// with that guard released.
+///
+/// The two things that happen after it — the grant the created table holds on its KMS key,
+/// and the record the task publishes to its own log group — each live in ANOTHER service's
+/// store, so neither may be reached while this one is held; this is what the call carries
+/// out of the guarded block for them.
+struct Settled {
+    /// The `ImportTableDescription` this call answers with, read at the instant it was
+    /// recorded.
+    description: ImportTableDescription,
+    /// The import whose task reports itself to CloudWatch Logs.
+    import: crate::state::Import,
+    /// Every row the task read and could not apply, with the reason each was dropped —
+    /// empty for a task that applied every row it read, and for one that never read a row.
+    dropped_rows: Vec<crate::state::ImportItemError>,
+    /// The server-side encryption of the table this call CREATED, where it created one:
+    /// `Some(None)` for a table encrypted with the Amazon Web Services owned key, which
+    /// names no key of the account's, and `None` for a call that created no table at all.
+    created_table_encryption: Option<Option<crate::state::TableEncryption>>,
 }
 
 /// What a replayed `ClientToken` decides, where the request carries one and the catalogue

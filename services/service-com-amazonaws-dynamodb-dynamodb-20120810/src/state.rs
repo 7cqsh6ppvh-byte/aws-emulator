@@ -4056,10 +4056,20 @@ pub(crate) fn unenveloped(error: RequestError) -> RequestError {
 /// request; the head of it is what identifies the offending value to a human.
 fn clipped(text: &str) -> String {
     const KEEP: usize = 48;
-    if text.chars().count() <= KEEP {
+    clipped_to(text, KEEP)
+}
+
+/// [`clipped`] to a stated number of characters, for a message whose own bound differs: an
+/// import task's per-row reason carries a whole sentence rather than one echoed value, so it
+/// is kept to its own ceiling ([`MAX_LOGGED_REASON_CHARS`]).
+///
+/// ONE clipping, so no two bounded messages in this service mark what they left out
+/// differently.
+pub(crate) fn clipped_to(text: &str, keep: usize) -> String {
+    if text.chars().count() <= keep {
         return text.to_string();
     }
-    let head: String = text.chars().take(KEEP).collect();
+    let head: String = text.chars().take(keep).collect();
     format!("{head}…")
 }
 
@@ -4576,6 +4586,12 @@ pub use import_objects::*;
 /// caller still names them `crate::state::…`.
 mod import_log_groups;
 pub use import_log_groups::*;
+
+/// What one import task REPORTS about itself where that log group holds it: the stream it
+/// writes, the record of it beginning, one record per row it could not apply, and the record
+/// of how it ended. Re-exported below, so every caller still names them `crate::state::…`.
+mod import_logs;
+pub use import_logs::*;
 
 /// The objects one export writes into Amazon S3, and the write into that service's own
 /// store on this engine. Re-exported below, so every caller still names them
