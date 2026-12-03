@@ -25,7 +25,10 @@
 //! session still acquiring them, one shutting down and one whose resources are gone are
 //! refused for their STATE, in the sentence Athena words for that class
 //! ([`session_endpoint_unavailable`]) — the refusal a caller repairs by waiting or by starting
-//! another session.
+//! another session. Past that, whether a session has a connection to grant AT ALL follows the
+//! engine LINE it was started on ([`session_line_grants_a_connection`]): only one of the two
+//! lines this service publishes serves a connection, and a session of the other is refused as
+//! a request this service will not act on.
 //!
 //! Nothing here writes: the token carries everything needed to resolve it and the address is
 //! derived from the session the request named, so handing a grant out leaves the store exactly
@@ -197,6 +200,32 @@ impl ComAmazonawsAthenaAmazonathenaState {
     pub fn session_connection_auth_token_session(&self, token: &str) -> Option<String> {
         self.session_of_grant(CONNECTION_GRANT_KIND, token)
     }
+}
+
+/// Whether a session started on the engine version `engine_version` has a CONNECTION a caller
+/// may be granted at all.
+///
+/// The connection endpoint is the APACHE SPARK line's own surface
+/// ([`is_apache_spark_line`]): RECORDED behaviour on both lines this service publishes — a
+/// session of that line whose resources are up is handed the grant, while a session of the line
+/// Athena runs its notebooks and their calculations on ([`runs_calculations`]) has no connection
+/// anybody is authorized to open, however long it has been up and whatever work is in flight on
+/// it, and the request is refused as one this service will not act on
+/// ([`session_not_authorized`]) rather than answered with an address real Athena never issues
+/// for that line.
+///
+/// So the grant turns on TWO things, and in this order: the session's own readiness, which is
+/// what the state refusal above is about ([`session_endpoint_unavailable`]), and then the line
+/// it runs on — a session of either line that is not up yet is refused for its STATE, because
+/// that is the condition a caller repairs by waiting.
+///
+/// Read off the engine version the session was STARTED on — the version its workgroup had
+/// selected then, which is the same value the FORM of the session's own id was minted from
+/// ([`new_session_id`]) — so the answer cannot drift with a later change to the workgroup, and
+/// a session whose record names no version (one no Spark workgroup started) grants none.
+#[must_use]
+pub fn session_line_grants_a_connection(engine_version: Option<&str>) -> bool {
+    is_apache_spark_line(engine_version)
 }
 
 /// The message a request for the connection endpoint of a session whose resources are not UP

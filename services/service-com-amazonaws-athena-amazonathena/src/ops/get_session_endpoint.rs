@@ -6,8 +6,11 @@
 //! grant's own kind and the instant the token expires (`crate::state::session_connection_url`)
 //! — after judging the request's own input: a `SessionId` outside the character constraint the
 //! service applies is stated as that constraint, a session id this account holds none under is
-//! refused as a reference this service will not act on, and a session whose resources are not
-//! up has nothing to connect to and is refused for the state it is in.
+//! refused as a reference this service will not act on, a session whose resources are not
+//! up has nothing to connect to and is refused for the state it is in, and a session of the
+//! engine line whose sessions serve no connection
+//! (`crate::state::session_line_grants_a_connection`) is refused as a request this service
+//! will not act on.
 //!
 //! ## Shape of an operation
 //!
@@ -187,6 +190,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_request(crate::state::session_endpoint_unavailable(
                 session.state_at(now),
             )));
+        }
+
+        // A session whose resources are up still has a connection to grant only on the engine
+        // LINE whose sessions serve one (`crate::state::session_line_grants_a_connection`),
+        // read off the version the session was started on. On the other line nobody is
+        // authorized to open a connection to a session at all, so the request is refused as one
+        // this service will not act on — the same sentence every session-addressed request it
+        // will not perform keeps (`crate::state::session_not_authorized`) — rather than
+        // answered with an address and a token real Athena never issues for that line.
+        if !crate::state::session_line_grants_a_connection(session.engine_version.as_deref()) {
+            return Err(crate::state::session_not_authorized());
         }
 
         // The grant itself, for a session whose resources ARE up: "Gets a connection endpoint

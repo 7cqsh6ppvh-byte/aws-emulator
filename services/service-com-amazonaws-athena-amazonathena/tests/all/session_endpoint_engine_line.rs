@@ -5,17 +5,21 @@
 //! `x-amz-target: AmazonAthena.<Operation>`), and the address it hands out FOLLOWED as a client
 //! follows it.
 //!
-//! THE RULE UNDER TEST: what decides the grant is the session's own READINESS, not which engine
-//! version its workgroup selected — a session whose resources are up is served the connection on
-//! either Spark offer this service publishes (`ListEngineVersions`), with an address presigned
-//! against this emulator that answers that very session, and the two offers differ in nothing
-//! this call reports. A workgroup outside the Spark family starts no session at all, which is
-//! why only those two offers have a connection to grant.
+//! THE RULE UNDER TEST: once a session's resources are up, whether it has a connection to grant
+//! at all follows the engine LINE it was started on. A session of the Apache Spark line is
+//! served the connection — an address presigned against this emulator that answers that very
+//! session, a token of the grant's own kind and the instant it expires — while a session of the
+//! line Athena runs its notebooks and their calculations on has no connection anybody may open,
+//! and the request is refused as one this service will not act on, whatever else is true of the
+//! session. A workgroup outside the Spark family starts no session at all, which is why the
+//! grant is a question only for those two lines.
 //!
 //! The crate's other connection suites (`tests/all/session_connection_endpoint.rs`,
-//! `tests/all/session_endpoint_grant.rs`) drive one engine version; the rows here differ along
-//! what the rule generalises over — which engine version the workgroup selected, over every
-//! entry of the service's own published catalog.
+//! `tests/all/session_endpoint_grant.rs`) drive the line that grants one; the rows here differ
+//! along what the rule generalises over — which engine version the workgroup selected, over
+//! every entry of the service's own published catalog (`ListEngineVersions`), whether the
+//! session is bound to a notebook, whether a calculation of it is in flight, and how many times
+//! the call is made.
 //!
 //! Nothing here waits for a fixed span: the transition a start owes is waited on by POLLING for
 //! the state itself, under a deadline far above the span it is due after.
@@ -24,9 +28,10 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    APACHE_SPARK_ENGINE_VERSION, DEFAULT_EFFECTIVE_ENGINE_VERSION, ENGINE_VERSION_AUTO,
-    ERROR_CODE_INVALID_INPUT, PYSPARK_ENGINE_VERSION, SELECTABLE_ENGINE_VERSIONS,
-    SESSION_STATE_IDLE, WORK_GROUP_ENGINE_VERSION_NOT_SPARK,
+    APACHE_SPARK_ENGINE_VERSION, CALCULATION_STATE_RUNNING, DEFAULT_EFFECTIVE_ENGINE_VERSION,
+    ENGINE_VERSION_AUTO, ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
+    PYSPARK_ENGINE_VERSION, SELECTABLE_ENGINE_VERSIONS, SESSION_NOT_FOUND, SESSION_STATE_IDLE,
+    WORK_GROUP_ENGINE_VERSION_NOT_SPARK,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -61,15 +66,44 @@ async fn given_spark_work_group(router: &MultiServiceRouter, name: &str, engine_
     );
 }
 
-/// Start one session in `work_group` and hand back its `SessionId` once its resources are up.
-async fn given_running_session(router: &MultiServiceRouter, work_group: &str) -> String {
+/// Create the notebook `name` in `work_group` and hand back its `NotebookId`.
+async fn given_notebook(router: &MultiServiceRouter, work_group: &str, name: &str) -> String {
+    let (status, created) = call(
+        router,
+        "CreateNotebook",
+        &json!({ "WorkGroup": work_group, "Name": name }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the notebook {name} must be created, got {status} with {created:?}"
+    );
+    created["NotebookId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("CreateNotebook must answer with an id, got {created:?}"))
+        .to_string()
+}
+
+/// Start one session in `work_group`, bound to `notebook_id` when one is given, and hand back
+/// its `SessionId` once its resources are up.
+async fn given_running_session(
+    router: &MultiServiceRouter,
+    work_group: &str,
+    notebook_id: Option<&str>,
+) -> String {
+    let engine_configuration = match notebook_id {
+        Some(notebook_id) => json!({
+            "CoordinatorDpuSize": 1,
+            "DefaultExecutorDpuSize": 1,
+            "MaxConcurrentDpus": 2,
+            "AdditionalConfigs": { NOTEBOOK_ID_CONFIG: notebook_id }
+        }),
+        None => json!({ "MaxConcurrentDpus": 2 }),
+    };
     let (status, started) = call(
         router,
         "StartSession",
-        &json!({
-            "WorkGroup": work_group,
-            "EngineConfiguration": { "MaxConcurrentDpus": 2 }
-        }),
+        &json!({ "WorkGroup": work_group, "EngineConfiguration": engine_configuration }),
     )
     .await;
     assert_eq!(
@@ -99,6 +133,45 @@ async fn given_running_session(router: &MultiServiceRouter, work_group: &str) ->
     panic!("the session {session_id} never reached {SESSION_STATE_IDLE}");
 }
 
+/// Submit one calculation into `session_id` and poll it to [`CALCULATION_STATE_RUNNING`], so
+/// the session has work in flight when the endpoint is asked for.
+async fn given_running_calculation(router: &MultiServiceRouter, session_id: &str) {
+    let (status, submitted) = call(
+        router,
+        "StartCalculationExecution",
+        // A cell that waits far longer than any run of this suite, so it is still in flight
+        // while the endpoint is asked for.
+        &json!({ "SessionId": session_id, "CodeBlock": "import time as _t\n_t.sleep(600)" }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "a calculation must be submitted, got {status} with {submitted:?}"
+    );
+    let id = submitted["CalculationExecutionId"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a submission must answer with an id, got {submitted:?}"))
+        .to_string();
+    for _ in 0..POLL_LOOKS {
+        let (status, read) = call(
+            router,
+            "GetCalculationExecutionStatus",
+            &json!({ "CalculationExecutionId": id }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "GetCalculationExecutionStatus({id}) must answer 200 while polling, got {status} \
+             with {read:?}"
+        );
+        if read["Status"]["State"].as_str() == Some(CALCULATION_STATE_RUNNING) {
+            return;
+        }
+        ::tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("the calculation {id} never reached {CALCULATION_STATE_RUNNING}");
+}
+
 /// `at` as the epoch seconds a timestamp member carries on this wire.
 fn epoch_seconds(at: SystemTime) -> f64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
@@ -106,29 +179,25 @@ fn epoch_seconds(at: SystemTime) -> f64 {
         .as_secs_f64()
 }
 
-/// RULE: a session whose resources are up is served the connection on EITHER Spark offer the
-/// service publishes, and the address it is handed answers that session on both.
+/// RULE: a session of the engine line that serves a connection is granted one once its
+/// resources are up, and the address it is handed answers that very session — whether or not it
+/// was started in a notebook.
 #[tokio::test]
-async fn the_connection_is_served_on_either_spark_engine_line() {
+async fn the_line_that_serves_a_connection_is_granted_one() {
     let (_engine, router) = engine_and_router();
+    const WORK_GROUP: &str = "engine-line-apache";
+    given_spark_work_group(&router, WORK_GROUP, APACHE_SPARK_ENGINE_VERSION).await;
+    let notebook_id = given_notebook(&router, WORK_GROUP, "engine-line.ipynb").await;
 
-    // (case, the workgroup, the engine version it selects) — both Spark offers of the catalog.
-    let rows = [
-        (
-            "the Apache Spark line",
-            "engine-line-apache",
-            APACHE_SPARK_ENGINE_VERSION,
-        ),
-        (
-            "the PySpark line",
-            "engine-line-pyspark",
-            PYSPARK_ENGINE_VERSION,
-        ),
+    // (case, the notebook the session was started in) — the binding changes nothing the grant
+    // reports.
+    let rows: Vec<(&str, Option<String>)> = vec![
+        ("a session started in a notebook", Some(notebook_id)),
+        ("a session bound to no notebook", None),
     ];
 
-    for (case, work_group, engine_version) in rows {
-        given_spark_work_group(&router, work_group, engine_version).await;
-        let session_id = given_running_session(&router, work_group).await;
+    for (case, notebook) in &rows {
+        let session_id = given_running_session(&router, WORK_GROUP, notebook.as_deref()).await;
 
         let before = SystemTime::now();
         let (status, granted) = call(
@@ -143,7 +212,10 @@ async fn the_connection_is_served_on_either_spark_engine_line() {
         );
 
         // The grant's three members, each one a value a client acts on.
-        let endpoint_url = granted["EndpointUrl"].as_str().unwrap_or_default().to_string();
+        let endpoint_url = granted["EndpointUrl"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
         let auth_token = granted["AuthToken"].as_str().unwrap_or_default();
         let expires_at = granted["AuthTokenExpirationTime"].as_f64().unwrap_or_default();
         assert!(
@@ -162,7 +234,7 @@ async fn the_connection_is_served_on_either_spark_engine_line() {
         );
 
         // Followed as handed out, the address answers THIS session — the same session the API
-        // reports, so the two readings cannot disagree whichever engine line it runs.
+        // reports, so the two readings cannot disagree.
         let opened = fetch(&router, &endpoint_url).await;
         let body = String::from_utf8_lossy(&opened.body).to_string();
         assert_eq!(
@@ -186,10 +258,76 @@ async fn the_connection_is_served_on_either_spark_engine_line() {
             ),
             (
                 Some(session_id.as_str()),
-                Some(work_group),
-                Some(engine_version),
+                Some(WORK_GROUP),
+                Some(APACHE_SPARK_ENGINE_VERSION),
             ),
             "case {case:?}: the connection must report the session it is for, got {connection:?}"
+        );
+    }
+}
+
+/// RULE: a session of the engine line Athena runs its notebooks and their calculations on has
+/// no connection anybody may open, so the call is refused as a request this service will not act
+/// on — however long the session has been up, whether or not it is bound to a notebook, whether
+/// or not a calculation of it is in flight, and identically on every attempt.
+#[tokio::test]
+async fn the_notebook_line_is_refused_the_connection_in_every_state() {
+    let (_engine, router) = engine_and_router();
+    const WORK_GROUP: &str = "engine-line-pyspark";
+    given_spark_work_group(&router, WORK_GROUP, PYSPARK_ENGINE_VERSION).await;
+    let notebook_id = given_notebook(&router, WORK_GROUP, "notebook-line.ipynb").await;
+
+    // (case, the notebook the session was started in, whether a calculation of it is running)
+    let rows: Vec<(&str, Option<String>, bool)> = vec![
+        ("a session bound to no notebook", None, false),
+        (
+            "a notebook-bound session",
+            Some(notebook_id.clone()),
+            false,
+        ),
+        (
+            "a notebook-bound session with a calculation running",
+            Some(notebook_id),
+            true,
+        ),
+    ];
+
+    for (case, notebook, running) in &rows {
+        let session_id = given_running_session(&router, WORK_GROUP, notebook.as_deref()).await;
+        if *running {
+            given_running_calculation(&router, &session_id).await;
+        }
+
+        // Three attempts in a row, each refused the same way: a client cannot win the grant by
+        // asking again.
+        for attempt in 1..=3 {
+            let case = format!("{case}, attempt {attempt}");
+            let (status, refused) = call(
+                &router,
+                "GetSessionEndpoint",
+                &json!({ "SessionId": session_id }),
+            )
+            .await;
+            assert_refusal(
+                &case,
+                status,
+                &refused,
+                ERROR_CODE_UNAUTHORIZED,
+                SESSION_NOT_FOUND,
+            );
+        }
+
+        // The refusal changed nothing a later caller sees: the session still reads, and still
+        // reports the line it runs on.
+        let (status, read) = call(&router, "GetSession", &json!({ "SessionId": session_id })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: the session must still read, got {status} with {read:?}"
+        );
+        assert_eq!(
+            read["EngineVersion"].as_str(),
+            Some(PYSPARK_ENGINE_VERSION),
+            "case {case:?}: the session must still report its engine version, got {read:?}"
         );
     }
 }
@@ -249,7 +387,7 @@ async fn a_workgroup_outside_the_spark_family_starts_no_session() {
     }
 
     // Every version the catalog publishes is covered by this suite: the two Spark offers by the
-    // test above, these two here.
+    // tests above, these two here.
     let measured = [
         APACHE_SPARK_ENGINE_VERSION,
         PYSPARK_ENGINE_VERSION,

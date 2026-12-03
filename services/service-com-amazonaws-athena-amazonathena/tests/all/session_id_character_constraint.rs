@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, PYSPARK_ENGINE_VERSION, SESSION_NOT_FOUND,
-    SESSION_STATE_IDLE,
+    APACHE_SPARK_ENGINE_VERSION, ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED,
+    SESSION_NOT_FOUND, SESSION_STATE_IDLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -152,7 +152,9 @@ fn request(addressed: &SessionAddressed, session_id: &str) -> Value {
     body
 }
 
-/// Create the Spark enabled workgroup the sessions below run in.
+/// Create the Spark enabled workgroup the sessions below run in, on the engine line whose
+/// sessions serve a connection endpoint (`tests/all/session_endpoint_engine_line.rs`) — so the
+/// one row below that asserts a grant is about the charset and nothing else.
 async fn given_spark_work_group(router: &MultiServiceRouter) {
     let (status, created) = call(
         router,
@@ -160,7 +162,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter) {
         &json!({
             "Name": WORK_GROUP,
             "Configuration": {
-                "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
+                "EngineVersion": { "SelectedEngineVersion": APACHE_SPARK_ENGINE_VERSION },
                 "ExecutionRole": "arn:aws:iam::000000000000:role/AthenaSparkExecution",
                 "ResultConfiguration": { "OutputLocation": "s3://athena-results/sessions/" }
             }

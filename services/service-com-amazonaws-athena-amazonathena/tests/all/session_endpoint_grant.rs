@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, NOTEBOOK_ID_CONFIG, PYSPARK_ENGINE_VERSION, SESSION_STATE_IDLE,
+    self, APACHE_SPARK_ENGINE_VERSION, NOTEBOOK_ID_CONFIG, SESSION_STATE_IDLE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -46,7 +46,7 @@ async fn given_notebook_work_group(router: &MultiServiceRouter) -> String {
         &json!({
             "Name": WORK_GROUP,
             "Configuration": {
-                "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
+                "EngineVersion": { "SelectedEngineVersion": APACHE_SPARK_ENGINE_VERSION },
                 "ExecutionRole": "arn:aws:iam::000000000000:role/AthenaSparkExecution",
                 "ResultConfiguration": { "OutputLocation": "s3://athena-spark/grants/" }
             }

@@ -4,20 +4,22 @@
 //! (awsJson1_1, `x-amz-target: AmazonAthena.<Operation>`): it "Gets a connection endpoint and
 //! authentication token for a given session Id".
 //!
-//! THE RULE UNDER TEST: a session whose resources are UP has an engine behind it to connect
-//! to, so the call is SERVED for it — with the presigned address of the connection endpoint
-//! that session serves, an authentication token of the connection grant's own kind naming that
-//! session, and the instant that token expires — and it is served on every attempt rather than
-//! on some of them, each issue minting a token of its own. The request's own input is judged
-//! first, so each other condition keeps its own words: a session id this account holds no
-//! session under is refused as a reference this service will not act on, and a session whose
-//! resources are not up — one still being started, one shutting down, one whose resources are
-//! gone — is refused for the STATE it is in, in the sentence Athena words for that class.
+//! THE RULE UNDER TEST: a session of the engine line that serves a connection
+//! (`tests/all/session_endpoint_engine_line.rs` measures which line that is) and whose
+//! resources are UP has an engine behind it to connect to, so the call is SERVED for it — with
+//! the presigned address of the connection endpoint that session serves, an authentication
+//! token of the connection grant's own kind naming that session, and the instant that token
+//! expires — and it is served on every attempt rather than on some of them, each issue minting
+//! a token of its own. The request's own input is judged first, so each other condition keeps
+//! its own words: a session id this account holds no session under is refused as a reference
+//! this service will not act on, and a session whose resources are not up — one still being
+//! started, one shutting down, one whose resources are gone — is refused for the STATE it is
+//! in, in the sentence Athena words for that class.
 //!
 //! The rows differ along what the rule generalises over: how many times the endpoint is asked
 //! for, which notebook the session was started in (one, or none at all), which session of
-//! several the request names, whether a calculation of that session is running, the shape of an
-//! id that names no session, and which state the session is in.
+//! several the request names, the shape of an id that names no session, and which state the
+//! session is in.
 //!
 //! Nothing here waits for a fixed span: a test that needs a transition the clock owes POLLS
 //! for the state it is waiting on, under a deadline far above the span that transition is due
@@ -29,8 +31,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_athena_amazonathena::state::{
-    self, session_endpoint_unavailable, SessionRecord, CALCULATION_STATE_RUNNING,
-    ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG, PYSPARK_ENGINE_VERSION,
+    self, session_endpoint_unavailable, SessionRecord, APACHE_SPARK_ENGINE_VERSION,
+    ERROR_CODE_INVALID_INPUT, ERROR_CODE_UNAUTHORIZED, NOTEBOOK_ID_CONFIG,
     AUTH_TOKEN_QUERY_FIELD, SESSION_CONNECTION_GRANT_VALIDITY, SESSION_CONNECTION_PATH,
     SESSION_NOT_FOUND, SESSION_STATE_CREATING, SESSION_STATE_IDLE, SESSION_STATE_TERMINATED,
     SESSION_STATE_TERMINATING,
@@ -57,7 +59,7 @@ async fn given_spark_work_group(router: &MultiServiceRouter) {
         &json!({
             "Name": WORK_GROUP,
             "Configuration": {
-                "EngineVersion": { "SelectedEngineVersion": PYSPARK_ENGINE_VERSION },
+                "EngineVersion": { "SelectedEngineVersion": APACHE_SPARK_ENGINE_VERSION },
                 "ExecutionRole": "arn:aws:iam::000000000000:role/AthenaSparkExecution",
                 "ResultConfiguration": { "OutputLocation": "s3://athena-spark/sessions/" }
             }
@@ -283,45 +285,6 @@ async fn settled_in(router: &MultiServiceRouter, session_id: &str, wanted: &str)
     panic!("the session {session_id} never reached {wanted}");
 }
 
-/// Submit one calculation into `session_id` and poll it to [`CALCULATION_STATE_RUNNING`], so
-/// the session has work in flight when the endpoint is asked for.
-async fn given_running_calculation(router: &MultiServiceRouter, session_id: &str) -> String {
-    let (status, submitted) = call(
-        router,
-        "StartCalculationExecution",
-        // A cell that waits far longer than any run of this suite, so it is still in flight
-        // while the endpoint is asked for.
-        &json!({ "SessionId": session_id, "CodeBlock": "import time\ntime.sleep(600)" }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "a calculation must be submitted, got {status} with {submitted:?}"
-    );
-    let id = submitted["CalculationExecutionId"]
-        .as_str()
-        .unwrap_or_else(|| panic!("a submission must answer with an id, got {submitted:?}"))
-        .to_string();
-    for _ in 0..POLL_LOOKS {
-        let (status, read) = call(
-            router,
-            "GetCalculationExecutionStatus",
-            &json!({ "CalculationExecutionId": id }),
-        )
-        .await;
-        assert_eq!(
-            status, 200,
-            "GetCalculationExecutionStatus({id}) must answer 200 while polling, got {status} \
-             with {read:?}"
-        );
-        if read["Status"]["State"].as_str() == Some(CALCULATION_STATE_RUNNING) {
-            return id;
-        }
-        ::tokio::time::sleep(POLL_INTERVAL).await;
-    }
-    panic!("the calculation {id} never reached {CALCULATION_STATE_RUNNING}");
-}
-
 /// RULE: a session whose resources are UP is SERVED the connection — on every attempt, each
 /// issue minting a token of its own — and the grant is the address of that session's
 /// connection endpoint, presigned against this emulator, beside a token of the connection
@@ -332,24 +295,20 @@ async fn a_running_session_is_served_the_connection_on_every_attempt() {
     given_spark_work_group(&router).await;
     let notebook_id = given_notebook(&router, "endpoint.ipynb").await;
 
-    // The rows differ along which notebook the session was started in and whether a
-    // calculation of it is running: a session whose resources are up serves a connection
-    // either way, so neither changes the answer.
-    let cases: Vec<(&str, Option<String>, bool)> = vec![
-        ("a session started in a notebook", Some(notebook_id), false),
-        ("a session bound to no notebook", None, false),
-        ("a session with a calculation running", None, true),
+    // The rows differ along which notebook the session was started in: a session whose
+    // resources are up serves a connection either way, so the binding does not change the
+    // answer.
+    let cases: Vec<(&str, Option<String>)> = vec![
+        ("a session started in a notebook", Some(notebook_id)),
+        ("a session bound to no notebook", None),
     ];
 
     let store = state::service_state(&*engine).expect("the Athena store is reachable");
-    for (case, notebook, running) in &cases {
+    for (case, notebook) in &cases {
         let session_id = given_session(&router, notebook.as_deref()).await;
         // Waited on by POLLING for the state rather than by sleeping out the span it is due
         // after.
         settled_in(&router, &session_id, SESSION_STATE_IDLE).await;
-        if *running {
-            given_running_calculation(&router, &session_id).await;
-        }
 
         // Three attempts for the same session: each is served, and each hands out a grant of
         // its own, which is what a client refreshing an expiring token asks for.
@@ -632,9 +591,12 @@ async fn a_session_whose_resources_are_not_up_is_refused_for_its_state() {
         let far_off = now
             .checked_add(WELL_PAST_ANY_RUN)
             .expect("an instant this far ahead exists");
-        let id = state::new_session_id(None);
+        let id = state::new_session_id(Some(APACHE_SPARK_ENGINE_VERSION));
         let mut record =
             SessionRecord::started(id.clone(), WORK_GROUP.to_string(), None, long_ago);
+        // The line a session was started on is what decides whether it has a connection to
+        // grant at all, so a seeded row carries the one this suite's workgroup selects.
+        record.engine_version = Some(APACHE_SPARK_ENGINE_VERSION.to_string());
         match wanted {
             SESSION_STATE_CREATING => record.resources_due_at = far_off,
             SESSION_STATE_TERMINATING => record.terminate_requested_at = Some(far_off),
