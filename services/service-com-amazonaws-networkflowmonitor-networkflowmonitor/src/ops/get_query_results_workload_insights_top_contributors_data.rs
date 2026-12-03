@@ -14,8 +14,9 @@
 //! a data point is a series over network flows a Network Flow Monitor agent
 //! reported, nothing reports flow telemetry to this emulator, so no window has a
 //! contributing flow in it. The page is therefore the only page and `nextToken` is
-//! absent; a request carrying a `nextToken` is refused, because no page of these
-//! results ever issued one.
+//! absent; a request carrying a `nextToken` is answered with the empty page past
+//! the end of that one-page answer ([`crate::state::single_page`]), because a token
+//! no page of these results issued names no position in their sequence.
 //!
 //! A query that has not SUCCEEDED has no results to report at all — one still
 //! `QUEUED` or `RUNNING` has not produced them and a `CANCELED` one never will — so
@@ -244,20 +245,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // No page of these results issues a `nextToken`, so a request carrying one
-        // carries a token this listing did not mint.
-        if input.next_token.is_some() {
-            return Err(
-                GetQueryResultsWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
-                    crate::state::field_validation(
-                        "nextToken",
-                        "no page of these query results issued a resume token",
-                    ),
-                )
-                .into(),
-            );
-        }
-
         if let Some(refusal) = crate::state::results_unavailable(query) {
             return Err(
                 GetQueryResultsWorkloadInsightsTopContributorsDataErrorModeled::ValidationException(
@@ -267,11 +254,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // No page of this answer issues a resume token, so a `nextToken` the
+        // request carried is one these results never minted: it resolves past the
+        // end of the single page rather than being refused. `unit` is `@required`
+        // here, so it is reported for every page, empty or not.
+        let (datapoints, next_token) = crate::state::single_page(
+            Vec::<WorkloadInsightsTopContributorsDataPoint>::new(),
+            input.next_token.as_deref(),
+        );
+
         Ok(GetQueryResultsWorkloadInsightsTopContributorsDataOutput {
             unit: crate::state::metric_unit(query.terms.metric_name().unwrap_or_default())
                 .to_string(),
-            datapoints: Vec::new(),
-            next_token: None,
+            datapoints,
+            next_token,
         })
     }
 }

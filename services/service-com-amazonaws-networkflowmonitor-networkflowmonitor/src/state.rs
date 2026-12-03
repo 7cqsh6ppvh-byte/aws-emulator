@@ -1717,6 +1717,30 @@ pub fn decode_page_token(tag: &str, token: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
+/// One page of a `@paginated` READ whose whole answer is computed complete in a
+/// single page, resolved against the `nextToken` the request carried.
+///
+/// Such a read issues no resume token on any page, so its token sequence has one
+/// position only — the first page — and `nextToken` is an unconstrained optional
+/// `String` the model states no validity rule for. A token no page of this answer
+/// issued therefore names no position inside that sequence and resolves to the END
+/// of the answer: the empty terminal page, carrying nothing onward. The read is
+/// ANSWERED rather than refused, so a paginating client that hands back a stale
+/// cursor, or replays a saved one, reads its final empty page and stops.
+///
+/// The LISTINGS of this service are the other case: they mint their own tagged
+/// cursors ([`page_token`]) and so can place a token in a sequence of several
+/// pages, which is why a token they did not issue is still refused there
+/// ([`invalid_next_token`]).
+pub fn single_page<T>(rows: Vec<T>, next_token: Option<&str>) -> (Vec<T>, Option<String>) {
+    match next_token {
+        // The whole answer, which is also its last page.
+        None => (rows, None),
+        // Past the end of a one-page answer.
+        Some(_) => (Vec::new(), None),
+    }
+}
+
 /// One page of a `@paginated` list over key-ordered `(key, item)` pairs: at most
 /// `max_results` items (never more than [`MAX_PAGE_SIZE`]) starting at `after`,
 /// and the token that resumes after them.

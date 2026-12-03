@@ -2929,22 +2929,30 @@ async fn every_performance_monitor_query_refusal_names_its_condition() {
         );
     }
 
-    // No page of these results issues a resume token, so a request carrying one
-    // carries a cursor this reader did not mint.
+    // No page of these results issues a resume token, so a cursor the request
+    // carries names no position in their sequence: it resolves to the end of the
+    // result set, which is the empty terminal page. The whole rule, over a table of
+    // tokens, lives in `query_results_pagination.rs`.
     await_query_succeeded(&emulator, name, &query_id, "the live query").await;
     let with_token = emulator
         .performance_query_results(name, &query_id, "?nextToken=abcd")
         .await;
     assert_eq!(
-        with_token.status, 400,
-        "a cursor this reader did not mint is refused, got {} with body {}",
+        with_token.status, 200,
+        "a cursor this reader never issued reads the empty last page, got {} with body {}",
         with_token.status, with_token.body
     );
     assert_eq!(
-        with_token.class(),
-        "ValidationException",
-        "expected ValidationException, got {:?}",
-        with_token.class()
+        with_token.member("data"),
+        &json!([]),
+        "expected no rows past the end of the result set, got {:?}",
+        with_token.member("data")
+    );
+    assert_eq!(
+        with_token.member("nextToken"),
+        &Value::Null,
+        "the terminal page carries no token onward, got {:?}",
+        with_token.member("nextToken")
     );
 }
 

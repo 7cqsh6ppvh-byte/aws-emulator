@@ -4,7 +4,10 @@
 //!
 //! Reports the result set of a performance-monitor query held in this service's
 //! store ([`crate::state`]) — the columns and the rows together — once that query
-//! has SUCCEEDED, and refuses the read while it has not.
+//! has SUCCEEDED, and refuses the read while it has not. The whole result set is one
+//! page, so no page of it issues a `nextToken`: a request carrying one is answered
+//! with the empty page past the end of that answer
+//! ([`crate::state::single_page`]).
 //!
 //! ## Shape of an operation
 //!
@@ -199,20 +202,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // No page of these results issues a `nextToken`, so a request carrying one
-        // carries a token this listing did not mint.
-        if input.next_token.is_some() {
-            return Err(
-                GetQueryResultsPerformanceMonitorErrorModeled::ValidationException(
-                    crate::state::field_validation(
-                        "nextToken",
-                        "no page of these query results issued a resume token",
-                    ),
-                )
-                .into(),
-            );
-        }
-
         if let Some(refusal) = crate::state::results_unavailable(query) {
             return Err(
                 GetQueryResultsPerformanceMonitorErrorModeled::ValidationException(refusal).into(),
@@ -230,13 +219,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // QueryTypes to return different schemas") — so a caller reads "this query
         // found nothing" rather than a schema no row of this answer is laid out
         // under.
-        let data: Vec<Vec<String>> = Vec::new();
+        // No page of this answer issues a resume token, so a `nextToken` the
+        // request carried is one these results never minted: it resolves past the
+        // end of the single page rather than being refused. The rows and the columns
+        // describing them travel together, so a page past the end carries neither.
+        let (data, next_token) =
+            crate::state::single_page(Vec::<Vec<String>>::new(), input.next_token.as_deref());
         let fields: Vec<QueryField> = Vec::new();
 
         Ok(GetQueryResultsPerformanceMonitorOutput {
             fields,
             data,
-            next_token: None,
+            next_token,
         })
     }
 }

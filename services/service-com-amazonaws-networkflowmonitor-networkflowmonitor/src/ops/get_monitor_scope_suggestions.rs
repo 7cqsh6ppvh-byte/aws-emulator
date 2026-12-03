@@ -5,7 +5,9 @@
 //! Reports the coverage of a monitor's monitoring scope out of this service's store
 //! ([`crate::state`]): the accounts sending traffic to, or receiving it from, the
 //! monitor's resources that the scope does not include, and whether that coverage
-//! has been determined yet.
+//! has been determined yet. The whole set of suggestions is one page, so no page of
+//! it issues a `nextToken`: a request carrying one is answered with the empty page
+//! past the end of that answer ([`crate::state::single_page`]).
 //!
 //! ## Shape of an operation
 //!
@@ -186,21 +188,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        // No page of these suggestions issues a `nextToken`, so a request carrying
-        // one carries a cursor this listing did not mint — refused with the one text
-        // every paginated list of this service refuses an unissued cursor with,
-        // rather than served as "start from the beginning".
-        if input.next_token.is_some() {
-            return Err(GetMonitorScopeSuggestionsErrorModeled::ValidationException(
-                crate::state::invalid_next_token(),
-            )
-            .into());
-        }
-
         // This emulator observes no network flow, so no account outside the
         // monitor's scope is seen sending traffic to or receiving it from the
         // monitor's resources: there is no account to suggest adding.
-        let accounts_to_add: Vec<AccountToAdd> = Vec::new();
+        //
+        // No page of this answer issues a resume token, so a `nextToken` the request
+        // carried is one these suggestions never minted: it resolves past the end of
+        // the single page rather than being refused.
+        let (accounts_to_add, next_token) =
+            crate::state::single_page(Vec::<AccountToAdd>::new(), input.next_token.as_deref());
 
         // The coverage status follows from the monitor and from the suggestions:
         // while the monitor is still being created nothing has determined its
@@ -226,7 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(GetMonitorScopeSuggestionsOutput {
             status: status.to_string(),
             accounts_to_add,
-            next_token: None,
+            next_token,
             updated_at,
         })
     }
