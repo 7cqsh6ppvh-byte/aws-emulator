@@ -33,14 +33,18 @@
 //! the published edges), and the magnitude of the integers (small, and the largest values this
 //! service accepts, where a value carried through a narrower type or a float would round).
 //!
-//! Nothing here sleeps, polls or reaches into the store: every assertion is made on an answer
-//! this service gave over its own wire. The rows are one table ([`FLOWS`]) driven by one walk
-//! ([`drive`]), with a test per row so the four flows — each of which waits three compressed
-//! transitions out — run beside one another rather than one after the other.
+//! Nothing here sleeps or polls: every assertion is made on an answer this service gave over
+//! its own wire, and the span the clock owes each transition is made DUE through this crate's
+//! own harness ([`crate::harness::release_pending_changes`]) rather than waited out — so what
+//! the suite counts stays the number of CALLS a client makes, and the read it counts is still
+//! the one that materialises the change. Waiting the span out instead would make the outcome a
+//! function of how fast the host runs. The rows are one table ([`FLOWS`]) driven by one walk
+//! ([`drive`]), with a test per row so the four flows run beside one another rather than one
+//! after the other.
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{assert_refusal, params, Emulator, Reply};
+use crate::harness::{assert_refusal, params, release_pending_changes, Emulator, Reply};
 
 /// The form pairs one request sends beside its action, as [`params`] builds them.
 type Pairs = Vec<(String, String)>;
@@ -260,7 +264,11 @@ async fn drive(row: &Flow) {
         row.create_ecpu,
     );
 
-    // Stage two: the ONE read a client takes next, which must report the cache ready.
+    // Stage two: the ONE read a client takes next, which must report the cache ready. The
+    // create scheduled that status for the end of the span the clock owes it, so the span is
+    // made due here; materialising it is still the read's own work, which is what this suite
+    // counts.
+    release_pending_changes(&emulator);
     let ready = describe(&emulator, row.name).await;
     assert_eq!(
         (ready.status, ready.text("Status")),
@@ -303,7 +311,8 @@ async fn drive(row: &Flow) {
     assert_envelope(row.case, "the modify's own answer", &modified, storage, ecpu);
 
     // Stage four: the ONE read after it, which must report the change applied and the cache
-    // ready again.
+    // ready again, with the span the modify scheduled made due as above.
+    release_pending_changes(&emulator);
     let applied = describe(&emulator, row.name).await;
     assert_eq!(
         (applied.status, applied.text("Status")),
@@ -345,7 +354,9 @@ async fn drive(row: &Flow) {
     );
 
     // Stage six: the ONE read after the delete, which must report the name gone — the modelled
-    // fault rather than a page still carrying the cache.
+    // fault rather than a page still carrying the cache, with the span the delete scheduled
+    // made due as above.
+    release_pending_changes(&emulator);
     let gone = describe(&emulator, row.name).await;
     assert_refusal(
         row.case,

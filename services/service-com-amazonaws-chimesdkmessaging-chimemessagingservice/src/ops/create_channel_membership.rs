@@ -13,6 +13,14 @@
 //! moderators to a RESTRICTED one. A member banned from the channel cannot be added back
 //! until `DeleteChannelBan` removes the ban, which `CreateChannelBan` documents.
 //!
+//! On an ELASTIC channel the membership is placed in one of the channel's SUB-CHANNELS —
+//! the emptiest one still under the configured target, a new sub-channel once every one of
+//! them is full — and the `SubChannelId` it was placed in is what this response, and every
+//! later reader of the membership, reports. A member that MODERATES the channel is placed
+//! in none, because the model makes a moderator's sub-channel the one the request names. A
+//! `SubChannelId` in the REQUEST addresses one sub-channel itself, which is not served
+//! here.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -222,6 +230,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
+        // An ELASTIC channel places each new membership in one of its sub-channels, and may
+        // need a new sub-channel's id to place this one in: minted before the channel is
+        // taken for writing, and dropped when the placement reuses a sub-channel the
+        // channel already has.
+        let minted_sub_channel_id = store.mint_resource_id(&input.channel_arn);
         let channel = store.channels.get_mut(&input.channel_arn).ok_or_else(|| {
             CreateChannelMembershipErrorModeled::NotFoundException(NotFoundException {
                 code: Some("NotFound".to_string()),
@@ -282,6 +295,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into(),
                 );
             }
+            let sub_channel_id = channel
+                .assign_sub_channel(&input.member_arn, minted_sub_channel_id)
+                .map_err(|at_capacity| {
+                    CreateChannelMembershipErrorModeled::ResourceLimitExceededException(
+                        ResourceLimitExceededException {
+                            code: Some("ResourceLimitExceeded".to_string()),
+                            message: Some(at_capacity.message()),
+                        },
+                    )
+                })?;
             channel
                 .memberships
                 .push(crate::state::ChannelMembershipRecord {
@@ -293,15 +316,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A new membership carries no push-notification preferences until its
                     // own member sets them (`PutChannelMembershipPreferences`).
                     preferences: None,
+                    // The sub-channel the channel's own configuration placed this member
+                    // in, and `None` on a channel that has no sub-channels.
+                    sub_channel_id,
                 });
         }
+
+        // The sub-channel the membership belongs to, which is the one it was placed in
+        // whether this call created it or an earlier one did.
+        let sub_channel_id = channel
+            .membership(&input.member_arn)
+            .and_then(|membership| membership.sub_channel_id.clone());
 
         let names = names.lock();
         Ok(CreateChannelMembershipOutput {
             channel_arn: Some(channel.arn.clone()),
             member: Some(crate::state::identity_of(&input.member_arn, &names)),
-            // Sub-channels are not served, so no sub-channel is echoed back.
-            sub_channel_id: None,
+            sub_channel_id,
         })
     }
 }

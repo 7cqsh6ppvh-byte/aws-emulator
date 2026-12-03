@@ -18,11 +18,10 @@
 //! provisioning half of the feature; the automatic deletion that interval owes is NOT
 //! implemented here, and belongs with `PutChannelExpirationSettings` (still a 501) and
 //! its own gap issue. `ElasticChannelConfiguration` is persisted and reported the same
-//! way, and is likewise provisioning ONLY: it is what makes a channel ELASTIC, so a
-//! `SubChannelId` is admitted on it rather than refused as it is on every other channel,
-//! but no sub-channel here holds memberships or messages, so addressing one answers 501
-//! and `ListSubChannels` is still a 501 too. A 201 for a channel carrying it is not a
-//! claim of elastic support.
+//! way, and is what makes a channel ELASTIC: its memberships are placed in its
+//! SUB-CHANNELS as the configuration directs — the creator and every seeded `MemberArns`
+//! included — which is the set `ListSubChannels` counts. A request addressed to ONE
+//! sub-channel (a `SubChannelId` on a message or a membership) is still answered 501.
 //!
 //! ## Shape of an operation
 //!
@@ -360,6 +359,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A new membership carries no push-notification preferences until its own
             // member sets them (`PutChannelMembershipPreferences`).
             preferences: None,
+            // An ELASTIC channel's memberships belong to its sub-channels, so each of
+            // these is placed in one below, once the channel record exists to place it in.
+            sub_channel_id: None,
         }];
         let mut moderators = vec![crate::state::ChannelModeratorRecord {
             moderator_arn: input.chime_bearer.clone(),
@@ -388,6 +390,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 created_millis: now,
                 last_updated_millis: now,
                 preferences: None,
+                // Placed in a sub-channel below, beside every other starting membership.
+                sub_channel_id: None,
             });
         }
         for moderator_arn in input.moderator_arns.into_iter().flatten() {
@@ -407,33 +411,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        store.channels.insert(
-            arn.clone(),
-            crate::state::ChannelRecord {
-                arn: arn.clone(),
-                app_instance_arn: input.app_instance_arn,
-                channel_id,
-                name: input.name,
-                mode,
-                privacy,
-                metadata: input.metadata,
-                created_by_arn: creator,
-                created_millis: now,
-                last_updated_millis: now,
-                // No message has been sent yet, so the channel has no last-message time.
-                last_message_millis: None,
-                elastic_channel_configuration: input.elastic_channel_configuration,
-                expiration_settings: input.expiration_settings,
-                // A channel is created with no channel flow associated;
-                // `AssociateChannelFlow` is what associates one.
-                channel_flow_arn: None,
-                messages: Vec::new(),
-                message_idempotency: std::collections::HashMap::new(),
-                memberships,
-                bans: Vec::new(),
-                moderators,
-            },
-        );
+        let mut channel = crate::state::ChannelRecord {
+            arn: arn.clone(),
+            app_instance_arn: input.app_instance_arn,
+            channel_id,
+            name: input.name,
+            mode,
+            privacy,
+            metadata: input.metadata,
+            created_by_arn: creator,
+            created_millis: now,
+            last_updated_millis: now,
+            // No message has been sent yet, so the channel has no last-message time.
+            last_message_millis: None,
+            elastic_channel_configuration: input.elastic_channel_configuration,
+            expiration_settings: input.expiration_settings,
+            // A channel is created with no channel flow associated;
+            // `AssociateChannelFlow` is what associates one.
+            channel_flow_arn: None,
+            messages: Vec::new(),
+            message_idempotency: std::collections::HashMap::new(),
+            // The starting memberships are placed below, each in the sub-channel the
+            // channel's own configuration puts it in, so the channel is stored with the
+            // sub-channels its starting members need and with none otherwise.
+            memberships: Vec::new(),
+            sub_channels: Vec::new(),
+            bans: Vec::new(),
+            moderators,
+        };
+        // An ELASTIC channel's memberships belong to its SUB-CHANNELS, so each starting
+        // member is placed in one exactly as `CreateChannelMembership` places a member
+        // added later — the creator first, then the seeded `MemberArns` in request order.
+        // The creator MODERATES the channel, so the service places no sub-channel for it;
+        // a channel with no `ElasticChannelConfiguration` has no sub-channels at all, so
+        // every placement on it is `None`. The id a placement that creates a sub-channel
+        // takes is minted here and dropped when the member fits in one the channel already
+        // has.
+        for mut membership in memberships {
+            let minted_sub_channel_id = store.mint_resource_id(&arn);
+            membership.sub_channel_id = channel
+                .assign_sub_channel(&membership.member_arn, minted_sub_channel_id)
+                .map_err(|at_capacity| resource_limit_exceeded(at_capacity.message()))?;
+            channel.memberships.push(membership);
+        }
+
+        store.channels.insert(arn.clone(), channel);
         store.remember_channel(idempotency_key, arn.clone());
 
         // `TagList` is `@length(min: 1)`, so the member is either absent or non-empty.

@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListSubChannels
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListSubChannels`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListSubChannels::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Pages the SUB-CHANNELS of the elastic channel named by `ChannelArn`, each with the
+//! number of memberships placed in it, in the order the channel's sub-channels were
+//! created so successive pages agree. The sub-channels and the counts come from the one
+//! stored channel record: a sub-channel exists because a membership was placed in it
+//! ([`crate::state::ChannelRecord::assign_sub_channel`]) and its `MembershipCount` is
+//! COUNTED from the memberships the channel holds, so a member removed from the channel
+//! leaves its sub-channel by the same act.
+//!
+//! The model reserves the listing for "the app instance admins and channel moderators of
+//! elastic channels", so a caller that neither administers the channel's app instance nor
+//! moderates the channel is refused. A channel created without an
+//! `ElasticChannelConfiguration` has no sub-channels at all, so its listing is empty.
 //!
 //! ## Shape of an operation
 //!
@@ -160,20 +164,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListSubChannels` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListSubChannelsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListSubChannels"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            ListSubChannelsErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the channel store is unavailable".to_string()),
+            })
+        })?;
+        // The model reserves this listing for the app instance's ADMINS and the channel's
+        // moderators, and an `AppInstanceAdmin` is the Chime SDK Identity service's
+        // resource: it is read from the family's shared directory, never from a copy of
+        // this service's own. Resolved before the store is locked, so the lock order (this
+        // service's store first, the shared directory second) cannot invert.
+        let directory = crate::state::app_instance_admins(&*self.engine).ok_or_else(|| {
+            ListSubChannelsErrorModeled::ServiceFailureException(ServiceFailureException {
+                code: Some("ServiceFailure".to_string()),
+                message: Some("the AppInstanceAdmin directory is unavailable".to_string()),
+            })
+        })?;
+
+        // `MaxResults` is modelled `range 1..50`; an omitted page size takes that
+        // maximum, so a caller that asks for no size still gets a bounded page.
+        let requested = input.max_results.unwrap_or(MAX_RESULTS_MAX);
+        if !(1..=MAX_RESULTS_MAX).contains(&requested) {
+            return Err(bad_request(format!(
+                "MaxResults must be between 1 and {MAX_RESULTS_MAX}; got {requested}"
+            )));
+        }
+        let page_size = usize::try_from(requested).unwrap_or(0);
+
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so one that names no channel — or an `x-amz-chime-bearer`
+        // that names no app instance identity — is refused on the INPUT rather than
+        // decided as access to a resource it never named.
+        if let Some(refusal) = crate::state::input_arn_refusal(&[
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ]) {
+            return Err(input_arn_refused(refusal));
+        }
+
+        let store = state.lock();
+        let token_key = store.page_token_key();
+        // A channel ARN this service cannot resolve names a channel scope the caller
+        // cannot reach, which is this service's one answer for such an ARN.
+        let channel = store
+            .resolve_channel(&input.channel_arn)
+            .map_err(forbidden)?;
+        // Only a moderator of the channel or an administrator of its app instance lists
+        // its sub-channels, which is what the model reserves the operation to.
+        let administers = directory
+            .lock()
+            .administers(&channel.app_instance_arn, &input.chime_bearer);
+        if !administers && !channel.is_moderator(&input.chime_bearer) {
+            return Err(forbidden(crate::state::INSUFFICIENT_ACCESS_MESSAGE));
+        }
+
+        // One stable ordered view: the channel's sub-channels in the order they were
+        // created, each id unique within the channel, so successive pages agree.
+        let view = &channel.sub_channels;
+        // A `NextToken` names the last sub-channel of the previous page, so this page
+        // resumes at the one after it in THIS ordered view.
+        let start = match input.next_token.as_deref() {
+            None => 0,
+            Some(token) => {
+                let cursor = crate::state::decode_next_token(token_key, token)
+                    .map_err(|refusal| unresolvable_next_token(Self::NAME, &refusal))?;
+                view.iter()
+                    .position(|sub_channel_id| *sub_channel_id == cursor)
+                    .ok_or_else(|| {
+                        bad_request(
+                            "NextToken does not resume this view: the sub-channel it names is no longer in it"
+                                .to_string(),
+                        )
+                    })?
+                    + 1
+            }
+        };
+
+        let page: Vec<&String> = view.iter().skip(start).take(page_size).collect();
+        let next_token = (start + page.len() < view.len())
+            .then(|| {
+                page.last().map(|sub_channel_id| {
+                    crate::state::encode_next_token(token_key, sub_channel_id)
+                })
+            })
+            .flatten();
+
+        Ok(ListSubChannelsOutput {
+            channel_arn: Some(channel.arn.clone()),
+            sub_channels: Some(
+                page.iter()
+                    .map(|sub_channel_id| channel.sub_channel_summary(sub_channel_id))
+                    .collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// `MaxResults`'s modelled upper bound for this operation (`range 1..50`).
+const MAX_RESULTS_MAX: i32 = 50;
+
+/// Refuse a `NextToken` this service cannot read a cursor out of, with the pagination-token
+/// refusal naming this operation and the reason the token failed
+/// ([`crate::state::pagination_token_exception`]).
+fn unresolvable_next_token(
+    operation: &str,
+    refusal: &crate::state::NextTokenRefusal,
+) -> ListSubChannelsError {
+    crate::scaffolded::Scaffolded::validation(crate::state::pagination_token_exception(
+        operation, refusal,
+    ))
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: String) -> ListSubChannelsError {
+    ListSubChannelsErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse the read with the modelled 403 and the sentence the refusal owes.
+fn forbidden(message: &str) -> ListSubChannelsError {
+    ListSubChannelsErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(message.to_string()),
+    })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(refusal: crate::state::InputArnRefusal) -> ListSubChannelsError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            ListSubChannelsErrorModeled::UnauthorizedClientException(UnauthorizedClientException {
+                code: Some("Unauthorized".to_string()),
+                message: Some(message.to_string()),
+            })
+            .into()
+        }
     }
 }

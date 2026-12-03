@@ -30,6 +30,12 @@
 //! A membership carries the push-notification preferences its own member set, on the
 //! membership record rather than beside it, so removing the member drops them with it;
 //! which rules a membership may hold is [`push_notification_filters`]' question.
+//!
+//! An ELASTIC channel's memberships belong to its SUB-CHANNELS: the channel keeps the ids
+//! of the sub-channels it has in the order they were created, and each membership records
+//! the one it was placed in ([`ChannelRecord::assign_sub_channel`]), so a sub-channel's
+//! membership count is COUNTED from the memberships rather than kept beside them and no
+//! second number can disagree with the set.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -41,8 +47,8 @@ use crate::ops::types::{
     ChannelMembershipSummary, ChannelMessage,
     ChannelMessageStatusStructure, ChannelMessageSummary, ChannelModerator,
     ChannelModeratorSummary, ChannelSummary, ElasticChannelConfiguration, ExpirationSettings,
-    Identity, MessageAttributeValue, Processor, Target, FALLBACK_ACTION_VALUES,
-    INVOCATION_TYPE_VALUES,
+    Identity, MessageAttributeValue, Processor, SubChannelSummary, Target,
+    FALLBACK_ACTION_VALUES, INVOCATION_TYPE_VALUES,
 };
 
 /// How many `CreateChannel` idempotency records this emulator keeps.
@@ -916,6 +922,21 @@ pub struct ChannelRecord {
     /// and the privacy rule read, `ListChannelMemberships` pages and `SearchChannels`
     /// matches on.
     pub memberships: Vec<ChannelMembershipRecord>,
+    /// The ids of the SUB-CHANNELS this channel has, in the order they were created, which
+    /// is the order `ListSubChannels` pages them in.
+    ///
+    /// Only an ELASTIC channel has any: a channel created without an
+    /// `ElasticChannelConfiguration` never gets one, because nothing places a membership
+    /// in a sub-channel of it ([`ChannelRecord::assign_sub_channel`]). How many members
+    /// each one holds is counted from [`Self::memberships`]
+    /// ([`ChannelRecord::membership_count_in`]), so the count a reader reports is the set
+    /// of memberships the store holds and never a second tally beside it.
+    ///
+    /// The list cannot grow with the request stream: a sub-channel is created only to hold
+    /// a membership that fits in none of the ones already here, so this list is never
+    /// longer than [`MAX_MEMBERSHIPS_PER_CHANNEL`] — nor than the channel's own
+    /// `MaximumSubChannels`, whichever is smaller.
+    pub sub_channels: Vec<String>,
     /// The members banned from the channel, in the order they were banned.
     pub bans: Vec<ChannelBanRecord>,
     /// The channel's moderators, in the order they were added. The `AppInstanceUser` that
@@ -940,6 +961,14 @@ pub struct ChannelMembershipRecord {
     /// and read per channel, so deleting the membership (a member removed, or banned)
     /// drops them with it and a membership created later starts with none.
     pub preferences: Option<ChannelMembershipPreferences>,
+    /// The SUB-CHANNEL this membership was placed in, and `None` on a channel that has no
+    /// sub-channels — every channel created without an `ElasticChannelConfiguration`.
+    ///
+    /// The placement is made ONCE, when the membership is created
+    /// ([`ChannelRecord::assign_sub_channel`]), and held on the membership, so the member
+    /// stays in the sub-channel it joined and every reader of the membership reports the
+    /// same one.
+    pub sub_channel_id: Option<String>,
 }
 
 /// One member banned from a channel by `CreateChannelBan`.
@@ -1056,6 +1085,92 @@ impl ChannelRecord {
             (Some(_), false) => Err(SubChannelRefusal::NonElasticChannel),
             (Some(_), true) => Err(SubChannelRefusal::SubChannelsUnserved),
         }
+    }
+
+    /// How many of this channel's memberships were placed in `sub_channel_id`.
+    ///
+    /// COUNTED from the memberships themselves, so a member removed from the channel —
+    /// or banned out of it — leaves its sub-channel by the same act, and the count a
+    /// reader reports can never drift from the set of memberships the store holds.
+    pub fn membership_count_in(&self, sub_channel_id: &str) -> usize {
+        self.memberships
+            .iter()
+            .filter(|m| m.sub_channel_id.as_deref() == Some(sub_channel_id))
+            .count()
+    }
+
+    /// The modelled `SubChannelSummary` of one of this channel's sub-channels, as
+    /// `ListSubChannels` reports it: the sub-channel's id and how many members it holds.
+    pub fn sub_channel_summary(&self, sub_channel_id: &str) -> SubChannelSummary {
+        SubChannelSummary {
+            sub_channel_id: Some(sub_channel_id.to_string()),
+            membership_count: Some(
+                i32::try_from(self.membership_count_in(sub_channel_id)).unwrap_or(i32::MAX),
+            ),
+        }
+    }
+
+    /// The SUB-CHANNEL a membership this channel is about to accept belongs to, placing it
+    /// and creating a sub-channel for it when one is owed.
+    ///
+    /// The rule the configuration states: a sub-channel holds at most
+    /// `TargetMembershipsPerSubChannel` members ("The maximum number of members allowed in
+    /// a SubChannel"), the members are BALANCED across the sub-channels the channel has
+    /// ("Ceil of the calculated value is used in balancing members among SubChannels of
+    /// the elastic channel"), and the channel has at most `MaximumSubChannels` of them
+    /// (`smithy_query(query="shape", shape="ElasticChannelConfiguration")`). So the
+    /// emptiest sub-channel still under the target takes the member — ties going to the
+    /// one created first — and a new sub-channel is created only once every sub-channel the
+    /// channel has is at the target. A channel with no `ElasticChannelConfiguration` has no
+    /// sub-channels, so its memberships belong to the channel itself and the placement is
+    /// `None`.
+    ///
+    /// A member that MODERATES the channel is not placed by the service: the model states
+    /// that a moderator's sub-channel is the one the request names
+    /// (`smithy_query(query="doc", shape="CreateChannelMembershipRequest",
+    /// member="SubChannelId")` — "Only required when creating membership in a SubChannel
+    /// for a moderator in an elastic channel"), so a moderator belongs to the sub-channels
+    /// it joined by name and to no sub-channel the service chose for it.
+    ///
+    /// `minted_sub_channel_id` is the id a sub-channel created here takes; it is DROPPED
+    /// when the member fits in one the channel already has, so the caller mints it before
+    /// taking the channel for writing without having to know whether it will be used.
+    ///
+    /// Past the channel's own capacity — every one of its `MaximumSubChannels`
+    /// sub-channels at the target — there is nowhere to place the member, which is the
+    /// quota refusal [`ElasticChannelAtCapacity`] carries the sentence for.
+    pub fn assign_sub_channel(
+        &mut self,
+        member_arn: &str,
+        minted_sub_channel_id: String,
+    ) -> Result<Option<String>, ElasticChannelAtCapacity> {
+        let Some(configuration) = self.elastic_channel_configuration.as_ref() else {
+            return Ok(None);
+        };
+        if self.is_moderator(member_arn) {
+            return Ok(None);
+        }
+        let target = usize::try_from(configuration.target_memberships_per_sub_channel).unwrap_or(0);
+        let maximum = usize::try_from(configuration.maximum_sub_channels).unwrap_or(0);
+        let emptiest = self
+            .sub_channels
+            .iter()
+            .enumerate()
+            .map(|(position, sub_channel_id)| (self.membership_count_in(sub_channel_id), position))
+            .min();
+        if let Some((count, position)) = emptiest {
+            if count < target {
+                return Ok(self.sub_channels.get(position).cloned());
+            }
+        }
+        if self.sub_channels.len() >= maximum {
+            return Err(ElasticChannelAtCapacity {
+                maximum_sub_channels: maximum,
+                target_memberships_per_sub_channel: target,
+            });
+        }
+        self.sub_channels.push(minted_sub_channel_id.clone());
+        Ok(Some(minted_sub_channel_id))
     }
 
     /// The message with `message_id`, if this channel holds it.
@@ -1290,10 +1405,9 @@ impl ChannelMembershipRecord {
             channel_arn: Some(channel_arn.to_string()),
             created_timestamp: Some(date_time(self.created_millis)),
             last_updated_timestamp: Some(date_time(self.last_updated_millis)),
-            // No membership a sub-channel holds is stored here, and a request addressing
-            // one never reaches this projection
-            // ([`ChannelRecord::sub_channel_admission`]).
-            sub_channel_id: None,
+            // The sub-channel this membership was placed in, which only an ELASTIC
+            // channel's memberships have ([`ChannelRecord::assign_sub_channel`]).
+            sub_channel_id: self.sub_channel_id.clone(),
         }
     }
 
@@ -1542,14 +1656,40 @@ pub enum SubChannelRefusal {
     /// The channel carries no `ElasticChannelConfiguration`, so it has no sub-channels at
     /// all: the modelled `BadRequestException` with [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`].
     NonElasticChannel,
-    /// The channel IS elastic, so the request addresses one of its sub-channels — the
-    /// routing dimension this service holds no state for ([`sub_channels_unserved`]).
+    /// The channel IS elastic, so the request addresses ONE of its sub-channels — which
+    /// nothing here serves ([`sub_channels_unserved`]).
     SubChannelsUnserved,
 }
 
-/// The answer a request that addresses a sub-channel of an ELASTIC channel owes: HTTP 501,
-/// because nothing here holds a sub-channel's memberships or messages, so there is no state
-/// to serve the read or to write the change into.
+/// An elastic channel with nowhere left to place a member: every one of its
+/// `MaximumSubChannels` sub-channels is at its `TargetMembershipsPerSubChannel`
+/// ([`ChannelRecord::assign_sub_channel`]).
+///
+/// The two numbers are the channel's own configuration, so the sentence states the capacity
+/// the caller configured rather than a limit of this emulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ElasticChannelAtCapacity {
+    pub maximum_sub_channels: usize,
+    pub target_memberships_per_sub_channel: usize,
+}
+
+impl ElasticChannelAtCapacity {
+    /// The `Message` the quota refusal this capacity owes carries.
+    #[must_use]
+    pub fn message(&self) -> String {
+        format!(
+            "The elastic channel holds its configured maximum of {} sub-channels, each at \
+             its target of {} memberships.",
+            self.maximum_sub_channels, self.target_memberships_per_sub_channel
+        )
+    }
+}
+
+/// The answer a request that addresses ONE sub-channel of an ELASTIC channel owes: HTTP
+/// 501, because nothing here routes a request to a single sub-channel — an elastic channel's
+/// memberships are placed in its sub-channels
+/// ([`ChannelRecord::assign_sub_channel`]) and counted by `ListSubChannels`, but no
+/// operation reads or writes one sub-channel's own memberships or messages.
 ///
 /// Stated once, generically over an operation's error channel, so the honest "not written
 /// yet" answer reads the same whichever operation carried the `SubChannelId` — and so it
@@ -1559,8 +1699,8 @@ pub enum SubChannelRefusal {
 pub fn sub_channels_unserved<E>(operation: &str) -> crate::scaffolded::Scaffolded<E> {
     crate::scaffolded::Scaffolded::NotImplemented(crate::scaffolded::NotImplemented {
         message: format!(
-            "{operation} with a SubChannelId is not implemented in this emulator: an elastic \
-             channel's sub-channels hold no memberships and no messages here"
+            "{operation} with a SubChannelId is not implemented in this emulator: a request \
+             addressed to one sub-channel of an elastic channel is not served here"
         ),
     })
 }
