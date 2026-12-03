@@ -856,3 +856,24 @@ pub fn fields_for_multiple_attribute_types<E>(
         attributes.join(", ")
     ))
 }
+
+/// How EC2 refuses a rule number outside the numbers a NUMBERED rule set admits: `Value
+/// (<number>) for parameter ruleNumber is invalid. Rulenumber must be in range
+/// <first>..<last>`.
+///
+/// Fixed text apart from two variable parts — the number the REQUEST wrote under the member,
+/// and the bounds the rule set publishes — so an operation whose range differs is refused with
+/// its own bounds rather than with a range copied from another. The member is named as EC2
+/// names it in a message, `ruleNumber`.
+///
+/// The ONE definition of that sentence, for every rule set of this service whose rules are
+/// NUMBERED: a network ACL's entries ([`NETWORK_ACL_ENTRY_RULE_NUMBERS`], whose create,
+/// replace and delete all answer through it) and a Traffic Mirror filter's rules
+/// ([`traffic_mirror_filter_rule_number_out_of_range`]), so no two of them can word the same
+/// violation differently.
+pub fn rule_number_out_of_range_message(number: i32, first: i32, last: i32) -> String {
+    format!(
+        "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be in range \
+         {first}..{last}"
+    )
+}

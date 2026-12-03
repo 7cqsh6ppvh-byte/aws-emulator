@@ -169,13 +169,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // bound is read before the ACL's own entries are, so the refusal does not depend on
         // what the ACL holds.
         if !state::NETWORK_ACL_ENTRY_RULE_NUMBERS.contains(&input.rule_number) {
-            return Err(state::invalid_parameter_value(format!(
-                "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be \
-                 in range {first}..{last}",
-                number = input.rule_number,
-                first = state::NETWORK_ACL_ENTRY_RULE_NUMBERS.start(),
-                last = state::NETWORK_ACL_ENTRY_RULE_NUMBERS.end(),
-            )));
+            return Err(state::invalid_parameter_value(
+                state::rule_number_out_of_range_message(
+                    input.rule_number,
+                    *state::NETWORK_ACL_ENTRY_RULE_NUMBERS.start(),
+                    *state::NETWORK_ACL_ENTRY_RULE_NUMBERS.end(),
+                ),
+            ));
         }
 
         let state_handle = state::require_service_state(&*self.engine)?;

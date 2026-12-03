@@ -155,12 +155,17 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
     let filter = ok("the fixtures", &router, "CreateTrafficMirrorFilter", &[]).await;
     let filter_id = member("the fixtures", &filter, "trafficMirrorFilterId");
 
-    // The sentence EC2 words for this class names the member and the range it publishes, and
-    // echoes nothing of the request.
-    let expected_message = format!(
-        "RuleNumber is outside the allowed range of \
-         {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-{MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
-    );
+    // The sentence EC2 words for a number outside a numbered rule set's range names the
+    // member and the range it publishes, and its one echoed part is the number the REQUEST
+    // sent — the same sentence a network ACL's numbered entries are refused with
+    // (`state::rule_number_out_of_range_message`).
+    let expected_message = |rule_number: &str| {
+        format!(
+            "Value ({rule_number}) for parameter ruleNumber is invalid. Rulenumber must be in \
+             range {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}..\
+             {MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
+        )
+    };
 
     // (case, the number the request sends)
     let refused: Vec<(&str, String)> = vec![
@@ -192,7 +197,7 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
         );
         assert_eq!(
             error_message(&body),
-            expected_message,
+            expected_message(rule_number),
             "case {case:?}: expected the sentence EC2 words for this, got {body}"
         );
     }
@@ -244,7 +249,7 @@ async fn a_rule_number_outside_its_published_range_is_refused_as_a_value() {
         );
         assert_eq!(
             error_message(&body),
-            expected_message,
+            expected_message(rule_number),
             "case {case:?}: expected the same sentence from the modify, got {body}"
         );
     }

@@ -76,15 +76,17 @@ pub const MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER: i32 = 32_766;
 /// [`MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER`], so anything outside those bounds names no rule
 /// of the filter — which is a parameter error and never a parameter the request left out.
 ///
-/// EC2's sentence for it names the MEMBER and the range it publishes rather than echoing the
-/// number the request sent — `RuleNumber is outside the allowed range of <min>-<max>` — so
-/// nothing of the request reaches the message and the bounds come from the constants above.
-/// ONE wording site, so the create and the modify of a rule refuse the same number in the
-/// same words.
-pub fn traffic_mirror_filter_rule_number_out_of_range<E>() -> Scaffolded<E> {
-    invalid_parameter_value(format!(
-        "RuleNumber is outside the allowed range of \
-         {MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}-{MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER}"
+/// The sentence is the one EC2 words for a rule number outside a NUMBERED rule set's range,
+/// which is the class this violation belongs to — the member named as a message names it, the
+/// number taken from the REQUEST and the bounds from the constants above
+/// ([`super::rule_number_out_of_range_message`], shared with a network ACL's numbered
+/// entries). ONE wording site, so the create and the modify of a rule refuse the same number
+/// in the same words.
+pub fn traffic_mirror_filter_rule_number_out_of_range<E>(rule_number: i32) -> Scaffolded<E> {
+    invalid_parameter_value(super::rule_number_out_of_range_message(
+        rule_number,
+        MIN_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
+        MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER,
     ))
 }
 

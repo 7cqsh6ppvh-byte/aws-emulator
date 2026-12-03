@@ -359,13 +359,13 @@ pub fn validated_network_acl_entry<E>(
     // so this is the only place that bound can be enforced, and it is enforced before the
     // ACL is looked up.
     if !NETWORK_ACL_ENTRY_RULE_NUMBERS.contains(&requested.rule_number) {
-        return Err(invalid_parameter_value(format!(
-            "Value ({number}) for parameter ruleNumber is invalid. Rulenumber must be \
-             in range {first}..{last}",
-            number = requested.rule_number,
-            first = NETWORK_ACL_ENTRY_RULE_NUMBERS.start(),
-            last = NETWORK_ACL_ENTRY_RULE_NUMBERS.end(),
-        )));
+        return Err(invalid_parameter_value(
+            super::rule_number_out_of_range_message(
+                requested.rule_number,
+                *NETWORK_ACL_ENTRY_RULE_NUMBERS.start(),
+                *NETWORK_ACL_ENTRY_RULE_NUMBERS.end(),
+            ),
+        ));
     }
 
     // "The protocol number. A value of `-1` means all protocols" (`$Protocol`) — a NUMBER,

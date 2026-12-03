@@ -208,7 +208,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !(MIN_RULE_NUMBER..=state::MAX_TRAFFIC_MIRROR_FILTER_RULE_NUMBER)
             .contains(&input.rule_number)
         {
-            return Err(state::traffic_mirror_filter_rule_number_out_of_range());
+            return Err(state::traffic_mirror_filter_rule_number_out_of_range(
+                input.rule_number,
+            ));
         }
 
         // "The destination CIDR block to assign to the Traffic Mirror rule"
