@@ -181,16 +181,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account, so they are not a plan this account may delete — the same reason
         // `UpdatePricingPlan` refuses a modification of one with. Answering "does not
         // exist" would contradict the rest of the service, which reports them as
-        // existing.
+        // existing. Built through the one shared constructor both raise it from
+        // ([`crate::state::aws_managed_pricing_plan`]).
         if crate::state::is_aws_managed_pricing_plan(&plan_arn) {
-            return Err(validation(
-                "MISMATCHED_PRICINGPLAN_ARN",
-                "Arn",
-                format!(
-                    "the pricing plan {plan_arn} is managed by Amazon Web Services and cannot \
-                     be deleted"
+            return Err(DeletePricingPlanErrorModeled::ValidationException(
+                crate::state::aws_managed_pricing_plan(
+                    "Arn",
+                    &plan_arn,
+                    crate::state::AwsManagedPricingPlanWrite::Delete,
                 ),
-            ));
+            )
+            .into());
         }
 
         // This operation models no `ResourceNotFoundException`, so an `Arn` that names

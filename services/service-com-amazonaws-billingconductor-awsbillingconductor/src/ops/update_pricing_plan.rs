@@ -183,16 +183,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // account segment). Those exist for every caller but belong to no account, so
         // they are not a plan this account may modify — and this operation's modelled
         // `ValidationException` enumerates exactly that reason. Answering 404 would
-        // contradict the rest of the service, which reports them as existing.
+        // contradict the rest of the service, which reports them as existing. Built
+        // through the one shared constructor every operation that writes to a pricing
+        // plan refuses a managed plan with
+        // ([`crate::state::aws_managed_pricing_plan`]).
         if crate::state::is_aws_managed_pricing_plan(&plan_arn) {
-            return Err(validation(
-                "MISMATCHED_PRICINGPLAN_ARN",
-                "Arn",
-                format!(
-                    "the pricing plan {plan_arn} is managed by Amazon Web Services and cannot \
-                     be updated"
+            return Err(UpdatePricingPlanErrorModeled::ValidationException(
+                crate::state::aws_managed_pricing_plan(
+                    "Arn",
+                    &plan_arn,
+                    crate::state::AwsManagedPricingPlanWrite::Update,
                 ),
-            ));
+            )
+            .into());
         }
 
         let Some(stored) = state.pricing_plans.get(&plan_arn).cloned() else {
@@ -299,12 +302,4 @@ fn render(plan: &crate::state::PricingPlanRecord, size: i64) -> UpdatePricingPla
         size,
         last_modified_time: plan.last_modified_time_millis,
     }
-}
-
-/// Refuse the request with this operation's modelled 400 `ValidationException`.
-fn validation(reason: &str, field: &str, message: String) -> UpdatePricingPlanError {
-    UpdatePricingPlanErrorModeled::ValidationException(crate::state::validation_exception(
-        reason, field, message,
-    ))
-    .into()
 }

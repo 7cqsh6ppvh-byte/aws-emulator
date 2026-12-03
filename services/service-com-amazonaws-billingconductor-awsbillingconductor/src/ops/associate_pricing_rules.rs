@@ -169,16 +169,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // (`BasicPricingPlan` / `Passthrough`, whose ARN carries the literal `aws`
         // account segment). They exist for every caller but belong to no account, so
         // their contents are not the caller's to change — the same refusal, with the
-        // same modelled reason, `UpdatePricingPlan` gives for a write to one of them.
+        // same modelled reason, `UpdatePricingPlan` gives for a write to one of them,
+        // because both build it through the one shared constructor
+        // ([`crate::state::aws_managed_pricing_plan`]).
         if crate::state::is_aws_managed_pricing_plan(&plan_arn) {
-            return Err(validation(
-                "MISMATCHED_PRICINGPLAN_ARN",
-                "Arn",
-                format!(
-                    "the pricing plan {plan_arn} is managed by Amazon Web Services and its \
-                     pricing rules cannot be changed"
+            return Err(AssociatePricingRulesErrorModeled::ValidationException(
+                crate::state::aws_managed_pricing_plan(
+                    "Arn",
+                    &plan_arn,
+                    crate::state::AwsManagedPricingPlanWrite::PricingRules,
                 ),
-            ));
+            )
+            .into());
         }
 
         // The plan is the resource this request addresses, so a plan this account does

@@ -158,6 +158,59 @@ pub fn too_many_auto_associate_billing_groups(
     )
 }
 
+/// What a refused request asked of an AWS-managed pricing plan: the only part of the
+/// [`aws_managed_pricing_plan`] message that differs between the operations that share
+/// that refusal, so each clause is written once here instead of at every guard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwsManagedPricingPlanWrite {
+    /// The request asked to change which pricing rules the plan associates
+    /// (`AssociatePricingRules`, `DisassociatePricingRules`).
+    PricingRules,
+    /// The request asked to modify the plan itself (`UpdatePricingPlan`).
+    Update,
+    /// The request asked to delete the plan (`DeletePricingPlan`).
+    Delete,
+}
+
+impl AwsManagedPricingPlanWrite {
+    /// The trailing clause of the refusal message, naming what cannot be done.
+    fn clause(self) -> &'static str {
+        match self {
+            Self::PricingRules => "its pricing rules cannot be changed",
+            Self::Update => "cannot be updated",
+            Self::Delete => "cannot be deleted",
+        }
+    }
+}
+
+/// The modelled refusal a write earns when the plan it addresses is one of the pricing
+/// plans Amazon Web Services owns, as [`is_aws_managed_pricing_plan`] recognises them.
+///
+/// The `PricingPlanArn` pattern admits those plans beside an account's own, and this
+/// service reports them as existing, so a write to one is not a plan that is missing
+/// but a plan that is not this account's to write:
+/// `ValidationExceptionReason` enumerates `MISMATCHED_PRICINGPLAN_ARN` for a plan ARN
+/// an operation may not act on
+/// (`smithy_query(query="shape",shape="ValidationExceptionReason")`), so the answer is
+/// the 400 `ValidationException` with that reason. Built here so every operation that
+/// writes to a pricing plan answers a write to a managed plan the same way; `field`
+/// names the input member that carried the ARN, and `asked` what the request wanted of
+/// the plan.
+pub fn aws_managed_pricing_plan(
+    field: &str,
+    plan_arn: &str,
+    asked: AwsManagedPricingPlanWrite,
+) -> crate::ops::types::ValidationException {
+    validation_exception(
+        "MISMATCHED_PRICINGPLAN_ARN",
+        field,
+        format!(
+            "the pricing plan {plan_arn} is managed by Amazon Web Services and {}",
+            asked.clause()
+        ),
+    )
+}
+
 /// The modelled refusal a request earns when it asks to delete a billing group that
 /// still has automatic account association enabled.
 ///
