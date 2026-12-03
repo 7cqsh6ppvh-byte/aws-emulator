@@ -3,12 +3,13 @@
 //! `RevokeCertificate`, end to end over the wire (`POST /`,
 //! `X-Amz-Target: CertificateManager.<Op>`, awsJson1_1).
 //!
-//! RULE under test: `RevokeCertificate` applies only to a stored certificate export
-//! was allowed for, that has been exported, and whose revocation is not already
+//! RULE under test: `RevokeCertificate` applies only to a stored certificate that COULD
+//! be exported, that has been exported, and whose revocation is not already
 //! recorded ("Revokes a public ACM certificate. You can only revoke certificates that
 //! have been previously exported. Once a certificate is revoked, you cannot reuse the
-//! certificate. Revoking a certificate is permanent." — `RevokeCertificate` doc;
-//! export itself is opt-in and fixed at creation — `CertificateOptions$Export`). For
+//! certificate. Revoking a certificate is permanent." — `RevokeCertificate` doc; whether
+//! a certificate could be exported at all is its provenance's answer, with the opt-in
+//! `CertificateOptions$Export` governing the PUBLIC half of it). For
 //! such a certificate it records the revocation on the record — `REVOKED`, with the
 //! instant it happened and the `RevocationReason` the caller gave, the two members
 //! that "exist only when the certificate status is REVOKED"
@@ -63,14 +64,19 @@ const PRIVATE_CA_ARN: &str =
 type RevokeCase<'a> = (Value, &'a str);
 
 /// The `RequestCertificate` body of a certificate that can be carried all the way to
-/// a revocation: a private-CA request (nothing to prove, so it reaches `ISSUED`) that
-/// opts in to export, which "you cannot update ... after the the certificate is
-/// created" (`CertificateOptions$Export` doc).
+/// a revocation: a private-CA request (nothing to prove, so it reaches `ISSUED`), which
+/// is a certificate ACM holds the key pair of and therefore one that can be exported —
+/// "exports a private certificate issued by a private certificate authority (CA) or a
+/// public certificate" (`ExportCertificate` doc) — and only an exported certificate can
+/// be revoked.
+///
+/// It names NO `Options`: the public-only members of that structure "are not supported
+/// for PRIVATE certificate types", so a request naming one beside a
+/// `CertificateAuthorityArn` is refused.
 pub(crate) fn revocable_request(domain: &str, sans: &[String]) -> Value {
     let mut body = json!({
         "DomainName": domain,
         "CertificateAuthorityArn": PRIVATE_CA_ARN,
-        "Options": { "Export": "ENABLED" },
     });
     if !sans.is_empty() {
         body["SubjectAlternativeNames"] = json!(sans);
@@ -307,13 +313,14 @@ async fn revoking_an_exported_certificate_is_reported_by_every_reader() {
 async fn revoking_a_certificate_that_was_never_exported_is_refused() {
     // Each row: what it is, the `RequestCertificate` body, whether the stored
     // validation outcome is materialised before the revoke, the status the record is
-    // then in, the reason the revoke asks for, and whether export was opted in for the
-    // certificate. The rows span both ways a certificate can fail to be exported and
-    // every status a stored certificate can be in when the call arrives. Every row runs
-    // on its own store, so holding one certificate pending cannot disturb another.
+    // then in, the reason the revoke asks for, and whether the certificate is one that
+    // COULD be exported at all (its provenance, plus the public opt-in). The rows span
+    // both ways a certificate can fail to be exported and every status a stored
+    // certificate can be in when the call arrives. Every row runs on its own store, so
+    // holding one certificate pending cannot disturb another.
     let cases: &[(&str, Value, bool, &str, &str, bool)] = &[
         (
-            "pending validation, export not opted in",
+            "pending validation, a public certificate export was not opted in for",
             json!({ "DomainName": "pending.example.com", "ValidationMethod": "DNS" }),
             false,
             "PENDING_VALIDATION",
@@ -329,7 +336,7 @@ async fn revoking_a_certificate_that_was_never_exported_is_refused() {
             false,
         ),
         (
-            "issued, export not opted in",
+            "issued, exportable by provenance but never exported",
             json!({
                 "DomainName": "*.issued.example.net",
                 "SubjectAlternativeNames": ["alt.issued.example.net"],
@@ -338,10 +345,10 @@ async fn revoking_a_certificate_that_was_never_exported_is_refused() {
             true,
             "ISSUED",
             "CA_COMPROMISE",
-            false,
+            true,
         ),
         (
-            "issued with export opted in but never exported",
+            "issued and exportable but never exported",
             revocable_request("exportable.example.com", &[]),
             true,
             "ISSUED",
@@ -362,7 +369,7 @@ async fn revoking_a_certificate_that_was_never_exported_is_refused() {
         ),
     ];
 
-    for (case, body, settle, expected_status, reason, export_allowed) in cases {
+    for (case, body, settle, expected_status, reason, exportable) in cases {
         let (router, engine) = router_with_engine();
         let arn = request_certificate(&router, body).await;
         if *settle {
@@ -392,11 +399,11 @@ async fn revoking_a_certificate_that_was_never_exported_is_refused() {
         );
         let message = error_message(&response);
         let expected_export_message = expected_export_not_allowed_message(&arn);
-        if *export_allowed {
+        if *exportable {
             assert!(
                 message.contains(&arn) && message != expected_export_message,
-                "case {case}: expected a refusal naming {arn} for a certificate export is \
-                 allowed for but which was never exported, got {message:?}"
+                "case {case}: expected a refusal naming {arn} for a certificate that could \
+                 be exported but never was, got {message:?}"
             );
         } else {
             assert_eq!(

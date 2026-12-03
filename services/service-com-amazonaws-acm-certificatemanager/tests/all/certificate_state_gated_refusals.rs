@@ -294,9 +294,36 @@ async fn revoking_an_imported_certificate_reports_that_it_is_not_public() {
 
     // The other side of the rule: a certificate ACM ISSUED is a public certificate, so
     // it is held to the export conditions instead and draws that refusal's own
-    // sentence.
+    // sentence. A PUBLIC request that did not opt in to export is a certificate that
+    // could never have been exported, which is the condition that sentence reports;
+    // a private certificate is exportable by provenance, so what it is refused for is
+    // that no export of it has happened.
     let (router, engine) = router_with_engine();
     let case = "an ACM-issued certificate export was never allowed for";
+    let never_exportable = request_certificate(
+        &router,
+        &json!({ "DomainName": "public.revoke.probe-domain.com", "ValidationMethod": "DNS" }),
+    )
+    .await;
+    hold_pending_validations(&engine);
+    let (status, response) = call(
+        &router,
+        "RevokeCertificate",
+        &json!({ "CertificateArn": &never_exportable, "RevocationReason": "UNSPECIFIED" }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&response).as_str()),
+        (400, "ValidationException"),
+        "case {case:?}: expected 400 ValidationException, got {status} {response}"
+    );
+    assert_eq!(
+        error_message(&response),
+        format!("Export not allowed for certificate {never_exportable}"),
+        "case {case:?}: expected the export refusal, got {response}"
+    );
+
+    let case = "an ACM-issued private certificate that was never exported";
     let issued = issued_certificate(
         &router,
         &engine,
@@ -317,8 +344,11 @@ async fn revoking_an_imported_certificate_reports_that_it_is_not_public() {
     );
     assert_eq!(
         error_message(&response),
-        format!("Export not allowed for certificate {issued}"),
-        "case {case:?}: expected the export refusal, got {response}"
+        format!(
+            "Certificate {issued} has not been exported; only a certificate that has been \
+             exported can be revoked"
+        ),
+        "case {case:?}: expected the not-exported refusal, got {response}"
     );
 }
 
@@ -681,7 +711,12 @@ async fn renewing_a_certificate_acm_does_not_renew_is_refused() {
 
 /// RULE 5, the other side: an exported private certificate is one ACM renews, and the
 /// renewal is recorded on the stored record — reported as still running until the
-/// instant it falls due, and as the renewed validity window from then on.
+/// instant it falls due, and as what the issuing authority answered from then on. The
+/// authority this row's certificate names is one no Private CA store in this engine
+/// holds, so nothing was signed for the renewal and it completes as one ACM could not
+/// perform, under the `FailureReason` naming that answer — never as a success for work
+/// nothing did. (The renewal an ACTIVE authority DOES sign is the subject of
+/// `private_ca_certificate_renewal`, which drives the whole flow over the wire.)
 #[tokio::test]
 async fn renewing_an_eligible_certificate_records_the_renewal() {
     let (router, engine) = router_with_engine();
@@ -754,29 +789,30 @@ async fn renewing_an_eligible_certificate_records_the_renewal() {
          {response}"
     );
 
-    // Once the instant it was owed at has passed, the renewal is reported as completed
-    // and the certificate carries the renewed validity window.
+    // Once the instant it was owed at has passed, the renewal is reported as completed —
+    // and what it completed as is the authority's own answer: this certificate's
+    // authority is one no Private CA store here holds, so no certificate was signed for
+    // the renewal, which is the `FailureReason` the summary reports it under and leaves
+    // the certificate the validity window it had.
     move_renewal_due(&engine, Duration::from_millis(1), false);
     let renewed = describe(&router, &arn).await;
     assert_eq!(
-        renewed["RenewalSummary"]["RenewalStatus"].as_str(),
-        Some("SUCCESS"),
-        "case {case:?}: a completed renewal is reported as such, got {renewed}"
+        (
+            renewed["RenewalSummary"]["RenewalStatus"].as_str(),
+            renewed["RenewalSummary"]["RenewalStatusReason"].as_str(),
+        ),
+        (Some("FAILED"), Some("PCA_RESOURCE_NOT_FOUND")),
+        "case {case:?}: a renewal no authority signed a certificate for cannot succeed, \
+         got {renewed}"
     );
-    let (was_not_after, now_not_after) = (
-        before["NotAfter"].as_f64().unwrap_or_default(),
-        renewed["NotAfter"].as_f64().unwrap_or_default(),
-    );
-    assert!(
-        now_not_after > was_not_after,
-        "case {case:?}: the renewed certificate is valid longer than the one it \
-         replaced, was {was_not_after} and is now {now_not_after}"
-    );
-    assert!(
-        renewed["IssuedAt"].as_f64().unwrap_or_default()
-            > before["IssuedAt"].as_f64().unwrap_or_default(),
-        "case {case:?}: the renewal issued the certificate again, got {renewed}"
-    );
+    for member in ["NotBefore", "NotAfter", "IssuedAt", "Serial"] {
+        assert_eq!(
+            renewed[member], before[member],
+            "case {case:?}: {member} must survive a renewal that could not be performed, \
+             was {} and is now {}",
+            before[member], renewed[member]
+        );
+    }
 
     // And the renewal a reader can see is the one the searchable projection reports, so
     // both views read one record.
@@ -785,7 +821,7 @@ async fn renewing_an_eligible_certificate_records_the_renewal() {
         "SearchCertificates",
         &json!({
             "FilterStatement": {
-                "Filter": { "AcmCertificateMetadataFilter": { "RenewalStatus": "SUCCESS" } }
+                "Filter": { "AcmCertificateMetadataFilter": { "RenewalStatus": "FAILED" } }
             }
         }),
     )
@@ -809,7 +845,7 @@ async fn renewing_an_eligible_certificate_records_the_renewal() {
     assert_eq!(
         response["Results"][0]["CertificateMetadata"]["AcmCertificateMetadata"]["RenewalStatus"]
             .as_str(),
-        Some("SUCCESS"),
+        Some("FAILED"),
         "case {case:?}: expected the renewal status in the search result, got {response}"
     );
 }
@@ -826,12 +862,12 @@ async fn a_renewal_owed_to_a_revoked_certificate_does_not_complete() {
         &router,
         &engine,
         case,
-        // Export opted in, so the certificate can be both renewable and revocable.
+        // A private-CA request: exportable by provenance, so the certificate can be both
+        // renewable and revocable, and it may name no public-only option.
         &json!({
             "DomainName": "revoked.renew.probe-domain.com",
             "ValidationMethod": "DNS",
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            "Options": { "Export": "ENABLED" },
         }),
     )
     .await;

@@ -63,10 +63,18 @@
 //!
 //! - [`Service::can_handle`] also claims a request addressed to that surface
 //!   ([`acme_http::AcmeHttpSurface::claims_parts`]), which is what routes it here at all.
-//! - [`Service::override_routing_error`] serves the request that presents NO
+//! - [`Service::override_routing_error`] serves the request that presents no AWS
 //!   credential. An ACME client holds none, and an ACME interaction names no modelled
 //!   operation by construction, so the router reaches exactly this seam for it — BEFORE
-//!   authentication, which is what lets an unsigned ACME client be answered at all.
+//!   SigV4 authentication, which is what lets an ACME client be answered at all. What
+//!   AUTHENTICATES such a request is the credential the protocol itself carries, checked
+//!   by the surface and not by the router: every interaction that reads or writes stored
+//!   state is a JWS `POST`, and [`acme_http`] verifies its signature against the account
+//!   key (the embedded JWK of a registration, else the key the named account registered
+//!   with), rejects a `kid` naming another account, rejects a `url` header addressing
+//!   another resource, and spends the single-use nonce — all before any state is created
+//!   or returned. Only the two resources RFC 8555 defines as unauthenticated are answered
+//!   without a credential: the directory and a fresh nonce, which carry no account state.
 //! - [`Service::override_operation`] serves the request that DOES present a SigV4
 //!   credential, through the same [`acme_http::AcmeHttpSurface`]. The router
 //!   authenticates whatever it names an operation for, so naming one here is what puts
@@ -121,6 +129,16 @@ const SUBJECT: &str = "Value of the input at";
 /// `null` is a fact of the request's SHAPE rather than a rendering of anything the
 /// caller sent.
 const ABSENT_SUBJECT: &str = "Value null at";
+
+/// How the subject reads when the request DID carry a value at the position and the
+/// validating walk withheld it because the member is `@sensitive`: `Value`, then the
+/// position, with NOTHING standing in for the value — not the submitted text, which a
+/// sensitive member's never is, and no placeholder token either.
+///
+/// A withheld secret is not an absent member ([`ABSENT_SUBJECT`]): the request carried a
+/// value there, so stating `null` of it would report a different request than the one
+/// that was made.
+const SENSITIVE_SUBJECT: &str = "Value at";
 
 /// The requirement one violation states, as ACM phrases it.
 ///
@@ -259,12 +277,17 @@ pub(crate) fn cross_account_arn_in_request_refusal() -> String {
 ///
 /// A `@sensitive` member's value is withheld by the validating walk itself (it records the
 /// violation without it), so this never has one to quote: that redaction is the
-/// framework's and is not undone here.
+/// framework's and is not undone here — it reads as the sensitive position's own subject
+/// ([`SENSITIVE_SUBJECT`]) rather than as an absent member, since the request did carry a
+/// value there.
 fn clause_subject(path: &str, violation: &Violation) -> String {
+    if violation.sensitive {
+        return sensitive_subject(path);
+    }
     let Some(stored) = violation.value.as_deref() else {
         return absent_subject(path);
     };
-    if violation.sensitive || !clause_values::quotes_submitted_text(path, &violation.kind, stored) {
+    if !clause_values::quotes_submitted_text(path, &violation.kind, stored) {
         return withheld_subject(path);
     }
     quoted_subject(path, stored)
@@ -278,6 +301,12 @@ fn absent_subject(path: &str) -> String {
 /// The subject of a clause that states the position alone ([`SUBJECT`]).
 fn withheld_subject(path: &str) -> String {
     format!("{SUBJECT} '{path}'")
+}
+
+/// The subject of a clause about a position whose value is withheld because the member is
+/// `@sensitive` ([`SENSITIVE_SUBJECT`]).
+fn sensitive_subject(path: &str) -> String {
+    format!("{SENSITIVE_SUBJECT} '{path}'")
 }
 
 /// The subject of a clause that quotes what the request carried: the submitted text in
@@ -305,9 +334,12 @@ fn constraint_clause(violation: &Violation) -> Option<String> {
     // recorded for, so there is no submitted text of that position's own to quote.
     let (subject, requirement) = match collection_element(&violation.path) {
         Some(collection) => (
-            match violation.value {
-                Some(_) => withheld_subject(collection),
-                None => absent_subject(collection),
+            match (violation.sensitive, &violation.value) {
+                // A sensitive element's value is withheld, not absent: the collection
+                // carried one, so the clause states the position with no token for it.
+                (true, _) => sensitive_subject(collection),
+                (false, Some(_)) => withheld_subject(collection),
+                (false, None) => absent_subject(collection),
             },
             format!(
                 "Member must satisfy constraint: [{}]",
@@ -671,10 +703,19 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // modeled operation — neither `override_operation` nor the generated routing
         // table resolved it. An ACME interaction is exactly that case by construction:
         // it carries no `X-Amz-Target` and no modelled operation serves its path, and
-        // an ACME client presents no credential (`override_operation` names an
+        // an ACME client presents no AWS credential (`override_operation` names an
         // operation only for the credentialed ones), so this is where an unsigned
         // client's fetch of a published ACME URL is served. Anything else keeps the
         // framework's protocol-correct default (awsJson -> 404).
+        //
+        // Reaching this seam before SigV4 authentication is not reaching the store
+        // unauthenticated: the credential of this protocol is the ACME account key, and
+        // `acme_http` verifies the JWS of every interaction that touches stored state —
+        // signature against that account's key, `kid` bound to the account addressed,
+        // `url` bound to the resource addressed, and the single-use nonce spent — before
+        // it reads or writes anything. The two resources answered with no credential are
+        // the ones RFC 8555 defines as unauthenticated (the directory and a fresh nonce),
+        // which disclose no account state.
         self.acme_http
             .claims(req)
             .then(|| self.acme_http.serve(req))

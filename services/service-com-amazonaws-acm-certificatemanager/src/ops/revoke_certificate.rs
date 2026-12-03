@@ -242,14 +242,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // put a certificate outside it, each reported with its own sentence so a
         // caller can tell them apart:
         //
-        // * export was never allowed for the certificate, which is fixed at creation
-        //   (`CertificateOptions$Export`) — so it can never have been exported, and
-        //   this is the sentence ACM answers (`export_not_allowed_message`);
-        // * export is allowed but the certificate has not been exported yet, so there
+        // * export was never possible for the certificate, which its provenance decides
+        //   and `ExportCertificate` refuses on the same answer
+        //   (`crate::state::Certificate::is_exportable`) — so it can never have been
+        //   exported, and this is the sentence ACM answers
+        //   (`export_not_allowed_message`);
+        // * export is possible but the certificate has not been exported yet, so there
         //   is no copy of it outside ACM to revoke;
         // * its revocation is already recorded, and revocation is permanent.
         if !certificate.is_revocable() {
-            let message = if !certificate.export_allowed() {
+            let message = if !certificate.is_exportable() {
                 crate::state::export_not_allowed_message(&input.certificate_arn)
             } else if certificate.is_revoked() {
                 format!(

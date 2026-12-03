@@ -88,10 +88,12 @@ async fn export_classifies_the_certificate_the_request_names() {
     )
     .await;
 
-    // A requested certificate per export option: absent, DISABLED and ENABLED. The
-    // private-CA requests have nothing to prove, so the clock carries them to ISSUED;
-    // the public one names a domain the public DNS delegates to nobody, so the clock
-    // carries it to a terminal status that is not ISSUED.
+    // A requested certificate per exportability class: a public one whose request named
+    // no export option, and two a PRIVATE authority issues — exportable by provenance,
+    // and a request naming one may name no public-only option at all. The private-CA
+    // requests have nothing to prove, so the clock carries them to ISSUED; the public
+    // ones name a domain the public DNS delegates to nobody, so the clock carries them to
+    // a terminal status that is not ISSUED.
     let default_option = request_certificate(
         &router,
         &json!({
@@ -100,12 +102,11 @@ async fn export_classifies_the_certificate_the_request_names() {
         }),
     )
     .await;
-    let disabled = request_certificate(
+    let private_issued = request_certificate(
         &router,
         &json!({
             "DomainName": "disabled.export.example.com",
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            "Options": { "Export": "DISABLED" },
         }),
     )
     .await;
@@ -118,12 +119,12 @@ async fn export_classifies_the_certificate_the_request_names() {
         }),
     )
     .await;
-    let issued_enabled = request_certificate(
+    let private_issued_with_sans = request_certificate(
         &router,
         &json!({
             "DomainName": "issued.export.example.com",
+            "SubjectAlternativeNames": ["alt.issued.export.example.com"],
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            "Options": { "Export": "ENABLED" },
         }),
     )
     .await;
@@ -150,8 +151,8 @@ async fn export_classifies_the_certificate_the_request_names() {
     );
     make_validation_due_now(&engine);
     for (arn, expected_status) in [
-        (&disabled, "ISSUED"),
-        (&issued_enabled, "ISSUED"),
+        (&private_issued, "ISSUED"),
+        (&private_issued_with_sans, "ISSUED"),
         (&imported, "ISSUED"),
         (&unissued_enabled, "FAILED"),
     ] {
@@ -199,17 +200,16 @@ async fn export_classifies_the_certificate_the_request_names() {
             expected_not_export_enabled_message(&default_option),
         ),
         (
-            // A certificate a PRIVATE authority issues is exportable whatever the export
-            // option says — "exports a private certificate issued by a private
-            // certificate authority (CA) or a public certificate for use anywhere"
-            // (`ExportCertificate` doc) — so what this row is refused for is the
-            // material: the authority it names is one no Private CA store here holds, so
-            // nothing was signed for it.
-            "an issued certificate created with Export DISABLED",
-            &disabled,
+            // A certificate a PRIVATE authority issues is exportable by its provenance —
+            // "exports a private certificate issued by a private certificate authority
+            // (CA) or a public certificate for use anywhere" (`ExportCertificate` doc) —
+            // so what this row is refused for is the material: the authority it names is
+            // one no Private CA store here holds, so nothing was signed for it.
+            "an issued private certificate",
+            &private_issued,
             b"Sim2RealPass123".to_vec(),
             "RequestInProgressException",
-            expected_not_yet_issued_message(&disabled),
+            expected_not_yet_issued_message(&private_issued),
         ),
         (
             "an unissued certificate created with Export ENABLED",
@@ -219,11 +219,11 @@ async fn export_classifies_the_certificate_the_request_names() {
             expected_no_issued_certificate_message(&unissued_enabled),
         ),
         (
-            "an issued certificate created with Export ENABLED",
-            &issued_enabled,
+            "an issued private certificate covering several names",
+            &private_issued_with_sans,
             b"Sim2RealPass123".to_vec(),
             "RequestInProgressException",
-            expected_not_yet_issued_message(&issued_enabled),
+            expected_not_yet_issued_message(&private_issued_with_sans),
         ),
         (
             "a certificate ARN no record answers to",
@@ -357,7 +357,6 @@ async fn an_export_enabled_certificate_that_is_not_issued_names_no_issued_certif
         &json!({
             "DomainName": "boundary.export.probe-domain.net",
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
-            "Options": { "Export": "ENABLED" },
         }),
     )
     .await;

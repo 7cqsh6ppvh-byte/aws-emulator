@@ -231,7 +231,6 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
         json!({
             "DomainName": "revoked.probe-domain.net",
             "ValidationMethod": "DNS",
-            "Options": { "Export": "ENABLED" },
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
         }),
         Fixture::Revoked,
@@ -245,7 +244,6 @@ fn not_issued_cases() -> Vec<NotIssuedCase<'static>> {
         json!({
             "DomainName": "revoked-logging.probe-domain.net",
             "ValidationMethod": "DNS",
-            "Options": { "Export": "ENABLED" },
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
         }),
         Fixture::Revoked,

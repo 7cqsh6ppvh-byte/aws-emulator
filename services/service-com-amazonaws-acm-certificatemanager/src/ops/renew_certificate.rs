@@ -12,18 +12,19 @@
 //! private certificates can be renewed with the RenewCertificate command"
 //! (`CertificateDetail$RenewalEligibility` doc), so the certificates this operation
 //! applies to are the ones whose `RenewalEligibility` says so
-//! (`crate::state::Certificate::renewal_eligibility`). The renewal it starts is owed
-//! from the call, like every other transition this service owes: the record reports it
-//! as `PENDING_AUTO_RENEWAL` until it falls due, and the renewed validity window from
-//! then on.
+//! (`crate::state::Certificate::renewal_eligibility`) — a certificate a private
+//! certificate authority issued that `ExportCertificate` has put a copy of outside ACM
+//! (`crate::state::Certificate::exported`, the single fact `RevokeCertificate` rests on
+//! too). The two classes outside that set are told apart by their remedy: a private
+//! certificate that has not been exported becomes renewable once it is, a public or
+//! imported one never does, and each is refused with its own sentence.
 //!
-//! That eligibility needs a certificate that HAS been exported, which is what puts a
-//! copy of it outside ACM. No operation in this emulator records an export yet —
-//! `ExportCertificate` answers the documented "has not yet been issued" refusal because
-//! this service mints no key pair for a certificate it was asked to issue — so what a
-//! caller sees today is the refusal above, and the renewal path below is what a stored
-//! export will reach; `crate::state::Certificate::exported` is the single fact between
-//! the two, exactly as it is for `RevokeCertificate`.
+//! The renewal REISSUES the certificate: the private CA that issued it signs a new one for
+//! a key pair minted for this renewal, and the record takes that certificate's serial,
+//! validity window, body and key when the renewal completes — which is owed from the call,
+//! like every other transition this service owes, so the record reports it as
+//! `PENDING_AUTO_RENEWAL` until it falls due. A renewal the authority signed nothing for
+//! completes `FAILED` under the `FailureReason` naming its answer.
 //!
 //! ## Shape of an operation
 //!
@@ -208,10 +209,152 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // already owed and dates the renewal this call starts.
         let now = ::std::time::SystemTime::now();
 
+        // The store is held only while the record is CLASSIFIED, and released before the
+        // key pair below is minted: minting holds no lock, exactly as on the request that
+        // creates a private certificate.
+        let (certificate_authority_arn, key_algorithm, covered_names) = {
+            let mut store = state.lock();
+            // Every handler materialises what the clock already owes first, so this call
+            // decides on the record a caller would see at this instant — including a
+            // renewal that has since completed, which is not one still in progress.
+            store.materialize_due_in(&*self.engine, now);
+            let Some(certificate) = store.certificates.get(&input.certificate_arn) else {
+                return Err(RenewCertificateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::certificate_not_found_message(
+                            &input.certificate_arn,
+                        )),
+                    },
+                )
+                .into());
+            };
+
+            // A renewal re-issues a certificate ACM has ALREADY issued ("renews an
+            // eligible ACM certificate", this operation's doc, and `RenewalEligibility` is
+            // reported only of a certificate that is issued), so this operation's
+            // `CertificateArn` addresses one of ACM's ISSUED certificates: a record in any
+            // other `CertificateStatus` — one still awaiting its domain validation, one
+            // past that without being issued, or one that is no longer issued — is an ARN
+            // under which the certificate this argument names is not found, even though
+            // the ARN itself resolves. That is the condition `ResourceNotFoundException`
+            // reports ("the specified certificate cannot be found"), with the sentence
+            // `ExportCertificate` already renders for a miss on that same set
+            // ([`crate::state::issued_certificate_not_found_message`]). The verdict is
+            // read off the stored record and writes nothing, so every concurrent caller
+            // takes it and the certificate is left in the status it was in.
+            if certificate.status != crate::state::STATUS_ISSUED {
+                return Err(RenewCertificateErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::issued_certificate_not_found_message(
+                            &input.certificate_arn,
+                        )),
+                    },
+                )
+                .into());
+            }
+
+            // "The certificate request is in process and the certificate in your account
+            // has not yet been issued" (`RequestInProgressException` doc) is left to the
+            // one condition on an ISSUED certificate that it reports: a renewal this
+            // operation already started and has not finished, where the answer is to wait
+            // rather than to change the request — which is what sets this refusal apart
+            // from the two around it.
+            if certificate.renewal_in_progress() {
+                return Err(RenewCertificateErrorModeled::RequestInProgressException(
+                    RequestInProgressException {
+                        message: Some(crate::state::REQUEST_IN_PROGRESS_MESSAGE.to_string()),
+                    },
+                )
+                .into());
+            }
+
+            // "Renews an eligible ACM certificate" (this operation's doc): a certificate
+            // whose `RenewalEligibility` is not `ELIGIBLE` is one ACM does not renew at
+            // all, so the request does not satisfy this operation's constraints — which is
+            // what `ValidationException` reports ("the supplied input failed to satisfy
+            // constraints of an Amazon Web Services service"). It is decided from the very
+            // member `DescribeCertificate` reports, so a caller that read `INELIGIBLE` is
+            // never told something else here.
+            //
+            // The two classes of ineligible certificate have DIFFERENT remedies, so each
+            // is reported with its own sentence: a private certificate ACM holds no export
+            // of becomes renewable as soon as it is exported ("only exported private
+            // certificates can be renewed with the RenewCertificate command",
+            // `CertificateDetail$RenewalEligibility` doc), while a public or imported one
+            // never does.
+            if certificate.renewal_eligibility() != crate::state::RENEWAL_ELIGIBLE {
+                let message = if certificate.is_private() {
+                    crate::state::not_exported_for_renewal_message(&input.certificate_arn)
+                } else {
+                    crate::state::not_renewal_eligible_message(&input.certificate_arn)
+                };
+                return Err(RenewCertificateErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+
+            // An eligible certificate is one a private certificate authority issued, and
+            // that authority is the one asked for the NEW certificate below.
+            (
+                certificate.certificate_authority_arn.clone(),
+                certificate.key_algorithm.clone(),
+                certificate.subject_alternative_names.clone(),
+            )
+        };
+
+        // The key pair of the certificate the renewal reissues is minted HERE — with no
+        // store held, and on the blocking pool rather than on the async worker — exactly
+        // as `RequestCertificate` mints the pair of the certificate it creates, and for
+        // the same reason: minting is CPU work whose cost the caller chose with
+        // `KeyAlgorithm`, so it must not occupy a runtime worker or hold the store while
+        // it runs. The renewal reissues the certificate, so it is a NEW pair: the
+        // certificate the authority signs for it certifies the key it was asked to.
+        let minted = ::tokio::task::spawn_blocking(move || {
+            crate::state::mint_leaf_material(&key_algorithm, &covered_names)
+        })
+        .await
+        // Only a panicking mint or a runtime that is shutting down answers here, neither
+        // of which this operation models an error for — so the modelled input error is
+        // the one honest answer left, exactly as for a store this request cannot reach.
+        .map_err(|_| {
+            RenewCertificateErrorModeled::ValidationException(ValidationException {
+                message: Some("the renewed certificate's key pair could not be minted".into()),
+            })
+        })?;
+
+        // The issuance itself, performed BY the private CA that issued the certificate
+        // (`crate::state::reissue_through_private_ca`): what the renewal completes as is
+        // the authority's own answer, never a status written for work nothing did.
+        let outcome = match certificate_authority_arn.as_deref() {
+            Some(certificate_authority_arn) => crate::state::reissue_through_private_ca(
+                &*self.engine,
+                certificate_authority_arn,
+                minted,
+                now,
+            ),
+            // Unreachable: a certificate with no issuing authority is never
+            // `RenewalEligibility` `ELIGIBLE`. There is no authority to ask, so no
+            // certificate was issued.
+            None => crate::state::RenewalOutcome::Failed {
+                failure_reason: crate::state::FAILURE_REASON_PCA_REQUEST_FAILED.to_string(),
+            },
+        };
+
+        // The renewal is recorded on the stored record, so every later read reports it:
+        // `PENDING_AUTO_RENEWAL` while it is owed, and the reissued certificate — its new
+        // serial, its new validity window and its new key pair — from the instant it falls
+        // due.
+        //
+        // The store was released while the key pair was minted, so the WHOLE gate is
+        // decided again here, on the record as it stands now: another call that started a
+        // renewal in that window is the request-in-progress refusal, and a record that
+        // stopped being issued, stopped being eligible or was deleted meanwhile has
+        // nothing left to renew. Each answer is the one the first pass would have given,
+        // and the material minted for the refused call is dropped rather than recorded.
         let mut store = state.lock();
-        // Every handler materialises what the clock already owes first, so this call
-        // decides on the record a caller would see at this instant — including a renewal
-        // that has since completed, which is not one still in progress.
         store.materialize_due_in(&*self.engine, now);
         let Some(certificate) = store.certificates.get_mut(&input.certificate_arn) else {
             return Err(RenewCertificateErrorModeled::ResourceNotFoundException(
@@ -223,20 +366,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-
-        // A renewal re-issues a certificate ACM has ALREADY issued ("renews an eligible
-        // ACM certificate", this operation's doc, and `RenewalEligibility` is reported
-        // only of a certificate that is issued), so this operation's `CertificateArn`
-        // addresses one of ACM's ISSUED certificates: a record in any other
-        // `CertificateStatus` — one still awaiting its domain validation, one past that
-        // without being issued, or one that is no longer issued — is an ARN under which
-        // the certificate this argument names is not found, even though the ARN itself
-        // resolves. That is the condition `ResourceNotFoundException` reports ("the
-        // specified certificate cannot be found"), with the sentence `ExportCertificate`
-        // already renders for a miss on that same set
-        // ([`crate::state::issued_certificate_not_found_message`]). The verdict is read
-        // off the stored record and writes nothing, so every concurrent caller takes it
-        // and the certificate is left in the status it was in.
         if certificate.status != crate::state::STATUS_ISSUED {
             return Err(RenewCertificateErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
@@ -247,13 +376,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // "The certificate request is in process and the certificate in your account
-        // has not yet been issued" (`RequestInProgressException` doc) is left to the one
-        // condition on an ISSUED certificate that it reports: a renewal this operation
-        // already started and has not finished, where the answer is to wait rather than
-        // to change the request — which is what sets this refusal apart from the two
-        // around it.
         if certificate.renewal_in_progress() {
             return Err(RenewCertificateErrorModeled::RequestInProgressException(
                 RequestInProgressException {
@@ -262,29 +384,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-
-        // "Renews an eligible ACM certificate" (this operation's doc): a certificate
-        // whose `RenewalEligibility` is not `ELIGIBLE` is one ACM does not renew at all,
-        // so the request does not satisfy this operation's constraints — which is what
-        // `ValidationException` reports ("the supplied input failed to satisfy
-        // constraints of an Amazon Web Services service"). It is decided from the very
-        // member `DescribeCertificate` reports, so a caller that read `INELIGIBLE` is
-        // never told something else here.
         if certificate.renewal_eligibility() != crate::state::RENEWAL_ELIGIBLE {
+            let message = if certificate.is_private() {
+                crate::state::not_exported_for_renewal_message(&input.certificate_arn)
+            } else {
+                crate::state::not_renewal_eligible_message(&input.certificate_arn)
+            };
             return Err(RenewCertificateErrorModeled::ValidationException(
                 ValidationException {
-                    message: Some(crate::state::not_renewal_eligible_message(
-                        &input.certificate_arn,
-                    )),
+                    message: Some(message),
                 },
             )
             .into());
         }
-
-        // The renewal is recorded on the stored record, so every later read reports it:
-        // `PENDING_AUTO_RENEWAL` while it is owed, and the renewed validity window once
-        // the instant it falls due has passed.
-        certificate.start_renewal(now);
+        certificate.start_renewal(now, outcome);
 
         Ok(RenewCertificateOutput)
     }

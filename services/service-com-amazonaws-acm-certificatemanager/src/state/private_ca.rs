@@ -193,6 +193,43 @@ pub fn issue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync +
     }
 }
 
+/// Ask the private CA `certificate_authority_arn` for the NEW certificate a managed
+/// renewal of a certificate covering the names `minted` was minted for needs.
+///
+/// "Renews an eligible ACM certificate" (`RenewCertificate` doc): a renewal replaces the
+/// certificate, which means the issuing authority signs a fresh one — a new serial, a new
+/// validity window and the key pair ACM minted for this renewal — so the renewal goes
+/// through the very same issuance a request does ([`issue_through_private_ca`]) and
+/// reports what the CA answered. Nothing here reports a renewal the CA did not issue:
+/// an answer that signed nothing is the `FailureReason` the renewal completes
+/// unsuccessfully under, which is what `RenewalSummary$RenewalStatusReason` is for.
+///
+/// `minted` is the key pair and the certification request the HANDLER minted before it
+/// locked any store ([`mint_leaf_material`]), exactly as a request's is; `None` is a key
+/// algorithm the in-process provider mints no pair for, which leaves the CA nothing to
+/// sign and so is a request the CA could not answer.
+pub fn reissue_through_private_ca<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
+    engine: &Eng,
+    certificate_authority_arn: &str,
+    minted: Option<MintedLeafMaterial>,
+    now: SystemTime,
+) -> RenewalOutcome {
+    if minted.is_none() {
+        return RenewalOutcome::Failed {
+            failure_reason: FAILURE_REASON_PCA_REQUEST_FAILED.to_string(),
+        };
+    }
+    match issue_through_private_ca(engine, certificate_authority_arn, minted, now) {
+        PrivateCaOutcome::Issued(issuance) => RenewalOutcome::Reissued(issuance),
+        PrivateCaOutcome::Failed { failure_reason } => RenewalOutcome::Failed { failure_reason },
+        // The material was minted, so the only answer left here is a CA this engine holds
+        // no record of at all.
+        PrivateCaOutcome::NoIssuance => RenewalOutcome::Failed {
+            failure_reason: FAILURE_REASON_PCA_RESOURCE_NOT_FOUND.to_string(),
+        },
+    }
+}
+
 /// The `FailureReason` naming one refusal of the issuing CA.
 ///
 /// Each `PCA_*` member of that enum is ACM's report of one answer Private CA gives a

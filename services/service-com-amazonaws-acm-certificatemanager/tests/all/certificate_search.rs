@@ -86,19 +86,19 @@ struct Stored {
 /// The rows differ along everything the leaf filters select on: the status the clock
 /// owes them (private authority -> `ISSUED`, a name the public DNS delegates to
 /// nobody -> `FAILED`), the key algorithm,
-/// the validation method, the export option, the manager, the name form (plain,
+/// the validation method, the export option (a PUBLIC certificate's opt-in, which a
+/// private-CA request may not name), the manager, the name form (plain,
 /// wildcard, deep label) and the number of subject alternative names.
 fn fixture_requests() -> Vec<(&'static str, Value)> {
     vec![
         (
-            "issued-rsa2048-export",
+            "issued-rsa2048",
             json!({
                 "DomainName": "alpha.example.com",
                 "SubjectAlternativeNames": ["www.alpha.example.com"],
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
                 "KeyAlgorithm": "RSA_2048",
                 "ValidationMethod": "DNS",
-                "Options": { "Export": "ENABLED" },
             }),
         ),
         (
@@ -118,7 +118,6 @@ fn fixture_requests() -> Vec<(&'static str, Value)> {
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
                 "KeyAlgorithm": "RSA_1024",
                 "ValidationMethod": "DNS",
-                "Options": { "Export": "DISABLED" },
             }),
         ),
         (
@@ -128,6 +127,7 @@ fn fixture_requests() -> Vec<(&'static str, Value)> {
                 "SubjectAlternativeNames": ["api.gamma.service.example.test", "edge.example.test"],
                 "KeyAlgorithm": "RSA_4096",
                 "ValidationMethod": "HTTP",
+                "Options": { "Export": "ENABLED" },
             }),
         ),
     ]
@@ -258,12 +258,12 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
 
     let now = epoch_now();
     let issued = &[
-        "issued-rsa2048-export",
+        "issued-rsa2048",
         "issued-ec-cloudfront",
         "issued-wildcard-rsa1024",
     ];
     let all = &[
-        "issued-rsa2048-export",
+        "issued-rsa2048",
         "issued-ec-cloudfront",
         "issued-wildcard-rsa1024",
         "failed-rsa4096",
@@ -321,7 +321,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "ValidationMethod DNS",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "ValidationMethod": "DNS" } } }),
-            vec!["issued-rsa2048-export", "issued-wildcard-rsa1024"],
+            vec!["issued-rsa2048", "issued-wildcard-rsa1024"],
         ),
         (
             "ValidationMethod HTTP",
@@ -331,15 +331,15 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "ExportOption ENABLED",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "ExportOption": "ENABLED" } } }),
-            vec!["issued-rsa2048-export"],
+            vec!["failed-rsa4096"],
         ),
         (
             "ExportOption DISABLED, the value a request naming none gets",
             json!({ "Filter": { "AcmCertificateMetadataFilter": { "ExportOption": "DISABLED" } } }),
             vec![
+                "issued-rsa2048",
                 "issued-ec-cloudfront",
                 "issued-wildcard-rsa1024",
-                "failed-rsa4096",
             ],
         ),
         (
@@ -395,7 +395,7 @@ async fn each_leaf_filter_selects_on_the_stored_record() {
         (
             "KeyAlgorithm RSA_2048",
             json!({ "Filter": { "X509AttributeFilter": { "KeyAlgorithm": "RSA_2048" } } }),
-            vec!["issued-rsa2048-export"],
+            vec!["issued-rsa2048"],
         ),
         (
             "KeyAlgorithm RSA_1024, outside ListCertificates' default set",
@@ -528,7 +528,7 @@ async fn logical_operators_combine_the_leaf_filters() {
             "And of one statement",
             json!({ "And": [issued_status.clone()] }),
             vec![
-                "issued-rsa2048-export",
+                "issued-rsa2048",
                 "issued-ec-cloudfront",
                 "issued-wildcard-rsa1024",
             ],
@@ -536,7 +536,7 @@ async fn logical_operators_combine_the_leaf_filters() {
         (
             "And of two, one certificate satisfying both",
             json!({ "And": [issued_status.clone(), rsa2048.clone()] }),
-            vec!["issued-rsa2048-export"],
+            vec!["issued-rsa2048"],
         ),
         (
             "And of two nothing satisfies",
@@ -546,7 +546,7 @@ async fn logical_operators_combine_the_leaf_filters() {
         (
             "Or of two disjoint leaves",
             json!({ "Or": [rsa2048.clone(), rsa4096.clone()] }),
-            vec!["issued-rsa2048-export", "failed-rsa4096"],
+            vec!["issued-rsa2048", "failed-rsa4096"],
         ),
         (
             "Not of a leaf",
@@ -556,7 +556,7 @@ async fn logical_operators_combine_the_leaf_filters() {
         (
             "Not of a Not is the leaf again",
             json!({ "Not": { "Not": rsa2048.clone() } }),
-            vec!["issued-rsa2048-export"],
+            vec!["issued-rsa2048"],
         ),
         (
             "And over an Or and a Not, three levels deep",
@@ -566,7 +566,7 @@ async fn logical_operators_combine_the_leaf_filters() {
                     { "Not": { "Not": dns.clone() } },
                 ]
             }),
-            vec!["issued-rsa2048-export", "issued-wildcard-rsa1024"],
+            vec!["issued-rsa2048", "issued-wildcard-rsa1024"],
         ),
         (
             "Or over an And and a leaf",
@@ -576,7 +576,7 @@ async fn logical_operators_combine_the_leaf_filters() {
                     rsa4096.clone(),
                 ]
             }),
-            vec!["issued-rsa2048-export", "failed-rsa4096"],
+            vec!["issued-rsa2048", "failed-rsa4096"],
         ),
     ];
 
@@ -744,7 +744,7 @@ async fn a_status_filter_follows_the_clock_owed_status() {
         expected(
             &stored,
             &[
-                "issued-rsa2048-export",
+                "issued-rsa2048",
                 "issued-ec-cloudfront",
                 "issued-wildcard-rsa1024",
             ]
@@ -1171,8 +1171,8 @@ async fn an_over_nested_statement_is_refused() {
 #[tokio::test]
 async fn a_revoked_certificate_is_reported_and_filtered_as_revoked() {
     let (router, engine) = router_with_engine();
-    // Two issued, exportable certificates; only the first is revoked, so the other is
-    // the control the filter must leave out.
+    // Two issued private certificates — exportable by provenance; only the first is
+    // revoked, so the other is the control the filter must leave out.
     let mut arns = Vec::new();
     for domain in ["revoked.example.com", "live.example.com"] {
         let arn = request_certificate(
@@ -1181,7 +1181,6 @@ async fn a_revoked_certificate_is_reported_and_filtered_as_revoked() {
                 "DomainName": domain,
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
                 "ValidationMethod": "DNS",
-                "Options": { "Export": "ENABLED" },
             }),
         )
         .await;

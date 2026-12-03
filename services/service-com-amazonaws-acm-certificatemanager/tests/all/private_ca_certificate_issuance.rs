@@ -58,13 +58,13 @@ const POLL_DEADLINE: Duration = Duration::from_secs(60);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// An emulator with ACM and ACM Private CA mounted on one engine.
-struct Emulator {
-    router: MultiServiceRouter,
-    engine: Arc<engine::InMemoryEngine>,
+pub(crate) struct Emulator {
+    pub(crate) router: MultiServiceRouter,
+    pub(crate) engine: Arc<engine::InMemoryEngine>,
 }
 
 impl Emulator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -80,13 +80,13 @@ impl Emulator {
     }
 
     /// Call one ACM operation, signed for [`REGION`].
-    async fn acm(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn acm(&self, operation: &str, body: &Value) -> (u16, Value) {
         call(&self.router, operation, body).await
     }
 
     /// Call one Private CA operation, signed for [`REGION`] so the CA it mints lives in the
     /// same region the ACM certificates do.
-    async fn pca(&self, operation: &str, body: &Value) -> (u16, Value) {
+    pub(crate) async fn pca(&self, operation: &str, body: &Value) -> (u16, Value) {
         let host = format!("acm-pca.{REGION}.amazonaws.com");
         let request = http::Request::builder()
             .method("POST")
@@ -117,7 +117,7 @@ impl Emulator {
     }
 
     /// Call one Private CA operation, requiring success.
-    async fn pca_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn pca_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self.pca(operation, body).await;
         assert_eq!(
             status, 200,
@@ -127,7 +127,7 @@ impl Emulator {
     }
 
     /// A string member of a response.
-    fn member(case: &str, response: &Value, member: &str) -> String {
+    pub(crate) fn member(case: &str, response: &Value, member: &str) -> String {
         response[member]
             .as_str()
             .unwrap_or_else(|| panic!("case {case:?}: no {member} in {response}"))
@@ -140,7 +140,7 @@ impl Emulator {
     /// Every step is a service call: the CA publishes a certification request, the CA signs
     /// its own root certificate under the root-CA template, and that certificate is
     /// imported — which is what makes the CA `ACTIVE`.
-    async fn active_root_ca(&self, case: &str, common_name: &str, usage_mode: &str) -> (String, String) {
+    pub(crate) async fn active_root_ca(&self, case: &str, common_name: &str, usage_mode: &str) -> (String, String) {
         let arn = self.pending_root_ca(case, common_name, usage_mode).await;
         let certificate = self.activate(case, &arn).await;
         (arn, certificate)
@@ -234,7 +234,7 @@ impl Emulator {
     /// Look for the certificate `certificate_arn` the CA `arn` issued until it is served,
     /// answering its PEM; the CA completes an issuance on the clock, so the read is
     /// repeated until it does.
-    async fn poll_issued_certificate(
+    pub(crate) async fn poll_issued_certificate(
         &self,
         case: &str,
         arn: &str,
@@ -262,7 +262,7 @@ impl Emulator {
     }
 
     /// Request one certificate through ACM, answering its ARN.
-    async fn request_certificate(&self, case: &str, body: &Value) -> String {
+    pub(crate) async fn request_certificate(&self, case: &str, body: &Value) -> String {
         let (status, response) = self.acm("RequestCertificate", body).await;
         assert_eq!(
             status, 200,
@@ -271,8 +271,8 @@ impl Emulator {
         Self::member(case, &response, "CertificateArn")
     }
 
-    /// Export the certificate `arn`, answering the parsed response.
-    async fn export(&self, arn: &str) -> (u16, Value) {
+    /// Export the certificate `arn` under [`PASSPHRASE`], answering the parsed response.
+    pub(crate) async fn export(&self, arn: &str) -> (u16, Value) {
         self.acm(
             "ExportCertificate",
             &json!({

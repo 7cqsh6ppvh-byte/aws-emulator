@@ -385,17 +385,17 @@ async fn options_update_refusals_carry_the_sentence_of_the_rule_they_break() {
         ),
         (
             // An ISSUED certificate: the status rule is satisfied, and the Export rule
-            // alone refuses the call.
-            "an issued certificate asked to drop the export it was created with",
+            // alone refuses the call. A private-CA request may name no export option, so
+            // the value in force is the DISABLED default and the other one is refused.
+            "an issued certificate asked to take on an export it was not created with",
             json!({
                 "DomainName": "issued.probe-domain.net",
                 "ValidationMethod": "DNS",
-                "Options": { "Export": "ENABLED" },
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
             }),
             true,
             "ISSUED",
-            json!({ "Export": "DISABLED" }),
+            json!({ "Export": "ENABLED" }),
             "ValidationException",
             EXPORT_NOT_UPDATABLE,
         ),

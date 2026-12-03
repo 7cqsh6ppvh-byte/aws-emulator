@@ -477,16 +477,16 @@ async fn a_requested_validation_domain_survives_a_migration() {
 /// keeps the value the certificate carries.
 #[tokio::test]
 async fn an_options_update_leaves_unnamed_members_alone() {
+    // A private-CA request may name no public-only option ("not supported for PRIVATE
+    // certificate types"), so the two members it does not name start at the values a
+    // certificate carries when its request named none: export opted out of, and the
+    // transparency log ACM records every public certificate it issues in.
     let (router, arn) = issued_certificate(
-        "every option set at creation",
+        "the validation method set at creation",
         &json!({
             "DomainName": "merge.example.com",
             "ValidationMethod": "EMAIL",
-            "Options": {
-                "Export": "ENABLED",
-                "CertificateTransparencyLoggingPreference": "ENABLED",
-                "ValidationMethod": "EMAIL",
-            },
+            "Options": { "ValidationMethod": "EMAIL" },
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
         }),
     )
@@ -498,28 +498,28 @@ async fn an_options_update_leaves_unnamed_members_alone() {
             "only the validation method",
             json!({ "ValidationMethod": "DNS" }),
             "DNS",
-            "ENABLED",
+            "DISABLED",
             "ENABLED",
         ),
         (
             "only the transparency logging preference",
             json!({ "CertificateTransparencyLoggingPreference": "DISABLED" }),
             "DNS",
-            "ENABLED",
+            "DISABLED",
             "DISABLED",
         ),
         (
             "only the export option, at the value in force",
-            json!({ "Export": "ENABLED" }),
+            json!({ "Export": "DISABLED" }),
             "DNS",
-            "ENABLED",
+            "DISABLED",
             "DISABLED",
         ),
         (
             "the validation method again, beside the export in force",
-            json!({ "ValidationMethod": "HTTP", "Export": "ENABLED" }),
+            json!({ "ValidationMethod": "HTTP", "Export": "DISABLED" }),
             "HTTP",
-            "ENABLED",
+            "DISABLED",
             "DISABLED",
         ),
     ];
@@ -550,25 +550,15 @@ async fn an_options_update_leaves_unnamed_members_alone() {
 /// value in force asks for no change and is accepted.
 #[tokio::test]
 async fn export_cannot_be_updated_after_creation() {
-    // Rows: the `Options` the certificate was created with (including none at all,
-    // where the export option is the DISABLED default), the `Export` value in force,
-    // and the other modelled value, which must be refused.
+    // Rows: the `Options` the certificate was created with — a private-CA request may
+    // name no public-only member, so what varies is whether it named an `Options`
+    // structure at all and what else that structure carried — the `Export` value in
+    // force, which is the DISABLED default for every one of them, and the other modelled
+    // value, which must be refused.
     let cases: &[(&str, Value, &str, &str)] = &[
         (
-            "created with Export ENABLED",
-            json!({ "Export": "ENABLED" }),
-            "ENABLED",
-            "DISABLED",
-        ),
-        (
-            "created with Export DISABLED",
-            json!({ "Export": "DISABLED" }),
-            "DISABLED",
-            "ENABLED",
-        ),
-        (
-            "created with an Options structure naming no Export",
-            json!({ "CertificateTransparencyLoggingPreference": "ENABLED" }),
+            "created with an Options structure naming only the validation method",
+            json!({ "ValidationMethod": "DNS" }),
             "DISABLED",
             "ENABLED",
         ),
@@ -739,14 +729,13 @@ async fn options_cannot_be_updated_unless_the_certificate_is_issued() {
 async fn options_cannot_be_updated_once_the_certificate_is_revoked() {
     let (router, engine) = router_with_engine();
     // A certificate that can be carried all the way to a revocation: a private-CA
-    // request (nothing to prove, so it reaches `ISSUED`) that opted in to export,
-    // which is what `RevokeCertificate` requires of it.
+    // request (nothing to prove, so it reaches `ISSUED`), which is exportable by its
+    // provenance and so can have been exported — what `RevokeCertificate` requires of it.
     let arn = request_certificate(
         &router,
         &json!({
             "DomainName": "revoked.example.com",
             "ValidationMethod": "DNS",
-            "Options": { "Export": "ENABLED" },
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
         }),
     )

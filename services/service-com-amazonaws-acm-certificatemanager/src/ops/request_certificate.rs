@@ -332,6 +332,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         )?;
 
+        // "The Amazon Resource Name (ARN) of the private certificate authority (CA) that
+        // will be used to issue the certificate"
+        // (`RequestCertificateRequest$CertificateAuthorityArn` doc): a request naming one
+        // asks for a PRIVATE certificate, and the `CertificateOptions` members that
+        // configure ACM's own PUBLIC issuance do not apply to that type
+        // ([`crate::state::names_public_only_options`]). Such a request describes a
+        // certificate ACM does not create, so it is refused BEFORE any certificate state
+        // exists — nothing is minted, stored or listed for it. This operation models no
+        // client-input error of its own, so the refusal is the wrapper's 400
+        // `ValidationException`, which is the status and the code ACM answers it with.
+        if input.certificate_authority_arn.is_some()
+            && input
+                .options
+                .as_ref()
+                .is_some_and(crate::state::names_public_only_options)
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::PRIVATE_CERTIFICATE_OPTIONS_MESSAGE,
+            ));
+        }
+
         // `Options.ValidationMethod` is the newer home of the choice the top-level
         // `ValidationMethod` member carries; either names it, and absent both ACM
         // validates the domains by email.

@@ -154,12 +154,11 @@ fn not_issued_fixtures() -> Vec<NotIssued<'static>> {
             body: json!({
                 "DomainName": "member-revoked.probe-domain.net",
                 "ValidationMethod": "DNS",
-                "Options": { "Export": "ENABLED" },
                 "CertificateAuthorityArn": PRIVATE_CA_ARN,
             }),
             fixture: Fixture::Revoked,
             status: "REVOKED",
-            export_in_force: "ENABLED",
+            export_in_force: "DISABLED",
         },
     ]
 }

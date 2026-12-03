@@ -372,7 +372,6 @@ async fn updating_the_options_of_a_certificate_that_is_not_issued_is_refused_per
         &json!({
             "DomainName": "revoked.classify.example.com",
             "ValidationMethod": "DNS",
-            "Options": { "Export": "ENABLED" },
             "CertificateAuthorityArn": PRIVATE_CA_ARN,
         }),
     )
