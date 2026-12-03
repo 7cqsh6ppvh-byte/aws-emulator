@@ -28,13 +28,18 @@
 //! CloudWatch's OWN `GetMetricStatistics`/`ListMetrics` and CloudWatch Logs' OWN
 //! `DescribeLogGroups` — the same stores a client's `PutMetricData` and `CreateLogGroup` write
 //! into.
+//!
+//! Each row's cluster holds ONE registered container instance before the write, because a
+//! collection publishes only what it has something to sample for: what this suite is about is
+//! WHO owes the first collection, not what an empty cluster reports (which is the subject of
+//! `container_insights_nothing_to_sample`).
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::ecs_wire::{cloudwatch, emulator_with_cloudwatch_and_logs, logs, ok};
+use crate::ecs_wire::{cloudwatch, emulator_with_cloudwatch_and_logs, logs, ok, register_capacity};
 
 /// The namespace Amazon ECS publishes Container Insights metrics in, the dimension every
 /// cluster-level metric of it carries, the metric this suite reads and the unit a count is
@@ -193,6 +198,10 @@ async fn a_settings_write_that_turns_the_setting_on_owes_the_first_collection() 
             case,
         )
         .await;
+        // Something for the collection to sample: a cluster holding no task, no service and no
+        // registered container instance has nothing to report on, so one registration is what
+        // makes the series this row watches for a series there is to publish.
+        register_capacity(&router, row.cluster, case).await;
         for _ in 0..QUIET_LOOKS {
             tokio::time::sleep(POLL_INTERVAL).await;
             let listed = listed_metrics(&router, row.cluster).await;

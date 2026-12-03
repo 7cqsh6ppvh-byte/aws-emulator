@@ -154,19 +154,20 @@ pub struct InsightsUtilization {
     pub cpu_utilized: Option<f64>,
     /// The CPU units those definitions reserve, and `None` where they reserve none.
     pub cpu_reserved: Option<f64>,
-    /// The MiB those containers are occupying — measured directly, so always reported.
-    pub memory_utilized: f64,
+    /// The MiB those containers are occupying — measured directly, so reported whatever it
+    /// stands at, and `None` only where there is no running task to measure.
+    pub memory_utilized: Option<f64>,
     /// The MiB those definitions reserve, and `None` when they reserve none.
     pub memory_reserved: Option<f64>,
     /// The bytes those containers RECEIVED over a network over the interval — a measurement,
-    /// so zero where they received none.
-    pub network_received_bytes: f64,
+    /// so zero where they received none, and `None` under the rule above.
+    pub network_received_bytes: Option<f64>,
     /// The bytes they SENT over one, under the same rule.
-    pub network_sent_bytes: f64,
+    pub network_sent_bytes: Option<f64>,
     /// The bytes they READ from a filesystem over the interval, under the same rule.
-    pub storage_read_bytes: f64,
+    pub storage_read_bytes: Option<f64>,
     /// The bytes they WROTE to one, under the same rule.
-    pub storage_written_bytes: f64,
+    pub storage_written_bytes: Option<f64>,
     /// The GIGABYTES of EPHEMERAL STORAGE the placements of those tasks gave them, and `None`
     /// for tasks whose placement gave them none to report.
     pub ephemeral_storage_reserved: Option<f64>,
@@ -293,18 +294,23 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         // layers' usage is reported beside; tasks given none have neither figure.
         let reserved_storage =
             (reading.reserved_storage_bytes > 0).then_some(reading.reserved_storage_bytes as f64);
+        // Whether this reading SAMPLED anything at all: a figure of what containers are using,
+        // moving and holding is an aggregate OVER the running tasks selected, so a selection
+        // holding none of them has no such figure to report — zero tasks is the absence of a
+        // sample rather than a measurement of zero.
+        let sampled = reading.tasks > 0;
         InsightsUtilization {
             // The share of what those tasks were given, as the quantity of CPU units that
             // share stands for.
             cpu_utilized: given_cpu.map(|given| share / 100.0 * given),
             cpu_reserved: reserved_cpu,
-            memory_utilized: reading.held_bytes as f64 / BYTES_PER_MIB,
+            memory_utilized: sampled.then(|| reading.held_bytes as f64 / BYTES_PER_MIB),
             memory_reserved: (reading.reserved_bytes > 0)
                 .then(|| reading.reserved_bytes as f64 / BYTES_PER_MIB),
-            network_received_bytes: moved.network_received as f64,
-            network_sent_bytes: moved.network_sent as f64,
-            storage_read_bytes: moved.storage_read as f64,
-            storage_written_bytes: moved.storage_written as f64,
+            network_received_bytes: sampled.then_some(moved.network_received as f64),
+            network_sent_bytes: sampled.then_some(moved.network_sent as f64),
+            storage_read_bytes: sampled.then_some(moved.storage_read as f64),
+            storage_written_bytes: sampled.then_some(moved.storage_written as f64),
             ephemeral_storage_reserved: reserved_storage.map(|reserved| reserved / BYTES_PER_GIB),
             ephemeral_storage_utilized: reserved_storage
                 .map(|_| reading.layer_bytes as f64 / BYTES_PER_GIB),

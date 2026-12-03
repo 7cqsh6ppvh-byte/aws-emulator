@@ -101,6 +101,13 @@ pub struct Raised {
     /// the type it is of. An error of the author's own carries `false`, whatever class it
     /// names, so `$util.error("…", "Unauthorized")` keeps its own sentence.
     pub refuses_the_field: bool,
+    /// Whether that raise happened BEFORE the field's own value existed: in the REQUEST half of
+    /// the definition, which runs before the data source is called, rather than in the RESPONSE
+    /// half, which runs over the value it answered. Set by the caller that RAN the half — the
+    /// code that raised cannot know which of them it is — and read only for a raise that
+    /// REFUSES the field, where it decides which type the refusal is about
+    /// (`crate::service::graphql_api::execution`).
+    pub refused_before_the_value: bool,
 }
 
 impl Raised {
@@ -162,6 +169,7 @@ impl Raised {
             data: named(DETAIL_DATA),
             error_info: named(DETAIL_INFO),
             refuses_the_field: false,
+            refused_before_the_value: false,
         }
     }
 
@@ -394,6 +402,7 @@ fn raised(args: &[Json]) -> Raised {
         // An error the TEMPLATE worded, whatever class it names: only
         // `$util.unauthorized`'s own refusal of the field is that.
         refuses_the_field: false,
+        refused_before_the_value: false,
     }
 }
 

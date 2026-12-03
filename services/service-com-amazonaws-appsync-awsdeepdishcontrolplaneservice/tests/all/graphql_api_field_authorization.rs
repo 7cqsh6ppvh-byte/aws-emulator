@@ -19,8 +19,11 @@
 //!
 //! > A resolver that REFUSES the field it is resolving — `util.unauthorized()`, in either
 //! > language a resolver may be written in — is reported as that same error of that same
-//! > class, naming the field being resolved and the type the served schema declares FOR that
-//! > field, with the field `null` and every sibling of the document resolving normally; an
+//! > class, naming the field being resolved and the type the refusal is ABOUT: the type the
+//! > served schema declares FOR that field where the refusal was raised before the field had a
+//! > value (the request half), and the type that DECLARES the field where it was raised over
+//! > the value the field had resolved to (the response half, which is the half these rows
+//! > refuse from). The field is `null` and every sibling of the document resolves normally; an
 //! > error the resolver WORDED itself keeps its own sentence, whatever class it names.
 //!
 //! The rows span what the rules generalise over: the mode the call resolved to (an API key,
@@ -42,9 +45,10 @@ use crate::graphql_api_mapping_template_resolvers::{
 /// The error AppSync reports for a field the caller may not access; the service's own copies
 /// are `service::graphql_api::field_auth::UNAUTHORIZED_FIELD_ERROR_TYPE` and
 /// `unauthorized_field_message`. The sentence names the field, and beside it the type the
-/// refusal is about: the type that DECLARES the field where the refusal was decided before
-/// any resolver ran, and the type the schema declares FOR the field where a resolver raised
-/// it while resolving that field.
+/// refusal is about: the type that DECLARES the field where the refusal was decided before any
+/// resolver ran or was raised over the value the field had already resolved to, and the type
+/// the schema declares FOR the field where a resolver raised it before that value existed
+/// (`graphql_api_resolver_refusal_type` asserts that distinction over both halves).
 const UNAUTHORIZED_FIELD_ERROR_TYPE: &str = "Unauthorized";
 const UNAUTHORIZED_FIELD: &str = "Not Authorized to access";
 
@@ -244,9 +248,12 @@ async fn a_resolver_that_refuses_the_field_is_reported_unauthorized_beside_its_s
     let api = create_api(&router, "refusing").await;
 
     // The two definition forms a resolver may be written in, each refusing the field it
-    // resolves, and a refused field whose declared type is not a scalar: the sentence names
-    // the field being resolved and the type that DECLARES it, so what the field's own value
-    // would have been does not change it.
+    // resolves from its RESPONSE half — over the value the field had already resolved to — and
+    // a refused field whose declared type is not a scalar: such a refusal names the field being
+    // resolved and the type that DECLARES it, so what the field's own value would have been
+    // does not change it. (A refusal raised by the REQUEST half, before that value existed,
+    // names the field's own declared type instead; `graphql_api_resolver_refusal_type` asserts
+    // both halves.)
     for (case, field, declaring) in [
         ("a resolver written in code", "refusingCode", "Query"),
         (

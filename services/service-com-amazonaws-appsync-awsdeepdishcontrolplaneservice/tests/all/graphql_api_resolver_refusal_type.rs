@@ -3,30 +3,33 @@
 //! WHICH TYPE the sentence names when a resolver REFUSES the field it is resolving, driven
 //! over the API's own published GraphQL endpoint.
 //!
-//! The rule these rows assert, one level above the recorded case (one APPSYNC_JS resolver
-//! whose request half calls `util.unauthorized()` on a `String` field of `Query`, beside a
-//! sibling that resolves):
+//! The rule these rows assert, one level above the recorded cases (one APPSYNC_JS resolver
+//! whose REQUEST half calls `util.unauthorized()` on a `String` field of `Query` beside a
+//! sibling that resolves, and one whose RESPONSE half refuses a nested field of an object
+//! type):
 //!
 //! > A refusal a resolver RAISES while resolving a field — `util.unauthorized()` in
 //! > APPSYNC_JS, `$util.unauthorized()` in a mapping template, from either half of the
 //! > definition — is reported inside a `200` answer as one error of the field's own path,
 //! > classed `Unauthorized` and worded "Not Authorized to access <fieldName> on type
 //! > <typeName>", where `<fieldName>` is the field being resolved and `<typeName>` is the type
-//! > that DECLARES it — the refusal is about reaching that field, which is a coordinate of the
-//! > type it belongs to and not of the type its own value would have been. The field itself
-//! > resolves to nothing, nothing else of its definition
-//! > runs, and every sibling of the document resolves beside it — except where the refused
-//! > field is itself declared NON-NULL, in which case the null it resolves to is thrown up to
-//! > the first position above it that admits one, which is the request's own `data` for a field
-//! > of the operation's root type.
+//! > the refusal is ABOUT: the type the schema declares FOR that field where the refusal was
+//! > raised BEFORE the field had a value (the request half, which runs before the data source
+//! > is called, so what was refused is the value the field would have carried), and the type
+//! > that DECLARES the field where it was raised over the value the field had already resolved
+//! > to (the response half). The field itself resolves to nothing, nothing else of its
+//! > definition runs, and every sibling of the document resolves beside it — except where the
+//! > refused field is itself declared NON-NULL, in which case the null it resolves to is thrown
+//! > up to the first position above it that admits one, which is the request's own `data` for a
+//! > field of the operation's root type.
 //!
-//! The rows span what the rule generalises over: the KIND of type the refused field is
-//! declared as (a built-in scalar, a numeric scalar, an AWS scalar, an object type, an enum
-//! wrapped in a non-null list), none of which the sentence names; the LANGUAGE the refusing
-//! definition is written in (APPSYNC_JS `code` and mapping templates), the HALF that refuses
-//! (the request half and the response half), and the DEPTH the refused field sits at (a field
-//! of the operation's root type, and a field of a type reached through it, whose declaring
-//! type is not the root).
+//! The rows span what the rule generalises over: the HALF that refuses (the request half and
+//! the response half); the KIND of type the refused field is declared as (a built-in scalar, a
+//! numeric scalar, an AWS scalar, an object type, an enum wrapped in a non-null list), which
+//! says what a request-half refusal names and is never what a response-half one names; the
+//! LANGUAGE the refusing definition is written in (APPSYNC_JS `code` and mapping templates);
+//! and the DEPTH the refused field sits at (a field of the operation's root type, and a field
+//! of a type reached through it, whose declaring type is not the root).
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -57,20 +60,21 @@ const DATA_SOURCE: &str = "local";
 const OPEN_VALUE: &str = "open-value";
 const SHOWN_VALUE: &str = "shown-value";
 
-/// The schema this suite's API serves: one refused field per KIND of declared type, a type
-/// reached through another field, and the fields that resolve beside the refusals.
+/// The schema this suite's API serves: one refused field per KIND of declared type, two fields
+/// of a type reached through another field, and the fields that resolve beside the refusals.
 const SCHEMA: &str = "schema { query: Query }\n\
      \n\
      type Secret {\n  token: String\n}\n\
      \n\
      enum Grade {\n  HIGH\n  LOW\n}\n\
      \n\
-     type Holder {\n  deniedInner: Secret\n  shown: String\n}\n\
+     type Holder {\n  deniedInner: Secret\n  refusedInner: Int\n  shown: String\n}\n\
      \n\
      type Query {\n  \
      deniedString: String\n  \
      deniedInt: Int\n  \
      deniedJson: AWSJSON\n  \
+     deniedTemplate: Grade\n  \
      deniedObject: Secret\n  \
      deniedGrades: [Grade!]!\n  \
      nested: Holder\n  \
@@ -84,7 +88,7 @@ struct RefusingApi {
 }
 
 #[tokio::test]
-async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
+async fn a_resolver_refusing_a_field_names_the_type_that_refusal_is_about() {
     let router = emulator();
     let api = create_api(&router).await;
 
@@ -96,7 +100,10 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
         data: Value,
         path: Vec<Value>,
         field: &'static str,
-        declaring: &'static str,
+        /// The type the sentence names: the declared type of the field for a refusal raised
+        /// before its value existed, and the type that declares the field for one raised over
+        /// the value it had resolved to.
+        named: &'static str,
     }
     let rows: Vec<Row> = vec![
         Row {
@@ -105,7 +112,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             data: json!({"deniedString": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedString")],
             field: "deniedString",
-            declaring: "Query",
+            named: "String",
         },
         Row {
             case: "a field of a numeric scalar type, refused by the response half in code",
@@ -113,15 +120,23 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             data: json!({"deniedInt": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedInt")],
             field: "deniedInt",
-            declaring: "Query",
+            named: "Query",
         },
         Row {
-            case: "a field of an AWS scalar type, refused by a mapping template",
+            case: "a field of an AWS scalar type, refused by a response mapping template",
             query: "query { deniedJson open }",
             data: json!({"deniedJson": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedJson")],
             field: "deniedJson",
-            declaring: "Query",
+            named: "Query",
+        },
+        Row {
+            case: "a field of an enum type, refused by a REQUEST mapping template",
+            query: "query { deniedTemplate open }",
+            data: json!({"deniedTemplate": Value::Null, "open": OPEN_VALUE}),
+            path: vec![json!("deniedTemplate")],
+            field: "deniedTemplate",
+            named: "Grade",
         },
         Row {
             case: "a field of an object type, selected with a sub-selection",
@@ -129,7 +144,8 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             data: json!({"deniedObject": Value::Null, "open": OPEN_VALUE}),
             path: vec![json!("deniedObject")],
             field: "deniedObject",
-            declaring: "Query",
+            // The declared type, whatever the field is wrapped in or selects below it.
+            named: "Secret",
         },
         Row {
             case: "a field declared as a non-null list of non-null enum values",
@@ -140,11 +156,13 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             data: Value::Null,
             path: vec![json!("deniedGrades")],
             field: "deniedGrades",
-            declaring: "Query",
+            // The NAMED type the declaration resolves to, whatever the list and the non-nulls
+            // around it.
+            named: "Grade",
         },
         Row {
-            case: "a field of a type reached through another field, whose declaring type is \
-                   not the operation's root",
+            case: "a field of a type reached through another field, refused by the request \
+                   half, whose declaring type is not the operation's root",
             query: "query { nested { deniedInner { token } shown } open }",
             data: json!({
                 "nested": {"deniedInner": Value::Null, "shown": SHOWN_VALUE},
@@ -152,7 +170,19 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             }),
             path: vec![json!("nested"), json!("deniedInner")],
             field: "deniedInner",
-            declaring: "Holder",
+            named: "Secret",
+        },
+        Row {
+            case: "the same depth refused by the RESPONSE half, which names the type that \
+                   declares the field rather than the root or the field's own type",
+            query: "query { nested { refusedInner shown } open }",
+            data: json!({
+                "nested": {"refusedInner": Value::Null, "shown": SHOWN_VALUE},
+                "open": OPEN_VALUE,
+            }),
+            path: vec![json!("nested"), json!("refusedInner")],
+            field: "refusedInner",
+            named: "Holder",
         },
     ];
     for row in rows {
@@ -175,10 +205,7 @@ async fn a_resolver_refusing_a_field_names_the_type_that_declares_that_field() {
             "case {case:?}: expected exactly the refused field's own error, got {answered}"
         );
         let entry = errors.first().cloned().unwrap_or(Value::Null);
-        let expected = format!(
-            "{UNAUTHORIZED_FIELD} {} on type {}",
-            row.field, row.declaring
-        );
+        let expected = format!("{UNAUTHORIZED_FIELD} {} on type {}", row.field, row.named);
         assert_eq!(
             (
                 entry["errorType"].as_str(),
@@ -287,12 +314,23 @@ async fn create_resolvers(router: &MultiServiceRouter, api_id: &str) {
             json!({"code": refusing_response, "runtime": runtime()}),
         ),
         (
-            // The refusal written in mapping templates, which is the other definition form.
+            // The refusal written in mapping templates, which is the other definition form —
+            // in its RESPONSE half.
             "Query",
             "deniedJson",
             json!({
                 "requestMappingTemplate": "{\"version\": \"2017-02-28\", \"payload\": {}}",
                 "responseMappingTemplate": "$util.unauthorized()",
+            }),
+        ),
+        (
+            // And in the REQUEST half of that same form, which runs before the data source is
+            // called.
+            "Query",
+            "deniedTemplate",
+            json!({
+                "requestMappingTemplate": "$util.unauthorized()",
+                "responseMappingTemplate": "$util.toJson($ctx.result)",
             }),
         ),
         (
@@ -309,6 +347,13 @@ async fn create_resolvers(router: &MultiServiceRouter, api_id: &str) {
             "Holder",
             "deniedInner",
             json!({"code": refusing_request, "runtime": runtime()}),
+        ),
+        (
+            // The nested field refused by the RESPONSE half, over the value the field had
+            // already resolved to.
+            "Holder",
+            "refusedInner",
+            json!({"code": refusing_response, "runtime": runtime()}),
         ),
         (
             "Query",

@@ -93,6 +93,8 @@ use operation_limits::OperationLimits;
 /// What rendering one of a step's mapping templates came to, including the early `#return`
 /// that ends the step it belongs to.
 mod rendered;
+mod document;
+pub use document::*;
 use rendered::Rendered;
 
 /// The GraphQL request a client POSTs: "a JSON object with a `query`", with the operation to
@@ -1389,10 +1391,19 @@ impl Execution<'_> {
                 // Unauthorized for the field being resolved" — is reported as the error
                 // AppSync words that refusal with, whatever language the resolver is written
                 // in: the class is the resolver's own, and the sentence names the field being
-                // resolved and the TYPE THAT DECLARES IT, neither of which the code that
-                // refused can name itself.
+                // resolved beside ONE type, neither of which the code that refused can name
+                // itself. WHICH type is the one the refusal is about ([`unauthorized_field`]):
+                // the type the schema declares FOR the field where the refusal was raised
+                // before that value existed, and the type that DECLARES the field where it was
+                // raised over the value the field had resolved to.
                 let reported = match failure.refuses_the_field() {
-                    true => unauthorized_field(path, type_name, &field.name),
+                    true => {
+                        let about = match failure.refused_before_the_value() {
+                            true => self.refused_value_type(type_name, &field.name),
+                            false => type_name.to_string(),
+                        };
+                        unauthorized_field(path, &about, &field.name)
+                    }
                     false => selection_cut(failure.document(path), &field.selections),
                 };
                 self.field_fault(field.location, reported);
@@ -1768,6 +1779,18 @@ impl Execution<'_> {
             .unwrap_or_default()
     }
 
+    /// The type a refusal raised BEFORE the field's own value existed is ABOUT: the named type
+    /// the API's schema declares FOR `field_name` of `type_name`, which is the value the caller
+    /// was refused. A field the schema declares no type for falls back to the type that
+    /// DECLARES it, because a sentence naming a type the schema does not state names nothing.
+    fn refused_value_type(&self, type_name: &str, field_name: &str) -> String {
+        let declared = self.field_type_name(type_name, field_name);
+        match declared.is_empty() {
+            true => type_name.to_string(),
+            false => declared,
+        }
+    }
+
     /// The TYPE the API's schema declares for `field_name` of `type_name`, with everything it
     /// is wrapped in, or `None` when the schema declares none.
     fn field_type(&self, type_name: &str, field_name: &str) -> Option<crate::state::TypeRef> {
@@ -1881,8 +1904,11 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(&base, &stash, &Json::Null, None, &Json::Null);
-                    let rendered = self.rendered(template, &context, &mut stash).await?;
-                    let produced = rendered.value()?;
+                    let rendered = self
+                        .rendered(template, &context, &mut stash)
+                        .await
+                        .map_err(Failure::before_the_value)?;
+                    let produced = rendered.value().map_err(Failure::before_the_value)?;
                     // An early `#return` in the BEFORE template ends the RESOLVER: its
                     // functions and its after template do not run, and the value that
                     // `#return` named is the field's — exactly as
@@ -2116,7 +2142,13 @@ impl Execution<'_> {
         )
         .await;
         self.engine_spent = self.engine_spent.saturating_add(ran.elapsed());
-        returned
+        match function == REQUEST_FUNCTION {
+            // A half that runs BEFORE the data source is called raised whatever it raised
+            // before the field had a value at all, which is what a refusal raised there is
+            // about ([`Failure::before_the_value`]).
+            true => returned.map_err(Failure::before_the_value),
+            false => returned,
+        }
     }
 
     /// Run ONE step that is defined by MAPPING TEMPLATES: evaluate the request template to
@@ -2156,8 +2188,13 @@ impl Execution<'_> {
         let requested = match &templates.request {
             Some(template) => {
                 let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
-                let rendered = self.rendered(template, &context, stash).await?;
-                let produced = rendered.value()?;
+                // The REQUEST half, which runs before the data source is called: what it
+                // raises, it raised before the field had a value ([`Failure::before_the_value`]).
+                let rendered = self
+                    .rendered(template, &context, stash)
+                    .await
+                    .map_err(Failure::before_the_value)?;
+                let produced = rendered.value().map_err(Failure::before_the_value)?;
                 // An early `#return` in the request template ends THIS STEP with the value it
                 // named: the data source the step names is not called and its response
                 // template does not run, so the step generated no request for a data source
@@ -3063,12 +3100,15 @@ impl Execution<'_> {
             (None, Some(templates)) => match &templates.request {
                 Some(template) => {
                     let context = step_context(base, stash, &Json::Null, previous, &Json::Null);
-                    let rendered = self.rendered(template, &context, stash).await?;
+                    let rendered = self
+                        .rendered(template, &context, stash)
+                        .await
+                        .map_err(Failure::before_the_value)?;
                     // An early `#return` ends this member's step with the value it named, as
                     // `runtime.earlyReturn(value)` does ([`Evaluated`]). A template names no
                     // action for the pipeline, so it ends the step and nothing more.
                     Ok(Evaluated {
-                        value: rendered.value()?,
+                        value: rendered.value().map_err(Failure::before_the_value)?,
                         early: rendered.early,
                         ends_the_pipeline: false,
                     })
@@ -3378,6 +3418,26 @@ impl Failure {
     /// class it names — `util.error("…", "Unauthorized")` keeps its own sentence.
     fn refuses_the_field(&self) -> bool {
         matches!(self, Self::Raised(raised) if raised.refuses_the_field)
+    }
+
+    /// Whether this failure is such a refusal raised BEFORE the field's own value existed —
+    /// one the REQUEST half of a definition raised ([`Raised::refused_before_the_value`]),
+    /// which is what decides WHICH type the refusal names ([`unauthorized_field`]).
+    fn refused_before_the_value(&self) -> bool {
+        matches!(self, Self::Raised(raised) if raised.refused_before_the_value)
+    }
+
+    /// This failure as one the REQUEST half of a definition produced: the half that runs before
+    /// the field's value exists. Stated by the caller that RAN that half, because nothing the
+    /// raise itself carries says which half it was written in.
+    fn before_the_value(self) -> Self {
+        match self {
+            Self::Raised(mut raised) => {
+                raised.refused_before_the_value = true;
+                Self::Raised(raised)
+            }
+            other => other,
+        }
     }
 
     /// This failure as one a NAMED step of a pipeline produced.
@@ -4076,6 +4136,9 @@ async fn returned(
             // beside it, each reported as the error of the field carries it.
             data: data.map(|held| *held),
             error_info: error_info.map(|held| *held),
+            // Which HALF raised it is the caller's to say ([`Raised::refused_before_the_value`]):
+            // this reader runs one named function and reports what it came to.
+            refused_before_the_value: false,
         }))),
         // A HELPER of the runtime REFUSING the call the code made to it: the helper worded
         // that sentence about the argument the resolver handed it, so the step reports it as a
@@ -4126,10 +4189,13 @@ fn field_error(path: &[Json], message: &str) -> Json {
 /// ([`super::field_auth::unauthorized_field_message`]), which a template's own
 /// `$util.unauthorized` states as well.
 ///
-/// `type_name` is the type the refusal is ABOUT: the type that DECLARES the field, whether
-/// the refusal was decided before any resolver of it ran or raised by a resolver while
-/// resolving it. The refusal is about reaching the field, which is a coordinate of the type
-/// that declares it and not of the type the field's own value would have been.
+/// `type_name` is the type the refusal is ABOUT, which the caller decides: a refusal decided
+/// before any resolver of the field ran — the authorization in front of the API, a mode
+/// directive, the group guard — is about the type that DECLARES the field, and so is one a
+/// resolver raised over the value the field had already resolved to (a response half). A
+/// refusal a resolver raised BEFORE that value existed (a request half, which runs before the
+/// data source is called) is about the type the schema declares FOR the field: what was refused
+/// there is the value the field would have carried, which that type names.
 fn unauthorized_field(path: &[Json], type_name: &str, field_name: &str) -> Json {
     json!({
         "path": path.to_vec(),
@@ -4247,368 +4313,6 @@ fn json_coerced(reference: &crate::state::TypeRef, value: Json) -> Json {
     }
 }
 
-/// Which root operation type an operation's fields belong to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OperationKind {
-    Query,
-    Mutation,
-    Subscription,
-}
-
-impl OperationKind {
-    /// The ROOT OPERATION TYPE this operation is of, as GraphQL names the three of them: the
-    /// key an operation-level enhanced series is dimensioned on
-    /// ([`super::metrics::OPERATION_DIMENSION`]), which names the operation type and not
-    /// whatever one document happened to call its operation.
-    fn root_operation_type(self) -> &'static str {
-        match self {
-            Self::Query => "Query",
-            Self::Mutation => "Mutation",
-            Self::Subscription => "Subscription",
-        }
-    }
-}
-
-/// One operation of a document: which kind it is, the variables it is parameterised by, and
-/// the fields it selects.
-struct Operation {
-    kind: OperationKind,
-    /// The variable definitions the operation declares, which the request's own `variables`
-    /// are coerced against ([`variable_values`]), and `None` for an operation that declares
-    /// none.
-    variable_definitions: Option<::apollo_parser::cst::VariableDefinitions>,
-    selection_set: Option<::apollo_parser::cst::SelectionSet>,
-}
-
-/// The operation to execute: the one the request named, or — for a request that names none —
-/// the document's only operation, which is the only case GraphQL leaves unambiguous
-/// ("if `operationName` is null ... the document is expected to contain only one
-/// operation").
-fn selected_operation(
-    document: &::apollo_parser::cst::Document,
-    operation_name: Option<&str>,
-) -> Option<Operation> {
-    use ::apollo_parser::cst;
-    let mut operations: Vec<cst::OperationDefinition> = document
-        .definitions()
-        .filter_map(|definition| match definition {
-            cst::Definition::OperationDefinition(operation) => Some(operation),
-            _ => None,
-        })
-        .collect();
-    let chosen = match operation_name {
-        Some(wanted) => operations.into_iter().find(|operation| {
-            operation
-                .name()
-                .is_some_and(|name| name.text().as_str() == wanted)
-        })?,
-        None if operations.len() == 1 => operations.remove(0),
-        None => return None,
-    };
-    let kind = match chosen.operation_type() {
-        None => OperationKind::Query,
-        Some(declared) => {
-            if declared.mutation_token().is_some() {
-                OperationKind::Mutation
-            } else if declared.subscription_token().is_some() {
-                OperationKind::Subscription
-            } else {
-                OperationKind::Query
-            }
-        }
-    };
-    Some(Operation {
-        kind,
-        variable_definitions: chosen.variable_definitions(),
-        selection_set: chosen.selection_set(),
-    })
-}
-
-/// One selected field of a selection set: the key it is reported under, the field it
-/// selects, the arguments it carries and its own sub-selection.
-#[derive(Debug, Clone)]
-pub struct SelectedField {
-    /// The response key: the alias where the selection carries one, and the field's own name
-    /// otherwise ("the response key of a selection is its alias if one is defined").
-    pub key: String,
-    pub name: String,
-    pub arguments: JsonMap<String, Json>,
-    pub selections: Vec<SelectedField>,
-    /// WHERE in the request's document this selection was written, which is the position a
-    /// validation error about it states ([`DocumentLocation`]), and `None` for a selection
-    /// the reading could not place in the document.
-    pub location: Option<DocumentLocation>,
-}
-
-/// Reading ONE request's document into the fields it selects: what the reading needs, and
-/// what bounds how much of it the document may ask for.
-///
-/// The budget is what makes the expansion safe. A selection set's own width
-/// ([`MAX_SELECTED_FIELDS`]) and the depth it may nest to ([`MAX_SELECTION_DEPTH`]) bound
-/// each LEVEL, and their product does not bound the total — a chain of fragments each
-/// spreading the next multiplies one level's width by the next's — so the number of NODES the
-/// whole document expands to is counted down from [`MAX_SELECTED_NODES`] across every level
-/// and every splice: every field read and every fragment spliced spends one, so a document
-/// whose fragments select no field at all is bounded too. A document that asks for more is
-/// refused before the expansion is built, so one request cannot choose how much work or
-/// memory reading it costs.
-struct Expansion<'a> {
-    document: &'a ::apollo_parser::cst::Document,
-    /// The document's own TEXT, which the position of each selection it reads is counted in
-    /// ([`DocumentLocation::of`]).
-    source: &'a str,
-    variables: &'a JsonMap<String, Json>,
-    /// How many more fields this document may expand to, all levels together.
-    remaining: usize,
-    /// How many more bytes of substituted ARGUMENT this document may hold, which
-    /// [`MAX_ARGUMENT_BYTES`] starts at ([`read_arguments`] states why it is counted).
-    held: usize,
-    /// The fragments being spliced right now, innermost last: a spread that re-enters one is
-    /// refused rather than expanded, so a cyclic fragment is reported instead of fanning
-    /// out until a bound stops it.
-    spreading: Vec<String>,
-}
-
-impl Expansion<'_> {
-    /// Read one selection set into the fields it selects, splicing in the selections of
-    /// every fragment it spreads.
-    fn selection_set(
-        &mut self,
-        selection_set: Option<&::apollo_parser::cst::SelectionSet>,
-        depth: usize,
-    ) -> Result<Vec<SelectedField>, String> {
-        use ::apollo_parser::cst;
-        if depth >= MAX_SELECTION_DEPTH {
-            return Err(format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}."));
-        }
-        let Some(selection_set) = selection_set else {
-            return Ok(Vec::new());
-        };
-        let mut fields: Vec<SelectedField> = Vec::new();
-        for selection in selection_set.selections() {
-            if fields.len() >= MAX_SELECTED_FIELDS {
-                return Err(format!("{TOO_MANY_FIELDS} {MAX_SELECTED_FIELDS}."));
-            }
-            match selection {
-                cst::Selection::Field(selected) => {
-                    let Some(name) = selected.name().map(|name| name.text().to_string()) else {
-                        continue;
-                    };
-                    let key = selected
-                        .alias()
-                        .and_then(|alias| alias.name())
-                        .map(|alias| alias.text().to_string())
-                        .unwrap_or_else(|| name.clone());
-                    // Spent BEFORE the field is read, so the sub-selection below is read
-                    // under what is left rather than past it.
-                    self.spend()?;
-                    let arguments =
-                        read_arguments(selected.arguments(), self.variables, &mut self.held)?;
-                    let selections =
-                        self.selection_set(selected.selection_set().as_ref(), depth + 1)?;
-                    fields.push(SelectedField {
-                        key,
-                        name,
-                        arguments,
-                        selections,
-                        location: DocumentLocation::of(
-                            self.source,
-                            cst::CstNode::syntax(&selected),
-                        ),
-                    });
-                }
-                // An inline fragment selects on the same object its parent does, so its own
-                // selections are the parent's. The type condition decides nothing here: what
-                // a field resolves to is the resolver attached to it, not the document's
-                // guess at the object's type.
-                cst::Selection::InlineFragment(inline) => {
-                    // Spent for the SPLICE as well as for the fields it produces: a spread
-                    // that selects no field at all is still work this document asked for, so
-                    // it is counted against the same budget.
-                    self.spend()?;
-                    let spliced = self.selection_set(inline.selection_set().as_ref(), depth + 1)?;
-                    fields.extend(spliced);
-                    self.within_width(fields.len())?;
-                }
-                cst::Selection::FragmentSpread(spread) => {
-                    self.spend()?;
-                    let Some(name) = spread
-                        .fragment_name()
-                        .and_then(|fragment| fragment.name())
-                        .map(|name| name.text().to_string())
-                    else {
-                        continue;
-                    };
-                    if self.spreading.contains(&name) {
-                        return Err(format!("{CYCLIC_FRAGMENT} {name}."));
-                    }
-                    let Some(definition) = fragment_definition(self.document, &name) else {
-                        return Err(format!("{NO_SUCH_FRAGMENT} {name}."));
-                    };
-                    self.spreading.push(name);
-                    let spliced = self.selection_set(Some(&definition), depth + 1);
-                    self.spreading.pop();
-                    fields.extend(spliced?);
-                    self.within_width(fields.len())?;
-                }
-            }
-        }
-        Ok(fields)
-    }
-
-    /// Spend one node of this document's budget, or refuse the document for asking for more
-    /// than [`MAX_SELECTED_NODES`] nodes in all.
-    fn spend(&mut self) -> Result<(), String> {
-        if self.remaining == 0 {
-            return Err(format!("{TOO_MANY_NODES} {MAX_SELECTED_NODES}."));
-        }
-        self.remaining -= 1;
-        Ok(())
-    }
-
-    /// Refuse a selection set that `selected` fields wide: the width is checked again after
-    /// a splice, because a fragment's own selections land in the set all at once and so can
-    /// carry it past [`MAX_SELECTED_FIELDS`] rather than up to it.
-    fn within_width(&self, selected: usize) -> Result<(), String> {
-        if selected > MAX_SELECTED_FIELDS {
-            return Err(format!("{TOO_MANY_FIELDS} {MAX_SELECTED_FIELDS}."));
-        }
-        Ok(())
-    }
-}
-
-/// The selection set the fragment `name` defines, or `None` when the document defines no
-/// such fragment.
-fn fragment_definition(
-    document: &::apollo_parser::cst::Document,
-    name: &str,
-) -> Option<::apollo_parser::cst::SelectionSet> {
-    use ::apollo_parser::cst;
-    document.definitions().find_map(|definition| {
-        let cst::Definition::FragmentDefinition(fragment) = definition else {
-            return None;
-        };
-        let defined = fragment
-            .fragment_name()
-            .and_then(|fragment| fragment.name())
-            .map(|name| name.text().to_string())?;
-        (defined == name).then(|| fragment.selection_set())?
-    })
-}
-
-/// The arguments one selected field carries, as the document writes them and with the
-/// request's own variables substituted for every variable it references.
-///
-/// `held` is what the whole document may hold in its substituted arguments, counted down
-/// across every field it selects: a variable's value is substituted by COPY into each
-/// argument that references it, so what the expansion retains is not bounded by the size of
-/// the document. `Err` once that is spent, so a document that would expand its own body into
-/// more than this is refused before anything is resolved.
-fn read_arguments(
-    arguments: Option<::apollo_parser::cst::Arguments>,
-    variables: &JsonMap<String, Json>,
-    held: &mut usize,
-) -> Result<JsonMap<String, Json>, String> {
-    let mut read = JsonMap::new();
-    let Some(arguments) = arguments else {
-        return Ok(read);
-    };
-    for argument in arguments.arguments() {
-        let Some(name) = argument.name().map(|name| name.text().to_string()) else {
-            continue;
-        };
-        let Some(value) = argument.value() else {
-            continue;
-        };
-        read.insert(name, read_value(&value, variables, 0, held)?);
-    }
-    Ok(read)
-}
-
-/// One GraphQL value as the document writes it, in the JSON a resolver reads it as.
-///
-/// A variable takes the value the request's `variables` gives it, and one the request does
-/// not carry is `null` — "if a variable is not provided, it is considered to have no value".
-/// Every value this produces is charged against `held` ([`read_arguments`] states why),
-/// weighed through the mapping-template runtime's own reading of what a value occupies, so
-/// one service weighs a held value one way.
-fn read_value(
-    value: &::apollo_parser::cst::Value,
-    variables: &JsonMap<String, Json>,
-    depth: usize,
-    held: &mut usize,
-) -> Result<Json, String> {
-    use ::apollo_parser::cst::{CstNode, Value};
-    if depth >= MAX_SELECTION_DEPTH {
-        return Ok(Json::Null);
-    }
-    let read = match value {
-        // A variable is substituted by the value the REQUEST carries for it, which is the one
-        // value here that the document's own nesting bound does not reach: it is read no deeper
-        // than this endpoint reads a selection set, so a value nested past that bound is refused
-        // with the sentence the document's own nesting is refused with rather than walked.
-        Value::Variable(variable) => {
-            let carried = variable
-                .name()
-                .and_then(|name| variables.get(name.text().as_str()).cloned())
-                .unwrap_or(Json::Null);
-            if nests_deeper_than(&carried, MAX_SELECTION_DEPTH.saturating_sub(depth)) {
-                return Err(format!("{TOO_DEEP} {MAX_SELECTION_DEPTH}."));
-            }
-            carried
-        }
-        Value::StringValue(text) => Json::String(String::from(text.clone())),
-        Value::ListValue(list) => {
-            // A composite is charged for ITS OWN node before its elements are read: a list or
-            // an object is retained whatever its elements weigh, so a literal of empty
-            // composites costs budget rather than nothing ([`COMPOSITE_NODE_BYTES`]).
-            spend(held, COMPOSITE_NODE_BYTES)?;
-            let mut elements: Vec<Json> = Vec::new();
-            for element in list.values() {
-                elements.push(read_value(
-                    &element,
-                    variables,
-                    depth.saturating_add(1),
-                    held,
-                )?);
-            }
-            return Ok(Json::Array(elements));
-        }
-        Value::ObjectValue(object) => {
-            spend(held, COMPOSITE_NODE_BYTES)?;
-            let mut members = JsonMap::new();
-            for member in object.object_fields() {
-                let (Some(name), Some(value)) = (member.name(), member.value()) else {
-                    continue;
-                };
-                members.insert(
-                    name.text().to_string(),
-                    read_value(&value, variables, depth.saturating_add(1), held)?,
-                );
-            }
-            return Ok(Json::Object(members));
-        }
-        // An enum value is a name, which is how a resolver reads one; every remaining form
-        // is a JSON literal already — an integer, a float, a boolean or `null` — so it is
-        // read as the document wrote it.
-        Value::EnumValue(enumerated) => enumerated
-            .name()
-            .map(|name| Json::String(name.text().to_string()))
-            .unwrap_or(Json::Null),
-        other => {
-            let text = other.syntax().text().to_string();
-            ::serde_json::from_str(text.trim()).unwrap_or(Json::Null)
-        }
-    };
-    // A list and an object are charged for their own node and then through their elements
-    // above, so only the values that are read whole are weighed here — which is where a
-    // substituted variable lands.
-    let weight = mapping_template::weigh(&read, 0)
-        .map_err(|_| format!("{TOO_MUCH_ARGUMENT} {MAX_ARGUMENT_BYTES} bytes."))?;
-    spend(held, weight)?;
-    Ok(read)
-}
-
 /// What a COMPOSITE value's own node costs the argument budget: the footprint the shared
 /// reading of a held value gives one (`mapping_template::weigh` charges a `Json`'s own size
 /// for the node and then its elements), so one service weighs a held value one way.
@@ -4718,228 +4422,4 @@ const NOT_ONE_RESULT: &str =
 pub(super) const LAMBDA_INVOCATION_ERROR_TYPE: &str = "Lambda:IllegalArgument";
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// One selected field, as a case writes one.
-    fn selected(key: &str, name: &str, arguments: Json, selections: Vec<SelectedField>) -> SelectedField {
-        SelectedField {
-            key: key.to_string(),
-            name: name.to_string(),
-            arguments: arguments.as_object().cloned().unwrap_or_default(),
-            selections,
-            location: None,
-        }
-    }
-
-    /// `info.selectionSetGraphQL` is the SELECTION, so it carries what the list of names does
-    /// not: the alias a selection answers under, the arguments it selects with and the
-    /// sub-selection of each selected field. A field that selects nothing has no selection set.
-    #[test]
-    fn the_selection_set_is_written_as_the_document_wrote_it() {
-        // The rows differ along what the selection carries: nothing, plain fields, an alias,
-        // arguments of every literal form, and a nested sub-selection.
-        let cases: [(&str, Vec<SelectedField>, &str); 6] = [
-            ("a scalar field, which selects nothing", Vec::new(), ""),
-            (
-                "two plain fields",
-                vec![
-                    selected("id", "id", Json::Null, Vec::new()),
-                    selected("name", "name", Json::Null, Vec::new()),
-                ],
-                "{\n  id\n  name\n}",
-            ),
-            (
-                "a selection answering under an alias",
-                vec![selected("mine", "id", Json::Null, Vec::new())],
-                "{\n  mine: id\n}",
-            ),
-            (
-                "arguments of each literal form",
-                vec![selected(
-                    "item",
-                    "item",
-                    json!({"id": "a", "size": 2, "live": true, "tags": ["x", "y"]}),
-                    Vec::new(),
-                )],
-                "{\n  item(id: \"a\", size: 2, live: true, tags: [\"x\", \"y\"])\n}",
-            ),
-            (
-                "an input object, whose members GraphQL writes bare",
-                vec![selected("item", "item", json!({"by": {"id": "a"}}), Vec::new())],
-                "{\n  item(by: {id: \"a\"})\n}",
-            ),
-            (
-                "a nested sub-selection",
-                vec![selected(
-                    "author",
-                    "author",
-                    Json::Null,
-                    vec![
-                        selected("name", "name", Json::Null, Vec::new()),
-                        selected(
-                            "posts",
-                            "posts",
-                            Json::Null,
-                            vec![selected("title", "title", Json::Null, Vec::new())],
-                        ),
-                    ],
-                )],
-                "{\n  author {\n    name\n    posts {\n      title\n    }\n  }\n}",
-            ),
-        ];
-        for (case, selections, expected) in cases {
-            let written = selection_set_graphql(&selections, 0);
-            assert_eq!(
-                written, expected,
-                "case {case:?}: expected {expected:?}, got {written:?}"
-            );
-        }
-    }
-
-    /// A field-level log record leaves the request's own fields out, whatever else the event
-    /// carries, because that is where a caller presents its authorization material.
-    #[test]
-    fn a_logged_event_carries_everything_but_the_requests_own_fields() {
-        let event = json!({
-            "arguments": {"id": "a"},
-            "identity": {"resolverContext": {"who": "someone"}},
-            "source": Json::Null,
-            "request": {"headers": {"authorization": "a-token-a-caller-presented"}},
-            "info": {"fieldName": "item"},
-            "stash": {},
-            "prev": Json::Null,
-        });
-        let logged = loggable_event(&event);
-        assert_eq!(
-            logged.get("request"),
-            None,
-            "case a logged event: expected the request's own fields to be left out, got {logged}"
-        );
-        for member in ["arguments", "identity", "source", "info", "stash", "prev"] {
-            assert_eq!(
-                logged.get(member),
-                event.get(member),
-                "case a logged event: expected {member:?} to be carried as the event has it, \
-                 got {logged}"
-            );
-        }
-        assert!(
-            !logged.to_string().contains("a-token-a-caller-presented"),
-            "case a logged event: expected no part of the material a caller presented, got \
-             {logged}"
-        );
-    }
-
-    /// One element of a batched answer is the ANSWER of the sibling it belongs to: the per-item
-    /// envelope's own `data` where AppSync itself reads the element onto the field, the element
-    /// as the function returned it where the step's definition renders the field from it, and
-    /// either way the error an item that failed reports.
-    #[test]
-    fn one_element_of_a_batched_answer_is_read_as_the_envelope_or_as_the_value() {
-        /// One row: what a failing assertion calls it, who reads the element onto the field, the
-        /// element read, and what the sibling it belongs to resolved to — `Err` carrying
-        /// `(errorType, message)` for the sibling that did not resolve.
-        type Element = (
-            &'static str,
-            ItemMapping,
-            Json,
-            Result<Json, (Option<&'static str>, &'static str)>,
-        );
-
-        // The rows differ along the FORM of the element — the envelope carrying a value, the
-        // envelope reporting an error of its own item (with and without a class), an envelope
-        // whose value is nothing, and the values an answer carries as they stand (an object, a
-        // scalar, an empty object and one that only looks like an envelope) — and along WHO
-        // reads it onto the field.
-        let cases: [Element; 12] = [
-            (
-                "an envelope carrying the item's value",
-                ItemMapping::Envelope,
-                json!({"data": {"id": "a"}}),
-                Ok(json!({"id": "a"})),
-            ),
-            (
-                "an envelope a definition renders the field from",
-                ItemMapping::Definition,
-                json!({"data": {"id": "a"}}),
-                Ok(json!({"data": {"id": "a"}})),
-            ),
-            (
-                "an envelope reporting an error of its own item",
-                ItemMapping::Envelope,
-                json!({"data": null, "errorMessage": "no such item", "errorType": "NotFound"}),
-                Err((Some("NotFound"), "no such item")),
-            ),
-            (
-                "an error of its own item a definition would have been handed",
-                ItemMapping::Definition,
-                json!({"data": null, "errorMessage": "no such item", "errorType": "NotFound"}),
-                Err((Some("NotFound"), "no such item")),
-            ),
-            (
-                "an error of its own item that named no class",
-                ItemMapping::Envelope,
-                json!({"errorMessage": "no such item"}),
-                Err((None, "no such item")),
-            ),
-            (
-                "an envelope whose value is nothing",
-                ItemMapping::Envelope,
-                json!({"data": null}),
-                Ok(Json::Null),
-            ),
-            (
-                "an envelope with no error and every member spelled out",
-                ItemMapping::Envelope,
-                json!({"data": 7, "errorMessage": null, "errorType": null}),
-                Ok(json!(7)),
-            ),
-            (
-                "the same envelope a definition renders the field from",
-                ItemMapping::Definition,
-                json!({"data": 7, "errorMessage": null, "errorType": null}),
-                Ok(json!({"data": 7, "errorMessage": null, "errorType": null})),
-            ),
-            (
-                "the item's value as it stands",
-                ItemMapping::Envelope,
-                json!({"id": "a", "title": "a post"}),
-                Ok(json!({"id": "a", "title": "a post"})),
-            ),
-            (
-                "a value carrying a member of its own beside the envelope's",
-                ItemMapping::Envelope,
-                json!({"data": {"id": "a"}, "id": "a"}),
-                Ok(json!({"data": {"id": "a"}, "id": "a"})),
-            ),
-            (
-                "a value that is not an object at all",
-                ItemMapping::Envelope,
-                json!("a scalar"),
-                Ok(json!("a scalar")),
-            ),
-            (
-                "an object with no members, which reports no item",
-                ItemMapping::Envelope,
-                json!({}),
-                Ok(json!({})),
-            ),
-        ];
-        for (case, mapping, element, expected) in cases {
-            let actual = batched_item(element, mapping);
-            match (&actual, &expected) {
-                (Ok(value), Ok(wanted)) => assert_eq!(
-                    value, wanted,
-                    "case {case:?}: expected the value {wanted}, got {value}"
-                ),
-                (Err(Failure::Raised(raised)), Err((error_type, message))) => assert_eq!(
-                    (raised.error_type.as_deref(), raised.message.as_str()),
-                    (*error_type, *message),
-                    "case {case:?}: expected the error {error_type:?}/{message:?}, got {raised:?}"
-                ),
-                _ => panic!("case {case:?}: expected {expected:?}, got {actual:?}"),
-            }
-        }
-    }
-}
+mod tests;

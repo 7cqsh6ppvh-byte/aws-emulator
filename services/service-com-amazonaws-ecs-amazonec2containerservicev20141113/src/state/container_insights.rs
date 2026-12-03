@@ -53,6 +53,15 @@
 //! number for work nothing performed, and never a count of records this store merely holds.
 //! Where each of them is measured is stated in [`super::container_consumption`].
 //!
+//! Which is why a datapoint exists only where the collection had SOMETHING to sample for it: a
+//! figure aggregated over a set of tasks is published only while that set holds a running task
+//! ([`insights_figures`]), and a cluster holding no task at all, no service and no registered
+//! container instance publishes no datapoint and no performance document at all
+//! ([`ComAmazonawsEcsAmazonec2containerservicev20141113State::due_container_insights`]) — so a
+//! client discovering through `ListMetrics` what Container Insights reports for a cluster sees
+//! its series open with the first thing there is to report on, rather than a namespace
+//! catalogue listed for a cluster nothing has published for.
+//!
 //! # The clock the series is published on
 //!
 //! Container Insights collects at a fixed interval, so a datapoint is owed to a cluster
@@ -212,6 +221,27 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         for (cluster_region, cluster_name) in cluster_keys {
             let tally = self.tally(&cluster_name);
             let instances = self.registered_container_instances(&cluster_name);
+            // A cluster the collection has NOTHING to sample for publishes nothing at all: it
+            // holds no task, no service is held by it and no container instance is registered
+            // into it, so there is no record and no container for a datapoint or a performance
+            // document to be a reading OF. A task the cluster holds is a record whether it is
+            // running yet or still pending, so a cluster with one of those is sampled.
+            // The series of such a cluster does not exist yet — it opens with the first thing
+            // there is to sample — which is what a client discovering through `ListMetrics`
+            // what Container Insights is reporting reads. The collection still RAN: the stamp
+            // spaces the next one, so the clock keeps asking rather than spinning.
+            if tally.running == 0
+                && tally.pending == 0
+                && tally.active_services == 0
+                && instances == 0
+            {
+                if let Some(cluster) = self.cluster_mut(&cluster_region, &cluster_name) {
+                    cluster.insights_published_at = Some(now);
+                    cluster.insights_published_tally =
+                        Some((tally.running, tally.active_services, instances));
+                }
+                continue;
+            }
             let mut counts: Vec<(BTreeMap<String, String>, &str, f64, &str)> = Vec::new();
             // The cluster's OWN telemetry stream, which its cluster-level document and the
             // service-level ones beside it travel ([`super::container_insights_logs`]).
@@ -501,11 +531,11 @@ pub(super) fn epoch_seconds(at: SystemTime) -> f64 {
 /// they were given beside what their layers hold.
 ///
 /// A figure the reading has none of is not published at all — there is no RESERVATION to
-/// report for tasks whose definitions state none, and no usage of an ephemeral storage no
-/// placement gave them ([`super::container_usage`]). What those tasks' containers are USING is
-/// a measurement, so it is published whatever their definitions reserve, exactly as a byte
-/// COUNTER is published whatever it stands at: zero bytes moved is a measurement of the
-/// traffic those containers had.
+/// report for tasks whose definitions state none, no usage of an ephemeral storage no
+/// placement gave them, and no measurement at all of a selection that holds no running task
+/// ([`super::container_usage`]): what those tasks' containers are using, moving and holding is
+/// an aggregate over the tasks SAMPLED, so zero tasks leaves the figure unpublished rather
+/// than publishing a zero no container measured.
 fn insights_figures(
     utilization: &InsightsUtilization,
 ) -> Vec<(&'static str, f64, &'static str)> {
@@ -514,7 +544,7 @@ fn insights_figures(
         (METRIC_CPU_RESERVED, utilization.cpu_reserved, CPU_UNIT),
         (
             METRIC_MEMORY_UTILIZED,
-            Some(utilization.memory_utilized),
+            utilization.memory_utilized,
             MEMORY_UNIT,
         ),
         (
@@ -524,22 +554,22 @@ fn insights_figures(
         ),
         (
             METRIC_NETWORK_RX_BYTES,
-            Some(utilization.network_received_bytes),
+            utilization.network_received_bytes,
             BYTES_UNIT,
         ),
         (
             METRIC_NETWORK_TX_BYTES,
-            Some(utilization.network_sent_bytes),
+            utilization.network_sent_bytes,
             BYTES_UNIT,
         ),
         (
             METRIC_STORAGE_READ_BYTES,
-            Some(utilization.storage_read_bytes),
+            utilization.storage_read_bytes,
             BYTES_UNIT,
         ),
         (
             METRIC_STORAGE_WRITE_BYTES,
-            Some(utilization.storage_written_bytes),
+            utilization.storage_written_bytes,
             BYTES_UNIT,
         ),
         (
