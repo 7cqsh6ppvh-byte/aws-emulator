@@ -140,17 +140,35 @@ pub const MAX_ACCOUNT_IDS_PER_REQUEST: usize = 50;
 /// freely, because that adds nothing.
 pub const MAX_ENROLLED_ACCOUNTS: usize = 1_000;
 
-/// The page size a paginated list uses when the caller sends no `maxResults`.
+/// The page size a paginated listing uses when the caller sends no `maxResults`
+/// and the member documents 100 — which most of this service's `maxResults`
+/// members do: "If you don't specify a value, the default is 100"
+/// (`ListAutomationRules`, `ListAutomationRulePreview`, `ListRecommendedActions`,
+/// `ListAutomationEvents`, …). It is also what a member documenting NO default
+/// at all takes (`ListAccounts`), there being nothing else to take.
 ///
-/// Most of this service's `maxResults` members are bounded at
-/// `range(min: 1, max: 100)` (`ListAutomationRules`,
-/// `ListAutomationRulePreview`, …), so for those the largest page a caller may
-/// ask for is also the default; `ListAccounts` is bounded at
-/// `range(min: 1, max: 1000)`
-/// (`smithy_query(query="operation",operation="ListAccounts")`), so there a
-/// caller may ask for a larger page than the default. Reach it through
-/// [`page_size`], which is where the default is taken.
+/// The CEILING is a separate matter, enforced by the generated request walk
+/// before a handler runs: most of those members are bounded at
+/// `range(min: 1, max: 100)`, so for them the largest page a caller may ask for
+/// is also the default, while `ListAccounts` is bounded at
+/// `range(min: 1, max: 1000)`, so there a caller may ask for a larger page than
+/// the default. Reach a default through [`page_size`], which is where it is
+/// taken.
 pub const DEFAULT_MAX_RESULTS: i32 = 100;
+
+/// The page size the two ORGANIZATION-WIDE listings use when the caller sends no
+/// `maxResults`.
+///
+/// DOCUMENTED, not chosen, and documented differently from every other listing
+/// of this service: `ListOrganizationalUnitsRequest$maxResults` reads "The
+/// maximum number of organizational units to return in a single response. If you
+/// don't specify a value, the default is 1,000" and
+/// `ListOrganizationEnrollmentConfigurationsRequest$maxResults` says the same of
+/// its configurations
+/// (`smithy_query(query="shape",shape="ListOrganizationalUnitsRequest,ListOrganizationEnrollmentConfigurationsRequest")`),
+/// both bounded `range(min: 1, max: 1000)`, so for these two the documented
+/// default is also the largest page a caller may ask for.
+pub const ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS: i32 = 1_000;
 
 /// The number of characters in a minted id. `RuleId`, `EventId` and
 /// `RecommendedActionId` all share the pattern `^[0-9A-Za-z]{16}$`, so one
@@ -4732,14 +4750,17 @@ pub fn page_entry_offset(
 /// `maxResults`.
 ///
 /// One rule for every paginated operation of this service: a caller that sends
-/// no `maxResults` gets [`DEFAULT_MAX_RESULTS`], and the size is floored at one,
-/// because a zero page would return nothing while still carrying a token whose
-/// offset never advances, so a walk would never terminate. Nothing is bounded
-/// above here: each operation's own `maxResults` `@range` is enforced by the
-/// generated request walk BEFORE its handler runs, so only the values that range
-/// admits ever reach this.
-pub fn page_size(max_results: Option<i32>) -> usize {
-    usize::try_from(max_results.unwrap_or(DEFAULT_MAX_RESULTS))
+/// no `maxResults` gets `documented_default` — the page size that operation's own
+/// `maxResults` member documents as its default ([`DEFAULT_MAX_RESULTS`] for the
+/// members documenting 100 and for one documenting none,
+/// [`ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS`] for the two documenting 1,000) —
+/// and the size is floored at one, because a zero page would return nothing while
+/// still carrying a token whose offset never advances, so a walk would never
+/// terminate. Nothing is bounded above here: each operation's own `maxResults`
+/// `@range` is enforced by the generated request walk BEFORE its handler runs, so
+/// only the values that range admits ever reach this.
+pub fn page_size(max_results: Option<i32>, documented_default: i32) -> usize {
+    usize::try_from(max_results.unwrap_or(documented_default))
         .unwrap_or(1)
         .max(1)
 }

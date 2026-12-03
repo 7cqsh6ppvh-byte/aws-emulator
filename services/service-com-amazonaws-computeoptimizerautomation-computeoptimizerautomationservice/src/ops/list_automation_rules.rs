@@ -204,11 +204,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 })?;
 
-        // The model bounds `maxResults` at 1..=100, so a caller that sends none
-        // gets the largest page it could have asked for. One rule for every
-        // paginated listing here, including the floor against a non-advancing
-        // zero page: `crate::state::page_size`.
-        let page_size = crate::state::page_size(input.max_results);
+        // This operation's `maxResults` member documents the default this
+        // service's listings share ("If you don't specify a value, the default
+        // is 100") and is bounded at 1..=100, so a caller that sends none gets
+        // the largest page it could have asked for. One rule for every paginated
+        // listing here, including the floor against a non-advancing zero page:
+        // `crate::state::page_size`.
+        let page_size =
+            crate::state::page_size(input.max_results, crate::state::DEFAULT_MAX_RESULTS);
 
         let guard = state.lock();
         // The service-wide enrollment gate, AHEAD of filter evaluation: an

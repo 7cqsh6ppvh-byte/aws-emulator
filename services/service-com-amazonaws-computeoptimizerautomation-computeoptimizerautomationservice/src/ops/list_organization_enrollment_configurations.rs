@@ -202,12 +202,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         })?;
 
-        // The model bounds this operation's `maxResults` at 1..=1000, so a
-        // caller may ask for a page larger than the default this service serves
-        // a request that names none. One rule for every paginated listing here,
-        // including the floor against a non-advancing zero page:
-        // `crate::state::page_size`.
-        let page_size = crate::state::page_size(input.max_results);
+        // This operation's `maxResults` member documents its own default: "The
+        // maximum number of organization enrollment configurations to return in
+        // a single response. If you don't specify a value, the default is 1,000"
+        // (`smithy_query(query="shape",shape="ListOrganizationEnrollmentConfigurationsRequest")`),
+        // which is also the largest page its `range(min: 1, max: 1000)` admits —
+        // so a request naming no `maxResults` is served up to a thousand
+        // configurations rather than the hundred most listings of this service
+        // document. One rule for every paginated listing here, including the
+        // floor against a non-advancing zero page: `crate::state::page_size`.
+        let page_size = crate::state::page_size(
+            input.max_results,
+            crate::state::ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
+        );
 
         let guard = state.lock();
         // The service-wide enrollment gate, AHEAD of reading the store: an

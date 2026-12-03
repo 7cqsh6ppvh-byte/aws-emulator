@@ -11,8 +11,8 @@
 //!    number is one byte, a port is one of the port space's, a rule number starts at the floor
 //!    a numbered rule set starts at, and an address range is an address prefix — so a value at
 //!    a published bound is committed and one past it is refused with the EC2 code for a
-//!    parameter it could not read, naming the member and the value, leaving the stored rule
-//!    exactly as it was;
+//!    parameter it could not read, in the sentence EC2 words for that class of value, leaving
+//!    the stored rule exactly as it was;
 //! 2. a rule the modify answered is reported identically by BOTH reads that report a Traffic
 //!    Mirror filter rule (`DescribeTrafficMirrorFilterRules` and the direction sets of
 //!    `DescribeTrafficMirrorFilters`), and the answer alone leaves the rule's tags out —
@@ -77,7 +77,8 @@ enum Outcome {
     /// (`smithy_query(query="shape",shape="TrafficMirrorFilterRule")`).
     Committed(Vec<(&'static str, Option<String>)>),
     /// The modification is REFUSED with this EC2 code, and its message names each of these —
-    /// the member the value was assigned to, and the value itself.
+    /// what EC2's sentence for that class of value names: the member the value was assigned
+    /// to and the value itself, or, where the sentence names neither, the whole sentence.
     Refused(&'static str, Vec<String>),
 }
 
@@ -259,8 +260,8 @@ async fn stored_rule(
 
 /// RULE 1: a value the modify ASSIGNS has to lie inside the space its member publishes, so a
 /// value at a published bound is committed and one past it is refused with the EC2 code for a
-/// parameter the service could not read — naming the member and the value — with the stored
-/// rule left exactly as it was.
+/// parameter the service could not read — in the sentence EC2 words for that class of value —
+/// with the stored rule left exactly as it was.
 #[tokio::test]
 async fn every_published_bound_of_an_assigned_value_is_honoured() {
     let port_space = format!("0-{MAX_PORT}");
@@ -290,9 +291,12 @@ async fn every_published_bound_of_an_assigned_value_is_honoured() {
             ),
         },
         BoundCase {
-            case: "a rule number far above the floor",
-            assigned: vec![param("RuleNumber", "32766")],
-            outcome: Outcome::Committed(vec![("ruleNumber", Some("32766".to_string()))]),
+            case: "a rule number at the ceiling of that set",
+            assigned: vec![param("RuleNumber", &MAX_RULE_NUMBER.to_string())],
+            outcome: Outcome::Committed(vec![(
+                "ruleNumber",
+                Some(MAX_RULE_NUMBER.to_string()),
+            )]),
         },
         BoundCase {
             case: "a protocol at the bottom of the protocol space",

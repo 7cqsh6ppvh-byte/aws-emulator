@@ -194,12 +194,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .map_err(|_| unissued_token())?;
 
-        // The model bounds this operation's `maxResults` at 1..=1000, so a
-        // caller may ask for a page larger than the default this service serves
-        // a request that names none. One rule for every paginated listing here,
-        // including the floor against a non-advancing zero page:
+        // This operation's `maxResults` member documents NO default of its own
+        // — it reads only "The maximum number of results to return in a single
+        // call" (`smithy_query(query="shape",shape="ListAccountsRequest")`) — so
+        // a request that names none takes the default this service's listings
+        // document, while the member's `range(min: 1, max: 1000)` lets a caller
+        // ask for a page larger than it. One rule for every paginated listing
+        // here, including the floor against a non-advancing zero page:
         // `crate::state::page_size`.
-        let page_size = crate::state::page_size(input.max_results);
+        let page_size =
+            crate::state::page_size(input.max_results, crate::state::DEFAULT_MAX_RESULTS);
 
         // The organization the effective organization rule mode of each account
         // is resolved through, read from the Organizations store BEFORE this

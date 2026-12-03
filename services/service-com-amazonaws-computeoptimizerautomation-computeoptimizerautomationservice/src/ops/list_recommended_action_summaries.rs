@@ -248,13 +248,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 })?;
 
-        // `maxResults` carries a member `@range` of min 1 / max 100
+        // `maxResults` documents the default this service's listings share ("If
+        // you don't specify a value, the default is 100") and carries a member
+        // `@range` of min 1 / max 100
         // (`smithy_query(query="shape",shape="ListRecommendedActionSummariesRequest")`),
         // enforced by the generated request walk BEFORE this handler runs — so
         // the page size is only defaulted here, never validated. One rule for
         // every paginated listing here, including the floor against a
         // non-advancing zero page: `crate::state::page_size`.
-        let page_size = crate::state::page_size(input.max_results);
+        let page_size =
+            crate::state::page_size(input.max_results, crate::state::DEFAULT_MAX_RESULTS);
 
         // The organization the caller's standing in each account is resolved
         // through, read from the Organizations store — which owns the root, the

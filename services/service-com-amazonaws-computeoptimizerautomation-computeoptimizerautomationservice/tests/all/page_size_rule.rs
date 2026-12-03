@@ -2,22 +2,29 @@
 
 //! The ONE page-size rule every paginated listing of this service applies.
 //!
-//! The rule: a request that names no `maxResults` is served a page of
-//! [`DEFAULT_MAX_RESULTS`] items, a request that names one is served at most
-//! that many, and the size is never zero — so every page advances and every walk
-//! terminates. Nothing is bounded ABOVE where the page is sized: each
-//! operation's own `maxResults` range is what the protocol boundary enforces, so
-//! `ListAccounts` (modelled `range(min: 1, max: 1000)`) serves a page larger
-//! than the default, while an operation modelled `range(min: 1, max: 100)` can
-//! never be asked for one.
+//! The rule: a request that names no `maxResults` is served a page of the size
+//! that operation's own `maxResults` member documents as its default —
+//! [`DEFAULT_MAX_RESULTS`] for the listings below, which is what their members
+//! document and what a member documenting none takes — a request that names one
+//! is served at most that many, and the size is never zero, so every page
+//! advances and every walk terminates. Nothing is bounded ABOVE where the page
+//! is sized: each operation's own `maxResults` range is what the protocol
+//! boundary enforces, so `ListAccounts` (modelled `range(min: 1, max: 1000)`)
+//! serves a page larger than the default, while an operation modelled
+//! `range(min: 1, max: 100)` can never be asked for one.
 //!
-//! Every paginated operation of this service is a row below, and each row is
-//! driven the way a client drives it — an awsJson1_0 `POST /` through the same
+//! Every paginated operation of this service whose `maxResults` member documents
+//! the shared default of 100, or no default at all, is a row below, and each row
+//! is driven the way a client drives it — an awsJson1_0 `POST /` through the same
 //! [`MultiServiceRouter`] the emulator binary mounts — so a listing that sized
 //! its own page differently from its siblings fails here. The rows differ in the
 //! number of items behind them (none, two, a handful, more than the default) and
 //! in the page size asked for (none, one, the default, and — where the model
-//! admits it — more than the default).
+//! admits it — more than the default). The two listings whose members document a
+//! default of their own — `ListOrganizationalUnits` and
+//! `ListOrganizationEnrollmentConfigurations`, both documenting 1,000 — are
+//! driven in [`crate::documented_default_page_size`], beside these two for
+//! contrast.
 //!
 //! The inventory the listings report over is Compute Optimizer's own analysis
 //! output and the enrollment of other accounts, neither of which an operation of
@@ -27,7 +34,7 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::ops::types::RecommendedAction;
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::state::{
-    self, StoredStep, DEFAULT_MAX_RESULTS,
+    self, StoredStep, DEFAULT_MAX_RESULTS, ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -145,8 +152,10 @@ fn preview_request() -> Value {
     })
 }
 
-/// Every paginated operation of this service, with what the fixture leaves it to
-/// report.
+/// Every paginated operation of this service whose `maxResults` member documents
+/// the shared default (or no default at all), with what the fixture leaves it to
+/// report. The two that document a default of their own are driven in
+/// [`crate::documented_default_page_size`].
 fn listings(event_id: &str) -> Vec<Listing> {
     vec![
         Listing {
@@ -324,42 +333,85 @@ async fn emulator_with_a_fixture_spanning_the_default() -> (MultiServiceRouter, 
 // ---------------------------------------------------------------------------
 
 /// The shared computation, over the whole span of what can reach it: no
-/// `maxResults` takes the default, a size inside the modelled ranges is taken as
-/// asked, a size past the default is NOT cut back (the operation whose model
-/// admits one is served it), and a size that is zero or negative is floored at
-/// one so a page always advances.
+/// `maxResults` takes the default the CALLING operation's member documents
+/// (either of the two this service's members document), a size inside the
+/// modelled ranges is taken as asked, a size past the default is NOT cut back
+/// (the operation whose model admits one is served it), and a size that is zero
+/// or negative is floored at one so a page always advances.
 #[test]
 fn the_shared_page_size_defaults_and_floors() {
     let default = default_page_size();
-    // (case, the maxResults a request carried, the page size it gets)
-    let cases: [(&str, Option<i32>, usize); 9] = [
-        ("no-maxResults-takes-the-default", None, default),
-        ("the-smallest-page-any-model-admits", Some(1), 1),
-        ("inside-every-modelled-range", Some(7), 7),
-        ("the-default-named-explicitly", Some(DEFAULT_MAX_RESULTS), default),
-        ("past-the-default", Some(DEFAULT_MAX_RESULTS + 1), default + 1),
+    let organization_default = usize::try_from(ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS)
+        .expect("the organization listings' default page size is a positive count");
+    // (case, the maxResults a request carried, the default its member
+    // documents, the page size it gets)
+    let cases: [(&str, Option<i32>, i32, usize); 12] = [
+        ("no-maxResults-takes-the-default", None, DEFAULT_MAX_RESULTS, default),
+        (
+            "no-maxResults-takes-the-default-the-organization-listings-document",
+            None,
+            ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
+            organization_default,
+        ),
+        ("the-smallest-page-any-model-admits", Some(1), DEFAULT_MAX_RESULTS, 1),
+        (
+            "the-smallest-page-any-model-admits-under-the-other-default",
+            Some(1),
+            ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
+            1,
+        ),
+        ("inside-every-modelled-range", Some(7), DEFAULT_MAX_RESULTS, 7),
+        (
+            "inside-every-modelled-range-under-the-other-default",
+            Some(7),
+            ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
+            7,
+        ),
+        (
+            "the-default-named-explicitly",
+            Some(DEFAULT_MAX_RESULTS),
+            DEFAULT_MAX_RESULTS,
+            default,
+        ),
+        (
+            "past-the-default",
+            Some(DEFAULT_MAX_RESULTS + 1),
+            DEFAULT_MAX_RESULTS,
+            default + 1,
+        ),
         // `ListAccounts` is modelled `range(min: 1, max: 1000)`, so its largest
         // page is ten times the default and must not be cut back to it.
-        ("the-largest-page-this-service-models", Some(1_000), 1_000),
-        ("zero-is-floored", Some(0), 1),
-        ("a-negative-size-is-floored", Some(-1), 1),
-        ("the-smallest-i32-is-floored", Some(i32::MIN), 1),
+        (
+            "the-largest-page-this-service-models",
+            Some(1_000),
+            DEFAULT_MAX_RESULTS,
+            1_000,
+        ),
+        ("zero-is-floored", Some(0), DEFAULT_MAX_RESULTS, 1),
+        (
+            "a-negative-size-is-floored",
+            Some(-1),
+            ORGANIZATION_LISTING_DEFAULT_MAX_RESULTS,
+            1,
+        ),
+        ("the-smallest-i32-is-floored", Some(i32::MIN), DEFAULT_MAX_RESULTS, 1),
     ];
 
-    for (case, max_results, expected) in cases {
-        let actual = state::page_size(max_results);
+    for (case, max_results, documented_default, expected) in cases {
+        let actual = state::page_size(max_results, documented_default);
         assert_eq!(
             actual, expected,
-            "case {case:?}: maxResults={max_results:?} must size a page at {expected}, got \
-             {actual}"
+            "case {case:?}: maxResults={max_results:?} with a documented default of \
+             {documented_default} must size a page at {expected}, got {actual}"
         );
     }
 }
 
-/// Every paginated operation of this service sizes its page by that one rule: a
-/// request naming no `maxResults` is served `min(default, remaining)` items —
-/// the same page as one naming the default explicitly — carries a token exactly
-/// while items remain, and is served one item when it asks for one.
+/// Every paginated operation of this service that takes the shared default sizes
+/// its page by that one rule: a request naming no `maxResults` is served
+/// `min(default, remaining)` items — the same page as one naming the default
+/// explicitly — carries a token exactly while items remain, and is served one
+/// item when it asks for one.
 #[tokio::test]
 async fn every_paginated_listing_sizes_its_page_by_the_shared_rule() {
     let (router, event_id) = emulator_with_a_fixture_spanning_the_default().await;
