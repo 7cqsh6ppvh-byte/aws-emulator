@@ -68,6 +68,11 @@ const CONTAINER: &str = "web";
 const CONTAINER_PORT: i64 = 80;
 const IMAGE: &str = "public.ecr.aws/nginx/nginx:latest";
 
+/// The memory that container is presented. A task cannot present a container more memory
+/// than the task itself carries, so a row whose task-level size would state less than this
+/// states this amount instead ([`Wanted::mib`]).
+const CONTAINER_MEMORY: i64 = 128;
+
 /// `Task$lastStatus` of a task that has started, and of one that has stopped.
 const RUNNING: &str = "RUNNING";
 const STOPPED: &str = "STOPPED";
@@ -317,7 +322,7 @@ async fn register_bridge_revision(
         "containerDefinitions": [{
             "name": CONTAINER,
             "image": IMAGE,
-            "memory": 128,
+            "memory": CONTAINER_MEMORY,
             "portMappings": [{
                 "containerPort": CONTAINER_PORT,
                 "hostPort": host_port,
@@ -585,8 +590,8 @@ async fn a_task_of_a_cluster_s_own_capacity_names_the_container_instance_that_ho
 /// the rows before it left rather than over a figure written here.
 #[derive(Debug, Clone, Copy)]
 enum Wanted {
-    /// All of the remainder but this many MiB (and at least one MiB, for a host with nothing
-    /// left at all).
+    /// All of the remainder but this many MiB (and at least the container's own memory, for
+    /// a host with nothing left at all).
     LeftLess(i64),
     /// Exactly the remainder.
     AllOfIt,
@@ -600,8 +605,8 @@ impl Wanted {
     /// The MiB a revision of this row states, given the `left` the host still has.
     fn mib(self, left: i64) -> i64 {
         match self {
-            Self::LeftLess(less) => (left - less).max(1),
-            Self::AllOfIt => left.max(1),
+            Self::LeftLess(less) => (left - less).max(CONTAINER_MEMORY),
+            Self::AllOfIt => left.max(CONTAINER_MEMORY),
             Self::MoreThanLeft(more) => left + more,
             Self::MoreThanHalf => left / 2 + 1,
         }

@@ -79,6 +79,13 @@ fn container_definition_view(stored: &ContainerDefinition) -> ContainerDefinitio
     }
 }
 
+/// Whether a container Amazon ECS stores is ESSENTIAL when the registration said nothing
+/// about it. `ContainerDefinition$essential`: "If this parameter is omitted, a container is
+/// assumed to be essential." Read where a registration renders the member it stores
+/// ([`defaulted_container_definitions`]) and wherever a stored definition is weighed by it,
+/// so the default is spelled once.
+pub const DEFAULT_CONTAINER_ESSENTIAL: bool = true;
+
 /// The `ContainerDefinition$user` Amazon ECS materialises on a task's LOG ROUTER — the
 /// container that carries a `firelensConfiguration`. The FireLens router runs as the root
 /// user, which `user` names by its uid, as the recorded registration carries it.
@@ -131,11 +138,16 @@ fn defaulted_port_mapping(mapping: &PortMapping, network_mode: &str) -> PortMapp
 /// Amazon ECS fills in at registration time filled in, so every later read of the
 /// revision reports the same rendered definition.
 ///
-/// Two members are rendered here: a port mapping's ([`defaulted_port_mapping`]), and the
-/// `user` of a LOG ROUTER. A container that carries a `firelensConfiguration` is the
-/// task's log router ("The FireLens configuration for the container. This is used to
-/// specify and configure a log router for container logs"), which Amazon ECS runs as root
-/// — [`FIRELENS_ROUTER_USER`] — so the registered definition carries that user when the
+/// Three members are rendered here: a port mapping's ([`defaulted_port_mapping`]), the
+/// `essential` flag every container of the task is weighed by, and the `user` of a LOG
+/// ROUTER. `ContainerDefinition$essential`: "If this parameter is omitted, a container is
+/// assumed to be essential" — the stored definition carries the RESOLVED value
+/// ([`DEFAULT_CONTAINER_ESSENTIAL`]), so a read of the revision reports which containers
+/// its task cannot live without instead of leaving each client to apply the default
+/// itself. A container that carries a `firelensConfiguration` is the task's log router
+/// ("The FireLens configuration for the container. This is used to specify and configure a
+/// log router for container logs"), which Amazon ECS runs as root —
+/// [`FIRELENS_ROUTER_USER`] — so the registered definition carries that user when the
 /// caller named none. Nothing else is invented for a member the caller left out.
 pub fn defaulted_container_definitions(
     containers: &[ContainerDefinition],
@@ -150,6 +162,7 @@ pub fn defaulted_container_definitions(
                     .map(|mapping| defaulted_port_mapping(mapping, network_mode))
                     .collect()
             }),
+            essential: Some(container.essential.unwrap_or(DEFAULT_CONTAINER_ESSENTIAL)),
             user: match (&container.user, &container.firelens_configuration) {
                 (Some(user), _) => Some(user.clone()),
                 (None, Some(_)) => Some(FIRELENS_ROUTER_USER.to_string()),
@@ -220,8 +233,10 @@ impl TaskDefinitionRecord {
     /// type is reported when the revision's parameters meet that launch type's documented
     /// requirements — Fargate needs `awsvpc` ("For Amazon ECS tasks on Fargate, the awsvpc
     /// network mode is required") plus task-level `cpu` and `memory` ("This field is
-    /// required for Fargate"); `awsvpc` is in turn not available to the external
-    /// (on-premises) launch type; EC2 supports every network mode ("For Amazon ECS tasks on
+    /// required for Fargate"); the external (on-premises) launch type has neither `awsvpc`
+    /// networking nor the service-to-service networking a NAMED port mapping is addressed
+    /// through ([`TaskDefinitionRecord::names_a_port_mapping`]); EC2 supports every network
+    /// mode ("For Amazon ECS tasks on
     /// Amazon EC2 Linux instances, any network mode can be used"); and
     /// Fargate additionally
     /// needs a principal for every image fetch the revision's containers need authenticating
@@ -249,7 +264,7 @@ impl TaskDefinitionRecord {
                 // account, whatever network mode it declares ("For Amazon ECS tasks on
                 // Amazon EC2 Linux instances, any network mode can be used").
                 "EC2" => true,
-                "EXTERNAL" => !awsvpc,
+                "EXTERNAL" => !awsvpc && !self.names_a_port_mapping(),
                 "FARGATE" => {
                     awsvpc
                         && self.cpu.is_some()
@@ -279,6 +294,28 @@ impl TaskDefinitionRecord {
     /// no network mode is specified, the default is `bridge`").
     pub fn runs_awsvpc(&self) -> bool {
         self.network_mode == NETWORK_MODE_AWSVPC
+    }
+
+    /// Whether a container of this revision NAMES a port mapping of its own.
+    ///
+    /// `PortMapping$name` is "the name that you use in the `serviceConnectConfiguration` and
+    /// the `vpcLatticeConfigurations` of a service" — a mapping is given one so that the
+    /// service-to-service networking Amazon ECS operates can address it. That networking is
+    /// served to tasks on capacity Amazon Web Services runs, not to the on-premises
+    /// instances the EXTERNAL launch type places on, so a revision naming a mapping is one
+    /// those instances cannot run it as registered: RECORDED behaviour is that such a
+    /// revision reports EC2 alone where an otherwise identical one reports the external
+    /// launch type beside it.
+    pub fn names_a_port_mapping(&self) -> bool {
+        self.container_definitions
+            .iter()
+            .flat_map(|container| container.port_mappings.iter().flatten())
+            .any(|mapping| {
+                mapping
+                    .name
+                    .as_deref()
+                    .is_some_and(|name| !name.trim().is_empty())
+            })
     }
 
     /// Whether this revision was validated against the capacity Amazon ECS provisions and

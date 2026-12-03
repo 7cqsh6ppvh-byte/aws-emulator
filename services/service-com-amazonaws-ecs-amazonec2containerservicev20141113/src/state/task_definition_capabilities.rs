@@ -10,9 +10,12 @@
 //! container by container and feature by feature, then the ones the revision as a whole
 //! needs — the task role's, the execution role's image pull, the task-networking pair and
 //! the Docker remote-API version the startup-ordering feature is served by last. A
-//! capability two features need is reported ONCE, where it was first derived.
+//! capability two features need is reported ONCE, where it was first derived — and a
+//! feature that needs the container runtime's API at a version another feature of the same
+//! revision does not need carries its own entry, one per version a feature really needs.
 
 use super::*;
+use crate::ops::types::LinuxParameters;
 
 /// The capability a container instance publishes when its agent can authenticate an image
 /// pull against Amazon ECR, as the agent publishes it (Amazon ECS Developer Guide, the
@@ -61,6 +64,29 @@ pub const ATTRIBUTE_CONTAINER_ORDERING: &str = "ecs.capability.container-orderin
 /// responses pair it with.
 pub const ATTRIBUTE_DOCKER_REMOTE_API_1_29: &str =
     "com.amazonaws.ecs.capability.docker-remote-api.1.29";
+
+/// The Docker remote-API version that carries the two `linuxParameters` members the model
+/// maps onto the mount options a container runtime grew together
+/// ([`needs_tmpfs_or_shared_memory`]): `LinuxParameters$tmpfs` "maps to the `--tmpfs`
+/// option to docker run" and `LinuxParameters$sharedMemorySize` "maps to the `--shm-size`
+/// option to docker run", both of which that runtime's API serves from 1.22 on — so a
+/// container declaring either needs an instance speaking at least that version.
+pub const ATTRIBUTE_DOCKER_REMOTE_API_1_22: &str =
+    "com.amazonaws.ecs.capability.docker-remote-api.1.22";
+
+/// Whether `parameters` asks for either of the two mount features the Docker remote API
+/// carries only from the version [`ATTRIBUTE_DOCKER_REMOTE_API_1_22`] names: a `tmpfs`
+/// mount, or a size for the container's `/dev/shm` volume
+/// (`LinuxParameters$sharedMemorySize`). An EMPTY `tmpfs` list mounts nothing, so it asks
+/// for no such version, the same reading taken of every other list a feature is derived
+/// from.
+fn needs_tmpfs_or_shared_memory(parameters: &LinuxParameters) -> bool {
+    parameters.shared_memory_size.is_some()
+        || parameters
+            .tmpfs
+            .as_ref()
+            .is_some_and(|mounts| !mounts.is_empty())
+}
 
 /// Whether `container` declares the ORDER its task's containers start and stop in: a
 /// dependency on another container of the same task (`ContainerDefinition$dependsOn`), or
@@ -112,6 +138,16 @@ pub(super) fn container_required_attributes(
     }
     if declares_startup_ordering(container) {
         require(out, ATTRIBUTE_CONTAINER_ORDERING.to_string());
+    }
+    // A container that asks for a tmpfs mount or a `/dev/shm` of its own needs an instance
+    // speaking the API version those mounts arrived in
+    // ([`ATTRIBUTE_DOCKER_REMOTE_API_1_22`]).
+    if container
+        .linux_parameters
+        .as_ref()
+        .is_some_and(needs_tmpfs_or_shared_memory)
+    {
+        require(out, ATTRIBUTE_DOCKER_REMOTE_API_1_22.to_string());
     }
     if let Some(logging) = container.log_configuration.as_ref() {
         // Configuring a log driver at all needs the Docker remote-API version that
@@ -195,6 +231,8 @@ impl TaskDefinitionRecord {
     /// [`ATTRIBUTE_ENV_FILES_S3`]; a privileged container needs
     /// [`ATTRIBUTE_PRIVILEGED_CONTAINER`]; a `firelensConfiguration` needs the log-router
     /// capability of the router kind it names ([`ATTRIBUTE_FIRELENS_PREFIX`]); a
+    /// `linuxParameters` that mounts a `tmpfs` or sizes the container's `/dev/shm` needs
+    /// the API version those mounts arrived in ([`ATTRIBUTE_DOCKER_REMOTE_API_1_22`]); a
     /// `taskRoleArn` needs [`ATTRIBUTE_TASK_IAM_ROLE`]; a container the agent PROBES
     /// (`healthCheck`) needs [`ATTRIBUTE_CONTAINER_HEALTH_CHECK`]; one whose start or stop
     /// waits on another container of the task ([`declares_startup_ordering`]) needs
@@ -210,9 +248,10 @@ impl TaskDefinitionRecord {
     /// vocabulary.
     ///
     /// Reported in the order the derivation takes them (see the module docs) and
-    /// deduplicated, so a revision reads back one entry per capability. A revision that
-    /// declares no such feature requires nothing and the member stays ABSENT (`None`)
-    /// rather than reporting an empty list.
+    /// deduplicated, so a revision reads back one entry per capability, and one Docker
+    /// remote-API entry per API VERSION a feature of it needs. A revision that declares no
+    /// such feature requires nothing and the member stays ABSENT (`None`) rather than
+    /// reporting an empty list.
     pub fn requires_attributes(&self) -> Option<Vec<Attribute>> {
         let mut names = Vec::new();
         let has_execution_role = self.execution_role_arn.is_some();

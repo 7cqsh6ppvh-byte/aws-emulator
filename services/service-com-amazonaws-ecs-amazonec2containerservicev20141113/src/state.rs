@@ -705,6 +705,11 @@ pub use reported_timestamps::*;
 mod task_definition_records;
 pub use task_definition_records::*;
 
+/// The NAMES a task-definition registration's own members may carry — a volume's and a
+/// port mapping's — and what a value outside them is refused for.
+mod task_definition_names;
+pub use task_definition_names::*;
+
 /// The features a registration that REQUIRES Fargate may not declare, because Fargate
 /// capacity provides nothing for them.
 mod fargate_features;

@@ -7,8 +7,9 @@
 //! them is the service's: how a value is READ as the number of units it stands for
 //! ([`cpu_units`], [`memory_mib`]), which pairs of them Fargate has a configuration for
 //! ([`FARGATE_TASK_SIZES`]), the floor Windows containers on Fargate add to that catalog
-//! ([`MIN_WINDOWS_FARGATE_CPU_UNITS`]), and the range the ephemeral storage a task asks
-//! for admits ([`EPHEMERAL_STORAGE_SIZE_RANGE_GIB`]).
+//! ([`MIN_WINDOWS_FARGATE_CPU_UNITS`]), what its own containers may ask of a task's size
+//! ([`container_task_size_violation`]), and the range the ephemeral
+//! storage a task asks for admits ([`EPHEMERAL_STORAGE_SIZE_RANGE_GIB`]).
 //!
 //! Spelled ONCE here for every operation that carries a task size: the registration that
 //! stores one, and the placement that overrides one.
@@ -296,6 +297,27 @@ pub fn fargate_task_size_violation(cpu: &str, memory: &str, os_family: &str) -> 
 /// that setting names it.
 const CPU_MEMBER: &str = "cpu";
 
+/// The CPU units a task-level `cpu` may name, as `RegisterTaskDefinition$cpu` publishes the
+/// range: "Supported values are between `128` CPU units (`0.125` vCPUs) and `196608` CPU
+/// units (`192` vCPUs)." The member is the task's own size whatever launch type runs it, so
+/// the range is weighed for every registration that declares one.
+pub const TASK_CPU_UNITS_RANGE: (i64, i64) = (128, 196608);
+
+/// The refusal a task-level `cpu` earns when it names a number of CPU units outside
+/// [`TASK_CPU_UNITS_RANGE`], or `None` when it names one inside it.
+///
+/// A registration that declares no `cpu` has none to weigh — "If you do not specify a
+/// value, the parameter is ignored" — and so does one whose value spells no number of units
+/// at all ([`cpu_units`]), which the rules about what a size NAMES answer for
+/// ([`fargate_task_size_violation`]). A value outside the range names a task size Amazon
+/// ECS offers on no launch type, which is a setting of the task that names nothing
+/// ([`invalid_task_setting_message`]).
+pub fn task_cpu_range_violation(cpu: Option<&str>) -> Option<String> {
+    let units = cpu_units(cpu?)?;
+    let (min, max) = TASK_CPU_UNITS_RANGE;
+    (!(min..=max).contains(&units)).then(|| invalid_task_setting_message(CPU_MEMBER))
+}
+
 /// The smallest task `cpu`, in CPU units, a WINDOWS container on Fargate runs at.
 ///
 /// The Fargate task sizes above are the whole catalog for Linux; Windows containers on
@@ -362,6 +384,81 @@ pub fn ephemeral_storage_violation(storage: Option<&EphemeralStorage>) -> Option
     }
     if storage.size_in_gi_b > max {
         return Some(ephemeral_storage_size_message("most", max));
+    }
+    None
+}
+
+/// `ClientException$message` for a revision whose CONTAINERS reserve more CPU between them
+/// than the task they belong to carries: Amazon ECS names the member, quoted as the model
+/// spells it, at both levels — the one the caller has to lower and the one it is weighed
+/// against — and echoes neither reservation.
+pub fn container_sum_exceeds_task_message(member: &str) -> String {
+    format!(
+        "The sum of all container '{member}' values cannot be greater than the value of \
+         the task '{member}'."
+    )
+}
+
+/// `ClientException$message` for ONE container that is presented more memory than its whole
+/// task carries: Amazon ECS names the member and the container the caller has to lower it
+/// on, and echoes neither amount.
+pub fn container_memory_exceeds_task_message(member: &str, container_name: &str) -> String {
+    format!("The '{member}' setting for container '{container_name}' is greater than for the task.")
+}
+
+/// The CPU units one container of a revision reserves — `ContainerDefinition$cpu`, "The
+/// number of `cpu` units reserved for the container", which is a count rather than an
+/// optional member, so a container that reserves none reserves zero of them.
+fn reserved_cpu_units(container: &ContainerDefinition) -> i64 {
+    i64::from(container.cpu)
+}
+
+/// The refusal a registration earns when the TASK-LEVEL size it declares is smaller than
+/// what its containers ask of it, or `None` when they fit in it — and when the task declares
+/// no size of its own, which leaves nothing for them to fit in.
+///
+/// Two rules, one per resource, weighed in the order a container definition declares the
+/// members:
+///
+/// * CPU is weighed over the whole list. `ContainerDefinition$cpu`: "the only requirement is
+///   that the total amount of CPU reserved for all containers within a task be lower than
+///   the task-level `cpu` value" — so what crosses the task's size is the SUM of the
+///   containers' reservations, and the refusal names no one container
+///   ([`container_sum_exceeds_task_message`]).
+/// * memory is weighed container by container. `ContainerDefinition$memory` is "The amount
+///   (in MiB) of memory to PRESENT to the container", which a task cannot present more of
+///   than it holds, so each container is weighed on its own and the refusal names the one
+///   that crossed it ([`container_memory_exceeds_task_message`]), in the order the list
+///   declares them. A container's soft `memoryReservation` is weighed where the rules about
+///   one container's own values are ([`container_reservation_violation`]).
+///
+/// Each resource is compared in the units the task-level value stands for ([`cpu_units`],
+/// [`memory_mib`]), so a size spelled in vCPUs or GB is weighed as the count it converts to;
+/// a task-level value that spells no count at all is left to the rule that refuses it for
+/// that ([`fargate_task_size_violation`], [`invalid_task_setting_message`]).
+pub fn container_task_size_violation(
+    task_cpu: Option<&str>,
+    task_memory: Option<&str>,
+    containers: &[ContainerDefinition],
+) -> Option<String> {
+    if let Some(task_cpu) = task_cpu.and_then(cpu_units) {
+        let reserved: i64 = containers.iter().map(reserved_cpu_units).sum();
+        if reserved > task_cpu {
+            return Some(container_sum_exceeds_task_message("cpu"));
+        }
+    }
+    if let Some(task_memory) = task_memory.and_then(memory_mib) {
+        for container in containers {
+            if container
+                .memory
+                .is_some_and(|memory| i64::from(memory) > task_memory)
+            {
+                return Some(container_memory_exceeds_task_message(
+                    "memory",
+                    container.name.as_deref().unwrap_or_default(),
+                ));
+            }
+        }
     }
     None
 }

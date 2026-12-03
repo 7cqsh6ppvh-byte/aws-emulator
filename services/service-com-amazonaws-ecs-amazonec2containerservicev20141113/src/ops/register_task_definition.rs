@@ -403,6 +403,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // "Supported values are between 128 CPU units (0.125 vCPUs) and 196608 CPU units
+        // (192 vCPUs)" — a task-level `cpu` outside that range names a task size Amazon ECS
+        // runs on no launch type ([`crate::state::task_cpu_range_violation`]), so it is
+        // weighed for every registration that declares one, after the pair a Fargate
+        // registration is looked up by.
+        if let Some(message) = crate::state::task_cpu_range_violation(input.cpu.as_deref()) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The total amount, in GiB, of ephemeral storage to set for the task. The
         // minimum supported value is 21 GiB and the maximum supported value is 200 GiB" —
         // a size outside that range names an amount Amazon ECS can provision for no task,
@@ -602,6 +616,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A port mapping is addressed BY NAME from a service's Service Connect and VPC
+        // Lattice configurations, and its own member documents the characters that name
+        // admits, so a mapping named outside them can be addressed by nothing
+        // ([`crate::state::port_mapping_name_violation`]). Weighed over the whole list,
+        // before any revision is allocated.
+        if let Some(message) = crate::state::port_mapping_name_violation(
+            &input.container_definitions,
+            &network_mode,
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // Amazon ECS pulls an image a registry serves only to an authenticated principal
         // AS the task execution role ([`crate::state::needs_execution_role_to_pull`]), and
         // a Fargate task runs on capacity Amazon ECS owns — there is no container instance
@@ -632,13 +663,34 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The rules about the container list that are not about ONE container's own
-        // values: the members whose values the Amazon ECS agent fetches on the task's
+        // values: what the containers may ask of the TASK's own size, the members whose
+        // values the Amazon ECS agent fetches on the task's
         // behalf and so need the task execution role, the log driver that only delivers
         // to a log router some container of the list provides, and a resource limit whose
         // soft half may not cross its hard one
         // ([`crate::state::container_credential_violation`]). Checked here, before any
         // revision is allocated, so a registration Amazon ECS refuses advances the
         // family's revision counter by nothing.
+        //
+        // A task that declares a `cpu` or a `memory` of its own is the size its containers
+        // ask out of: `ContainerDefinition$cpu`'s "the only requirement is that the total
+        // amount of CPU reserved for all containers within a task be lower than the
+        // task-level `cpu` value", and the `memory` "to PRESENT to the container", which no
+        // container can be presented more of than its whole task holds
+        // ([`crate::state::container_task_size_violation`]).
+        if let Some(message) = crate::state::container_task_size_violation(
+            input.cpu.as_deref(),
+            input.memory.as_deref(),
+            &input.container_definitions,
+        ) {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         let credential_views: Vec<crate::state::ContainerCredentials<'_>> = input
             .container_definitions
             .iter()
@@ -702,6 +754,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
+        }
+
+        // A volume is reached by NAME from the `mountPoints` of a container, and its own
+        // member documents the characters that name admits ("Up to 255 letters (uppercase
+        // and lowercase), numbers, underscores, and hyphens are allowed"), so a volume
+        // named with anything else names nothing a container could mount
+        // ([`crate::state::volume_name_violation`]). Weighed here, before any revision is
+        // allocated, so a registration Amazon ECS refuses advances the family's revision
+        // counter by nothing.
+        if let Some(message) =
+            crate::state::volume_name_violation(input.volumes.as_deref().unwrap_or_default())
+        {
+            return Err(RegisterTaskDefinitionErrorModeled::ClientException(
+                ClientException {
+                    message: Some(message),
+                },
+            )
+            .into());
         }
 
         // A volume that mounts an FSx for Windows File Server file system joins that file

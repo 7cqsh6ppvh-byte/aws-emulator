@@ -1944,7 +1944,7 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                     managed_agents: Vec::new(),
                     // `ContainerDefinition$essential`: "If this parameter is omitted, a
                     // container is assumed to be essential."
-                    essential: container.essential.unwrap_or(true),
+                    essential: container.essential.unwrap_or(DEFAULT_CONTAINER_ESSENTIAL),
                     depends_on: container.depends_on.clone().unwrap_or_default(),
                     // The health check the REVISION declared, copied onto the container it
                     // is of, so the probes a task's container answers are the ones the

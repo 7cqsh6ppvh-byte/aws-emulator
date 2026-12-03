@@ -45,8 +45,10 @@ const MAX_DOCUMENTED_CPU_SHARE: i32 = 262_144;
 
 /// A task-level `memory`, carried by every plain registration here so that the
 /// container-level "memory or memoryReservation is required" rule is satisfied
-/// independently of the reservation values a row is about.
-const TASK_MEMORY: &str = "512";
+/// independently of the reservation values a row is about — and at least as large as the
+/// largest amount any row presents its container, since a task cannot present a container
+/// more memory than the task itself carries.
+const TASK_MEMORY: &str = "2048";
 
 /// One row of the out-of-range table: the reservation members a container definition
 /// carries, the member that is out of range and so the one the refusal must name, and the
