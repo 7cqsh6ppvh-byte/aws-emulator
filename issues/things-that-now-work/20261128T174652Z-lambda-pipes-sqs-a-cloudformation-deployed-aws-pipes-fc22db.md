@@ -40,3 +40,44 @@ Actual (emulator): the positive-control poll returns no messages for its whole w
 3. sqs.send_message(QueueUrl=SourceQueueGoodUrl, MessageBody='{"marker":"<good-marker>"}').
 4. Poll sqs.receive_message(QueueUrl=ResultQueueGoodUrl, MaxNumberOfMessages=10, WaitTimeSeconds=5) for up to 150 s -> expect a body with marker == <good-marker>; emulator yields nothing and the check times out here.
 5. (Unreached) pipes.create_pipe(Name=<bad>, RoleArn=PipeRoleBadArn, Source=SourceQueueBadArn, SourceParameters={"SqsQueueParameters":{"BatchSize":1}}, Target=ForwarderFunctionBadArn, TargetParameters={"LambdaFunctionParameters":{"InvocationType":"REQUEST_RESPONSE"}}); poll pipes.describe_pipe for CurrentState in {RUNNING, START_FAILED, CREATE_FAILED}; send a message to SourceQueueBadUrl; assert nothing arrives on ResultQueueBadUrl and ApproximateNumberOfMessages >= 1 on SourceQueueBadUrl.
+
+## Resolution
+
+NOT REPRODUCIBLE as reported, coverage added. The non-delivery this report names — a
+template-provisioned pipe that reports healthy and performs no source receive and no target
+invocation — was NOT found in any configuration the report's own scenario can be driven in, and
+nothing in this change repairs a data-plane defect, so a later reader should not take the pipes
+data plane as having been repaired here.
+
+What was driven, and what each leg answered:
+
+1. The report's whole deployment — four queues, one function execution role granting
+   `sqs:SendMessage` on both result queues beside `logs:*`, two inline-`ZipFile` python3.12
+   forwarders, the two pipe execution roles, and the well-permissioned leg's `AWS::Pipes::Pipe`
+   whose `Name` the declaration leaves for CloudFormation to compute — deploys to
+   `CREATE_COMPLETE`, the declared pipe rests `RUNNING`, the record sent to its source reaches
+   the Lambda target and the marker the handler forwards reads back off the result queue, and
+   the record is consumed from the source. The under-permissioned pipe created afterwards
+   through `CreatePipe` over the same stack's resources rests in a terminal startup state,
+   forwards nothing, and leaves its record available on its own source with nothing in flight —
+   which is the differential the scenario's negative leg grades.
+2. That holds across every axis the report leaves open, each a row of
+   `core/router/tests/all/cfn_declared_pipe_delivery_whatever_the_template_states.rs`: the
+   template's own language (a JSON body and a YAML body with `!Ref`/`!GetAtt` short forms and
+   the handler as a `|` block scalar), which resources the template names (none, the roles only,
+   all of them), the Region, the `Timeout` the declaration gives the function (absent, 30, and
+   the smallest the model allows), the form of the handler a client writes (a module-level
+   client with a defensive batch reading and its own logging, a per-invocation regional client),
+   and whether the under-permissioned pipe is already polling and being refused while the
+   positive control is observed.
+3. Nothing in those rows reads the delivering pipe between the send and the delivery, and the
+   result queue is watched with the same `WaitTimeSeconds` long poll the scenario uses with each
+   message deleted, so a pipe that moved records only while a client described it, or a delivery
+   only a short poll could see, would fail them.
+
+The check's own replay key is unchanged: a harness `Timeout` with no assertion reached, which
+reports no status, code, message or member that differs — the replay carries no step-level
+evidence of which leg stalls, and every leg the scenario drives is served and asserted green by
+the suite this change adds, beside the started-emulator suite
+`core/router/tests/all/pipes_deployed_sqs_source_lambda_target.rs` that already pins the same
+declared SQS-source/Lambda-target chain on the emulator a client starts.
