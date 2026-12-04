@@ -12,8 +12,9 @@
 //! `ValidationException {Message: ErrorMessage}`, `httpError` 400). The prose is the AWS
 //! validation envelope — `1 validation error detected: Value at '<member path>' failed
 //! to satisfy constraint: <the requirement>` — which names the member path in lowerCamel
-//! as the wire names it, restates the constraint it failed, and does NOT quote the
-//! rejected value back.
+//! as the wire names it, restates the constraint it failed, and carries NO value token
+//! between `Value` and `at` — neither the rejected value nor a placeholder for the value an
+//! absent member did not send.
 //!
 //! The recorded refusals this rule was derived from are two rows of the table below
 //! (`authenticationMaterialType` and `provisioningType`); the rest span the class the
@@ -344,9 +345,9 @@ async fn a_constraint_refusal_is_the_modelled_validation_exception() {
             );
         } else {
             assert!(
-                message.contains(&format!("Value null at '{}'", case.member_path)),
-                "case {label:?}: an absent member is stated as \"Value null at '<member>'\", \
-                 got {message:?}"
+                message.contains(&format!("Value at '{}'", case.member_path)),
+                "case {label:?}: an absent member is stated as \"Value at '<member>'\", with no \
+                 value token standing in for the value it did not send, got {message:?}"
             );
         }
     }

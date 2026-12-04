@@ -72,27 +72,36 @@
 //! # How this service words a refusal
 //!
 //! The sentence is the framework's own envelope — `N validation error(s) detected:
-//! Value at '<member path>' failed to satisfy constraint: <the requirement>` — with the
-//! REJECTED VALUE left out of the clause ([`stated`]). Managed integrations states a
-//! refused member and the requirement it failed and does not quote back what was sent:
-//! both refusals recorded from the service — an out-of-set value on
-//! `CreateManagedThing`'s `authenticationMaterialType` and on
-//! `CreateProvisioningProfile`'s `provisioningType`, neither member `@sensitive` — carry
-//! the clause without it. It is also the only safe wording here, because most of this
-//! service's constrained input members ARE `@sensitive` (`Owner`,
-//! `AuthenticationMaterial`, `SerialNumber`, `Brand`, `Model`, `Classification`, `Tags`,
-//! `CaCertificate`, …), and an error body must not publish a value the model marks so.
+//! Value at '<member path>' failed to satisfy constraint: <the requirement>` — with NO
+//! VALUE TOKEN between `Value` and `at`, whatever the violated constraint ([`clause`],
+//! [`stated`]). Managed integrations states a refused member and the requirement it failed
+//! and nothing of the value: the refusals recorded from the service — out-of-set values on
+//! `CreateManagedThing`'s `authenticationMaterialType`, on
+//! `CreateProvisioningProfile`'s `provisioningType` and on `SendConnectorEvent`'s
+//! `operation`, none of those members `@sensitive` — carry the clause without the value
+//! that was sent, and a recorded refusal of an absent `@required` member
+//! (`SendManagedThingCommand`'s `endpoints`) carries it without a placeholder standing in
+//! for the value that was not. That matters because the framework writes the literal
+//! `null` in that position for a member that was absent, which is a token no request sent
+//! and no recorded refusal states. Leaving the token out is also the only safe wording
+//! here, because most of this service's constrained input members ARE `@sensitive`
+//! (`Owner`, `AuthenticationMaterial`, `SerialNumber`, `Brand`, `Model`, `Classification`,
+//! `Tags`, `CaCertificate`, …), and an error body must not publish a value the model marks
+//! so.
 //!
 //! An enum clause states a MEMBERSHIP and an ORDER. The membership is the model's,
 //! always. The order is not: it is a property of the ENUM that the public model does not
 //! carry, and the only source for it is the order this service's refusals are recorded
-//! stating. Both enums whose refusal is recorded list their values in an order no order
+//! stating. Every enum whose refusal is recorded lists its values in an order no order
 //! derivable from the model reproduces — `AuthMaterialType`, which the model declares as
 //! `[CUSTOM_PROTOCOL_QR_BAR_CODE, WIFI_SETUP_QR_BAR_CODE, ZWAVE_QR_BAR_CODE,
 //! ZIGBEE_QR_BAR_CODE, DISCOVERED_DEVICE, PRE_ONBOARDED_CLOUD]`, is listed
 //! `[PRE_ONBOARDED_CLOUD, ZIGBEE_QR_BAR_CODE, ZWAVE_QR_BAR_CODE, WIFI_SETUP_QR_BAR_CODE,
-//! DISCOVERED_DEVICE, CUSTOM_PROTOCOL_QR_BAR_CODE]`, and `ProvisioningType`, declared
-//! `[FLEET_PROVISIONING, JITR]`, is listed `[JITR, FLEET_PROVISIONING]`. So the listing is
+//! DISCOVERED_DEVICE, CUSTOM_PROTOCOL_QR_BAR_CODE]`; `ProvisioningType`, declared
+//! `[FLEET_PROVISIONING, JITR]`, is listed `[JITR, FLEET_PROVISIONING]`; and
+//! `ConnectorEventOperation`, declared `[DEVICE_COMMAND_RESPONSE, DEVICE_DISCOVERY,
+//! DEVICE_EVENT, DEVICE_COMMAND_REQUEST]`, is listed `[DEVICE_DISCOVERY, DEVICE_EVENT,
+//! DEVICE_COMMAND_REQUEST, DEVICE_COMMAND_RESPONSE]`. So the listing is
 //! recorded per enum ([`VALUE_LISTINGS`], [`listed`]) beside the ONE renderer every
 //! enum-constrained member of every operation reaches ([`clause`]), rather than in a
 //! handler or per operation.
@@ -105,7 +114,7 @@
 //! enum whose membership the model changes stops matching a stale listing and states the
 //! model's order rather than an outdated set. An enum with no recorded listing keeps the
 //! order the member schema carries, which is the model's declaration order: no order over
-//! the model reproduces both recorded listings — reversing the declaration gives the
+//! the model reproduces the recorded listings — reversing the declaration gives the
 //! two-value one but lists `DISCOVERED_DEVICE` second where the recording lists it fifth,
 //! and a hashed set's bucket order (`java.util.HashSet` over `[FLEET_PROVISIONING, JITR]`)
 //! iterates `FLEET_PROVISIONING` first where the recording lists `JITR` first — so there
@@ -428,15 +437,22 @@ fn validation_exception(
 }
 
 /// One violation's clause as this service states it: the framework's own clause
-/// ([`Violation::message`]) with the rejected value lifted out of its opening, so only
-/// `Value '<what was sent>' at` becomes `Value at`. See the module docs for why this
-/// service does not quote the value back.
+/// ([`Violation::message`]) with the VALUE TOKEN lifted out of its opening, so whatever the
+/// framework interpolated between `Value` and `at` becomes `Value at`. See the module docs
+/// for why this service does not quote the value back.
+///
+/// The framework's opening carries a value token for EVERY class it words: the echo of what
+/// was sent where a constraint rejected a value, and the placeholder `null` where the
+/// violation is a `@required` member that was absent and so has no value at all. Neither is
+/// stated here — an absent member is a member this service names with the requirement it
+/// failed, and `null` is a value no request sent.
 ///
 /// The replaced text is built from the SAME two fields the framework's renderer
-/// interpolated, so it matches the echo whatever the value holds — including the elided
+/// interpolated, so it matches the opening whatever the value holds — including the elided
 /// rendering a long value is stored as — and the ONE replacement is confined to this
-/// clause's own opening. A violation with no value to echo (a `@required` member absent)
-/// is left exactly as the framework words it.
+/// clause's own opening. A clause the framework already words without a value token (a
+/// `@sensitive` member's) is left exactly as it words it, because the opening built here
+/// does not occur in it.
 fn clause(violation: &Violation) -> String {
     // A pattern clause quotes the expression this service PUBLISHES and an enum clause
     // lists the value set in the order THIS SERVICE lists that enum's values; every other
@@ -444,14 +460,13 @@ fn clause(violation: &Violation) -> String {
     let restated = restated(violation);
     let violation = restated.as_ref().unwrap_or(violation);
     let clause = violation.message();
-    match violation.value.as_deref() {
-        Some(value) => clause.replacen(
-            &format!("Value '{value}' at '{}'", violation.path),
-            &format!("Value at '{}'", violation.path),
-            1,
-        ),
-        None => clause,
-    }
+    let echoed = match violation.value.as_deref() {
+        // A value a constraint rejected: the framework quotes it back.
+        Some(value) => format!("Value '{value}' at '{}'", violation.path),
+        // No value: the framework writes its `null` placeholder in the same position.
+        None => format!("Value null at '{}'", violation.path),
+    };
+    clause.replacen(&echoed, &format!("Value at '{}'", violation.path), 1)
 }
 
 /// The order this service states an enum's admitted values in, for the enums whose
@@ -486,6 +501,14 @@ const VALUE_LISTINGS: &[&[&str]] = &[
     // `ProvisioningType` (`CreateProvisioningProfile.ProvisioningType`), which the model
     // declares `[FLEET_PROVISIONING, JITR]`.
     &["JITR", "FLEET_PROVISIONING"],
+    // `ConnectorEventOperation` (`SendConnectorEvent.Operation`), which the model declares
+    // `[DEVICE_COMMAND_RESPONSE, DEVICE_DISCOVERY, DEVICE_EVENT, DEVICE_COMMAND_REQUEST]`.
+    &[
+        "DEVICE_DISCOVERY",
+        "DEVICE_EVENT",
+        "DEVICE_COMMAND_REQUEST",
+        "DEVICE_COMMAND_RESPONSE",
+    ],
 ];
 
 /// The same violation with the FACT its clause states put the way this service states it,

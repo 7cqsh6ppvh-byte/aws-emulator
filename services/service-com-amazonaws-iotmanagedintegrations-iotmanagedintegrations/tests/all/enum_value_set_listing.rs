@@ -10,8 +10,8 @@
 //! member, the operation or the request: one enum states one ordered set wherever it is
 //! reached, whichever value offended it and however often it is asked.
 //!
-//! The rows span what the rule generalises over: both enums with a published listing and
-//! ten without, set sizes from one value to eleven, values in SCREAMING_SNAKE and in
+//! The rows span what the rule generalises over: all three enums with a published listing
+//! and ten without, set sizes from one value to eleven, values in SCREAMING_SNAKE and in
 //! lowercase, members bound to the body, to a URI label and to the query string, a member
 //! nested inside a structure, operations that are implemented and ones still scaffolded,
 //! and two enums reached through members of the SAME wire name (`authenticationMaterialType`
@@ -32,7 +32,7 @@ use crate::enum_value_set_rendering::{call, emulator, refusal_message, stated_va
 const OUTSIDE_EVERY_VALUE_SET: &str = "NOT_A_REAL_VALUE";
 
 // ---------------------------------------------------------------------------------------
-// The two enums this service is recorded publishing a listing for
+// The enums this service is recorded publishing a listing for
 // ---------------------------------------------------------------------------------------
 
 /// `AuthMaterialType`, declared `[CUSTOM_PROTOCOL_QR_BAR_CODE, WIFI_SETUP_QR_BAR_CODE,
@@ -64,6 +64,24 @@ const PROVISIONING_TYPE_LISTED: &[&str] = &["JITR", "FLEET_PROVISIONING"];
 
 /// `ProvisioningType` as the model declares it.
 const PROVISIONING_TYPE_DECLARED: &[&str] = &["FLEET_PROVISIONING", "JITR"];
+
+/// `ConnectorEventOperation`, declared `[DEVICE_COMMAND_RESPONSE, DEVICE_DISCOVERY,
+/// DEVICE_EVENT, DEVICE_COMMAND_REQUEST]` and listed by this service in the order below,
+/// which is the one its recorded refusal states.
+const CONNECTOR_EVENT_OPERATION_LISTED: &[&str] = &[
+    "DEVICE_DISCOVERY",
+    "DEVICE_EVENT",
+    "DEVICE_COMMAND_REQUEST",
+    "DEVICE_COMMAND_RESPONSE",
+];
+
+/// The same four values as the MODEL declares them.
+const CONNECTOR_EVENT_OPERATION_DECLARED: &[&str] = &[
+    "DEVICE_COMMAND_RESPONSE",
+    "DEVICE_DISCOVERY",
+    "DEVICE_EVENT",
+    "DEVICE_COMMAND_REQUEST",
+];
 
 // ---------------------------------------------------------------------------------------
 // The enums this service publishes no listing for: the clause states the model's order
@@ -199,6 +217,18 @@ async fn an_enum_clause_lists_the_values_in_the_order_this_service_lists_them() 
             member_path: "provisioningType",
             listed: PROVISIONING_TYPE_LISTED,
             declared: PROVISIONING_TYPE_DECLARED,
+        },
+        // A third published listing, on a member bound to the body of an operation whose
+        // resource is named by a URI label: the listing is a fact about the enum, so it is
+        // stated whether or not that label names a connector this emulator holds.
+        Row {
+            case: "SendConnectorEvent/operation (a published listing)",
+            method: "POST",
+            path: "/connector-event/connector-one".to_string(),
+            body: Some(json!({"Operation": OUTSIDE_EVERY_VALUE_SET})),
+            member_path: "operation",
+            listed: CONNECTOR_EVENT_OPERATION_LISTED,
+            declared: CONNECTOR_EVENT_OPERATION_DECLARED,
         },
         // A second enum on the operation of the first row, with no published listing: the
         // listing belongs to the enum, not to the operation that reached it.
@@ -377,6 +407,14 @@ async fn one_out_of_set_member_is_refused_with_the_whole_sentence() {
             })),
             "role",
             ROLE_DECLARED,
+        ),
+        (
+            "SendConnectorEvent/operation",
+            "POST",
+            "/connector-event/connector-one".to_string(),
+            Some(json!({"Operation": OUTSIDE_EVERY_VALUE_SET})),
+            "operation",
+            CONNECTOR_EVENT_OPERATION_LISTED,
         ),
     ];
 
