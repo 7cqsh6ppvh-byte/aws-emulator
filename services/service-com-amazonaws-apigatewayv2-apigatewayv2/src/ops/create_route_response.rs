@@ -183,6 +183,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(&message));
         }
+        // The api's own protocol, read before the route it owns is borrowed out of it: the
+        // parameter-mapping gate below weighs the PROTOCOL of the api this route response
+        // would belong to.
+        let protocol_type = api.protocol_type.clone();
 
         let Some(route) = api.routes.get_mut(&input.route_id) else {
             return Err(CreateRouteResponseErrorModeled::NotFoundException(
@@ -203,6 +207,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::validate_route_response_key(&input.route_response_key)
         {
             return Err(bad_request(&message));
+        }
+
+        // A route response's `ResponseParameters` configure a PARAMETER MAPPING of the
+        // message the gateway answers with, and API Gateway performs parameter mappings for
+        // apis of one protocol type alone
+        // (`crate::state::route_response_parameters`). Checked BEFORE anything is written,
+        // so a refused create leaves the route's responses exactly as they were; a map the
+        // request sent empty declares no mapping, so it configures nothing and is accepted.
+        if let Err(message) = crate::state::validate_route_response_parameters(
+            &protocol_type,
+            input
+                .response_parameters
+                .as_ref()
+                .is_some_and(|parameters| !parameters.is_empty()),
+        ) {
+            return Err(bad_request(message));
         }
 
         // The route response key is what a route response is SELECTED by ("the result

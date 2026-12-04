@@ -24,7 +24,10 @@
 //! The rows vary what the rule generalises over: WHICH members the patch carries (none,
 //! one, several, all) and how many entries the replacement maps hold (none, one, several).
 //! The recorded case that filed the issue — a patch that must preserve the fields it does
-//! not name — is the first row.
+//! not name — is the first row. A route response's `ResponseParameters` are parameter
+//! mappings, which an api of this protocol performs none of, so a patch declaring any is
+//! refused — that rule is `tests/all/route_response_parameter_mappings.rs`, and the rows
+//! here declare none.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -38,11 +41,7 @@ fn baseline() -> Value {
     json!({
         "routeResponseKey": "$default",
         "modelSelectionExpression": "$request.body.action",
-        "responseModels": { "$default": "Empty", "application/json": "Reply" },
-        "responseParameters": {
-            "route.response.header.x-trace": { "required": true },
-            "route.response.header.x-hint": { "required": false }
-        }
+        "responseModels": { "$default": "Empty", "application/json": "Reply" }
     })
 }
 
@@ -94,35 +93,9 @@ fn rows() -> Vec<Row> {
             expect_empty: &["responseModels"],
         },
         Row {
-            case: "several response parameters replace the stored map",
-            patch: json!({
-                "responseParameters": {
-                    "route.response.header.x-a": { "required": false },
-                    "route.response.header.x-b": { "required": true },
-                    "route.response.header.x-c": { "required": true }
-                }
-            }),
-            expected: || {
-                replacing(&[(
-                    "responseParameters",
-                    json!({
-                        "route.response.header.x-a": { "required": false },
-                        "route.response.header.x-b": { "required": true },
-                        "route.response.header.x-c": { "required": true }
-                    }),
-                )])
-            },
-            expect_empty: &[],
-        },
-        Row {
-            case: "a response parameters map sent empty clears it",
+            case: "a response parameters map sent empty declares nothing",
             patch: json!({ "responseParameters": {} }),
-            expected: || {
-                baseline_members()
-                    .into_iter()
-                    .filter(|(member, _)| *member != "responseParameters")
-                    .collect()
-            },
+            expected: || baseline_members(),
             expect_empty: &["responseParameters"],
         },
         Row {
@@ -130,21 +103,16 @@ fn rows() -> Vec<Row> {
             patch: json!({
                 "routeResponseKey": "$default",
                 "modelSelectionExpression": "$default",
-                "responseModels": { "text/plain": "Empty" },
-                "responseParameters": { "route.response.header.x-only": { "required": true } }
+                "responseModels": { "text/plain": "Empty" }
             }),
             expected: || {
                 vec![
                     ("routeResponseKey", json!("$default")),
                     ("modelSelectionExpression", json!("$default")),
                     ("responseModels", json!({ "text/plain": "Empty" })),
-                    (
-                        "responseParameters",
-                        json!({ "route.response.header.x-only": { "required": true } }),
-                    ),
                 ]
             },
-            expect_empty: &[],
+            expect_empty: &["responseParameters"],
         },
         Row {
             case: "re-sending the key it already holds is not a conflict with itself",
@@ -163,13 +131,6 @@ fn baseline_members() -> Vec<(&'static str, Value)> {
         (
             "responseModels",
             json!({ "$default": "Empty", "application/json": "Reply" }),
-        ),
-        (
-            "responseParameters",
-            json!({
-                "route.response.header.x-trace": { "required": true },
-                "route.response.header.x-hint": { "required": false }
-            }),
         ),
     ]
 }

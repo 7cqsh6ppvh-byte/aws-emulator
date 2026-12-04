@@ -49,6 +49,7 @@ pub mod route_authorization;
 pub mod route_key;
 pub mod route_request_parameters;
 pub mod route_response_key;
+pub mod route_response_parameters;
 pub mod route_throttle;
 pub mod routing_rule_action;
 pub mod routing_rule_condition;
@@ -2165,6 +2166,12 @@ pub use route_authorization::{
 pub use route_response_key::{
     unsupported_route_response_key_message, validate_route_response_key,
     SUPPORTED_ROUTE_RESPONSE_KEY,
+};
+
+/// Which apis may carry the parameter mappings a route response declares, and the sentence
+/// one on any other api is refused with — see [`route_response_parameters`].
+pub use route_response_parameters::{
+    validate_route_response_parameters, PARAMETER_MAPPINGS_HTTP_ONLY_MESSAGE,
 };
 
 /// The CORS configuration an api carries — the wildcard entry, the protocol gate, the

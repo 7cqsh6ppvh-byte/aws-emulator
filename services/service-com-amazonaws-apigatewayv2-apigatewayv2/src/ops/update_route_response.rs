@@ -184,6 +184,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ) {
             return Err(bad_request(&message));
         }
+        // The api's own protocol, read before the route it owns is borrowed out of it: the
+        // parameter-mapping gate below weighs the PROTOCOL of the api this route response
+        // belongs to.
+        let protocol_type = api.protocol_type.clone();
 
         let Some(route) = api.routes.get_mut(&input.route_id) else {
             return Err(UpdateRouteResponseErrorModeled::NotFoundException(
@@ -241,6 +245,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::validate_route_response_key(&updated.route_response_key)
         {
             return Err(bad_request(&message));
+        }
+
+        // And the MERGED parameter mappings are held to the rule the create holds them to:
+        // a route response's `ResponseParameters` configure a parameter mapping, which API
+        // Gateway performs for apis of one protocol type alone, so a patch cannot put one on
+        // a route response of an api that would never perform it either
+        // (`crate::state::route_response_parameters`). Weighed on the MERGED record, so a
+        // patch that clears the map is accepted whatever the protocol.
+        if let Err(message) = crate::state::validate_route_response_parameters(
+            &protocol_type,
+            !updated.response_parameters.is_empty(),
+        ) {
+            return Err(bad_request(message));
         }
 
         // The route response key is what a route response is SELECTED by, so one route

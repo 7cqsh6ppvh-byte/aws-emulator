@@ -17,8 +17,10 @@
 //!   a create against an api of another protocol type is refused 400 and stores nothing.
 //!
 //! The rows vary what the rules generalise over: which optional members the request
-//! carries, and how many response models and response parameters it names (none, one,
-//! several). The recorded WebSocket case that filed the issue — a `$default` route response
+//! carries, and how many response models it names (none, one, several). A route response's
+//! `ResponseParameters` are parameter mappings, which an api of this protocol performs none
+//! of, so a request declaring any is refused — that rule and its rows are
+//! `tests/all/route_response_parameter_mappings.rs`, and the rows here declare none. The recorded WebSocket case that filed the issue — a `$default` route response
 //! on a route of a WebSocket api — is one row. Which KEY a route response may carry at all
 //! is the rule beside this one (`tests/all/route_response_key_support.rs`).
 
@@ -89,15 +91,11 @@ fn rows() -> Vec<Row> {
             expect_empty: &["modelSelectionExpression", "responseParameters"],
         },
         Row {
-            case: "several response models and response parameters",
+            case: "several response models beside every other member",
             request: json!({
                 "routeResponseKey": "$default",
                 "modelSelectionExpression": "$request.body.kind",
-                "responseModels": { "$default": "Empty", "application/json": "Reply" },
-                "responseParameters": {
-                    "route.response.header.x-trace": { "required": true },
-                    "route.response.header.x-hint": { "required": false }
-                }
+                "responseModels": { "$default": "Empty", "application/json": "Reply" }
             }),
             expected: || {
                 vec![
@@ -107,16 +105,9 @@ fn rows() -> Vec<Row> {
                         "responseModels",
                         json!({ "$default": "Empty", "application/json": "Reply" }),
                     ),
-                    (
-                        "responseParameters",
-                        json!({
-                            "route.response.header.x-trace": { "required": true },
-                            "route.response.header.x-hint": { "required": false }
-                        }),
-                    ),
                 ]
             },
-            expect_empty: &[],
+            expect_empty: &["responseParameters"],
         },
         Row {
             case: "explicitly empty collections, which store nothing",

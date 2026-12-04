@@ -24,9 +24,11 @@
 //! bare word, a route key of the api's own protocol, the other reserved `$` keys, a
 //! case-shifted spelling, a prefix of the supported key, the empty string), which writer is
 //! driven (the create and the patch), and which collection members a route response holds
-//! entries under (neither, one, both, and one cleared by a patch). The recorded cases that
+//! entries under (neither, one, several, and one cleared by a patch). The recorded cases that
 //! filed the issue — a `CreateRouteResponse` with key `custom`, and the `GetRouteResponses`
-//! listing that followed it — are two of the rows.
+//! listing that followed it — are two of the rows. `ResponseParameters` are parameter
+//! mappings, which an api of this protocol performs none of, so the rows declare none and
+//! that rule lives in `tests/all/route_response_parameter_mappings.rs`.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_apigatewayv2_apigatewayv2::state::{
@@ -227,44 +229,25 @@ fn collection_rows() -> Vec<CollectionRow> {
             absent: &["responseParameters"],
         },
         CollectionRow {
-            case: "both members holding entries",
+            case: "one member holding several entries, the other holding none",
             create: json!({
-                "responseModels": { "$default": "Empty", "application/json": "Reply" },
-                "responseParameters": {
-                    "route.response.header.x-trace": { "required": true }
-                }
+                "responseModels": { "$default": "Empty", "application/json": "Reply" }
             }),
             patch: None,
             reported: || {
-                vec![
-                    (
-                        "responseModels",
-                        json!({ "$default": "Empty", "application/json": "Reply" }),
-                    ),
-                    (
-                        "responseParameters",
-                        json!({ "route.response.header.x-trace": { "required": true } }),
-                    ),
-                ]
+                vec![(
+                    "responseModels",
+                    json!({ "$default": "Empty", "application/json": "Reply" }),
+                )]
             },
-            absent: &[],
+            absent: &["responseParameters"],
         },
         CollectionRow {
             case: "a member whose entries a patch cleared",
-            create: json!({
-                "responseModels": { "$default": "Empty" },
-                "responseParameters": {
-                    "route.response.header.x-trace": { "required": true }
-                }
-            }),
+            create: json!({ "responseModels": { "$default": "Empty" } }),
             patch: Some(json!({ "responseModels": {} })),
-            reported: || {
-                vec![(
-                    "responseParameters",
-                    json!({ "route.response.header.x-trace": { "required": true } }),
-                )]
-            },
-            absent: &["responseModels"],
+            reported: Vec::new,
+            absent: &["responseModels", "responseParameters"],
         },
     ]
 }
