@@ -1055,17 +1055,10 @@ pub struct VpcSecurityGroupMembership {
     pub status: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#ReplicationSubnetGroup")]
-#[derive(Debug, Clone, Default)]
-pub struct ReplicationSubnetGroup {
-    pub replication_subnet_group_identifier: Option<String>,
-    pub replication_subnet_group_description: Option<String>,
-    pub vpc_id: Option<String>,
-    pub subnet_group_status: Option<String>,
-    pub subnets: Option<Vec<Subnet>>,
-    pub supported_network_types: Option<Vec<String>>,
-    pub is_read_only: Option<bool>,
-}
+// `ReplicationSubnetGroup` is NOT declared here: AWS answers it with a member the model
+// snapshot does not declare, so it is declared in `replication_subnet_group_wire.rs` from
+// the overlay model `smithy-model/local-additions.json` (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.databasemigrationservice#Subnet")]
 #[derive(Debug, Clone, Default)]

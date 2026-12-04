@@ -75,21 +75,7 @@ impl Emulator {
             ),
         );
         let callback = EmbeddedEmulator::from_router(router.clone());
-        let ec2 = ::aws_sdk_ec2::Client::from_conf(
-            ::aws_sdk_ec2::Config::builder()
-                .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
-                .region(::aws_sdk_ec2::config::Region::new(REGION.to_string()))
-                .endpoint_url(format!("https://ec2.{REGION}.amazonaws.com"))
-                .credentials_provider(callback.aws_credentials_provider())
-                .http_client(callback.http_client())
-                .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())
-                .timeout_config(::aws_sdk_ec2::config::timeout::TimeoutConfig::disabled())
-                .identity_cache(::aws_sdk_ec2::config::IdentityCache::no_cache())
-                .stalled_stream_protection(
-                    ::aws_sdk_ec2::config::StalledStreamProtectionConfig::disabled(),
-                )
-                .build(),
-        );
+        let ec2 = ec2_client(&callback, REGION);
         let iam = ::aws_sdk_iam::Client::from_conf(
             ::aws_sdk_iam::Config::builder()
                 .behavior_version(::aws_sdk_iam::config::BehaviorVersion::latest())
@@ -114,9 +100,29 @@ impl Emulator {
         &self.engine
     }
 
+    /// An Amazon EC2 client for `region`, over this router's own in-process callback —
+    /// the same seam [`Emulator::with_network`] hands a client for [`REGION`] back over.
+    /// A case that drives DMS in another Region reads or creates that Region's network
+    /// through this, because EC2 answers per Region.
+    pub(crate) fn ec2_in(&self, region: &str) -> ::aws_sdk_ec2::Client {
+        ec2_client(&EmbeddedEmulator::from_router(self.router.clone()), region)
+    }
+
     /// Call `operation` with `body`, signed for [`REGION`] so the service resolves the
     /// request's region the way it does in production (the SigV4 credential scope).
     pub(crate) async fn call(&self, operation: &str, body: &Value) -> (u16, Value) {
+        self.call_in_region(REGION, operation, body).await
+    }
+
+    /// Call `operation` with `body`, signed for `region` — the credential scope is where
+    /// the service reads a request's Region from, so this is how a case drives the same
+    /// operation in another one.
+    pub(crate) async fn call_in_region(
+        &self,
+        region: &str,
+        operation: &str,
+        body: &Value,
+    ) -> (u16, Value) {
         let request = http::Request::builder()
             .method("POST")
             .uri("/")
@@ -125,7 +131,7 @@ impl Emulator {
             .header(
                 "authorization",
                 format!(
-                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/dms/\
+                    "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{region}/dms/\
                      aws4_request, SignedHeaders=host;x-amz-date, Signature=deadbeef"
                 ),
             )
@@ -139,10 +145,22 @@ impl Emulator {
 
     /// Call `operation`, asserting a 200 and returning the response body.
     pub(crate) async fn ok(&self, case: &str, operation: &str, body: &Value) -> Value {
-        let (status, response) = self.call(operation, body).await;
+        self.ok_in_region(case, REGION, operation, body).await
+    }
+
+    /// Call `operation` signed for `region`, asserting a 200 and returning the body.
+    pub(crate) async fn ok_in_region(
+        &self,
+        case: &str,
+        region: &str,
+        operation: &str,
+        body: &Value,
+    ) -> Value {
+        let (status, response) = self.call_in_region(region, operation, body).await;
         assert_eq!(
             status, 200,
-            "case {case:?}: expected {operation} to answer 200, got {status} {response}"
+            "case {case:?}: expected {operation} to answer 200 in {region}, got {status} \
+             {response}"
         );
         response
     }
@@ -186,6 +204,25 @@ impl Emulator {
             .await;
         text(&created, "/Endpoint/EndpointArn")
     }
+}
+
+/// An Amazon EC2 client for `region` over the router's in-process callback.
+fn ec2_client(callback: &EmbeddedEmulator, region: &str) -> ::aws_sdk_ec2::Client {
+    ::aws_sdk_ec2::Client::from_conf(
+        ::aws_sdk_ec2::Config::builder()
+            .behavior_version(::aws_sdk_ec2::config::BehaviorVersion::latest())
+            .region(::aws_sdk_ec2::config::Region::new(region.to_string()))
+            .endpoint_url(format!("https://ec2.{region}.amazonaws.com"))
+            .credentials_provider(callback.aws_credentials_provider())
+            .http_client(callback.http_client())
+            .retry_config(::aws_sdk_ec2::config::retry::RetryConfig::disabled())
+            .timeout_config(::aws_sdk_ec2::config::timeout::TimeoutConfig::disabled())
+            .identity_cache(::aws_sdk_ec2::config::IdentityCache::no_cache())
+            .stalled_stream_protection(
+                ::aws_sdk_ec2::config::StalledStreamProtectionConfig::disabled(),
+            )
+            .build(),
+    )
 }
 
 /// The `__type` an awsJson1_1 error body carries.

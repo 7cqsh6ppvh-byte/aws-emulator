@@ -114,6 +114,10 @@ pub mod refresh_schemas_types;
 pub mod reload_replication_tables_types;
 pub mod reload_tables_types;
 pub mod remove_tags_from_resource_types;
+// Declared from the overlay model `smithy-model/local-additions.json` rather than from the
+// snapshot, because AWS answers the shape with a member the snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod replication_subnet_group_wire;
 pub mod shared_types;
 pub mod start_data_migration_types;
 pub mod start_extension_pack_association_types;
@@ -334,6 +338,8 @@ pub use reload_replication_tables_types::*;
 pub use reload_tables_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_tags_from_resource_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use replication_subnet_group_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

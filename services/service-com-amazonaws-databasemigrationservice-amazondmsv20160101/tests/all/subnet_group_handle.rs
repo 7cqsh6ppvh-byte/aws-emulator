@@ -5,12 +5,13 @@
 //!
 //! The rules under test:
 //!
-//! 1. A reported group carries exactly the members the service's model declares for the
-//!    `ReplicationSubnetGroup` shape — and no member it does not declare, an ARN of its
-//!    own among them — each computed from the record the create persisted: the identifier
-//!    is the caller's folded to lower case ("This value is stored as a lowercase
-//!    string"), so re-creating a group under the same identifier reports the same group,
-//!    and every reading of a group reports what its create answered.
+//! 1. A reported group carries exactly the members this crate declares for the
+//!    `ReplicationSubnetGroup` shape — and no member it does not declare — each computed
+//!    from the record the create persisted: the identifier is the caller's folded to
+//!    lower case ("This value is stored as a lowercase string"), so re-creating a group
+//!    under the same identifier reports the same group, and every reading of a group
+//!    reports what its create answered. The ARN that member set carries is asserted in
+//!    `subnet_group_arn`.
 //! 2. `SupportedNetworkTypes` reports "the IP addressing protocol supported by the subnet
 //!    group ... with values such as IPv4 only or Dual-stack that supports both IPv4 and
 //!    IPv6 addressing. IPv6 only is not yet supported"
@@ -33,12 +34,19 @@ use service_com_amazonaws_databasemigrationservice_amazondmsv20160101::state::SU
 use crate::migration_task_slice::{text, Emulator, REGION};
 use crate::subnet_group_placement::{create_subnet, create_vpc, delete, Subnet};
 
-/// Every member the model declares on the `ReplicationSubnetGroup` shape, in any order.
+/// Every member a reading of a group reports, in any order.
 ///
-/// The catalog's source is the shape itself:
-/// `smithy_query(query="shape",shape="ReplicationSubnetGroup",model_path="services/service-com-amazonaws-databasemigrationservice-amazondmsv20160101/smithy-model/com-amazonaws-databasemigrationservice-amazondmsv20160101.json")`.
-/// It declares no ARN member, so a group reports none.
+/// The catalog's source is the shape as this crate DECLARES it: the model snapshot's own
+/// member list
+/// (`smithy_query(query="shape",shape="ReplicationSubnetGroup",model_path="services/service-com-amazonaws-databasemigrationservice-amazondmsv20160101/smithy-model/com-amazonaws-databasemigrationservice-amazondmsv20160101.json")`)
+/// plus the one member AWS answers with that the snapshot does not declare,
+/// `ReplicationSubnetGroupArn`, which the crate declares from its overlay model
+/// (`smithy_query(query="shape",shape="ReplicationSubnetGroup",model_path="services/service-com-amazonaws-databasemigrationservice-amazondmsv20160101/smithy-model/local-additions.json")`,
+/// see `smithy-model/LOCAL-ADDITIONS.md`), so the disagreement between snapshot and
+/// recording stays visible here. The value that member carries is asserted in
+/// `subnet_group_arn`.
 const GROUP_MEMBERS: &[&str] = &[
+    "ReplicationSubnetGroupArn",
     "ReplicationSubnetGroupIdentifier",
     "ReplicationSubnetGroupDescription",
     "VpcId",
@@ -86,7 +94,7 @@ pub(crate) fn assert_modelled_members(case: &str, group: &Value) {
     assert_eq!(
         member_names(group),
         declared(GROUP_MEMBERS),
-        "case {case:?}: expected a group to report exactly the members the model declares \
+        "case {case:?}: expected a group to report exactly the members this crate declares \
          for the ReplicationSubnetGroup shape, got {group}"
     );
     for subnet in group
@@ -115,6 +123,11 @@ pub(crate) fn assert_modelled_members(case: &str, group: &Value) {
 /// the create persisted.
 pub(crate) fn assert_modelled_group(case: &str, group: &Value, identifier: &str, subnets: usize) {
     assert_modelled_members(case, group);
+    assert_eq!(
+        text(group, "/ReplicationSubnetGroupArn"),
+        crate::subnet_group_arn::expected_arn(REGION, identifier),
+        "case {case:?}: expected the group's own subgrp ARN, got {group}"
+    );
     assert_eq!(
         text(group, "/ReplicationSubnetGroupIdentifier"),
         identifier.to_lowercase(),
@@ -294,9 +307,22 @@ pub(crate) async fn create_group(
     identifier: &str,
     subnet_ids: &[String],
 ) -> Value {
+    create_group_in(emulator, case, REGION, identifier, subnet_ids).await
+}
+
+/// Create a group over `subnet_ids` with a create signed for `region`, asserting a 200,
+/// and answer the group it reports.
+pub(crate) async fn create_group_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    identifier: &str,
+    subnet_ids: &[String],
+) -> Value {
     emulator
-        .ok(
+        .ok_in_region(
             case,
+            region,
             "CreateReplicationSubnetGroup",
             &json!({
                 "ReplicationSubnetGroupIdentifier": identifier,

@@ -72,11 +72,16 @@
 //! * `ReplicationSubnetGroup` (ReplicationSubnetGroup) — The replication subnet group that
 //!   was created.
 //!
-//! The `ReplicationSubnetGroup` shape declares no ARN member, so the group this create
-//! answers carries the members that shape declares and no other. The group's own
-//! `subgrp` ARN is still what a tag attached to it reports (`Tag$ResourceArn`) and what a
-//! paged scan of the groups resumes against, so it is derived and persisted with the
-//! record (`crate::state::ReplicationSubnetGroupRecord::arn`).
+//! The group DMS answers with carries its own `subgrp` ARN
+//! (`ReplicationSubnetGroup$ReplicationSubnetGroupArn`), which is also what a tag
+//! attached to it reports (`Tag$ResourceArn`) and what a paged scan of the groups
+//! resumes against, so it is derived and persisted with the record
+//! (`crate::state::ReplicationSubnetGroupRecord::arn`) and reported by the one
+//! serializer every reading of a group goes through
+//! (`crate::state::ReplicationSubnetGroupRecord::to_shape`). The model snapshot declares
+//! that shape without the ARN member AWS answers with, so the shape is declared from this
+//! crate's overlay model (`smithy-model/local-additions.json`, see
+//! `smithy-model/LOCAL-ADDITIONS.md`).
 //!
 //! ## Errors
 //!

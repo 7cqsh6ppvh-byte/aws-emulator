@@ -1,0 +1,44 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.databasemigrationservice#ReplicationSubnetGroup": {
+      "type": "structure",
+      "members": {
+        "ReplicationSubnetGroupIdentifier": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        },
+        "ReplicationSubnetGroupDescription": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        },
+        "VpcId": { "target": "com.amazonaws.databasemigrationservice#String" },
+        "SubnetGroupStatus": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        },
+        "Subnets": { "target": "com.amazonaws.databasemigrationservice#SubnetList" },
+        "SupportedNetworkTypes": {
+          "target": "com.amazonaws.databasemigrationservice#StringList"
+        },
+        "IsReadOnly": {
+          "target": "com.amazonaws.databasemigrationservice#BooleanOptional"
+        },
+        "ReplicationSubnetGroupArn": {
+          "target": "com.amazonaws.databasemigrationservice#String"
+        }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#String": { "type": "string" },
+    "com.amazonaws.databasemigrationservice#BooleanOptional": { "type": "boolean" },
+    "com.amazonaws.databasemigrationservice#StringList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.databasemigrationservice#String" }
+    },
+    "com.amazonaws.databasemigrationservice#SubnetList": {
+      "type": "list",
+      "member": {
+        "target": "com.amazonaws.databasemigrationservice#Subnet",
+        "traits": { "smithy.api#xmlName": "Subnet" }
+      }
+    },
+    "com.amazonaws.databasemigrationservice#Subnet": { "type": "structure" }
+  }
+}

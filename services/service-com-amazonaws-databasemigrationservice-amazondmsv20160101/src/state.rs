@@ -509,12 +509,12 @@ impl Pending {
 #[derive(Debug, Clone, Default)]
 pub struct ReplicationSubnetGroupRecord {
     /// The group's ARN, `arn:aws:dms:<region>:<account>:subgrp:<identifier>` — the
-    /// handle a tag attached to the group reports (`Tag$ResourceArn`) and the key a
-    /// paged scan of the groups resumes against, derived from the Region the create was
-    /// signed for and the identifier the group is held under, and stored so it is the
-    /// same value on every later reading. The modelled `ReplicationSubnetGroup` shape
-    /// declares no ARN member, so no reading of a group reports it as a field of its
-    /// own.
+    /// handle a tag attached to the group reports (`Tag$ResourceArn`), the key a
+    /// paged scan of the groups resumes against, and the
+    /// `ReplicationSubnetGroup$ReplicationSubnetGroupArn` every reading of the group
+    /// reports. Derived from the Region the create was signed for and the identifier
+    /// the group is held under, and stored so it is the same value on every later
+    /// reading.
     pub arn: String,
     /// The caller's identifier, stored lowercased: "This value is stored as a
     /// lowercase string" (`CreateReplicationSubnetGroup$ReplicationSubnetGroupIdentifier`).
@@ -568,10 +568,14 @@ impl ReplicationSubnetGroupRecord {
         supported
     }
 
-    /// This record as the modelled `ReplicationSubnetGroup` shape: every member that
-    /// shape declares, and nothing else.
+    /// This record as the `ReplicationSubnetGroup` shape this crate declares (the model
+    /// snapshot's members plus the ARN AWS answers with, `types/replication_subnet_group_wire`):
+    /// every member that shape declares, and nothing else.
     pub fn to_shape(&self) -> ReplicationSubnetGroup {
         ReplicationSubnetGroup {
+            // The group's own handle, reported by every operation that answers with the
+            // group so a caller can tag it or name it by ARN without a second call.
+            replication_subnet_group_arn: Some(self.arn.clone()),
             replication_subnet_group_identifier: Some(self.identifier.clone()),
             replication_subnet_group_description: Some(self.description.clone()),
             vpc_id: Some(self.vpc_id.clone()),
