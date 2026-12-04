@@ -1800,6 +1800,10 @@ fn settled(
     // which every Kubernetes cluster holds from the instant it was created
     // ([`super::kubernetes_services`]).
     objects.materialize_api_server_service(&network, now);
+    // The Service the cluster's pods resolve names through, which a cluster running the
+    // add-on that serves cluster DNS holds from the instant that add-on was installed
+    // ([`super::kubernetes_cluster_dns`]).
+    objects.materialize_cluster_dns_service(&network, &managed, now);
     // The ENDPOINTS behind every Service that selects pods, published after the pods
     // above have been placed and converged: the controller owed them from the instant
     // each Service was created, and owes one a new revision whenever the addresses

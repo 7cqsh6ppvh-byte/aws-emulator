@@ -36,6 +36,15 @@
 //! the catalog does not name, and every command form and expansion the session does not
 //! perform, FAILS CLOSED with the status a shell answers for a command it could not run.
 //!
+//! # What the CONTAINER has around that program
+//!
+//! What the kubelet put in the container is there for its program: the cluster's own DNS
+//! ([`super::kubernetes_cluster_dns`]) is both the resolver configuration written into the
+//! container's file system and the lookup client installed beside the session's catalog, so a
+//! program that resolves a Service name is answered out of the cluster's own objects. A pod
+//! this emulator states no resolver configuration for gets neither, and the lookup client is
+//! then a command nothing provides, like any other.
+//!
 //! Every bound is the emulator's, held in code the program cannot reach: the session's
 //! own budget on how many commands one run performs, how long and how deeply nested a
 //! line may be, how far a word may expand and how much its tree may hold, beside
@@ -105,6 +114,7 @@ use ::service_common::posix_shell_session::{
     OutputLimits, SessionConfig, ShellSession, BUILT_IN_COMMANDS, VOLUME_COMMANDS,
 };
 
+use super::kubernetes_cluster_dns::{PodDns, RESOLV_CONF_PATH};
 use super::kubernetes_events::{
     EventObject, RecordedEvent, EVENT_SOURCE_KUBELET, EVENT_TYPE_NORMAL, EVENT_TYPE_WARNING,
     INVOLVED_KIND_POD,
@@ -411,6 +421,11 @@ struct DueRun {
     /// containers run software Amazon EKS ships rather than a program a caller
     /// declared ([`ContainerRun::Shipped`]).
     shipped_software: bool,
+    /// What this pod's containers RESOLVE names through: the resolver configuration the
+    /// kubelet writes into each of them and the records the cluster's DNS answers out of,
+    /// read off the cluster's objects while the store was held
+    /// ([`super::kubernetes_cluster_dns`]).
+    dns: PodDns,
     /// Where what this pod's containers write is DELIVERED, and `None` for a pod nothing
     /// delivers the output of — a pod that is not on Fargate capacity, and one on a cluster
     /// whose `aws-logging` ConfigMap configures no destination
@@ -669,6 +684,7 @@ fn due_runs(
                 shipped_software: plane
                     .objects
                     .pod_runs_shipped_software(namespace, pod_name),
+                dns: PodDns::of(&plane.objects, namespace, &pod.spec),
                 logs,
             });
         }
@@ -843,14 +859,17 @@ fn declared_variables(container: &::serde_json::Value) -> BTreeMap<String, Strin
 /// utility by the name `PATH` resolution would find it under, so the final path component
 /// is the command name. The catalog is the session's own: its built-in utilities, the
 /// text filters it performs, and the file utilities a session working over a tree
-/// provides (which is how `sh -c` is performed).
+/// provides (which is how `sh -c` is performed) — beside the programs the pod's own
+/// ENVIRONMENT installs into the container, which is the resolver a pod with cluster DNS
+/// runs ([`super::kubernetes_cluster_dns`]).
 #[must_use]
-pub fn performable_program(program: &[String]) -> Option<&str> {
+pub fn performable_program<'a>(program: &'a [String], dns: &PodDns) -> Option<&'a str> {
     let executable = program.first()?;
     let name = executable.rsplit('/').next().unwrap_or(executable);
     let performed = BUILT_IN_COMMANDS.contains(&name)
         || VOLUME_COMMANDS.contains(&name)
-        || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name);
+        || ::service_common::posix_shell_text_filters::TEXT_FILTER_COMMANDS.contains(&name)
+        || dns.performs(name);
     performed.then_some(name)
 }
 
@@ -871,8 +890,9 @@ pub fn performable_program(program: &[String]) -> Option<&str> {
 pub fn run_declared_program(
     program: &[String],
     variables: &BTreeMap<String, String>,
+    dns: &PodDns,
 ) -> (ContainerRun, ContainerLogFile) {
-    let Some(name) = performable_program(program) else {
+    let Some(name) = performable_program(program, dns) else {
         return (ContainerRun::NotPerformed, ContainerLogFile::default());
     };
     let mut words: Vec<&str> = vec![name];
@@ -889,6 +909,16 @@ pub fn run_declared_program(
     // mounts into it — so the session performs the file utilities over its own tree,
     // which is also what makes `sh -c` a program it can run.
     let mut session = ShellSession::new(variables.clone(), config).with_file_utilities();
+    // The container resolves names the way the kubelet configured it to: the resolver
+    // configuration written into the container's own file system, and the lookup client the
+    // pod's DNS installs ([`super::kubernetes_cluster_dns`]). A pod this emulator states no
+    // resolver configuration for gets neither.
+    if let Some(programs) = dns.programs() {
+        session = session.with_environment_programs(programs);
+    }
+    if let Some(written) = dns.resolv_conf() {
+        let _ = session.put_file(RESOLV_CONF_PATH, &written);
+    }
     let status = session.run(&line);
     // An `exit` the program performed is the status it ended with, the way a shell takes
     // it.
@@ -959,7 +989,7 @@ fn attempt(run: &DueRun) -> (PodRunRecord, Vec<EventObject>, Vec<ContainerOutput
         let (outcome, file) = if run.shipped_software {
             (ContainerRun::Shipped, ContainerLogFile::default())
         } else {
-            run_declared_program(&container.program, &container.variables)
+            run_declared_program(&container.program, &container.variables, &run.dns)
         };
         match outcome {
             ContainerRun::Performed { .. } | ContainerRun::Shipped => {

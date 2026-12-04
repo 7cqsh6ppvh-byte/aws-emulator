@@ -308,6 +308,27 @@ fn service_subsets(
         .collect()
 }
 
+/// The addresses of the pods of `pods` that stand behind `service` and report READY — the
+/// `addresses` of its subsets, as one list.
+///
+/// The same reading [`service_subsets`] publishes, answered as the addresses alone: it is
+/// what the cluster's DNS answers for a headless Service, which has no address of its own
+/// and is resolved to "the IP addresses of the pods that are backing the Service"
+/// ([`super::kubernetes_cluster_dns`]), so the endpoints a client reads and the addresses a
+/// lookup inside a pod answers cannot disagree.
+#[must_use]
+pub fn ready_addresses_behind(
+    service: &ServiceObject,
+    pods: &BTreeMap<String, PodObject>,
+) -> Vec<String> {
+    pods.values()
+        .filter(|_| !service.selector.is_empty())
+        .filter(|pod| !pod.has_concluded() && selects(service, pod) && pod.is_ready())
+        .filter_map(|pod| pod.address.as_ref())
+        .map(|address| address.address.clone())
+        .collect()
+}
+
 /// Whether `service` selects `pod`: a selector names a pod when the pod carries
 /// every one of its labels with the value the selector states, which is what
 /// "pods with label keys and values matching this selector" is.

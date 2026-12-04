@@ -29,6 +29,7 @@
 use ::std::net::IpAddr;
 use ::std::ops::RangeInclusive;
 
+use super::kubernetes_cluster_dns as dns;
 use super::kubernetes_lists::{listed, ListRequest};
 use super::kubernetes_metadata::{invalid_member, string_value_map, ObjectMetadata};
 use super::kubernetes_objects::{
@@ -183,6 +184,17 @@ impl ServiceNetwork {
         self.block?
             .hosts()
             .find(|address| !taken.contains(address))
+    }
+
+    /// The `index`th address of this block, counting the first usable one as 1, and `None`
+    /// for a cluster with no block and for a block that short.
+    ///
+    /// It is how the address of a service a cluster holds AT A FIXED PLACE of its block is
+    /// read — the cluster's DNS service, which Amazon EKS gives the tenth address of the
+    /// block ([`super::kubernetes_cluster_dns::DNS_SERVICE_ADDRESS_INDEX`]) — rather than
+    /// the lowest one nothing else holds.
+    fn address_at(&self, index: usize) -> Option<IpAddr> {
+        self.block?.hosts().nth(index.checked_sub(1)?)
     }
 }
 
@@ -526,6 +538,82 @@ impl ClusterObjects {
                     target_port: ::serde_json::json!(API_SERVER_SERVICE_PORT),
                     node_port: None,
                 }],
+            },
+        );
+    }
+
+    /// Materialise the Service a cluster's pods RESOLVE names through: `kube-dns`, in the
+    /// namespace the add-on that serves cluster DNS was installed into, on the address of
+    /// the cluster's service block that address belongs at
+    /// ([`super::kubernetes_cluster_dns::DNS_SERVICE_ADDRESS_INDEX`]).
+    ///
+    /// It was owed from the instant that add-on was installed — the Service is how anything
+    /// in the cluster reaches the add-on's own workload, and it is what every pod's resolver
+    /// configuration names ([`super::kubernetes_cluster_dns`]) — so materialising it on a
+    /// read changes nothing a later caller would not have seen. A cluster NOT running that
+    /// add-on gets none: a Service named for a workload nothing installed would be a claim
+    /// about an object nothing states.
+    ///
+    /// IDEMPOTENT: a namespace that already holds the object keeps it exactly as it is, and a
+    /// cluster whose block has no such address free gets none rather than an address
+    /// something else holds.
+    pub fn materialize_cluster_dns_service(
+        &mut self,
+        network: &ServiceNetwork,
+        managed: &[super::kubernetes_workloads::ManagedWorkload],
+        now: SystemTime,
+    ) {
+        let Some(workload) = managed
+            .iter()
+            .find(|workload| workload.addon == dns::CLUSTER_DNS_ADDON)
+        else {
+            return;
+        };
+        if self
+            .namespaces
+            .get(&workload.namespace)
+            .is_none_or(|held| held.services.contains_key(dns::DNS_SERVICE))
+        {
+            return;
+        }
+        let taken = self.allocated_addresses();
+        let Some(address) = network
+            .address_at(dns::DNS_SERVICE_ADDRESS_INDEX)
+            .filter(|address| !taken.contains(address))
+        else {
+            return;
+        };
+        let resource_version = self.versions.next();
+        let Some(held) = self.namespaces.get_mut(&workload.namespace) else {
+            return;
+        };
+        held.services.insert(
+            dns::DNS_SERVICE.to_string(),
+            ServiceObject {
+                uid: new_object_uid(),
+                created_at: now,
+                resource_version,
+                metadata: ObjectMetadata::default(),
+                service_type: SERVICE_TYPE_CLUSTER_IP.to_string(),
+                address: ClusterAddress::Allocated(address),
+                external_name: None,
+                // The pods behind it are the add-on's own workload's, which this cluster
+                // labels as it labels every managed workload's pods
+                // ([`super::kubernetes_workloads`]) — so the endpoints published behind
+                // this Service are the DNS pods the cluster is really running.
+                selector: [("k8s-app".to_string(), workload.name.clone())]
+                    .into_iter()
+                    .collect(),
+                ports: dns::DNS_SERVICE_PORTS
+                    .iter()
+                    .map(|(name, protocol)| ServicePortObject {
+                        name: Some((*name).to_string()),
+                        protocol: (*protocol).to_string(),
+                        port: dns::DNS_PORT,
+                        target_port: ::serde_json::json!(dns::DNS_PORT),
+                        node_port: None,
+                    })
+                    .collect(),
             },
         );
     }
