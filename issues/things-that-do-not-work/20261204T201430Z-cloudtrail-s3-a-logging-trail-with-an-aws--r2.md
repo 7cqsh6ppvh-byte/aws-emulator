@@ -1,0 +1,50 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: cloudtrail__s3.obs-s3-2-arn-prefix-exclusion-withholds-object-data-events
+Issue-Key: cloudtrail__s3.obs-s3-2-arn-prefix-exclusion-withholds-object-data-events|run#26|Timeout|time.sleep(_POLL_INTERVAL_S)
+Issue-Commit: d2984a87a201b7836aef6ce7dde001992451cf52
+
+# cloudtrail__s3: a logging trail with an AWS::S3::Object Data selector delivers no log file under its S3KeyPrefix, so the resources.ARN StartsWith/NotStartsWith exclusion has no observable effect
+
+> _Note: this issue was identified against the code base at commit `d2984a87a201b7836aef6ce7dde001992451cf52`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartLogging
+
+## Description
+One net-new root cause. It is the only failing check under the `### cloudtrail__s3` heading that the replay report marks neither "ALREADY FILED" nor "OWNED by" an open issue.
+
+NOTE ON RELATED WORK: resolved issue 20261130T022424Z-cloudtrail-s3-trails-with-an-aws-s3-object.md is marked FIXED for exactly this surface, and the behaviour is still absent — a resolved issue never covers a live failure, so this is re-filed rather than reopened (the failure is a delivery absence, not a refusal: every call the check makes is answered 200). Open issues 20261202T125404Z-cloudtrail-events-s3-a-widened-advanced-event-selector.md and the cloudtrail__cognito-identity delivery issues describe the same trail-delivery/selector-evaluation surface and should be closed together with this one.
+
+Cause 1 of 1: a CloudTrail trail created with an S3KeyPrefix, given an advanced AWS::S3::Object Data selector that reads back verbatim, and started (GetTrailStatus reports IsLogging=true) delivers ZERO log objects under <prefix>/AWSLogs/<account>/..., so no S3 object data event is ever recorded on either the control trail or the excluding trail and the resources.ARN StartsWith/NotStartsWith partition is unobservable.
+Failing check ids for this cause: cloudtrail__s3.obs-s3-2-arn-prefix-exclusion-withholds-object-data-events
+
+AWS: Smithy (services/service-com-amazonaws-cloudtrail-cloudtrail-20131101) — CreateTrail(Name, S3BucketName required; S3KeyPrefix optional) -> TrailARN; PutEventSelectors(TrailName required, AdvancedEventSelectors) -> TrailARN plus the stored selectors, errors InvalidEventSelectorsException (400)/TrailNotFoundException (404); AdvancedFieldSelector members Field (@length 1..1000, @pattern ^[\w|\d|\.|_]+$), Equals, StartsWith, EndsWith, NotEquals, NotStartsWith, NotEndsWith — its own documentation states that since selectors support no wildcards, StartsWith/EndsWith/NotStartsWith/NotEndsWith are the way to match or exclude a range of values; StartLogging(Name required) -> empty output; GetTrailStatus(Name required) -> IsLogging, LatestDeliveryTime, LatestDeliveryError. The DELIVERY and SELECTION contract is recorded behavior only (CloudTrail data-events / log-file reference): a logging trail writes gzipped .json.gz objects under the key template <S3KeyPrefix>/AWSLogs/<account-id>/CloudTrail/<region>/<yyyy>/<mm>/<dd>/ whose inflated body is a JSON object with a top-level "Records" list. With a selector of {Field: eventCategory, Equals: ["Data"]} + {Field: resources.type, Equals: ["AWS::S3::Object"]} + {Field: resources.ARN, StartsWith: ["arn:aws:s3:::<bucket>/"]}, every PutObject/GetObject on that bucket is delivered with eventSource "s3.amazonaws.com", eventCategory "Data", requestParameters.bucketName / requestParameters.key naming the call, and a resources entry of type "AWS::S3::Object" whose ARN is the template arn:aws:s3:::<bucket>/<key>. Adding NotStartsWith: ["arn:aws:s3:::<bucket>/excluded/"] to the same field must withhold exactly the records whose object ARN starts with that prefix while still delivering every other key in the bucket — including a barrier Put issued after the excluded calls. AWS documents data-event delivery at an average of about 5 minutes. The bucket name, key names, prefixes, account id and region are values taken from the request; the key layout and the field/record member names are the requirement.
+
+Emulator: every request is answered 200 — s3 CreateBucket (x2), PutBucketTagging, PutBucketPolicy, PutObject/GetObject on the data bucket (GetObject returns the written payload), and cloudtrail CreateTrail (x2, each with its own S3KeyPrefix "excl"/"ctrl"), PutEventSelectors (echoes the AdvancedEventSelectors, including the resources.ARN StartsWith/NotStartsWith field, and GetEventSelectors reads them back field-for-field), StartLogging and GetTrailStatus (IsLogging=true on both trails). But ListObjectsV2 under excl/AWSLogs/ and ctrl/AWSLogs/ returns no .json.gz object at all, on either trail, for the whole life of the check, so _delivered_records() stays empty and no round is ever complete. The check repeats its PutObject/GetObject rounds and polls until the harness kills it — the report's only detail is "Error: Check timed out after 60.0s". Nothing downstream is reachable: the control trail's excluded-prefix record with its AWS::S3::Object ARN and eventCategory "Data", the excluding trail's eventSource "s3.amazonaws.com" records for the included and barrier keys, and the NotStartsWith absence assertion.
+
+Why: the exclusion is the whole point of a NotStartsWith selector, and a client gets positive confirmation that it was stored (PutEventSelectors echo, GetEventSelectors read-back, IsLogging=true) while nothing is ever recorded. A consumer cannot distinguish "the exclusion works" from "no S3 data events are captured at all", so an audit pipeline built on object-level data events silently sees an account with no object activity, and the cost control that the exclusion exists to provide can never be validated.
+
+Fix: the CloudTrail trail delivery pipeline in the cloudtrail service crate — the S3 log-file writer must honour the trail's S3KeyPrefix and write gzipped Records batches under <prefix>/AWSLogs/<account>/CloudTrail/<region>/<yyyy>/<mm>/<dd>/ and advance GetTrailStatus.LatestDeliveryTime — together with the advanced-selector evaluator that must apply resources.ARN StartsWith/NotStartsWith per trail, and the s3 side emitting PutObject/GetObject as Data events carrying requestParameters.bucketName/key and an AWS::S3::Object resources entry whose ARN is arn:aws:s3:::<bucket>/<key>.
+
+Traces: cloudtrail__s3.obs-s3-2-arn-prefix-exclusion-withholds-object-data-events
+
+## Evidence
+Replay report, suite simparity-behavioral-aws-v1, service heading `### cloudtrail__s3`:
+  [mismatch] cloudtrail__s3.obs-s3-2-arn-prefix-exclusion-withholds-object-data-events — Error: Check timed out after 60.0s
+The report marks this check neither "ALREADY FILED" nor "OWNED by" any open issue.
+
+Expected (AWS):
+- The CONTROL trail (selector: eventCategory=Data, resources.type=AWS::S3::Object, resources.ARN StartsWith arn:aws:s3:::<data-bucket>/) delivers, under ctrl/AWSLogs/<account>/CloudTrail/<region>/<yyyy>/<mm>/<dd>/, gzipped .json.gz objects whose Records include PutObject and GetObject for both included/<key> and excluded/<key>, each with eventCategory "Data", eventSource "s3.amazonaws.com", requestParameters.bucketName=<data-bucket>, requestParameters.key=<key>, and a resources entry of type AWS::S3::Object with ARN arn:aws:s3:::<data-bucket>/<key>.
+- The EXCLUDING trail (same selector plus resources.ARN NotStartsWith arn:aws:s3:::<data-bucket>/excluded/) delivers, under excl/AWSLogs/..., PutObject and GetObject for included/<key> and the later barrier Put, and NO record for any key under excluded/.
+
+Actual (emulator): both trails are created with their S3KeyPrefix, both accept and read back the advanced selectors field-for-field, both report IsLogging=true, and every S3 PutObject/GetObject succeeds (GetObject returns the written payload) — yet ListObjectsV2 under ctrl/AWSLogs/ and excl/AWSLogs/ never returns a single .json.gz object. No round is ever complete on either trail, so the check polls until the harness kills it ("Check timed out after 60.0s") and the NotStartsWith absence assertion is never evaluated. No call was refused, so the divergence is isolated to data-event recording and log-file delivery.
+
+## Steps to Reproduce
+Against the booted emulator:
+1. s3: CreateBucket <log-bucket> and CreateBucket <data-bucket>; PutBucketPolicy on <log-bucket> allowing cloudtrail.amazonaws.com s3:GetBucketAcl on the bucket and s3:PutObject on arn:aws:s3:::<log-bucket>/excl/AWSLogs/<account>/* and arn:aws:s3:::<log-bucket>/ctrl/AWSLogs/<account>/*.
+2. cloudtrail: CreateTrail(Name=<excl-trail>, S3BucketName=<log-bucket>, S3KeyPrefix="excl", IsMultiRegionTrail=false, IncludeGlobalServiceEvents=false); PutEventSelectors(TrailName=<arn>, AdvancedEventSelectors=[{Name=..., FieldSelectors=[{Field: eventCategory, Equals: [Data]}, {Field: resources.type, Equals: [AWS::S3::Object]}, {Field: resources.ARN, StartsWith: [arn:aws:s3:::<data-bucket>/], NotStartsWith: [arn:aws:s3:::<data-bucket>/excluded/]}]}]); GetEventSelectors reads it back; StartLogging; GetTrailStatus reports IsLogging=true.
+3. Repeat step 2 as <ctrl-trail> with S3KeyPrefix="ctrl" and the same selector WITHOUT the NotStartsWith operator.
+4. s3 on <data-bucket>: PutObject included/<k>, GetObject included/<k>, PutObject excluded/<k>, GetObject excluded/<k>, then PutObject included/barrier-<k> — all succeed and GetObject returns the written bytes.
+5. Poll s3 ListObjectsV2 on <log-bucket> with Prefix="ctrl/AWSLogs/" and Prefix="excl/AWSLogs/". OBSERVE: no object is ever listed on either trail, so no Records list exists; the control trail's excluded-prefix data events (the proof the calls were delivery-eligible) and the excluding trail's included/barrier records are both absent, and the NotStartsWith exclusion cannot be observed. Repeating the round (the check does up to 20 rounds, 30 s apart) never changes this.
