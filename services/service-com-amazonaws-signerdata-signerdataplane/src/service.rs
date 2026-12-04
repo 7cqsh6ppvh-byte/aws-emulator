@@ -222,16 +222,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //   EMPTY list are the same request, so "null" names a constraint the
         //   request may not have violated. What is stated instead is the
         //   constraint such a member actually violated, naming it
-        //   ([`missing_list_member_constraint`]).
+        //   ([`missing_list_member_constraint`]). Which sentence that member
+        //   earns is a fact about the MEMBER, so it is stated for it however
+        //   many violations the refusal carries beside it
+        //   ([`absent_list_member_refusal`]).
         // - a SINGLE-VALUE member, stated in the `Invalid <member>: …` voice this
-        //   service refuses its own rules in ([`absent_member_constraint`]).
+        //   service refuses its own rules in ([`absent_member_constraint`]) — the
+        //   sentence states ONE rule, so it is stated for a refusal of one such
+        //   member alone.
         //
-        // Every other refusal — a value present but outside a bound, a request
-        // that left several members out — keeps the framework's own wording,
-        // which is accurate for those.
+        // Every other CLAUSE keeps the framework's own wording, which is accurate
+        // for it: a value present but outside a bound, with the value echoed, and
+        // a single-value member that is absent, whose value really was null.
         match refusal {
             Refusal::Invalid(violations) => missing_member_refusal(violations)
-                .or_else(|| absent_member_refusal(violations)),
+                .or_else(|| absent_member_refusal(violations))
+                .or_else(|| absent_list_member_refusal(violations)),
             _ => None,
         }
     }
@@ -327,9 +333,9 @@ pub use service_common::signer_input_refusals::{
 /// the constraint it actually violated.
 ///
 /// `None` for every other refusal, which is then offered to
-/// [`absent_member_refusal`] and, failing that, keeps the framework's own
-/// wording: a value present but outside a declared bound is already described
-/// accurately, with the offending value echoed.
+/// [`absent_member_refusal`], then to [`absent_list_member_refusal`], and failing
+/// those keeps the framework's own wording: a value present but outside a declared
+/// bound is already described accurately, with the offending value echoed.
 fn missing_member_refusal(violations: &[Violation]) -> Option<Refused> {
     if violations.is_empty() {
         return None;
@@ -355,7 +361,8 @@ fn missing_member_refusal(violations: &[Violation]) -> Option<Refused> {
 /// value that was PRESENT and outside a bound, and a request that left SEVERAL
 /// members out: the sentence states ONE rule, so a refusal carrying more than
 /// one violation keeps the framework's enumerating envelope rather than reading
-/// as though only one rule applied.
+/// as though only one rule applied — with the LIST member's clause inside that
+/// envelope still its own ([`absent_list_member_refusal`]).
 fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
     let [violation] = violations else {
         return None;
@@ -366,6 +373,50 @@ fn absent_member_refusal(violations: &[Violation]) -> Option<Refused> {
     Some(Refused {
         code: VALIDATION_EXCEPTION_CODE.to_string(),
         message: absent_member_constraint(&violation.path),
+    })
+}
+
+/// How this service states a refusal that reports the query-bound LIST member as
+/// absent ALONGSIDE another violation: that member's own sentence, and the
+/// framework's own clause for every other violation, in the framework's
+/// enumerating envelope.
+///
+/// A request can leave that member out together with any other required query
+/// parameter — [`Service::override_routing_error`] builds one violation per
+/// parameter the request did not supply — and absence is the same bytes on the
+/// query string whatever else the request did, so the clause asserting the
+/// member's value was null is not stated for it in that refusal either.
+///
+/// `None` for a refusal that reports no such member, which keeps the framework's
+/// own wording whole.
+///
+/// The clause of every OTHER violation is the framework's own
+/// ([`Violation::message`]), asked of the violation rather than rebuilt here, and the
+/// envelope is the framework's too — read back out of its own rendering by
+/// [`service_common::validation_message::envelope_over`], so neither the count word nor
+/// the separator is spelled in this crate.
+fn absent_list_member_refusal(violations: &[Violation]) -> Option<Refused> {
+    /// Whether `violation` reports a required LIST member the request supplied nothing
+    /// for — the one class whose clause this wording replaces.
+    fn absent_list_member(violation: &Violation) -> bool {
+        violation.kind == ViolationKind::MissingRequiredMember && is_list_member(&violation.path)
+    }
+    if !violations.iter().any(absent_list_member) {
+        return None;
+    }
+    let clauses: Vec<String> = violations
+        .iter()
+        .map(|violation| {
+            if absent_list_member(violation) {
+                missing_list_member_constraint(&violation.path)
+            } else {
+                violation.message()
+            }
+        })
+        .collect();
+    Some(Refused {
+        code: VALIDATION_EXCEPTION_CODE.to_string(),
+        message: service_common::validation_message::envelope_over(&clauses)?,
     })
 }
 

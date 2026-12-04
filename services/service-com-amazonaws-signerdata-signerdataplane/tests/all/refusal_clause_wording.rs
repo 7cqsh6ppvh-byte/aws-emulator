@@ -8,7 +8,9 @@
 //!    validator, in the `Invalid <member>: …` voice it refuses its own rules in — not in
 //!    the framework's schema-fact clause, which reports the absence as a constraint on a
 //!    `null` value. The one member the model binds a LIST to keeps its own sentence, since
-//!    on the query string an absent list and an empty one are the same request.
+//!    on the query string an absent list and an empty one are the same request — and keeps
+//!    it however many other members the request left out beside it, because which sentence
+//!    an absent member earns is a fact about that member.
 //! 2. A constraint clause QUOTES the value that broke the constraint as the request
 //!    carried it, however long that value was — up to the one ceiling every echo is held
 //!    to, so no request parameter can make the error body as large as itself. The
@@ -145,6 +147,85 @@ async fn a_member_the_request_supplied_nothing_for_is_refused_in_this_endpoint_v
             stated.contains("validation error"),
             "case {case}: expected the framework's enumerating envelope, got {stated:?}"
         );
+    }
+}
+
+/// The LIST member keeps its own sentence when the request left it out ALONGSIDE other
+/// required members: which sentence an absent member earns is a fact about THAT member, so a
+/// refusal reporting several violations states the list member's own clause inside the
+/// framework's enumerating envelope and never claims its value was null.
+///
+/// The rows span what the rule generalises over: how many members the request left out
+/// beside the list one (one, two, four), and WHICH — each of the four single-value members
+/// in turn, so no row's answer can be built for one shape.
+#[tokio::test]
+async fn an_absent_list_member_keeps_its_sentence_beside_other_absent_members() {
+    let emulator = Emulator::new();
+    let profile = profile_version_arn("mixed");
+    let job = job_arn("mixed");
+    let hash = certificate_hash("mixed");
+    let complete = params(
+        base_instant(),
+        PLATFORM,
+        &profile,
+        &job,
+        std::slice::from_ref(&hash),
+    );
+
+    let list_member = "certificateHashes";
+    let rows: Vec<Vec<&str>> = vec![
+        vec![list_member, "jobArn"],
+        vec![list_member, "signatureTimestamp"],
+        vec![list_member, "platformId"],
+        vec![list_member, "profileVersionArn"],
+        vec![list_member, "signatureTimestamp", "jobArn"],
+        vec![
+            list_member,
+            "signatureTimestamp",
+            "platformId",
+            "profileVersionArn",
+            "jobArn",
+        ],
+    ];
+
+    for omitted in rows {
+        let case = format!("omitted={omitted:?}");
+        let partial: Vec<(&str, String)> = complete
+            .iter()
+            .filter(|(name, _)| !omitted.contains(name))
+            .cloned()
+            .collect();
+        let (status, body) = emulator.get(&partial).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected HTTP 400, got {status} with {body}"
+        );
+        let stated = message(&body);
+        assert!(
+            stated.contains(&format!("{list_member} must not be null or empty")),
+            "case {case}: expected the list member's own sentence, got {stated:?}"
+        );
+        assert!(
+            !stated.contains(&format!("at '{list_member}'")),
+            "case {case}: expected no clause asserting the list member carried a value, got \
+             {stated:?}"
+        );
+        assert!(
+            stated.starts_with(&format!("{} validation errors detected: ", omitted.len())),
+            "case {case}: expected the framework's envelope over {} clauses, got {stated:?}",
+            omitted.len()
+        );
+        // Every OTHER absent member keeps the framework's own clause, which is accurate for
+        // it: a single-value member that is absent really was null.
+        for member in omitted.iter().filter(|name| **name != list_member) {
+            assert!(
+                stated.contains(&format!(
+                    "Value null at '{member}' failed to satisfy constraint: Member must not be \
+                     null"
+                )),
+                "case {case}: expected the framework's clause for {member}, got {stated:?}"
+            );
+        }
     }
 }
 
