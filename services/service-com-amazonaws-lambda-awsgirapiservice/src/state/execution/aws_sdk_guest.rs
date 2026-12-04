@@ -58,6 +58,11 @@
 //!   sends a request with `urllib3.PoolManager()` — which is how AWS's own documented
 //!   custom-resource response code answers CloudFormation — reaches this emulator over the
 //!   same seam the standard library's own client rides.
+//! * The STANDARD LIBRARY the SDK is built on is imported where the SDK is
+//!   ([`BOTOCORE_COMPAT_SOURCE`]), because a managed runtime's SDK imports it too: a submodule
+//!   that is imported is bound as an attribute of its own package, so a handler that has
+//!   imported the SDK reaches `urllib.parse` through a plain `import urllib` without importing
+//!   that submodule itself.
 //! * The SDK is an INSTALLATION rather than two packages, so the distributions that
 //!   installation requires are on the import path beside it — the HTTP client above and the
 //!   managed transfer library the SDK's own S3 customizations import ([`s3transfer`]) and the
@@ -161,6 +166,7 @@ mod dateutil;
 pub fn runtime_modules() -> Vec<PackageModule> {
     [
         ("botocore/__init__.py", BOTOCORE_SOURCE),
+        ("botocore/compat.py", BOTOCORE_COMPAT_SOURCE),
         ("botocore/exceptions.py", BOTOCORE_EXCEPTIONS_SOURCE),
         ("botocore/config.py", BOTOCORE_CONFIG_SOURCE),
         ("botocore/response.py", BOTOCORE_RESPONSE_SOURCE),
@@ -337,6 +343,24 @@ def search_path(document, expression):
     """
     return _resolve(document, [step for step in str(expression).split(".") if step])
 
+"#;
+
+/// `botocore.compat`: the standard-library interfaces this SDK is built on, imported where
+/// the SDK's own import brings them in.
+///
+/// The SDK renders a percent-encoded object key into the header a copy carries
+/// ([`BOTOCORE_CLIENT_SOURCE`]'s `_copy_source`), so it is built on the standard library's URL
+/// handling, and the module that holds it is imported HERE, at the module scope of a module
+/// `import boto3` itself reaches — not inside the function that renders the header. A
+/// submodule that is imported is bound as an attribute of its own package, so a handler that
+/// has imported the SDK reaches `urllib.parse` through a plain `import urllib`, which is what
+/// it does on a managed runtime, where the SDK's own import chain is what imports that module.
+const BOTOCORE_COMPAT_SOURCE: &str = r#"
+"""The standard library this SDK is built on, named the way the SDK names it."""
+
+from urllib.parse import quote, unquote, unquote_plus, urlencode
+
+__all__ = ["quote", "unquote", "unquote_plus", "urlencode"]
 "#;
 
 /// `botocore.exceptions`: the exception types a handler catches.
@@ -837,6 +861,10 @@ import base64
 import json
 
 from botocore import xform_name
+# The standard library's URL handling, taken from the compat layer that imports it, which is
+# where this SDK names the interfaces it is built on: the header value a copy carries is a
+# percent-encoded object key (`_copy_source`).
+from botocore.compat import quote
 from botocore.config import Config
 from botocore.exceptions import (
     ClientError,
@@ -1051,8 +1079,6 @@ def _copy_source(value):
     """
     if not isinstance(value, dict):
         return value
-    from urllib.parse import quote
-
     rendered = "%s/%s" % (
         value.get("Bucket", ""),
         quote(str(value.get("Key", "")).encode("utf-8"), safe="/~"),

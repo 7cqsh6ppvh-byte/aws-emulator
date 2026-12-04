@@ -36,3 +36,22 @@ Actual (emulator): ListObjectsV2(Prefix='processed/') returns no Contents for th
 4) s3 PutBucketNotificationConfiguration(Bucket=<bucket>, NotificationConfiguration={LambdaFunctionConfigurations:[{LambdaFunctionArn:<fn arn>, Events:['s3:ObjectCreated:*'], Filter:{Key:{FilterRules:[{Name:'prefix',Value:'uploads/'}]}}}]}).
 5) s3 PutObject(Bucket=<bucket>, Key='uploads/test-file.txt', Body='hello').
 6) Poll s3 ListObjectsV2(Bucket=<bucket>, Prefix='processed/'). On AWS the processed/test-file.txt key appears within seconds; on the emulator Contents stays empty until the check is killed at the 60s harness cap.
+
+## What was fixed
+
+The dispatch was never the defect: the bucket's configuration matched the write, the invoke grant
+admitted the publication and Lambda ran the function. The HANDLER raised, and an asynchronous
+invocation's failure is silent, so the write simply left no trace — `AttributeError: module
+'urllib' has no attribute 'parse'`, from a handler whose module scope is
+`import boto3, json, os, urllib` and which then calls `urllib.parse.unquote_plus` on the record's
+key.
+
+A submodule that is imported is bound as an attribute of its own package, and a managed
+`python3.x` runtime's SDK imports the standard library's URL module when it is imported, so after
+`import boto3` that handler reaches `urllib.parse` without importing it itself. The SDK this
+runtime supplies imported it LAZILY, inside the function that renders a copy's header, so nothing
+was ever bound. It is now imported where the SDK is — `botocore/compat.py`, reached by
+`botocore/client.py`, which `import boto3` itself imports
+(`services/service-com-amazonaws-lambda-awsgirapiservice/src/state/execution/aws_sdk_guest.rs`),
+pinned by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/sdk_import_binds_the_url_module.rs`.
