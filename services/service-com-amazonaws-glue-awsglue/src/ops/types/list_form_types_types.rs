@@ -30,5 +30,6 @@ pub struct ListFormTypesOutput {
 pub struct FormTypeItem {
     pub id: Option<String>,
     pub name: Option<String>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 

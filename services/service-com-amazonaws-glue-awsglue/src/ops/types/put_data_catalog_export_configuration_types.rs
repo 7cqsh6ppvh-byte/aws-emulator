@@ -14,15 +14,43 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutDataCatalogExportConfigurationInput")]
 #[derive(Debug, Clone, Default)]
 pub struct PutDataCatalogExportConfigurationInput {
-    pub export_setting: String,
-    pub encryption_configuration: Option<ExportEncryptionConfiguration>,
     pub client_token: Option<String>,
+    pub s3_tables_configuration: Option<S3TablesConfiguration>,
+    pub assets: Option<AssetsExport>,
+    pub lineage: Option<LineageExport>,
+    pub data_quality: Option<DataQualityExport>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#S3TablesConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct S3TablesConfiguration {
+    pub encryption_configuration: Option<ExportEncryptionConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetsExport")]
+#[derive(Debug, Clone, Default)]
+pub struct AssetsExport {
+    pub s3_tables_export: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#LineageExport")]
+#[derive(Debug, Clone, Default)]
+pub struct LineageExport {
+    pub s3_tables_export: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityExport")]
+#[derive(Debug, Clone, Default)]
+pub struct DataQualityExport {
+    pub s3_tables_export: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutDataCatalogExportConfigurationOutput")]
 #[derive(Debug, Clone, Default)]
 pub struct PutDataCatalogExportConfigurationOutput {
-    pub export_setting: Option<String>,
-    pub encryption_configuration: Option<ExportEncryptionConfiguration>,
+    pub s3_tables_configuration: Option<S3TablesConfiguration>,
+    pub assets: Option<AssetsExport>,
+    pub lineage: Option<LineageExport>,
+    pub data_quality: Option<DataQualityExport>,
 }
 

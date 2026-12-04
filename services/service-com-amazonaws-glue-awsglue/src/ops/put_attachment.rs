@@ -269,17 +269,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved after the target above. It resolves against this store's form types,
         // exactly as the form type a form of an asset names does (`src/ops/put_asset.rs`), so
         // a write naming a form type that was never registered is refused with the modelled
-        // `EntityNotFoundException` rather than stored.
-        if store.form_type_by_reference(&input.form_type_id).is_none() {
-            return Err(PutAttachmentErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    message: Some(crate::state::form_type_not_found_message(
-                        &input.form_type_id,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
+        // `EntityNotFoundException` rather than stored. The member carries no `@required`
+        // trait, so a write that names no form type at all stores the attachment without one
+        // and there is nothing to resolve.
+        if let Some(form_type_identifier) = input.form_type_identifier.as_deref() {
+            if store.form_type_by_reference(form_type_identifier).is_none() {
+                return Err(PutAttachmentErrorModeled::EntityNotFoundException(
+                    EntityNotFoundException {
+                        message: Some(crate::state::form_type_not_found_message(
+                            form_type_identifier,
+                        )),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
         }
 
         // The record every refusal above was decided against is the record this write lands
@@ -323,7 +327,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(stored) = asset.put_attachment(
             &input.attachment_name,
             crate::state::AssetAttachment {
-                form_type_id: input.form_type_id.clone(),
+                form_type_id: input.form_type_identifier.clone(),
                 content: input.content.clone(),
                 client_token: input.client_token.clone(),
             },
@@ -344,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             operation = "PutAttachment",
             asset = %input.asset_identifier,
             attachment = %input.attachment_name,
-            form_type = %form_type_id,
+            form_type = form_type_id.as_deref().unwrap_or_default(),
             "attached a form to a Glue asset"
         );
 
@@ -358,21 +362,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 }
 
 /// The modelled response for a stored attachment: the asset and the attachment name the
-/// request addressed, the form type the record holds, and the two item members echoed as the
-/// request sent them — so a write that stored an attachment and the retry of that write
-/// report one answer.
+/// request addressed, the form type and the content the record holds, and the two item
+/// members echoed as the request sent them — so a write that stored an attachment and the
+/// retry of that write report one answer.
 ///
-/// The asset is reported under BOTH names this surface carries it under, the modelled
-/// `AssetIdentifier` and the `AssetId` the recording shows beside it, so a caller that reads
-/// either correlates the answer with the asset it just changed.
-fn attachment_response(input: &PutAttachmentInput, form_type_id: String) -> PutAttachmentOutput {
+/// The asset is reported under the name the model gives the answer (`AssetId`), so a caller
+/// correlates it with the asset it just changed.
+fn attachment_response(
+    input: &PutAttachmentInput,
+    form_type_id: Option<String>,
+) -> PutAttachmentOutput {
     PutAttachmentOutput {
-        asset_identifier: Some(input.asset_identifier.clone()),
-        iterable_form_name: input.iterable_form_name.clone(),
-        item_identifier: input.item_identifier.clone(),
-        attachment_name: Some(input.attachment_name.clone()),
-        form_type_id: Some(form_type_id),
         asset_id: Some(input.asset_identifier.clone()),
+        iterable_form_name: input.iterable_form_name.clone(),
+        item_id: input.item_identifier.clone(),
+        attachment_name: Some(input.attachment_name.clone()),
+        content: Some(input.content.clone()),
+        form_type_id,
     }
 }
 

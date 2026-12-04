@@ -22,6 +22,12 @@ pub struct GetAssetTypeInput {
 pub struct GetAssetTypeOutput {
     pub id: Option<String>,
     pub name: Option<String>,
-    pub forms: Option<std::collections::HashMap<String, AssetTypeFormReference>>,
+    pub forms: Option<std::collections::HashMap<String, AssetTypeFormOutput>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetTypeFormOutput")]
+#[derive(Debug, Clone, Default)]
+pub struct AssetTypeFormOutput {
+    pub form_type_id: Option<String>,
 }
 

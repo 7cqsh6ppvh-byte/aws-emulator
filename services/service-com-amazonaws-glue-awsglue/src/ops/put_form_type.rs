@@ -187,6 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // "Creates or updates a form type": the name decides which. A name this store
         // already holds is UPDATED in place — the stored schema becomes the request's, and
@@ -194,6 +195,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holding that id still addresses the form type it addressed before.
         let stored = if let Some(existing) = store.form_types.get_mut(&input.name) {
             existing.schema = input.schema;
+            // "The timestamp at which the form type was last updated": a put under a name
+            // this store already holds IS that update, so the instant moves to the one this
+            // request was served at.
+            existing.updated_at = now;
             existing.clone()
         } else {
             // The store is resident memory and this put is reachable by any caller, so
@@ -213,7 +218,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             }
-            let fresh = crate::state::FormTypeEntry::new(input.name.clone(), input.schema);
+            let fresh =
+                crate::state::FormTypeEntry::new(input.name.clone(), input.schema, now);
             store.form_types.insert(input.name.clone(), fresh.clone());
             fresh
         };

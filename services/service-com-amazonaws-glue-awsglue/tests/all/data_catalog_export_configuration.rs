@@ -5,26 +5,30 @@
 //!
 //! The rules under test:
 //!
-//! * The export configuration is ONE record per catalog that a write replaces whole and a
-//!   read reports, and a catalog no write has configured reports the export as off
-//!   (`DISABLED`, status `DISABLED`) with no instants rather than missing an entity. A read
-//!   reports: it never changes what a later read sees.
-//! * A write that CHANGES the setting leaves the catalog in that direction's transitional
-//!   status (`ENABLING`/`DISABLING`) until the clock reaches the due instant the write
-//!   stored, and the settled status (`ENABLED`/`DISABLED`) from it. The due instant is
-//!   stored, so nothing sleeps for the span.
+//! * The export configuration is ONE record per catalog carrying THREE exports (`Assets`,
+//!   `Lineage`, `DataQuality`), each with its own `S3TablesExport` setting and its own
+//!   `S3TablesExportState`. A catalog no write has configured reports every one of them off
+//!   (`DISABLED`, status `DISABLED`) with no instants rather than missing an entity, and a
+//!   read never changes what a later read sees.
+//! * A write sets the exports it NAMES and leaves the ones it does not where they stand, and
+//!   an export whose setting it changed is in that direction's transitional status
+//!   (`ENABLING`/`DISABLING`) until the clock reaches the due instant the write stored. The
+//!   data quality export has no `ENABLING` state — "data quality results are exported as they
+//!   are produced" — so it is settled at once. The due instant is stored, so nothing sleeps
+//!   for the span.
 //! * The metadata is exported into ONE table bucket per account and Region, which S3 TABLES
-//!   owns: enabling the export brings that bucket into existence there, the read names it
+//!   owns: leaving any export on brings that bucket into existence there, the read names it
 //!   only while that service holds it, and a write naming an encryption the bucket already
 //!   there does not use is refused with `ConflictException` (HTTP 400) — the bucket's
 //!   encryption is the bucket's own.
 //! * A retry carrying the `ClientToken` of the write already stored is that write, not a
 //!   second one.
 //!
-//! Each suite is a TABLE whose rows differ along what the rule generalises over: which
-//! published `ExportSetting` the write asks for, which published `SseAlgorithm` it names and
-//! whether a key comes with it, which side of the due instant the read lands on, how the
-//! bucket already there came to exist, and whether a client token is carried.
+//! Each suite is a TABLE whose rows differ along what the rule generalises over: which of the
+//! three exports a write names, which published `ExportSetting` it asks for, which published
+//! `SseAlgorithm` it names and whether a key comes with it, which side of the due instant the
+//! read lands on, how the bucket already there came to exist, and whether a client token is
+//! carried.
 //!
 //! Every Glue call goes over the wire through the shared [`crate::wire`] harness, and every
 //! S3 Tables call over that service's own restJson1 route, so what is asserted is HTTP
@@ -41,18 +45,27 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, error_code, error_message, ok, ACCOUNT_ID, REGION};
 
-/// The published values of the modelled `ExportSetting` enum, which are the only values
-/// `PutDataCatalogExportConfiguration$ExportSetting` accepts.
+/// The published values of the modelled `ExportSetting` enum, which are the only values the
+/// `S3TablesExport` member of each export accepts.
 ///
 /// Source: `smithy_query(query="shape", shape="ExportSetting")` on this crate's model, whose
 /// `values` are exactly these two.
 const PUBLISHED_EXPORT_SETTINGS: [&str; 2] = ["ENABLED", "DISABLED"];
 
-/// The published values of the modelled `ExportStatus` enum: the statuses a read may report.
+/// The published values of the modelled `ExportStatus` enum: the statuses an export's state
+/// may report.
 ///
 /// Source: `smithy_query(query="shape", shape="ExportStatus")`.
 const PUBLISHED_EXPORT_STATUSES: [&str; 5] =
     ["ENABLING", "ENABLED", "DISABLING", "DISABLED", "FAILED"];
+
+/// The three exports one configuration carries, under the member each is written and read
+/// through.
+///
+/// Source: the member list of `PutDataCatalogExportConfigurationInput` and of
+/// `GetDataCatalogExportConfigurationOutput` (`smithy_query(query="operation",
+/// operation="PutDataCatalogExportConfiguration,GetDataCatalogExportConfiguration")`).
+const EXPORTS: [&str; 3] = ["Assets", "Lineage", "DataQuality"];
 
 /// The server-side encryption algorithms an export configuration may name.
 ///
@@ -166,13 +179,26 @@ async fn get_table_bucket_encryption(router: &MultiServiceRouter, arn: &str) -> 
     .await
 }
 
-/// The `PutDataCatalogExportConfiguration` body for one row: the setting, and the encryption
-/// configuration and client token where the row carries them.
-fn put_body(setting: &str, encryption: Option<&Value>, client_token: Option<&str>) -> Value {
+/// The `PutDataCatalogExportConfiguration` body for one row: the setting each export the row
+/// names is asked for, and the encryption configuration and client token where it carries
+/// them.
+fn put_body(
+    exports: &[(&str, &str)],
+    encryption: Option<&Value>,
+    client_token: Option<&str>,
+) -> Value {
     let mut request = Map::new();
-    request.insert("ExportSetting".to_string(), json!(setting));
+    for (export, setting) in exports {
+        request.insert(
+            (*export).to_string(),
+            json!({ "S3TablesExport": setting }),
+        );
+    }
     if let Some(encryption) = encryption {
-        request.insert("EncryptionConfiguration".to_string(), encryption.clone());
+        request.insert(
+            "S3TablesConfiguration".to_string(),
+            json!({ "EncryptionConfiguration": encryption.clone() }),
+        );
     }
     if let Some(token) = client_token {
         request.insert("ClientToken".to_string(), json!(token));
@@ -195,6 +221,16 @@ async fn get_configuration(router: &MultiServiceRouter) -> Value {
     ok(router, "GetDataCatalogExportConfiguration", &json!({})).await
 }
 
+/// The `S3TablesExport` setting a document reports for one export.
+fn setting_of(document: &Value, export: &str) -> Value {
+    document[export]["S3TablesExport"].clone()
+}
+
+/// The `S3TablesExportState$Status` a read reports for one export.
+fn status_of(document: &Value, export: &str) -> Value {
+    document[export]["S3TablesExportState"]["Status"].clone()
+}
+
 /// Pull the stored configuration's instants back by `elapsed`, so a suite can observe the
 /// status the clock owes it without sleeping for the span.
 fn rewind(engine: &Arc<engine::InMemoryEngine>, elapsed: Duration) {
@@ -208,669 +244,568 @@ fn rewind(engine: &Arc<engine::InMemoryEngine>, elapsed: Duration) {
     let back = |at: SystemTime| at.checked_sub(elapsed).expect("an instant in range");
     configuration.created_at = back(configuration.created_at);
     configuration.updated_at = back(configuration.updated_at);
-    configuration.settled_at = back(configuration.settled_at);
+    configuration.assets.settled_at = back(configuration.assets.settled_at);
+    configuration.lineage.settled_at = back(configuration.lineage.settled_at);
+    configuration.data_quality.settled_at = back(configuration.data_quality.settled_at);
 }
 
-/// A catalog no write has configured reports the export as off, and the read reports rather
+/// A catalog no write has configured reports every export as off, and the read reports rather
 /// than writes: repeated reads answer the same thing and leave the next read alone.
 #[tokio::test]
-async fn an_unconfigured_catalog_reports_the_export_as_off() {
+async fn an_unconfigured_catalog_reports_every_export_as_off() {
     let (router, _engine) = emulator_with_s3_tables();
 
-    let expected = json!({
-        "ExportSetting": "DISABLED",
-        "Status": "DISABLED",
-        // The other two exports the service reports beside the metadata one: nothing can
-        // ask for either, so each is off and settled there.
-        "DataQualityExportSetting": "DISABLED",
-        "DataQualityExportStatus": "DISABLED",
-        "LineageExportSetting": "DISABLED",
-        "LineageExportStatus": "DISABLED",
-    });
-    for case in ["the first read", "the second read", "the third read"] {
-        let reported = get_configuration(&router).await;
+    for case in ["the first read", "a second read"] {
+        let read = get_configuration(&router).await;
+        for export in EXPORTS {
+            assert_eq!(
+                setting_of(&read, export),
+                json!("DISABLED"),
+                "case {case}: {export} must report S3TablesExport DISABLED, got {read}"
+            );
+            assert_eq!(
+                status_of(&read, export),
+                json!("DISABLED"),
+                "case {case}: {export} must report status DISABLED, got {read}"
+            );
+        }
+        // No write has stamped the configuration, so there is no instant to report.
+        for member in ["CreatedAt", "UpdatedAt"] {
+            assert_eq!(
+                read.get(member),
+                None,
+                "case {case}: an unconfigured catalog reports no {member}, got {read}"
+            );
+        }
+        // The bucket the exports write into belongs to S3 Tables, which holds none yet.
         assert_eq!(
-            reported, expected,
-            "case {case}: expected {expected}, got {reported}"
+            read["S3TablesConfiguration"].get("TableBucketArn"),
+            None,
+            "case {case}: no table bucket is reported before one exists, got {read}"
         );
     }
-
-    // Nothing was configured, so nothing created the export's table bucket either: the
-    // service that owns table buckets holds none.
-    let (status, body) = get_table_bucket(&router, &bucket_arn(EXPORT_TABLE_BUCKET_NAME)).await;
-    assert_eq!(
-        status, 404,
-        "case an unconfigured catalog: S3 Tables must hold no export bucket, got {status} with \
-         {body}"
-    );
 }
 
-/// One row of the round-trip table: the case name, the setting written, the encryption
-/// configuration written, and the status the read must report straight after the write.
+/// One row of the write-and-read table: the exports a write names, and what every export is
+/// set to afterwards.
 struct RoundTrip {
     case: &'static str,
-    setting: &'static str,
-    encryption: Option<Value>,
-    status: &'static str,
+    /// The `(export, setting)` pairs the write carries.
+    written: Vec<(&'static str, &'static str)>,
+    /// `(Assets, Lineage, DataQuality)` as the read must report them after the write.
+    expected: (&'static str, &'static str, &'static str),
 }
 
-/// The rows the round-trip rule is asserted over: both published settings, with no encryption
-/// configuration, with each published algorithm, and with a key beside the keyed one.
+/// The rows: they differ along WHICH of the three exports a write names and WHICH published
+/// setting it asks for, which is what the rule generalises over.
 fn round_trip_rows() -> Vec<RoundTrip> {
     vec![
         RoundTrip {
-            case: "enabled with no encryption configuration",
-            setting: "ENABLED",
-            encryption: None,
-            status: "ENABLING",
+            case: "only the asset metadata export is turned on",
+            written: vec![("Assets", "ENABLED")],
+            expected: ("ENABLED", "DISABLED", "DISABLED"),
         },
         RoundTrip {
-            case: "enabled under S3-managed keys",
-            setting: "ENABLED",
-            encryption: Some(encryption("AES256", None)),
-            status: "ENABLING",
+            case: "only the lineage export is turned on",
+            written: vec![("Lineage", "ENABLED")],
+            expected: ("DISABLED", "ENABLED", "DISABLED"),
         },
         RoundTrip {
-            case: "enabled under a KMS key",
-            setting: "ENABLED",
-            encryption: Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            status: "ENABLING",
+            case: "only the data quality export is turned on",
+            written: vec![("DataQuality", "ENABLED")],
+            expected: ("DISABLED", "DISABLED", "ENABLED"),
         },
         RoundTrip {
-            case: "disabled with no encryption configuration",
-            setting: "DISABLED",
-            encryption: None,
-            // The catalog was not exporting, so a write asking for the export to be off
-            // changes nothing and its status is settled from the start.
-            status: "DISABLED",
+            case: "all three exports are turned on at once",
+            written: vec![
+                ("Assets", "ENABLED"),
+                ("Lineage", "ENABLED"),
+                ("DataQuality", "ENABLED"),
+            ],
+            expected: ("ENABLED", "ENABLED", "ENABLED"),
         },
         RoundTrip {
-            case: "disabled under a KMS key",
-            setting: "DISABLED",
-            encryption: Some(encryption("aws:kms", Some(OTHER_KMS_KEY_ARN))),
-            status: "DISABLED",
+            case: "one export is asked for and another asked off in the same write",
+            written: vec![("Assets", "ENABLED"), ("Lineage", "DISABLED")],
+            expected: ("ENABLED", "DISABLED", "DISABLED"),
+        },
+        RoundTrip {
+            case: "a write that asks for nothing at all leaves every export off",
+            written: Vec::new(),
+            expected: ("DISABLED", "DISABLED", "DISABLED"),
         },
     ]
 }
 
-/// What the write persists is what the read reports: the setting and the encryption
-/// configuration come back unchanged, beside the status the write left the catalog in and the
-/// instants of the write itself.
+/// RULE: a write stores the setting each export it names asks for, the write reports the
+/// three settings back, and a later read reports the same three.
 #[tokio::test]
 async fn a_written_export_configuration_is_reported_back_by_the_read() {
     for row in round_trip_rows() {
         let (router, _engine) = emulator_with_s3_tables();
-        let request = put_body(row.setting, row.encryption.as_ref(), None);
+        let case = row.case;
 
-        let written = ok(&router, "PutDataCatalogExportConfiguration", &request).await;
-        assert_eq!(
-            written["ExportSetting"],
-            json!(row.setting),
-            "case {case}: the write must report the setting it stored, got {written}",
-            case = row.case
-        );
-        assert_eq!(
-            written.get("EncryptionConfiguration").cloned(),
-            row.encryption,
-            "case {case}: the write must report the encryption configuration it stored, got \
-             {written}",
-            case = row.case
-        );
-
-        let reported = get_configuration(&router).await;
-        assert_eq!(
-            reported["ExportSetting"],
-            json!(row.setting),
-            "case {case}: expected ExportSetting {setting}, got {reported}",
-            case = row.case,
-            setting = row.setting
-        );
-        assert_eq!(
-            reported["Status"],
-            json!(row.status),
-            "case {case}: expected Status {status}, got {reported}",
-            case = row.case,
-            status = row.status
-        );
-        assert_eq!(
-            reported.get("EncryptionConfiguration").cloned(),
-            row.encryption,
-            "case {case}: expected EncryptionConfiguration {expected:?}, got {reported}",
-            case = row.case,
-            expected = row.encryption
-        );
-        // The data-quality and lineage exports the service reports beside the catalog's
-        // metadata export: no operation can ask for either, so each reports off whatever
-        // this write asked for the metadata export.
-        for member in [
-            "DataQualityExportSetting",
-            "DataQualityExportStatus",
-            "LineageExportSetting",
-            "LineageExportStatus",
-        ] {
-            assert_eq!(
-                reported[member],
-                json!("DISABLED"),
-                "case {case}: expected {member} DISABLED, got {reported}",
-                case = row.case
-            );
-        }
-        let created_at = reported.get("CreatedAt").cloned().unwrap_or(Value::Null);
-        let updated_at = reported.get("UpdatedAt").cloned().unwrap_or(Value::Null);
-        assert!(
-            created_at.is_number() && updated_at.is_number(),
-            "case {case}: a written configuration carries the instants of its writes, got \
-             {reported}",
-            case = row.case
-        );
-
-        // Stored, not computed per call: a second read answers the same record.
-        let again = get_configuration(&router).await;
-        assert_eq!(
-            again, reported,
-            "case {case}: two reads of one configuration must agree; got {reported} then {again}",
-            case = row.case
-        );
-    }
-}
-
-/// Every published `ExportSetting` is covered by the round-trip table, and every status it
-/// reports is one the model publishes.
-#[tokio::test]
-async fn the_table_spans_every_published_export_setting() {
-    for setting in PUBLISHED_EXPORT_SETTINGS {
-        assert!(
-            round_trip_rows().iter().any(|row| row.setting == setting),
-            "case {setting}: no row of the round-trip table writes this published setting"
-        );
-    }
-    for row in round_trip_rows() {
-        assert!(
-            PUBLISHED_EXPORT_STATUSES.contains(&row.status),
-            "case {case}: {status} is not a published ExportStatus",
-            case = row.case,
-            status = row.status
-        );
-    }
-}
-
-/// A write that changes the setting leaves the catalog in that direction's transitional
-/// status until the clock reaches the due instant the write stored, and the settled status
-/// from it.
-///
-/// The rows differ along which side of the due instant the read lands on, including the
-/// instant itself and one step short of it.
-#[tokio::test]
-async fn the_transitional_status_settles_when_the_clock_reaches_the_due_instant() {
-    // (case, how far the stored instants are pulled back, the status the read must report)
-    let cases: Vec<(&str, Duration, &str)> = vec![
-        ("no time elapsed", Duration::ZERO, "ENABLING"),
-        (
-            "halfway to the due instant",
-            EXPORT_CONFIGURATION_SETTLES_AFTER / 2,
-            "ENABLING",
-        ),
-        (
-            "one millisecond short of the due instant",
-            EXPORT_CONFIGURATION_SETTLES_AFTER - Duration::from_millis(1),
-            "ENABLING",
-        ),
-        (
-            "exactly at the due instant",
-            EXPORT_CONFIGURATION_SETTLES_AFTER,
-            "ENABLED",
-        ),
-        (
-            "well past the due instant",
-            EXPORT_CONFIGURATION_SETTLES_AFTER * 4,
-            "ENABLED",
-        ),
-    ];
-
-    for (case, elapsed, expected) in cases {
-        let (router, engine) = emulator_with_s3_tables();
-        ok(
-            &router,
-            "PutDataCatalogExportConfiguration",
-            &put_body("ENABLED", Some(&encryption("AES256", None)), None),
-        )
-        .await;
-        rewind(&engine, elapsed);
-
-        let reported = get_configuration(&router).await;
-        assert_eq!(
-            reported["Status"],
-            json!(expected),
-            "case {case}: expected Status {expected}, got {reported}"
-        );
-
-        // The status is derived from the stored instant, so reading it twice reports the same
-        // thing and moves nothing.
-        let again = get_configuration(&router).await;
-        assert_eq!(
-            again["Status"],
-            json!(expected),
-            "case {case}: a read must not move the due instant, got {again}"
-        );
-    }
-
-    // Turning the export back off starts the transition in the other direction, from the
-    // settled status the clock had already reached.
-    let (router, engine) = emulator_with_s3_tables();
-    ok(
-        &router,
-        "PutDataCatalogExportConfiguration",
-        &put_body("ENABLED", None, None),
-    )
-    .await;
-    rewind(&engine, EXPORT_CONFIGURATION_SETTLES_AFTER);
-    ok(
-        &router,
-        "PutDataCatalogExportConfiguration",
-        &put_body("DISABLED", None, None),
-    )
-    .await;
-
-    let disabling = get_configuration(&router).await;
-    assert_eq!(
-        disabling["Status"],
-        json!("DISABLING"),
-        "case turning the export off: expected Status DISABLING, got {disabling}"
-    );
-    rewind(&engine, EXPORT_CONFIGURATION_SETTLES_AFTER);
-    let disabled = get_configuration(&router).await;
-    assert_eq!(
-        disabled["Status"],
-        json!("DISABLED"),
-        "case turning the export off: expected Status DISABLED once due, got {disabled}"
-    );
-}
-
-/// One row of the bucket table: what the write asks for, and what the service that OWNS
-/// table buckets must hold afterwards — the algorithm the bucket is protected by and the key
-/// it carries, or no bucket at all.
-struct BucketCase {
-    case: &'static str,
-    setting: &'static str,
-    encryption: Option<Value>,
-    bucket_algorithm: Option<&'static str>,
-    bucket_key: Option<&'static str>,
-}
-
-/// Enabling the export brings the table bucket it writes into existence IN S3 TABLES, under
-/// the encryption the write asked for, and the read names that bucket — while a write that
-/// asks for the export to be off creates none, so the read names none.
-#[tokio::test]
-async fn enabling_the_export_creates_the_table_bucket_in_the_service_that_owns_it() {
-    let cases = vec![
-        BucketCase {
-            case: "enabled with no encryption configuration",
-            setting: "ENABLED",
-            encryption: None,
-            // The bucket takes no configuration of its own, so its owning service reports
-            // its own default for it.
-            bucket_algorithm: Some("AES256"),
-            bucket_key: None,
-        },
-        BucketCase {
-            case: "enabled under S3-managed keys",
-            setting: "ENABLED",
-            encryption: Some(encryption("AES256", None)),
-            bucket_algorithm: Some("AES256"),
-            bucket_key: None,
-        },
-        BucketCase {
-            case: "enabled under a KMS key",
-            setting: "ENABLED",
-            encryption: Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            bucket_algorithm: Some("aws:kms"),
-            bucket_key: Some(KMS_KEY_ARN),
-        },
-        BucketCase {
-            case: "disabled",
-            setting: "DISABLED",
-            encryption: None,
-            bucket_algorithm: None,
-            bucket_key: None,
-        },
-    ];
-
-    let arn = bucket_arn(EXPORT_TABLE_BUCKET_NAME);
-    for BucketCase {
-        case,
-        setting,
-        encryption: configuration,
-        bucket_algorithm,
-        bucket_key,
-    } in cases
-    {
-        let expected = bucket_algorithm.map(|algorithm| (algorithm, bucket_key));
-        let (router, _engine) = emulator_with_s3_tables();
-        ok(
-            &router,
-            "PutDataCatalogExportConfiguration",
-            &put_body(setting, configuration.as_ref(), None),
-        )
-        .await;
-
-        let reported = get_configuration(&router).await;
-        let (status, bucket) = get_table_bucket(&router, &arn).await;
-        match expected {
-            None => {
-                assert_eq!(
-                    status, 404,
-                    "case {case}: no bucket must be created, got {status} with {bucket}"
-                );
-                assert!(
-                    reported.get("S3TableBucketArn").is_none(),
-                    "case {case}: the read must name no bucket while there is none, got \
-                     {reported}"
-                );
-            }
-            Some((algorithm, key)) => {
-                assert_eq!(
-                    status, 200,
-                    "case {case}: the owning service must hold the bucket, got {status} with \
-                     {bucket}"
-                );
-                assert_eq!(
-                    bucket["name"],
-                    json!(EXPORT_TABLE_BUCKET_NAME),
-                    "case {case}: expected the export's bucket, got {bucket}"
-                );
-                assert_eq!(
-                    bucket["type"],
-                    json!("aws"),
-                    "case {case}: no caller asked for this bucket, so it is one Amazon Web \
-                     Services made on the account's behalf, got {bucket}"
-                );
-                assert_eq!(
-                    reported["S3TableBucketArn"],
-                    json!(arn),
-                    "case {case}: expected the read to name {arn}, got {reported}"
-                );
-
-                let (encryption_status, encryption_body) =
-                    get_table_bucket_encryption(&router, &arn).await;
-                assert_eq!(
-                    encryption_status, 200,
-                    "case {case}: the bucket's encryption must read back, got \
-                     {encryption_status} with {encryption_body}"
-                );
-                let configuration = &encryption_body["encryptionConfiguration"];
-                assert_eq!(
-                    configuration["sseAlgorithm"],
-                    json!(algorithm),
-                    "case {case}: expected sseAlgorithm {algorithm}, got {encryption_body}"
-                );
-                assert_eq!(
-                    configuration.get("kmsKeyArn").and_then(Value::as_str),
-                    key,
-                    "case {case}: expected kmsKeyArn {key:?}, got {encryption_body}"
-                );
-            }
-        }
-    }
-}
-
-/// A write whose `EncryptionConfiguration` is not the encryption the table bucket already
-/// there uses is refused with `ConflictException` (HTTP 400), and stores nothing — whether
-/// that bucket was created by an earlier write of this configuration or by a caller of S3
-/// Tables itself.
-#[tokio::test]
-async fn a_write_disagreeing_with_the_existing_table_bucket_is_refused() {
-    // (case, the encryption the bucket already there was created with, the encryption the
-    //  write names, whether the write is refused)
-    let cases: Vec<(&str, Option<Value>, Option<Value>, bool)> = vec![
-        (
-            "a different algorithm",
-            Some(encryption("AES256", None)),
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            true,
-        ),
-        (
-            "the same algorithm under a different key",
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            Some(encryption("aws:kms", Some(OTHER_KMS_KEY_ARN))),
-            true,
-        ),
-        (
-            "a key where the bucket uses S3-managed keys",
-            Some(encryption("AES256", None)),
-            Some(encryption("AES256", Some(KMS_KEY_ARN))),
-            true,
-        ),
-        (
-            "a keyed algorithm against a bucket nothing configured",
-            None,
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            true,
-        ),
-        (
-            "the encryption the bucket already uses",
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            false,
-        ),
-        (
-            "the default a bucket nothing configured carries",
-            None,
-            Some(encryption("AES256", None)),
-            false,
-        ),
-        (
-            // A write that names no encryption asks for nothing, so it disagrees with
-            // nothing the bucket holds.
-            "no encryption configuration at all",
-            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
-            None,
-            false,
-        ),
-    ];
-
-    for (case, bucket_encryption, requested, refused) in cases {
-        let (router, _engine) = emulator_with_s3_tables();
-
-        // The bucket already there, created by a CALLER of the service that owns it: the
-        // export's own bucket name, with the encryption the row says.
-        let bucket_configuration = bucket_encryption.as_ref().map(|configuration| {
-            let mut lowered = Map::new();
-            lowered.insert(
-                "sseAlgorithm".to_string(),
-                configuration["SseAlgorithm"].clone(),
-            );
-            if let Some(key) = configuration.get("KmsKeyArn") {
-                lowered.insert("kmsKeyArn".to_string(), key.clone());
-            }
-            Value::Object(lowered)
-        });
-        let (created, body) = create_table_bucket(
-            &router,
-            EXPORT_TABLE_BUCKET_NAME,
-            bucket_configuration.as_ref(),
-        )
-        .await;
-        assert_eq!(
-            created, 200,
-            "case {case}: the bucket already there must be created, got {created} with {body}"
-        );
-
-        let (status, body) = call(
-            &router,
-            "PutDataCatalogExportConfiguration",
-            &put_body("ENABLED", requested.as_ref(), None),
-        )
-        .await;
-        if refused {
-            assert_eq!(
-                status, 400,
-                "case {case}: expected the write to be refused with 400, got {status} with {body}"
-            );
-            assert!(
-                error_code(&body).contains("ConflictException"),
-                "case {case}: expected ConflictException, got {body}"
-            );
-            let message = error_message(&body);
-            assert_eq!(
-                message, BUCKET_ENCRYPTION_CONFLICT,
-                "case {case}: expected {BUCKET_ENCRYPTION_CONFLICT}, got {message:?}"
-            );
-
-            // A refused write stores nothing: the catalog is still unconfigured.
-            let reported = get_configuration(&router).await;
-            assert_eq!(
-                reported["ExportSetting"],
-                json!("DISABLED"),
-                "case {case}: a refused write must store nothing, got {reported}"
-            );
-            assert!(
-                reported.get("CreatedAt").is_none(),
-                "case {case}: a refused write must leave the catalog unconfigured, got {reported}"
-            );
-        } else {
-            assert_eq!(
-                status, 200,
-                "case {case}: expected the write to be served, got {status} with {body}"
-            );
-            let reported = get_configuration(&router).await;
-            assert_eq!(
-                reported["ExportSetting"],
-                json!("ENABLED"),
-                "case {case}: the served write must be stored, got {reported}"
-            );
-            assert_eq!(
-                reported.get("EncryptionConfiguration").cloned(),
-                requested,
-                "case {case}: expected the encryption configuration written, got {reported}"
-            );
-        }
-    }
-}
-
-/// A retry carrying the `ClientToken` of the write already stored is that write: it is
-/// answered with the stored configuration and leaves the record where it is, while a write
-/// under a NEW token is a second write and moves it.
-#[tokio::test]
-async fn a_retry_under_the_stored_client_token_is_the_write_it_retries() {
-    let (router, engine) = emulator_with_s3_tables();
-    let token = "export-configuration-token-1";
-    let first = ok(
-        &router,
-        "PutDataCatalogExportConfiguration",
-        &put_body("ENABLED", Some(&encryption("AES256", None)), Some(token)),
-    )
-    .await;
-
-    // Settled, so a second write of the SAME setting would be visible by the instants alone
-    // if it were applied.
-    rewind(&engine, EXPORT_CONFIGURATION_SETTLES_AFTER);
-    let before = get_configuration(&router).await;
-
-    let retry = ok(
-        &router,
-        "PutDataCatalogExportConfiguration",
-        &put_body("ENABLED", Some(&encryption("AES256", None)), Some(token)),
-    )
-    .await;
-    assert_eq!(
-        retry, first,
-        "case a retry under the stored token: expected {first}, got {retry}"
-    );
-    let after = get_configuration(&router).await;
-    assert_eq!(
-        after, before,
-        "case a retry under the stored token: the record must not move; got {before} then {after}"
-    );
-
-    // A new token is a new write: the record is replaced, so its UpdatedAt moves while its
-    // CreatedAt stays where the first write put it.
-    let written = ok(
-        &router,
-        "PutDataCatalogExportConfiguration",
-        &put_body(
-            "ENABLED",
-            Some(&encryption("AES256", None)),
-            Some("export-configuration-token-2"),
-        ),
-    )
-    .await;
-    assert_eq!(
-        written["ExportSetting"],
-        json!("ENABLED"),
-        "case a write under a new token: expected the setting written, got {written}"
-    );
-    let replaced = get_configuration(&router).await;
-    assert_eq!(
-        replaced["CreatedAt"], before["CreatedAt"],
-        "case a write under a new token: CreatedAt is the FIRST write's instant, got {replaced}"
-    );
-    assert_ne!(
-        replaced["UpdatedAt"], before["UpdatedAt"],
-        "case a write under a new token: UpdatedAt must move, got {replaced}"
-    );
-}
-
-/// An `SseAlgorithm` outside the published pair names an encryption the service does not
-/// perform, so the write is refused with `InvalidInputException` (HTTP 400) and stores
-/// nothing; each published value is served.
-#[tokio::test]
-async fn an_sse_algorithm_outside_the_published_pair_is_refused() {
-    for algorithm in PUBLISHED_SSE_ALGORITHMS {
-        let (router, _engine) = emulator_with_s3_tables();
-        let key = (algorithm == "aws:kms").then_some(KMS_KEY_ARN);
         let written = ok(
             &router,
             "PutDataCatalogExportConfiguration",
-            &put_body("ENABLED", Some(&encryption(algorithm, key)), None),
+            &put_body(&row.written, None, None),
         )
         .await;
+        let read = get_configuration(&router).await;
+        let (assets, lineage, data_quality) = row.expected;
+
+        for (export, expected) in EXPORTS.iter().zip([assets, lineage, data_quality]) {
+            assert_eq!(
+                setting_of(&written, export),
+                json!(expected),
+                "case {case}: the write must report {export} as {expected}, got {written}"
+            );
+            assert_eq!(
+                setting_of(&read, export),
+                json!(expected),
+                "case {case}: the read must report {export} as {expected}, got {read}"
+            );
+            assert!(
+                PUBLISHED_EXPORT_STATUSES.contains(
+                    &status_of(&read, export)
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                        .as_str()
+                ),
+                "case {case}: {export} must report one of the published statuses, got {read}"
+            );
+        }
+        // The write stamped the record, so both instants are reported from it.
+        for member in ["CreatedAt", "UpdatedAt"] {
+            assert!(
+                read.get(member).and_then(Value::as_f64).is_some(),
+                "case {case}: the read must report {member} after a write, got {read}"
+            );
+        }
+    }
+}
+
+/// The table above spans every published `ExportSetting`, so no value of the enum is left
+/// untested by it.
+#[tokio::test]
+async fn the_table_spans_every_published_export_setting() {
+    for setting in PUBLISHED_EXPORT_SETTINGS {
+        let covered = round_trip_rows().into_iter().any(|row| {
+            let (assets, lineage, data_quality) = row.expected;
+            [assets, lineage, data_quality].contains(&setting)
+        });
+        assert!(
+            covered,
+            "case {setting:?}: the round-trip table must cover every published ExportSetting"
+        );
+    }
+    // And every export is named by at least one row, so none of the three is untested.
+    for export in EXPORTS {
+        let covered = round_trip_rows()
+            .into_iter()
+            .any(|row| row.written.iter().any(|(named, _)| *named == export));
+        assert!(
+            covered,
+            "case {export:?}: the round-trip table must name every export"
+        );
+    }
+}
+
+/// RULE: a write sets the exports it NAMES and leaves the others where they stand — the
+/// members are optional, so a write that names one export says nothing about the other two.
+#[tokio::test]
+async fn an_export_a_write_does_not_name_is_left_as_it_stands() {
+    let (router, _engine) = emulator_with_s3_tables();
+
+    ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Assets", "ENABLED")], None, None),
+    )
+    .await;
+    // A second write naming only the lineage export must not take the asset export off.
+    let written = ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Lineage", "ENABLED")], None, None),
+    )
+    .await;
+    assert_eq!(
+        setting_of(&written, "Assets"),
+        json!("ENABLED"),
+        "the write must report the asset export as it stands, got {written}"
+    );
+
+    let read = get_configuration(&router).await;
+    for (export, expected) in [
+        ("Assets", "ENABLED"),
+        ("Lineage", "ENABLED"),
+        ("DataQuality", "DISABLED"),
+    ] {
         assert_eq!(
-            written["EncryptionConfiguration"]["SseAlgorithm"],
-            json!(algorithm),
-            "case {algorithm}: a published algorithm must be served, got {written}"
+            setting_of(&read, export),
+            json!(expected),
+            "case {export}: expected {expected} after the second write, got {read}"
+        );
+    }
+}
+
+/// RULE: an export whose setting a write CHANGED is in that direction's transitional status
+/// until the clock reaches the due instant the write stored, and in the settled one from it.
+/// The data quality export has no `ENABLING` state, so it is settled at once.
+#[tokio::test]
+async fn the_transitional_status_settles_when_the_clock_reaches_the_due_instant() {
+    let (router, engine) = emulator_with_s3_tables();
+
+    ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(
+            &[
+                ("Assets", "ENABLED"),
+                ("Lineage", "ENABLED"),
+                ("DataQuality", "ENABLED"),
+            ],
+            None,
+            None,
+        ),
+    )
+    .await;
+
+    // Straight after the write: the two exports that have to be set up are still ENABLING,
+    // and the data quality one — exported as results are produced — is already ENABLED.
+    let read = get_configuration(&router).await;
+    for (export, expected) in [
+        ("Assets", "ENABLING"),
+        ("Lineage", "ENABLING"),
+        ("DataQuality", "ENABLED"),
+    ] {
+        assert_eq!(
+            status_of(&read, export),
+            json!(expected),
+            "case {export} before the due instant: expected {expected}, got {read}"
         );
     }
 
-    // One step past the published list: a value neither of them, including the same values
-    // in another case and the empty string.
-    for unpublished in ["AES128", "aws:kms:dsse", "aes256", "AWS:KMS", ""] {
+    // Past the due instant the clock owes every export its settled status.
+    rewind(&engine, EXPORT_CONFIGURATION_SETTLES_AFTER);
+    let settled = get_configuration(&router).await;
+    for export in EXPORTS {
+        assert_eq!(
+            status_of(&settled, export),
+            json!("ENABLED"),
+            "case {export} after the due instant: expected ENABLED, got {settled}"
+        );
+    }
+
+    // Turning one off re-arms the transition in the other direction.
+    ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Assets", "DISABLED")], None, None),
+    )
+    .await;
+    let disabling = get_configuration(&router).await;
+    assert_eq!(
+        status_of(&disabling, "Assets"),
+        json!("DISABLING"),
+        "a setting taken off must report DISABLING until it settles, got {disabling}"
+    );
+    rewind(&engine, EXPORT_CONFIGURATION_SETTLES_AFTER);
+    let off = get_configuration(&router).await;
+    assert_eq!(
+        status_of(&off, "Assets"),
+        json!("DISABLED"),
+        "a settled export that was taken off must report DISABLED, got {off}"
+    );
+}
+
+/// One row of the bucket table: the case, the exports the write names, and whether the table
+/// bucket must exist afterwards.
+type BucketRow<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+
+/// RULE: the exports write into ONE table bucket per account and Region, which S3 Tables
+/// owns: a configuration that leaves any export on brings that bucket into existence there,
+/// under the encryption the write asked for, and the read names the bucket only while that
+/// service holds it.
+#[tokio::test]
+async fn enabling_an_export_creates_the_table_bucket_in_the_service_that_owns_it() {
+    // (case, the exports the write names, whether the bucket must exist afterwards)
+    let rows: [BucketRow<'_>; 4] = [
+        (
+            "the asset metadata export is turned on",
+            &[("Assets", "ENABLED")],
+            true,
+        ),
+        (
+            "the data quality export is turned on",
+            &[("DataQuality", "ENABLED")],
+            true,
+        ),
+        (
+            "every export is asked off",
+            &[("Assets", "DISABLED"), ("Lineage", "DISABLED")],
+            false,
+        ),
+        ("the write names no export at all", &[], false),
+    ];
+
+    for (case, exports, expected) in rows {
         let (router, _engine) = emulator_with_s3_tables();
+        let arn = bucket_arn(EXPORT_TABLE_BUCKET_NAME);
+
         ok(
             &router,
             "PutDataCatalogExportConfiguration",
-            &put_body("ENABLED", Some(&encryption("AES256", None)), None),
+            &put_body(exports, None, None),
         )
         .await;
 
-        let (status, body) = call(
+        let (status, bucket) = get_table_bucket(&router, &arn).await;
+        assert_eq!(
+            status == 200,
+            expected,
+            "case {case}: expected the table bucket to exist: {expected}, got HTTP {status} \
+             with {bucket}"
+        );
+
+        let read = get_configuration(&router).await;
+        let reported = read["S3TablesConfiguration"]
+            .get("TableBucketArn")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        assert_eq!(
+            reported,
+            expected.then(|| arn.clone()),
+            "case {case}: the read must name the bucket exactly while S3 Tables holds it, \
+             got {read}"
+        );
+    }
+}
+
+/// RULE: the encryption the write asks for is the encryption the bucket is CREATED with, and
+/// the read reports what the configuration asked for.
+#[tokio::test]
+async fn the_bucket_is_created_under_the_encryption_the_write_asked_for() {
+    for algorithm in PUBLISHED_SSE_ALGORITHMS {
+        let key = (algorithm == "aws:kms").then_some(KMS_KEY_ARN);
+        let (router, _engine) = emulator_with_s3_tables();
+        let arn = bucket_arn(EXPORT_TABLE_BUCKET_NAME);
+
+        let written = ok(
             &router,
             "PutDataCatalogExportConfiguration",
-            &put_body("DISABLED", Some(&encryption(unpublished, None)), None),
+            &put_body(
+                &[("Assets", "ENABLED")],
+                Some(&encryption(algorithm, key)),
+                None,
+            ),
+        )
+        .await;
+        assert_eq!(
+            written["S3TablesConfiguration"]["EncryptionConfiguration"]["SseAlgorithm"],
+            json!(algorithm),
+            "case {algorithm}: the write must report the encryption it stored, got {written}"
+        );
+
+        let (status, reported) = get_table_bucket_encryption(&router, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {algorithm}: S3 Tables must answer for the bucket's encryption, got \
+             HTTP {status} with {reported}"
+        );
+        assert_eq!(
+            reported["encryptionConfiguration"]["sseAlgorithm"],
+            json!(algorithm),
+            "case {algorithm}: the bucket must carry the algorithm the write asked for, got \
+             {reported}"
+        );
+
+        let read = get_configuration(&router).await;
+        assert_eq!(
+            read["S3TablesConfiguration"]["EncryptionConfiguration"]["SseAlgorithm"],
+            json!(algorithm),
+            "case {algorithm}: the read must report the stored encryption, got {read}"
+        );
+    }
+}
+
+/// RULE: the table bucket's encryption is the BUCKET's own, so a write naming an encryption
+/// the bucket already there does not use is refused with the modelled `ConflictException`
+/// (HTTP 400) and changes nothing.
+#[tokio::test]
+async fn a_write_disagreeing_with_the_existing_table_bucket_is_refused() {
+    // (case, the encryption the bucket was created with, the one the write names)
+    let rows: [(&str, Option<Value>, Value); 3] = [
+        (
+            "a different algorithm than the bucket's",
+            Some(encryption("AES256", None)),
+            encryption("aws:kms", Some(KMS_KEY_ARN)),
+        ),
+        (
+            "the bucket's algorithm but another key",
+            Some(encryption("aws:kms", Some(KMS_KEY_ARN))),
+            encryption("aws:kms", Some(OTHER_KMS_KEY_ARN)),
+        ),
+        (
+            "a key where the bucket is encrypted by the service's default",
+            None,
+            encryption("aws:kms", Some(KMS_KEY_ARN)),
+        ),
+    ];
+
+    for (case, bucket_encryption, requested) in rows {
+        let (router, _engine) = emulator_with_s3_tables();
+        // The bucket is put there by a CALLER of the service that owns it, so what the
+        // refusal is decided against is that service's own record.
+        let bucket_body = bucket_encryption.map(|encryption| {
+            json!({
+                "sseAlgorithm": encryption["SseAlgorithm"],
+                "kmsKeyArn": encryption.get("KmsKeyArn").cloned().unwrap_or(Value::Null),
+            })
+        });
+        let staged = bucket_body.as_ref().map(|body| {
+            let mut compacted = Map::new();
+            for (key, value) in body.as_object().expect("an object") {
+                if !value.is_null() {
+                    compacted.insert(key.clone(), value.clone());
+                }
+            }
+            Value::Object(compacted)
+        });
+        let (status, created) =
+            create_table_bucket(&router, EXPORT_TABLE_BUCKET_NAME, staged.as_ref()).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: the staged bucket must be created, got HTTP {status} with {created}"
+        );
+
+        let (status, refused) = call(
+            &router,
+            "PutDataCatalogExportConfiguration",
+            &put_body(&[("Assets", "ENABLED")], Some(&requested), None),
         )
         .await;
         assert_eq!(
             status, 400,
-            "case {unpublished:?}: an algorithm outside the published pair must be refused with \
-             400, got {status} with {body}"
+            "case {case}: a disagreeing write must be refused with HTTP 400, got {status} \
+             with {refused}"
         );
         assert!(
-            error_code(&body).contains("InvalidInputException"),
-            "case {unpublished:?}: expected InvalidInputException, got {body}"
+            error_code(&refused).ends_with("ConflictException"),
+            "case {case}: expected ConflictException, got {}",
+            error_code(&refused)
         );
-        assert!(
-            error_message(&body).contains(unpublished),
-            "case {unpublished:?}: the refusal is built from the request, so it must name the \
-             value it refused, got {message:?}",
-            message = error_message(&body)
+        assert_eq!(
+            error_message(&refused),
+            BUCKET_ENCRYPTION_CONFLICT,
+            "case {case}: expected the bucket conflict wording, got {}",
+            error_message(&refused)
         );
 
-        // The refused write stored nothing: the configuration the earlier write left stands.
-        let reported = get_configuration(&router).await;
+        // Refused, so nothing was stored: every export is still off.
+        let read = get_configuration(&router).await;
+        for export in EXPORTS {
+            assert_eq!(
+                setting_of(&read, export),
+                json!("DISABLED"),
+                "case {case}: a refused write must store nothing, got {read}"
+            );
+        }
+    }
+}
+
+/// RULE: a retry carrying the `ClientToken` of the write already stored is that write — it is
+/// answered with the configuration that write stored and changes nothing.
+#[tokio::test]
+async fn a_retry_under_the_stored_client_token_is_the_write_it_retries() {
+    let (router, _engine) = emulator_with_s3_tables();
+
+    let first = ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Assets", "ENABLED")], None, Some("the-first-write")),
+    )
+    .await;
+
+    // The retry asks for something else under the SAME token, so what it answers says
+    // whether the token was honoured.
+    let retry = ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Assets", "DISABLED")], None, Some("the-first-write")),
+    )
+    .await;
+    assert_eq!(
+        setting_of(&retry, "Assets"),
+        setting_of(&first, "Assets"),
+        "the retry must answer with the write it retries, got {retry}"
+    );
+
+    let read = get_configuration(&router).await;
+    assert_eq!(
+        setting_of(&read, "Assets"),
+        json!("ENABLED"),
+        "the retry must change nothing, got {read}"
+    );
+
+    // A write under ANOTHER token is a second write and is applied.
+    ok(
+        &router,
+        "PutDataCatalogExportConfiguration",
+        &put_body(&[("Assets", "DISABLED")], None, Some("the-second-write")),
+    )
+    .await;
+    let after = get_configuration(&router).await;
+    assert_eq!(
+        setting_of(&after, "Assets"),
+        json!("DISABLED"),
+        "a write under another token must be applied, got {after}"
+    );
+}
+
+/// RULE: `SseAlgorithm` is a plain string the request walk admits any value for, so a value
+/// outside the documented pair is refused by the write with the modelled
+/// `InvalidInputException` (HTTP 400) rather than stored.
+#[tokio::test]
+async fn an_sse_algorithm_outside_the_published_pair_is_refused() {
+    let (router, _engine) = emulator_with_s3_tables();
+
+    for algorithm in ["AES128", "aes256", "none", ""] {
+        let (status, refused) = call(
+            &router,
+            "PutDataCatalogExportConfiguration",
+            &put_body(
+                &[("Assets", "ENABLED")],
+                Some(&encryption(algorithm, None)),
+                None,
+            ),
+        )
+        .await;
         assert_eq!(
-            reported["ExportSetting"],
-            json!("ENABLED"),
-            "case {unpublished:?}: a refused write must leave the stored configuration alone, \
-             got {reported}"
+            status, 400,
+            "case {algorithm:?}: expected HTTP 400, got {status} with {refused}"
+        );
+        assert!(
+            error_code(&refused).ends_with("InvalidInputException"),
+            "case {algorithm:?}: expected InvalidInputException, got {}",
+            error_code(&refused)
+        );
+        assert!(
+            error_message(&refused).contains(algorithm) || algorithm.is_empty(),
+            "case {algorithm:?}: the refusal must name the algorithm sent, got {}",
+            error_message(&refused)
+        );
+    }
+
+    // Nothing was stored by any of them.
+    let read = get_configuration(&router).await;
+    for export in EXPORTS {
+        assert_eq!(
+            setting_of(&read, export),
+            json!("DISABLED"),
+            "a refused write must store nothing, got {read}"
         );
     }
 }

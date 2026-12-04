@@ -3,11 +3,12 @@
 //! @op PutDataCatalogExportConfiguration
 //!
 //! The WRITE of the catalog's export configuration: it stores the setting the request asks
-//! for and leaves the catalog in that setting's transitional `ExportStatus` until the clock
+//! for, for each of the three exports it names (`Assets`, `Lineage`, `DataQuality`), and
+//! leaves each changed export in that direction's transitional `ExportStatus` until the clock
 //! owes it the settled one ([`crate::state::EXPORT_CONFIGURATION_SETTLES_AFTER`]), which is
 //! what a `GetDataCatalogExportConfiguration` straight after this call reports.
 //!
-//! Enabling the export also brings the table bucket it writes into
+//! Leaving any export on also brings the table bucket it writes into
 //! ([`crate::state::EXPORT_TABLE_BUCKET_NAME`]) into existence in S3 TABLES, the service that
 //! owns table buckets, under the encryption this write asked for. That bucket's encryption is
 //! the bucket's own, so a write naming a different one is refused with the operation's
@@ -57,22 +58,23 @@
 //!
 //! ## Input
 //!
+//! * `Assets` (AssetsExport) — The export setting for asset metadata.
 //! * `ClientToken` (HashString, len 1..255, pattern
 //!   ^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$, @idempotencyToken) — A
 //!   unique, case-sensitive identifier that you provide to ensure the idempotency of the
 //!   request.
-//! * `EncryptionConfiguration` (ExportEncryptionConfiguration) — The encryption configuration
-//!   for the exported data. If not specified, the default encryption settings are used.
-//! * `ExportSetting` (ExportSetting, one of: DISABLED | ENABLED) **required** — The export
-//!   setting for the data catalog. Specify ENABLED to start exporting catalog metadata to S3
-//!   Tables, or DISABLED to stop exporting. This field is required.
+//! * `DataQuality` (DataQualityExport) — The export setting for data quality results.
+//! * `Lineage` (LineageExport) — The export setting for lineage events.
+//! * `S3TablesConfiguration` (S3TablesConfiguration) — The S3 Tables configuration for the
+//!   export. Its encryption configuration applies only when Glue creates the table bucket.
 //!
 //! ## Output
 //!
-//! * `EncryptionConfiguration` (ExportEncryptionConfiguration) — The encryption configuration
-//!   for the exported data.
-//! * `ExportSetting` (ExportSetting, one of: DISABLED | ENABLED) — The export setting for the
-//!   data catalog.
+//! * `Assets` (AssetsExport) — The export setting for asset metadata.
+//! * `DataQuality` (DataQualityExport) — The export setting for data quality results.
+//! * `Lineage` (LineageExport) — The export setting for lineage events.
+//! * `S3TablesConfiguration` (S3TablesConfiguration) — The S3 Tables configuration for the
+//!   export.
 //!
 //! ## Errors
 //!
@@ -176,8 +178,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a plain string, so the request walk admits any value; a value outside the
         // documented pair names an encryption the service does not perform, so the write is
         // refused rather than storing a configuration that reads back as if it did.
-        if let Some(algorithm) = input
-            .encryption_configuration
+        let requested_encryption = input
+            .s3_tables_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.encryption_configuration.clone());
+        if let Some(algorithm) = requested_encryption
             .as_ref()
             .and_then(|configuration| configuration.sse_algorithm.as_deref())
         {
@@ -198,6 +203,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Each of the three exports carries one of the two values `ExportSetting` admits, and
+        // the member is a modelled enum, so a value outside that pair never reaches this
+        // handler; what a request leaves unnamed is left as it stands
+        // (`crate::state::DataCatalogExportConfigurationEntry::apply_put`).
+
         // The request names no `CatalogId`, so the catalog written is always the Data
         // Catalog of the account this endpoint serves — the default the model documents
         // wherever an operation does carry one.
@@ -216,19 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .filter(|configuration| configuration.was_written_with(token))
                 .cloned()
         }) {
-            return Ok(PutDataCatalogExportConfigurationOutput {
-                export_setting: Some(stored.setting),
-                encryption_configuration: stored.encryption_configuration,
-            });
+            return Ok(stored.to_put_output());
         }
 
         // The catalog metadata is exported into ONE table bucket per account and Region
         // ([`crate::state::EXPORT_TABLE_BUCKET_NAME`]), and that bucket's encryption is the
-        // BUCKET's: it is settled when the bucket is created and an export configuration
-        // cannot re-set it. So a write naming an encryption the bucket already there does not
-        // use conflicts with that bucket and is refused; what encryption the bucket uses is
-        // answered by the service that owns it rather than assumed here.
-        if let Some(requested) = input.encryption_configuration.as_ref() {
+        // BUCKET's: "it applies only when Glue creates the table bucket", so an export
+        // configuration cannot re-set it. A write naming an encryption the bucket already
+        // there does not use conflicts with that bucket and is refused; what encryption the
+        // bucket uses is answered by the service that owns it rather than assumed here.
+        if let Some(requested) = requested_encryption.as_ref() {
             if let Some((sse_algorithm, kms_key_arn)) =
                 crate::state::export_table_bucket_encryption(&*self.engine, &region)
             {
@@ -253,18 +260,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        // "Specify ENABLED to start exporting catalog metadata to S3 Tables": the export has
-        // somewhere to write only once the table bucket it writes into exists, so enabling it
-        // brings that bucket into existence in S3 Tables — under the encryption this write
-        // asked for — and leaves the one already there as it is.
-        if input.export_setting == crate::state::EXPORT_SETTING_ENABLED {
-            crate::state::create_export_table_bucket(
-                &*self.engine,
-                &region,
-                input.encryption_configuration.as_ref(),
-            );
-        }
-
         let mut store = state.lock();
 
         // The catalog container is materialised here if this store does not hold it yet,
@@ -287,41 +282,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // "Creates or updates the export configuration": the first write on a catalog
-        // creates the record, and a later one replaces what it holds while keeping the
+        // creates the record, and a later one changes the exports it names while keeping the
         // instant the configuration was created.
         let stored = match catalog.export_configuration.as_mut() {
             Some(configuration) => {
-                configuration.apply_put(
-                    &input.export_setting,
-                    input.encryption_configuration.as_ref(),
-                    input.client_token.as_deref(),
-                    now,
-                );
+                configuration.apply_put(&input, now);
                 configuration.clone()
             }
             None => {
-                let configuration = crate::state::DataCatalogExportConfigurationEntry::from_put(
-                    &input.export_setting,
-                    input.encryption_configuration.as_ref(),
-                    input.client_token.as_deref(),
-                    now,
-                );
+                let configuration =
+                    crate::state::DataCatalogExportConfigurationEntry::from_put(&input, now);
                 catalog.export_configuration = Some(configuration.clone());
                 configuration
             }
         };
+        drop(store);
+
+        // "Specify ENABLED to start exporting catalog metadata to S3 Tables": an export has
+        // somewhere to write only once the table bucket it writes into exists, so a
+        // configuration that leaves any of its three exports on brings that bucket into
+        // existence in S3 Tables — under the encryption this write asked for — and leaves the
+        // one already there as it is.
+        if stored.exports_anything() {
+            crate::state::create_export_table_bucket(
+                &*self.engine,
+                &region,
+                requested_encryption.as_ref(),
+            );
+        }
         ::tracing::info!(
             operation = "PutDataCatalogExportConfiguration",
             catalog_id = %catalog_id,
-            export_setting = %stored.setting,
+            assets_export = %stored.assets.setting,
+            lineage_export = %stored.lineage.setting,
+            data_quality_export = %stored.data_quality.setting,
             "set a Data Catalog's export configuration"
         );
 
-        // Both members come from the record just stored, so the write reports exactly what a
-        // later `GetDataCatalogExportConfiguration` reports from it.
-        Ok(PutDataCatalogExportConfigurationOutput {
-            export_setting: Some(stored.setting),
-            encryption_configuration: stored.encryption_configuration,
-        })
+        // Every member comes from the record just stored, so the write reports exactly the
+        // settings a later `GetDataCatalogExportConfiguration` reports from it.
+        Ok(stored.to_put_output())
     }
 }

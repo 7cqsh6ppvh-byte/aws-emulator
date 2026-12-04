@@ -23,10 +23,43 @@
 //! misses, how many forms an asset type holds, how many assets use the form type and how
 //! many asset types reference it.
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use serde_json::{json, Map, Value};
+use service_com_amazonaws_glue_awsglue::state::{AssetTypeEntry, ComAmazonawsGlueAwsglueState};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{call, emulator, error_code, error_message, ok};
+use crate::wire::{call, emulator, emulator_on, error_code, error_message, ok};
+
+/// Define `name` as an asset type of this catalog, declaring the `(form name, form type)`
+/// pairs given.
+///
+/// Seeded into the store because the model binds no operation that writes an asset type (see
+/// `crate::asset_types`), while the reference such a declaration holds is what
+/// `DeleteFormType` refuses on.
+fn given_asset_type(engine: &Arc<engine::InMemoryEngine>, name: &str, entries: &[(&str, &str)]) {
+    let state = engine.state::<ComAmazonawsGlueAwsglueState>();
+    let mut store = state.lock();
+    let mut declared: BTreeMap<String, String> = BTreeMap::new();
+    for (form_name, form_type) in entries {
+        declared.insert((*form_name).to_string(), (*form_type).to_string());
+    }
+    store.asset_types.insert(
+        name.to_string(),
+        AssetTypeEntry::new(name.to_string(), declared),
+    );
+}
+
+/// Drop the asset type `name` from the store, which is how a declaration goes away with no
+/// operation to write one.
+fn drop_asset_type(engine: &Arc<engine::InMemoryEngine>, name: &str) {
+    engine
+        .state::<ComAmazonawsGlueAwsglueState>()
+        .lock()
+        .asset_types
+        .remove(name);
+}
 
 /// The longest `Name` the model accepts: "len 1..128" on `FormTypeName`
 /// (`smithy_query operation=PutFormType`), whose pattern `^[A-Z]\w*$` is what the rows
@@ -106,19 +139,6 @@ async fn read_schema(router: &MultiServiceRouter, identifier: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("GetFormType must report a Schema, got {read}"))
         .to_string()
-}
-
-/// A `Forms` map sending every `(form name, form type identifier)` pair, in the modelled
-/// `AssetTypeFormReference` shape.
-fn forms(entries: &[(&str, &str)]) -> Value {
-    let mut map = Map::new();
-    for (form_name, form_type_identifier) in entries {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_identifier }),
-        );
-    }
-    Value::Object(map)
 }
 
 // ---------------------------------------------------------------------------
@@ -242,7 +262,8 @@ async fn deleting_a_form_type_removes_only_the_one_it_names() {
 /// reference is what the sibling suite below is about.
 #[tokio::test]
 async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
-    let router = emulator();
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
 
     /// One row: the asset types whose assets carry a form of the form type the delete names.
     struct Row {
@@ -329,19 +350,8 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
             entries.push((name, survivor_id.as_str()));
         }
 
-        let mut forms_before: Vec<Value> = Vec::new();
         for asset_type in row.asset_types {
-            let put = ok(
-                &router,
-                "PutAssetType",
-                &json!({ "Name": asset_type, "Forms": forms(&entries) }),
-            )
-            .await;
-            forms_before.push(
-                put.get("Forms")
-                    .cloned()
-                    .unwrap_or_else(|| panic!("case {}: PutAssetType must report Forms", row.case)),
-            );
+            given_asset_type(&engine, asset_type, &entries);
         }
 
         // One asset per asset type, each carrying a form of the deleted form type, so the
@@ -366,12 +376,12 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
             ok(
                 &router,
                 "PutAsset",
-                &json!({
+                &crate::wire::written_as_reported(&json!({
                     "Identifier": asset,
                     "AssetTypeId": asset_type,
                     "Name": asset,
                     "Forms": Value::Object(asset_forms.clone()),
-                }),
+                })),
             )
             .await;
         }
@@ -400,9 +410,9 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
         delete(&router, row.case, row.doomed_name).await;
         assert_read_misses(&router, row.case, &doomed_id).await;
 
-        // It rewrote nothing else: every asset type still reports the `Forms` its put
-        // wrote.
-        for (asset_type, before) in row.asset_types.iter().zip(forms_before.iter()) {
+        // It rewrote nothing else: every asset type still declares the forms it was
+        // defined over.
+        for asset_type in row.asset_types {
             let read = ok(
                 &router,
                 "GetAssetType",
@@ -410,8 +420,8 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
             )
             .await;
             assert_eq!(
-                read.get("Forms"),
-                Some(before),
+                read["Forms"]["primary"]["FormTypeId"].as_str(),
+                Some(survivor_id.as_str()),
                 "case {}: the delete must rewrite no asset type, got {read}",
                 row.case
             );
@@ -435,12 +445,7 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
             ok(&router, "DeleteAsset", &json!({ "Identifier": asset })).await;
         }
         for asset_type in row.asset_types {
-            ok(
-                &router,
-                "DeleteAssetType",
-                &json!({ "Identifier": asset_type }),
-            )
-            .await;
+            drop_asset_type(&engine, asset_type);
         }
 
         // The form type the asset types' other entries named was never the delete's
@@ -467,7 +472,8 @@ async fn deleting_a_form_type_an_asset_uses_is_served_while_that_use_stands() {
 /// without using the one being deleted.
 #[tokio::test]
 async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
-    let router = emulator();
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = emulator_on(Arc::clone(&engine));
 
     /// One row: the asset types that reference the form type the delete names.
     struct Row {
@@ -531,34 +537,23 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
         let doomed_id = put_form_type(&router, doomed_name, &doomed_schema).await;
 
         let mut assets: Vec<String> = Vec::new();
-        let mut declared: Vec<Value> = Vec::new();
         for asset_type in row.asset_types {
             let mut entries: Vec<(&str, &str)> = vec![(row.form_name, doomed_id.as_str())];
             if row.declares_another {
                 entries.push(("other", other.as_str()));
             }
-            let put = ok(
-                &router,
-                "PutAssetType",
-                &json!({ "Name": asset_type, "Forms": forms(&entries) }),
-            )
-            .await;
-            declared.push(
-                put.get("Forms")
-                    .cloned()
-                    .unwrap_or_else(|| panic!("case {case}: PutAssetType must report Forms")),
-            );
+            given_asset_type(&engine, asset_type, &entries);
             if row.with_asset {
                 let asset = format!("{}-other-asset", asset_type.to_lowercase());
                 ok(
                     &router,
                     "PutAsset",
-                    &json!({
+                    &crate::wire::written_as_reported(&json!({
                         "Identifier": &asset,
                         "AssetTypeId": asset_type,
                         "Name": asset_type,
                         "Forms": { "other": { "FormTypeId": &other, "Content": "{}" } },
-                    }),
+                    })),
                 )
                 .await;
                 assets.push(asset);
@@ -612,8 +607,8 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
         }
 
         // It rewrote nothing either: every asset type that declares the form type still
-        // reports the forms its put wrote.
-        for (asset_type, before) in row.asset_types.iter().zip(declared.iter()) {
+        // declares it under the form name it was defined with.
+        for asset_type in row.asset_types {
             let read = ok(
                 &router,
                 "GetAssetType",
@@ -621,8 +616,8 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
             )
             .await;
             assert_eq!(
-                read.get("Forms"),
-                Some(before),
+                read["Forms"][row.form_name]["FormTypeId"].as_str(),
+                Some(doomed_id.as_str()),
                 "case {case}: the refused delete must rewrite no asset type, got {read}"
             );
         }
@@ -633,12 +628,7 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
             ok(&router, "DeleteAsset", &json!({ "Identifier": asset })).await;
         }
         for asset_type in row.asset_types {
-            ok(
-                &router,
-                "DeleteAssetType",
-                &json!({ "Identifier": asset_type }),
-            )
-            .await;
+            drop_asset_type(&engine, asset_type);
         }
         delete(&router, case, doomed_name).await;
         assert_read_misses(&router, case, &doomed_id).await;
@@ -663,38 +653,54 @@ async fn deleting_a_form_type_an_asset_type_declares_is_refused() {
 ///
 /// The rows differ along whether the dead reference is the asset type's only entry or one
 /// of several, and along whether the identifier was deleted or was never registered.
+/// RULE: a reference is resolved at WRITE time and nothing is stored once it stops
+/// resolving: a `PutAsset` whose form entry names a form type the catalog no longer holds
+/// resolves to nothing and is refused with the same miss the form type's own reader answers,
+/// worded the same way, so nothing is stored.
+///
+/// The rows differ along whether the dead reference is the asset's only entry or one of
+/// several, and along whether the identifier was deleted or was never registered.
 #[tokio::test]
-async fn putting_an_asset_type_that_references_a_deleted_form_type_is_refused() {
+async fn putting_an_asset_that_references_a_deleted_form_type_is_refused() {
     let router = emulator();
 
     let live_schema = "structure LiveForm { a: String }";
     let live = put_form_type(&router, "LiveForm", live_schema).await;
-    let deleted = put_form_type(&router, "DeletedForm", "structure DeletedForm { a: String }").await;
+    let deleted =
+        put_form_type(&router, "DeletedForm", "structure DeletedForm { a: String }").await;
     delete(&router, "the form type the put will reference", &deleted).await;
 
     let rows: Vec<(&str, &str, Value)> = vec![
         (
             "the only entry names a deleted form type",
             deleted.as_str(),
-            forms(&[("Details", deleted.as_str())]),
+            json!({ "Details": { "FormTypeId": deleted.as_str(), "Content": "{}" } }),
         ),
         (
             "one of two entries names a deleted form type",
             deleted.as_str(),
-            forms(&[("Live", live.as_str()), ("Dead", deleted.as_str())]),
+            json!({
+                "Live": { "FormTypeId": live.as_str(), "Content": "{}" },
+                "Dead": { "FormTypeId": deleted.as_str(), "Content": "{}" },
+            }),
         ),
         (
             "the only entry names a form type never registered",
             "NeverRegisteredForm",
-            forms(&[("Details", "NeverRegisteredForm")]),
+            json!({ "Details": { "FormTypeId": "NeverRegisteredForm", "Content": "{}" } }),
         ),
     ];
 
     for (case, missing, entries) in &rows {
         let (status, body) = call(
             &router,
-            "PutAssetType",
-            &json!({ "Name": "DeadRefAsset", "Forms": entries }),
+            "PutAsset",
+            &crate::wire::written_as_reported(&json!({
+                "Identifier": "dead-ref-asset",
+                "AssetTypeId": "DeadRefAssetType",
+                "Name": "Dead reference",
+                "Forms": entries,
+            })),
         )
         .await;
         assert_eq!(
@@ -712,16 +718,16 @@ async fn putting_an_asset_type_that_references_a_deleted_form_type_is_refused() 
              miss, got {body}"
         );
 
-        // Nothing was stored: the asset type the refused put named does not exist.
+        // Nothing was stored: the asset the refused put named does not exist.
         let (status, body) = call(
             &router,
-            "GetAssetType",
-            &json!({ "Identifier": "DeadRefAsset" }),
+            "GetAsset",
+            &json!({ "Identifier": "dead-ref-asset" }),
         )
         .await;
         assert_eq!(
             status, 400,
-            "case {case}: a refused put must store no asset type, got {status} with {body}"
+            "case {case}: a refused put must store no asset, got {status} with {body}"
         );
     }
 

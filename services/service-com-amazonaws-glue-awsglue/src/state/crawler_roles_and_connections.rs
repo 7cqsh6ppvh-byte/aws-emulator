@@ -734,6 +734,11 @@ impl ConnectionEntry {
                         authentication_type: configuration.authentication_type.clone(),
                         secret_arn: configuration.secret_arn.clone(),
                         kms_key_arn: configuration.kms_key_arn.clone(),
+                        // "Credential broker settings used to obtain OAuth tokens for this
+                        // connection": no `AuthenticationConfigurationInput` of this store
+                        // carries any, so a read reports none rather than a broker nothing
+                        // configured.
+                        credential_broker_properties: None,
                         o_auth2_properties: None,
                     },
                 ),

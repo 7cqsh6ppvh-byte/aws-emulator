@@ -12,7 +12,7 @@
 //! asserted is HTTP behaviour and not a direct call into a handler.
 //!
 //! The rows differ along what the rule generalises over: how many glossaries are stored,
-//! the page size asked for (including the published bounds 1 and 1000, a size smaller than
+//! the page size asked for (including the published bounds 1 and 100, a size smaller than
 //! the stored count and one past it), which members each stored glossary carries, and
 //! whether a record was created, renamed or deleted between two listings.
 
@@ -104,13 +104,13 @@ async fn every_stored_glossary_is_listed_and_paged() {
     let rows: &[(&str, usize, Option<i32>)] = &[
         ("no glossaries at all", 0, None),
         ("one glossary, no page size", 1, None),
-        // The published lower bound of `MaxResults` (`PageSize` range 1..1000).
+        // The published lower bound of `MaxResults` (`GlossaryMaxResults`, range 1..100).
         ("the smallest page the model accepts", 5, Some(1)),
         ("a page smaller than the stored count", 7, Some(3)),
         ("a page exactly the stored count", 4, Some(4)),
         ("a page larger than the stored count", 3, Some(50)),
         // The published upper bound.
-        ("the largest page the model accepts", 6, Some(1_000)),
+        ("the largest page the model accepts", 6, Some(100)),
     ];
 
     for (case, stored, page_size) in rows {
@@ -207,12 +207,13 @@ async fn a_listed_glossary_carries_the_summary_members_the_create_stored() {
             members.get("Description"),
             "case {case:?}: expected the stored description, got {item}"
         );
-        // `GlossaryItem` is a summary of three members (`smithy_query shape=GlossaryItem`):
-        // the two instants a glossary carries are reported by `GetGlossary` and not here.
+        // `GlossaryItem` is a summary of five members (`smithy_query shape=GlossaryItem`):
+        // the two instants it carries are the ones the stored glossary was stamped with, so
+        // a listing and a `GetGlossary` of one glossary agree about them.
         for instant in ["CreatedAt", "UpdatedAt"] {
             assert!(
-                item.get(instant).is_none(),
-                "case {case:?}: a listed glossary must report no {instant}, got {item}"
+                item.get(instant).and_then(Value::as_f64).is_some(),
+                "case {case:?}: a listed glossary must report {instant}, got {item}"
             );
         }
         let id = item["Id"]
@@ -223,6 +224,14 @@ async fn a_listed_glossary_carries_the_summary_members_the_create_stored() {
             read.get("CreatedAt").is_some(),
             "case {case:?}: GetGlossary must report the instants, got {read}"
         );
+        for instant in ["CreatedAt", "UpdatedAt"] {
+            assert_eq!(
+                item.get(instant),
+                read.get(instant),
+                "case {case:?}: the listing and the read must agree about {instant}, got \
+                 {item} and {read}"
+            );
+        }
     }
 }
 
@@ -378,7 +387,7 @@ async fn a_page_size_outside_the_published_range_is_refused() {
     let router = emulator();
     given_glossary(&router, &json!({ "Name": "bounded" })).await;
 
-    // `MaxResults` is `PageSize`, range 1..1000: one past each published bound is refused
+    // `MaxResults` is `GlossaryMaxResults`, range 1..100: one past each published bound is refused
     // by the modelled constraint rather than served as some other page size.
     for (case, max_results) in [("below the minimum", 0), ("above the maximum", 1_001)] {
         let (status, body) = call(
@@ -394,7 +403,7 @@ async fn a_page_size_outside_the_published_range_is_refused() {
     }
 
     // Each published bound itself is served.
-    for (case, max_results) in [("the minimum", 1), ("the maximum", 1_000)] {
+    for (case, max_results) in [("the minimum", 1), ("the maximum", 100)] {
         let page = ok(
             &router,
             "ListGlossaries",

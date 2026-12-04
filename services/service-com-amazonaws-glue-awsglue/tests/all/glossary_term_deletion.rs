@@ -376,9 +376,8 @@ async fn deleting_a_glossary_term_frees_its_name_within_its_glossary() {
 /// already in is answered as though the delete had happened, and nothing is removed.
 ///
 /// The rows differ along how the identifier misses: never minted, a prefix of a stored
-/// identifier, a stored identifier with one more character, a stored identifier recased, a
-/// term that was already deleted, a GLOSSARY identifier rather than a term's, and an
-/// identifier no mint could produce.
+/// identifier, a stored identifier with one more character, a term that was already deleted,
+/// and a GLOSSARY identifier rather than a term's.
 #[tokio::test]
 async fn deleting_a_glossary_term_the_store_does_not_hold_is_served() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -392,28 +391,27 @@ async fn deleting_a_glossary_term_the_store_does_not_hold_is_served() {
 
     let truncated = kept[..kept.len() - 1].to_string();
     let extended = format!("{kept}0");
-    let recased = kept.to_uppercase();
+    // Every row keeps to `GlossaryTermId`'s pattern `^[a-z0-9]+$`
+    // (`smithy_query shape=GlossaryTermId`): a value outside it is refused by that
+    // constraint rather than resolved to nothing, so it is no miss row.
     let rows: Vec<(&str, String)> = [
-        ("never minted", "no-such-glossary-term".to_string()),
+        ("never minted", "nosuchglossaryterm".to_string()),
         ("a prefix of a stored identifier", truncated),
         ("a stored identifier with one more character", extended),
-        ("a stored identifier recased", recased),
         ("an already deleted term", gone.clone()),
-        ("a glossary identifier rather than a term's", glossary.clone()),
         (
-            "an identifier no mint could produce",
-            "GLOSSARY/TERM/NOT/AN/ID".to_string(),
+            "a glossary identifier rather than a term's",
+            glossary.clone(),
         ),
     ]
     .into_iter()
-    // A minted identifier is lowercase hexadecimal, so one drawn with no letter at all
-    // recases to itself; such a row would name the stored record, so it is dropped rather
-    // than asserted.
+    // A minted identifier is lowercase base-36, so a row that comes out equal to it would
+    // name the stored record and is dropped rather than asserted.
     .filter(|(_, identifier)| identifier != &kept)
     .collect();
     assert!(
-        rows.len() >= 6,
-        "case the miss table: expected at least six identifiers that miss, got {rows:?}"
+        rows.len() >= 5,
+        "case the miss table: expected at least five identifiers that miss, got {rows:?}"
     );
 
     for (case, identifier) in &rows {

@@ -26,7 +26,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::CATALOG_RESOURCE_FORM_NAME;
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -65,23 +65,10 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
     id_of(name, &stored)
 }
 
-/// Register an asset type over the form types `forms` names and answer the identifier the
-/// registration reported.
-async fn asset_type(router: &MultiServiceRouter, name: &str, forms: &[(&str, &str)]) -> String {
-    let mut map = Map::new();
-    for (form_name, form_type_id) in forms {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_id }),
-        );
-    }
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": name, "Forms": Value::Object(map) }),
-    )
-    .await;
-    id_of(name, &stored)
+/// The identifier of an asset type for an asset to be an instance of: the model binds no
+/// operation that writes one, so `PutAsset` stores it as sent (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// Store an asset under `identifier` as an instance of the asset type `asset_type_address`
@@ -95,13 +82,13 @@ async fn put_asset(
     ok(
         router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": identifier,
             "AssetTypeId": asset_type_address,
             "Name": PUT_NAME,
             "Description": PUT_DESCRIPTION,
             "Forms": forms,
-        }),
+        })),
     )
     .await;
 }
@@ -175,12 +162,12 @@ async fn drive(router: &MultiServiceRouter, row: &Row, attachment_form_type: &st
             ok(
                 router,
                 "PutAttachment",
-                &json!({
+                &crate::wire::written_as_reported(&json!({
                     "AssetIdentifier": row.identifier,
                     "AttachmentName": ATTACHMENT_NAME,
                     "FormTypeId": attachment_form_type,
                     "Content": ATTACHMENT_CONTENT,
-                }),
+                })),
             )
             .await;
             if row.path == WritePath::PutThenAttachThenDetach {
@@ -280,12 +267,7 @@ async fn every_asset_write_path_leaves_a_read_that_reports_the_whole_asset() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
     let audit = form_type(&router, "AuditForm").await;
-    let asset_type_id = asset_type(
-        &router,
-        "OrderAssetType",
-        &[("Details", &details), ("Audit", &audit)],
-    )
-    .await;
+    let asset_type_id = asset_type("OrderAssetType");
     let term = glossary_term(&router, "AssetGlossary", "Revenue").await;
 
     let one_form = json!({ "Details": { "FormTypeId": &details, "Content": "{\"a\":\"one\"}" } });
@@ -464,7 +446,7 @@ async fn every_asset_write_path_leaves_a_read_that_reports_the_whole_asset() {
 async fn a_read_names_the_same_members_however_much_the_asset_holds() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &[("Details", &details)]).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let term = glossary_term(&router, "AssetGlossary", "Revenue").await;
 
     /// Every member a read of an asset reports. The modelled ones are
@@ -522,12 +504,12 @@ async fn a_read_names_the_same_members_however_much_the_asset_holds() {
             ok(
                 &router,
                 "PutAttachment",
-                &json!({
+                &crate::wire::written_as_reported(&json!({
                     "AssetIdentifier": identifier,
                     "AttachmentName": ATTACHMENT_NAME,
                     "FormTypeId": &details,
                     "Content": ATTACHMENT_CONTENT,
-                }),
+                })),
             )
             .await;
         }

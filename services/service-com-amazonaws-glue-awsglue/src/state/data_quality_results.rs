@@ -321,6 +321,12 @@ impl DataQualityResultEntry {
             job_name: None,
             job_run_id: None,
             started_on: Some(to_date_time(self.started_on)),
+            // The evaluation run this result came out of named no data quality evaluation
+            // config and ran in no mode of one: the configs are the resource
+            // `CreateDataQualityEvaluationConfig` writes, which this emulator does not serve
+            // yet, so neither member a configured run would report carries anything.
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
         }
     }
 

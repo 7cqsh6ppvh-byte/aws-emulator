@@ -49,18 +49,10 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
     id_of(name, &stored)
 }
 
-/// Register an asset type over one form type and answer the identifier the put reported.
-async fn asset_type(router: &MultiServiceRouter, name: &str, form_type_id: &str) -> String {
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({
-            "Name": name,
-            "Forms": { "Details": { "FormTypeIdentifier": form_type_id } },
-        }),
-    )
-    .await;
-    id_of(name, &stored)
+/// The identifier of an asset type for an asset to be an instance of: the model binds no
+/// operation that writes one, so `PutAsset` stores it as sent (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// Store an asset under `identifier`, an instance of `asset_type_id`.
@@ -68,12 +60,12 @@ async fn put_asset(router: &MultiServiceRouter, identifier: &str, asset_type_id:
     ok(
         router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": identifier,
             "AssetTypeId": asset_type_id,
             "Name": "Orders Table",
             "Forms": {},
-        }),
+        })),
     )
     .await;
 }
@@ -135,6 +127,9 @@ fn absent_asset_identifiers() -> Vec<(&'static str, String)> {
 
 /// Assert that `operation` refused `request` with HTTP 400 `EntityNotFoundException` worded
 /// `expected`.
+///
+/// The row is written in the spelling a READ reports and put in the request's own by
+/// [`crate::wire::written_as_reported`], as every suite of this surface writes one.
 async fn assert_entity_miss(
     router: &MultiServiceRouter,
     case: &str,
@@ -142,7 +137,7 @@ async fn assert_entity_miss(
     request: &Value,
     expected: &str,
 ) {
-    let (status, body) = call(router, operation, request).await;
+    let (status, body) = call(router, operation, &crate::wire::written_as_reported(request)).await;
     assert_eq!(
         status, 400,
         "case {case}: expected 400 from {operation}, got {status} with {body}"
@@ -170,7 +165,7 @@ async fn assert_entity_miss(
 async fn an_attachment_write_resolves_the_asset_before_the_form_type() {
     let router = emulator();
     let held_form_type = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &held_form_type).await;
+    let asset_type_id = asset_type("OrderAssetType");
     put_asset(&router, "stored-asset", &asset_type_id).await;
 
     // (how the form type beside the absent asset is named, the value to send)
@@ -240,12 +235,12 @@ async fn an_attachment_write_resolves_the_asset_before_the_form_type() {
     let stored = ok(
         &router,
         "PutAttachment",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "AssetIdentifier": "stored-asset",
             "AttachmentName": "audit",
             "FormTypeId": &held_form_type,
             "Content": "{\"note\":\"ok\"}",
-        }),
+        })),
     )
     .await;
     assert_eq!(
@@ -283,32 +278,30 @@ async fn an_attachment_write_resolves_the_asset_before_the_form_type() {
 #[tokio::test]
 async fn an_association_resolves_the_asset_before_the_terms() {
     let router = emulator();
-    let held_form_type = form_type(&router, "TermForm").await;
-    let asset_type_id = asset_type(&router, "TermAssetType", &held_form_type).await;
+    let asset_type_id = asset_type("TermAssetType");
     put_asset(&router, "stored-asset", &asset_type_id).await;
     let glossary_id = glossary(&router, "OrderGlossary").await;
     let held_term = glossary_term(&router, &glossary_id, "Retention").await;
 
-    // (how the terms beside the absent asset are named, the ids to send)
+    // (how the terms beside the absent asset are named, the ids to send). Every id keeps to
+    // `GlossaryTermId`'s pattern `^[a-z0-9]+$`, so what a refusal answers is the resolution
+    // order and not the boundary's constraint walk.
     let term_rows: Vec<(&str, Vec<String>)> = vec![
         (
             "with one term that was never minted",
-            vec!["term-never-minted".to_string()],
+            vec!["termneverminted".to_string()],
         ),
         (
             "with several terms that were never minted",
             vec![
-                "term-never-minted".to_string(),
-                "another-missing-term".to_string(),
+                "termneverminted".to_string(),
+                "anothermissingterm".to_string(),
             ],
         ),
-        (
-            "with a term this account holds",
-            vec![held_term.clone()],
-        ),
+        ("with a term this account holds", vec![held_term.clone()]),
         (
             "with a held term beside one that was never minted",
-            vec![held_term.clone(), "term-never-minted".to_string()],
+            vec![held_term.clone(), "termneverminted".to_string()],
         ),
     ];
 
@@ -352,7 +345,7 @@ async fn an_association_resolves_the_asset_before_the_terms() {
         "AssociateGlossaryTerms",
         &json!({
             "AssetIdentifier": "stored-asset",
-            "GlossaryTermIdentifiers": ["term-never-minted"],
+            "GlossaryTermIdentifiers": ["termneverminted"],
         }),
     )
     .await;
@@ -368,7 +361,7 @@ async fn an_association_resolves_the_asset_before_the_terms() {
     );
     assert_eq!(
         error_message(&body),
-        expected_term_miss("term-never-minted"),
+        expected_term_miss("termneverminted"),
         "case a stored asset with a term that was never minted: expected the term's miss, got \
          {body}"
     );

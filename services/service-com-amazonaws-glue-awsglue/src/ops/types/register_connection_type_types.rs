@@ -30,74 +30,12 @@ pub struct ConnectionPropertiesConfiguration {
     pub additional_request_parameters: Option<Vec<ConnectorProperty>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorAuthenticationConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct ConnectorAuthenticationConfiguration {
-    pub authentication_types: Vec<String>,
-    pub o_auth2_properties: Option<ConnectorOAuth2Properties>,
-    pub basic_authentication_properties: Option<BasicAuthenticationProperties>,
-    pub custom_authentication_properties: Option<CustomAuthenticationProperties>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorOAuth2Properties")]
-#[derive(Debug, Clone, Default)]
-pub struct ConnectorOAuth2Properties {
-    pub o_auth2_grant_type: String,
-    pub client_credentials_properties: Option<ClientCredentialsProperties>,
-    pub jwt_bearer_properties: Option<JWTBearerProperties>,
-    pub authorization_code_properties: Option<ConnectorAuthorizationCodeProperties>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ClientCredentialsProperties")]
-#[derive(Debug, Clone, Default)]
-pub struct ClientCredentialsProperties {
-    pub token_url: Option<ConnectorProperty>,
-    pub request_method: Option<String>,
-    pub content_type: Option<String>,
-    pub client_id: Option<ConnectorProperty>,
-    pub client_secret: Option<ConnectorProperty>,
-    pub scope: Option<ConnectorProperty>,
-    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#JWTBearerProperties")]
-#[derive(Debug, Clone, Default)]
-pub struct JWTBearerProperties {
-    pub token_url: Option<ConnectorProperty>,
-    pub request_method: Option<String>,
-    pub content_type: Option<String>,
-    pub jwt_token: Option<ConnectorProperty>,
-    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorAuthorizationCodeProperties")]
-#[derive(Debug, Clone, Default)]
-pub struct ConnectorAuthorizationCodeProperties {
-    pub authorization_code_url: Option<ConnectorProperty>,
-    pub authorization_code: Option<ConnectorProperty>,
-    pub redirect_uri: Option<ConnectorProperty>,
-    pub token_url: Option<ConnectorProperty>,
-    pub request_method: Option<String>,
-    pub content_type: Option<String>,
-    pub client_id: Option<ConnectorProperty>,
-    pub client_secret: Option<ConnectorProperty>,
-    pub scope: Option<ConnectorProperty>,
-    pub prompt: Option<ConnectorProperty>,
-    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#BasicAuthenticationProperties")]
-#[derive(Debug, Clone, Default)]
-pub struct BasicAuthenticationProperties {
-    pub username: Option<ConnectorProperty>,
-    pub password: Option<ConnectorProperty>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#CustomAuthenticationProperties")]
-#[derive(Debug, Clone, Default)]
-pub struct CustomAuthenticationProperties {
-    pub authentication_parameters: Vec<ConnectorProperty>,
-}
+// `ConnectorAuthenticationConfiguration`, `ConnectorOAuth2Properties`,
+// `ClientCredentialsProperties`, `JWTBearerProperties`,
+// `ConnectorAuthorizationCodeProperties`, `BasicAuthenticationProperties` and
+// `CustomAuthenticationProperties` are NOT declared here: more than one operation reaches
+// each of them now, so each is declared exactly once in `shared_types` and re-exported
+// through `types/mod.rs`, which is what `use super::*;` above resolves them through.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#RegisterConnectionTypeResponse")]
 #[derive(Debug, Clone, Default)]

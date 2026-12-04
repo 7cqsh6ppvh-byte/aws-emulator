@@ -171,6 +171,11 @@ impl PublishedDataQualityResultEntry {
             descriptors: self.descriptors.clone(),
             aggregated_metrics: self.aggregated_metrics.clone(),
             ruleset_name: self.ruleset_name.clone(),
+            // Nothing of this service configured the evaluation a published result came out
+            // of, so neither the data quality evaluation config a configured run names nor
+            // the mode it ran in is reported (see `to_results_v2_description`).
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
         }
     }
 
@@ -188,6 +193,11 @@ impl PublishedDataQualityResultEntry {
             dimensions: Some(self.dimensions.clone()),
             evaluation_context: Some(self.evaluation_context.clone()),
             descriptors: self.descriptors.clone(),
+            // A published result was evaluated elsewhere: the data quality evaluation configs
+            // are the resource `CreateDataQualityEvaluationConfig` writes, which this
+            // emulator does not serve yet, so no published result was configured by one.
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
         }
     }
 

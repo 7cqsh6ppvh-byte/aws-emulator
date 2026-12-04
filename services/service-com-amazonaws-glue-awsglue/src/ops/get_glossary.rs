@@ -86,6 +86,7 @@ pub enum GetGlossaryErrorModeled {
     AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServiceException(InternalServiceException),
+    InvalidInputException(InvalidInputException),
     ThrottlingException(ThrottlingException),
 }
 

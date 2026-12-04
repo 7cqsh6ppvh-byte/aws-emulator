@@ -193,12 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .skip(start)
             .take(page_size)
             .map(|glossary| GlossaryItem {
-                // `GlossaryItem` is a SUMMARY of three members (`smithy_query
-                // shape=GlossaryItem`): the two instants a glossary carries are reported by
-                // `GetGlossary` and not here.
+                // Every member of the summary comes from the stored glossary, the two
+                // instants included (`smithy_query shape=GlossaryItem`), so a listing and a
+                // `GetGlossary` of the same glossary report the same values.
                 id: Some(glossary.id.clone()),
                 name: Some(glossary.name.clone()),
                 description: glossary.description.clone(),
+                created_at: Some(crate::state::to_date_time(glossary.created_at)),
+                updated_at: Some(crate::state::to_date_time(glossary.updated_at)),
             })
             .collect();
         let end = start.saturating_add(page.len());

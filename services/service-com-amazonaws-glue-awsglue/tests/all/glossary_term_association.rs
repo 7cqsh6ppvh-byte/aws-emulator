@@ -27,7 +27,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
@@ -61,37 +61,28 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Register an asset type over one form type and return the identifier it minted.
-async fn asset_type(router: &MultiServiceRouter, name: &str, form_type_id: &str) -> String {
-    let mut map = Map::new();
-    map.insert(
-        "Details".to_string(),
-        json!({ "FormTypeIdentifier": form_type_id }),
-    );
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": name, "Forms": Value::Object(map) }),
-    )
-    .await;
-    stored
-        .get("Id")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("PutAssetType must report an Id, got {stored}"))
-        .to_string()
+/// The identifier of an asset type for an asset to be an instance of: the model binds no
+/// operation that writes one, so `PutAsset` stores it as sent (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// Store an asset under `identifier`, an instance of `asset_type_id`.
+///
+/// The `Name` is the identifier's leading characters: `AssetName`'s length is "1..256"
+/// (`smithy_query operation=PutAsset`) while `AssetId`'s is "1..1087", so an identifier at
+/// its own bound is no name.
 async fn put_asset(router: &MultiServiceRouter, identifier: &str, asset_type_id: &str) {
+    let name: String = identifier.chars().take(256).collect();
     ok(
         router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": identifier,
             "AssetTypeId": asset_type_id,
-            "Name": identifier,
+            "Name": name,
             "Forms": {},
-        }),
+        })),
     )
     .await;
 }
@@ -128,11 +119,10 @@ struct Catalog {
     glossary: String,
 }
 
-/// Register a form type, an asset type, an asset under `asset` and a glossary, so a suite
-/// can get to the association in one line.
+/// Register an asset type, an asset under `asset` and a glossary, so a suite can get to the
+/// association in one line.
 async fn catalog(router: &MultiServiceRouter, asset: &str) -> Catalog {
-    let form = form_type(router, "AssociationForm").await;
-    let asset_type_id = asset_type(router, "AssociationAssetType", &form).await;
+    let asset_type_id = asset_type("AssociationAssetType");
     put_asset(router, asset, &asset_type_id).await;
     Catalog {
         asset: asset.to_string(),
@@ -254,11 +244,11 @@ async fn an_association_reports_the_set_the_asset_carries() {
     for (case, requested, expected) in &rows {
         let body = associate(&router, case, &fixture.asset, requested).await;
         assert_eq!(
-            body.get("AssetIdentifier").and_then(Value::as_str),
+            body.get("AssetId").and_then(Value::as_str),
             Some(fixture.asset.as_str()),
             "case {case}: the response must name the asset it wrote to, got {body}"
         );
-        for absent in ["IterableFormName", "ItemIdentifier"] {
+        for absent in ["IterableFormName", "ItemId"] {
             assert!(
                 body.get(absent).is_none(),
                 "case {case}: an association to the asset itself carries no {absent}, got {body}"
@@ -286,8 +276,7 @@ async fn an_association_reports_the_set_the_asset_carries() {
 #[tokio::test]
 async fn the_merge_holds_across_identifiers_and_up_to_the_modelled_bound() {
     let router = emulator();
-    let form = form_type(&router, "StackForm").await;
-    let asset_type_id = asset_type(&router, "StackAssetType", &form).await;
+    let asset_type_id = asset_type("StackAssetType");
     let glossary_id = glossary(&router, "StackGlossary").await;
 
     let longest = "a".repeat(MAX_ASSET_ID_LENGTH);
@@ -416,7 +405,7 @@ async fn an_association_past_the_modelled_bound_is_refused() {
 async fn associating_with_an_unknown_asset_is_refused() {
     let router = emulator();
     let form = form_type(&router, "MissForm").await;
-    let asset_type_id = asset_type(&router, "MissAssetType", &form).await;
+    let asset_type_id = asset_type("MissAssetType");
     put_asset(&router, "stored-asset", &asset_type_id).await;
     let glossary_id = glossary(&router, "MissGlossary").await;
     let term = glossary_term(&router, &glossary_id, "Term").await;
@@ -616,8 +605,7 @@ fn expected_term_miss_message(identifier: &str) -> String {
 #[tokio::test]
 async fn associating_a_term_the_catalog_does_not_hold_is_refused() {
     let router = emulator();
-    let form = form_type(&router, "ResolveForm").await;
-    let asset_type_id = asset_type(&router, "ResolveAssetType", &form).await;
+    let asset_type_id = asset_type("ResolveAssetType");
     put_asset(&router, "resolve-asset", &asset_type_id).await;
     let glossary_id = glossary(&router, "ResolveGlossary").await;
 
@@ -630,15 +618,14 @@ async fn associating_a_term_the_catalog_does_not_hold_is_refused() {
     )
     .await;
 
-    // (case, the id that must not resolve)
+    // (case, the id that must not resolve). Every row keeps to `GlossaryTermId`'s pattern
+    // `^[a-z0-9]+$`: a value outside it is refused by that constraint rather than resolved
+    // to nothing, so an id of another resource kind is a row only where its own spelling
+    // happens to satisfy that pattern.
     let rows: Vec<(&str, String)> = vec![
-        ("never minted", "no-such-glossary-term".to_string()),
+        ("never minted", "nosuchglossaryterm".to_string()),
         ("minted and then deleted", deleted.clone()),
         ("the id of a glossary", glossary_id.clone()),
-        ("the id of a form type", form.clone()),
-        ("the id of an asset type", asset_type_id.clone()),
-        ("the id of an asset", "resolve-asset".to_string()),
-        ("a live term's id recased", live.to_uppercase()),
         ("a live term's id truncated", live[..live.len() - 1].to_string()),
         ("a live term's id extended", format!("{live}0")),
     ];
@@ -725,9 +712,9 @@ async fn one_unresolvable_id_refuses_the_whole_association() {
     for index in 0..MAX_ASSET_GLOSSARY_TERMS {
         live.push(glossary_term(&router, &fixture.glossary, &format!("Live{index}")).await);
     }
-    let absent: Vec<String> = (0..3)
-        .map(|index| format!("absent-term-{index}"))
-        .collect();
+    // The ids keep to `GlossaryTermId`'s pattern `^[a-z0-9]+$`, so what the refusal answers
+    // is the resolution and not the boundary's constraint walk.
+    let absent: Vec<String> = (0..3).map(|index| format!("absentterm{index}")).collect();
 
     // The asset starts out carrying one term, so a refused association is seen to leave the
     // set it found rather than merely to leave it empty.

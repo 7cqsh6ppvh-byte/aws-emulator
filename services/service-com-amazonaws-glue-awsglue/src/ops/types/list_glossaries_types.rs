@@ -31,5 +31,7 @@ pub struct GlossaryItem {
     pub id: Option<String>,
     pub name: Option<String>,
     pub description: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
 }
 

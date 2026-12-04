@@ -25,13 +25,16 @@
 
 use std::sync::Arc;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     ComAmazonawsGlueAwsglueState, CATALOG_RESOURCE_FORM_NAME,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{assert_catalog_form, call, emulator, emulator_on, error_code, error_message, ok};
+use crate::wire::{
+    assert_catalog_form, call, emulator, emulator_on, error_code, error_message, ok,
+    written_as_reported,
+};
 
 /// The longest `Identifier` the model accepts: "len 1..1087" on `AssetId`
 /// (`smithy_query operation=UpdateAsset`), whose pattern `^[a-zA-Z0-9\-\:\/\.\_\*]+$` is
@@ -54,27 +57,13 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
     id_of(name, &stored)
 }
 
-/// Register an asset type over the form types `forms` names and answer the `AssetTypeId` the
-/// catalog minted for it.
-async fn asset_type(
-    router: &MultiServiceRouter,
-    name: &str,
-    forms: &[(&str, &str)],
-) -> String {
-    let mut map = Map::new();
-    for (form_name, form_type_id) in forms {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_id }),
-        );
-    }
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": name, "Forms": Value::Object(map) }),
-    )
-    .await;
-    id_of(name, &stored)
+/// The identifier of an asset type for an asset to be an instance of.
+///
+/// Nothing registers one: the model binds no operation that writes an asset type, so
+/// `PutAsset` stores the `AssetTypeIdentifier` the request sends as sent and reports it back
+/// (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// Create a business glossary with one term in it and answer the term's identifier, so an
@@ -183,12 +172,7 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
 
     let details_form = form_type(&router, "OrderDetailsForm").await;
     let audit_form = form_type(&router, "OrderAuditForm").await;
-    let order_type = asset_type(
-        &router,
-        "OrderAssetType",
-        &[("Details", &details_form), ("Audit", &audit_form)],
-    )
-    .await;
+    let order_type = asset_type("OrderAssetType");
 
     let one_form = json!({ "Details": { "FormTypeId": &details_form, "Content": "{\"a\":1}" } });
     let two_forms = json!({
@@ -293,12 +277,13 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
             changes_something: true,
         },
         UpdateRow {
-            case: "a long name, far past the longest the put sent",
+            case: "a name at the longest the model admits",
             identifier: "order-long-name".to_string(),
             put_description: Some("as put"),
             forms: one_form.clone(),
-            members: json!({ "Name": "N".repeat(4096) }),
-            expected_name: "N".repeat(4096),
+            // `AssetName`'s length is "1..256" (`smithy_query operation=UpdateAsset`).
+            members: json!({ "Name": "N".repeat(256) }),
+            expected_name: "N".repeat(256),
             expected_description: Some("as put".to_string()),
             changes_something: true,
         },
@@ -362,13 +347,13 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": bystander,
             "AssetTypeId": &order_type,
             "Name": "Bystander order",
             "Description": "untouched",
             "Forms": &one_form,
-        }),
+        })),
     )
     .await;
     let bystander_before = get(&router, bystander).await;
@@ -383,7 +368,7 @@ async fn an_update_writes_the_members_it_names_and_leaves_the_rest() {
         if let Some(description) = row.put_description {
             put["Description"] = json!(description);
         }
-        ok(&router, "PutAsset", &put).await;
+        ok(&router, "PutAsset", &written_as_reported(&put)).await;
         let before = get(&router, &row.identifier).await;
         let created_at = instant(row.case, &before, "CreatedAt");
 
@@ -519,7 +504,7 @@ async fn an_update_leaves_the_attachments_and_terms_an_asset_carries() {
 
     let details_form = form_type(&router, "DetailsForm").await;
     let attachment_form = form_type(&router, "AttachmentForm").await;
-    let order_type = asset_type(&router, "CarriedAssetType", &[("Details", &details_form)]).await;
+    let order_type = asset_type("CarriedAssetType");
     let term = glossary_term(&router, "CarriedGlossary", "CarriedTerm").await;
 
     let rows: [(&str, bool, bool); 4] = [
@@ -534,7 +519,7 @@ async fn an_update_leaves_the_attachments_and_terms_an_asset_carries() {
         ok(
             &router,
             "PutAsset",
-            &json!({
+            &written_as_reported(&json!({
                 "Identifier": &identifier,
                 "AssetTypeId": &order_type,
                 "Name": "Carried order",
@@ -542,19 +527,19 @@ async fn an_update_leaves_the_attachments_and_terms_an_asset_carries() {
                 "Forms": {
                     "Details": { "FormTypeId": &details_form, "Content": "{\"a\":1}" },
                 },
-            }),
+            })),
         )
         .await;
         if *attach {
             ok(
                 &router,
                 "PutAttachment",
-                &json!({
+                &written_as_reported(&json!({
                     "AssetIdentifier": &identifier,
                     "AttachmentName": "Review",
                     "FormTypeId": &attachment_form,
                     "Content": "{\"reviewed\":true}",
-                }),
+                })),
             )
             .await;
         }
@@ -632,20 +617,20 @@ async fn updating_an_asset_the_store_does_not_hold_is_refused() {
     let router = emulator_on(engine.clone());
 
     let details_form = form_type(&router, "MissDetailsForm").await;
-    let order_type = asset_type(&router, "MissAssetType", &[("Details", &details_form)]).await;
+    let order_type = asset_type("MissAssetType");
     let forms = json!({ "Details": { "FormTypeId": &details_form, "Content": "{\"a\":1}" } });
 
     let kept = "kept-order";
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": kept,
             "AssetTypeId": &order_type,
             "Name": "Kept order",
             "Description": "as put",
             "Forms": &forms,
-        }),
+        })),
     )
     .await;
     // An asset put and then deleted, so one row names an address that WAS live — the shape a
@@ -654,12 +639,12 @@ async fn updating_an_asset_the_store_does_not_hold_is_refused() {
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": gone,
             "AssetTypeId": &order_type,
             "Name": "Gone order",
             "Forms": &forms,
-        }),
+        })),
     )
     .await;
     ok(&router, "DeleteAsset", &json!({ "Identifier": gone })).await;
@@ -749,18 +734,18 @@ async fn an_update_past_a_published_bound_is_refused() {
     let router = emulator();
 
     let details_form = form_type(&router, "BoundedDetailsForm").await;
-    let order_type = asset_type(&router, "BoundedAssetType", &[("Details", &details_form)]).await;
+    let order_type = asset_type("BoundedAssetType");
     let identifier = "bounded-order";
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": identifier,
             "AssetTypeId": &order_type,
             "Name": "Bounded order",
             "Description": "as put",
             "Forms": { "Details": { "FormTypeId": &details_form, "Content": "{\"a\":1}" } },
-        }),
+        })),
     )
     .await;
     let before = get(&router, identifier).await;

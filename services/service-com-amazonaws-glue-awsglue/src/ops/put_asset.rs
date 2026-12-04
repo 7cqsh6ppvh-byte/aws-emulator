@@ -8,12 +8,12 @@
 //! asset is created", so a put under a free identifier stores an asset stamped with the
 //! instant it was served and a put under an identifier already stored replaces that
 //! asset's asset type, name, description and forms while keeping the instant the first put
-//! stamped. The `AssetTypeId` names an asset type in the SAME store, by the `AssetTypeId`
-//! the catalog minted for it or by the `AssetTypeName` it was registered under, and each
-//! form entry names a form type in that store the same way, so a put naming an asset type
-//! or a form type this account does not hold is refused with the modelled
-//! `EntityNotFoundException` rather than stored. `GetAsset` reads the record back by the
-//! identifier the put stored it under.
+//! stamped. The `AssetTypeIdentifier` is what the asset is an instance of and is stored as
+//! sent — the model binds no operation that writes an asset type, so there is no registry a
+//! client can add to for it to be resolved against — while each form entry names a form
+//! type `PutFormType` writes, so a put naming a form type this account does not hold is
+//! refused with the modelled `EntityNotFoundException` rather than stored. `GetAsset` reads
+//! the record back by the identifier the put stored it under.
 //!
 //! ## Shape of an operation
 //!
@@ -58,15 +58,15 @@
 //!
 //! ## Input
 //!
-//! * `AssetTypeId` (AssetTypeId, len 1..256) **required** — The identifier of the asset type
-//!   for the asset.
+//! * `AssetTypeIdentifier` (AssetTypeId, len 1..256) — The identifier of the asset type for
+//!   the asset. This field is required.
 //! * `ClientToken` (HashString, len 1..255, pattern
 //!   ^[\u0020-\uD7FF\uE000-\uFFFD\uD800\uDC00-\uDBFF\uDFFF\t]*$, @idempotencyToken) — A
 //!   unique, case-sensitive identifier that you provide to ensure the idempotency of the
 //!   request.
 //! * `Description` (AssetDescription) — The description of the asset.
-//! * `Forms` (AssetFormMap) **required** — The forms to set on the asset, keyed by form name.
-//!   Each entry specifies the form type and its JSON content.
+//! * `Forms` (AssetFormInputMap) **required** — The forms to set on the asset, keyed by form
+//!   name. Each entry specifies the form type and its JSON content.
 //! * `Identifier` (AssetId, len 1..1087, pattern ^[a-zA-Z0-9\-\:\/\.\_\*]+$) **required** —
 //!   The unique identifier of the asset. If an asset with this identifier already exists, it
 //!   is updated.
@@ -74,6 +74,8 @@
 //!
 //! ## Output
 //!
+//! * `AssetTypeId` (AssetTypeId, len 1..256) **required** — The identifier of the asset type
+//!   for the asset.
 //! * `CreatedAt` (CreatedAt) — The timestamp at which the asset was created.
 //! * `Description` (AssetDescription) — The description of the asset.
 //! * `Forms` (AssetFormMap) — The forms attached to the asset, keyed by form name.
@@ -182,28 +184,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
 
-        // "The identifier of the asset type for the asset": an asset is an INSTANCE of an
-        // asset type, so the identifier resolves against the asset types this store holds,
-        // by either form a client addresses one by
-        // ([`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`]). A put
-        // naming an asset type that was never registered addresses an entity that does not
-        // exist and is refused with this operation's modelled `EntityNotFoundException`
-        // rather than stored.
-        if store.asset_type_by_reference(&input.asset_type_id).is_none() {
-            return Err(PutAssetErrorModeled::EntityNotFoundException(
-                EntityNotFoundException {
-                    // The same miss the asset type's own reader answers, worded the one way
-                    // the catalog's asset type surface words it
-                    // (`crate::state::asset_type_not_found_message`), with the identifier
-                    // that resolved to nothing as its variable part.
-                    message: Some(crate::state::asset_type_not_found_message(
-                        &input.asset_type_id,
-                    )),
-                    from_federation_source: None,
-                },
-            )
-            .into());
-        }
+        // "The identifier of the asset type for the asset. This field is required."
+        // (`AssetTypeIdentifier`): the member carries no `@required` trait, so a body
+        // without it reaches this handler, and what the documentation requires is stated
+        // here — a put that names no asset type is refused with this operation's modelled
+        // `InvalidInputException` rather than stored under no type, because every read of an
+        // asset reports an `AssetTypeId` the model makes `@required`.
+        //
+        // The identifier is NOT resolved against the asset types this store holds: the model
+        // binds no operation that writes one ("lists the asset types DEFINED in Glue Data
+        // Catalog"), so the registry a put could be checked against is the catalog's own and
+        // a client cannot add to it. The identifier is stored exactly as the request sent it
+        // and reported back, which is how this surface already reports the asset type of the
+        // Data Catalog entities it indexes as assets
+        // (`crate::state::CATALOG_TABLE_ASSET_TYPE_ID`).
+        let asset_type_identifier = match input.asset_type_identifier.clone() {
+            Some(identifier) => identifier,
+            None => {
+                return Err(PutAssetErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(crate::state::asset_type_identifier_required_message()),
+                        from_federation_source: None,
+                    },
+                )
+                .into());
+            }
+        };
 
         // "The forms to set on the asset, keyed by form name": one put decides what every
         // later read of this asset serialises — a read reports the forms as a map and as a
@@ -229,15 +235,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "Each entry specifies the form type and its JSON content": the form type an entry
-        // names resolves against this store's form types, exactly as an asset type's form
-        // reference does, so an entry naming a form type that was never registered is
-        // refused with the same modelled `EntityNotFoundException`. The entry is stored
-        // exactly as sent — the form type identifier the client wrote and its content
-        // verbatim, which this surface reports back rather than a re-rendering of it.
+        // names resolves against this store's form types, so an entry naming a form type
+        // that was never registered is refused with the modelled `EntityNotFoundException`.
+        // The entry is stored exactly as sent — the form type identifier the client wrote
+        // and its content verbatim, which this surface reports back rather than a
+        // re-rendering of it.
         let mut forms: ::std::collections::BTreeMap<String, AssetFormEntry> =
             ::std::collections::BTreeMap::new();
         for (form_name, form) in &input.forms {
-            if let Some(form_type_identifier) = form.form_type_id.as_deref() {
+            if let Some(form_type_identifier) = form.form_type_identifier.as_deref() {
                 if store.form_type_by_reference(form_type_identifier).is_none() {
                     return Err(PutAssetErrorModeled::EntityNotFoundException(
                         EntityNotFoundException {
@@ -250,7 +256,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .into());
                 }
             }
-            forms.insert(form_name.clone(), form.clone());
+            // The request's `AssetFormInput` and the `AssetFormEntry` every read of the
+            // asset reports carry the same pair of values under the two names the model
+            // gives them (`FormTypeIdentifier` on the way in, `FormTypeId` on the way out),
+            // so the entry is stored as the reported shape and nothing is converted on a
+            // read.
+            forms.insert(
+                form_name.clone(),
+                AssetFormEntry {
+                    form_type_id: form.form_type_identifier.clone(),
+                    content: form.content.clone(),
+                },
+            );
         }
 
         // "A unique, case-sensitive identifier that you provide to ensure the idempotency
@@ -278,7 +295,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // while the instant the first put stamped stays where it is, so every read of that
         // asset reports one creation instant.
         let stored = if let Some(existing) = store.asset_mut(&input.identifier) {
-            existing.asset_type_id = input.asset_type_id.clone();
+            existing.asset_type_id = asset_type_identifier.clone();
             existing.name = input.name.clone();
             existing.description = input.description.clone();
             existing.forms = forms;
@@ -305,7 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             let fresh = crate::state::AssetEntry::new(
                 input.identifier.clone(),
-                input.asset_type_id.clone(),
+                asset_type_identifier.clone(),
                 input.name.clone(),
                 input.description.clone(),
                 forms,
@@ -337,6 +354,7 @@ fn asset_response(stored: &crate::state::AssetEntry) -> PutAssetOutput {
         id: stored.id.clone(),
         name: stored.name.clone(),
         description: stored.description.clone(),
+        asset_type_id: stored.asset_type_id.clone(),
         created_at: Some(crate::state::to_date_time(stored.created_at)),
         forms: Some(stored.forms_map()),
     }

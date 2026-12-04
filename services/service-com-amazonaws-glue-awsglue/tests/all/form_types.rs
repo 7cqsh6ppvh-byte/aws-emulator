@@ -393,11 +393,12 @@ async fn a_put_that_would_grow_the_store_past_the_form_type_ceiling_is_refused()
     {
         let state = engine.state::<ComAmazonawsGlueAwsglueState>();
         let mut store = state.lock();
+        let seeded_at = std::time::SystemTime::now();
         for index in 0..MAX_FORM_TYPES - 1 {
             let name = format!("Seeded{index}");
             store.form_types.insert(
                 name.clone(),
-                FormTypeEntry::new(name, "structure Seeded {}".to_string()),
+                FormTypeEntry::new(name, "structure Seeded {}".to_string(), seeded_at),
             );
         }
     }

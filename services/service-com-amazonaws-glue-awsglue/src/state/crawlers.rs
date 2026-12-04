@@ -141,6 +141,7 @@ fn stated_targets(stated: &CrawlerTargets) -> CrawlerTargets {
         delta_targets: Some(stated.delta_targets.clone().unwrap_or_default()),
         iceberg_targets: Some(stated.iceberg_targets.clone().unwrap_or_default()),
         hudi_targets: Some(stated.hudi_targets.clone().unwrap_or_default()),
+        lineage_targets: Some(stated.lineage_targets.clone().unwrap_or_default()),
     }
 }
 

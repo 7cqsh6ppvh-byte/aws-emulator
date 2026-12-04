@@ -266,10 +266,12 @@ async fn an_update_of_an_absent_term_is_the_modelled_miss() {
     .await;
     let held = create_term(&router, &glossary, "Held").await;
 
+    // Both rows keep to `GlossaryTermId`'s pattern `^[a-z0-9]+$`
+    // (`smithy_query shape=GlossaryTermId`): a value outside it is refused by that
+    // constraint rather than resolved to nothing, so it is no miss row.
     for (case, identifier) in [
-        ("an id nothing minted", "term-that-never-existed".to_string()),
+        ("an id nothing minted", "termthatneverexisted".to_string()),
         ("an id a delete removed", deleted.clone()),
-        ("a stored id in upper case", held.to_uppercase()),
     ] {
         let (status, body) = call(
             &router,

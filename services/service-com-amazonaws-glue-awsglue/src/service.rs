@@ -121,6 +121,14 @@ pub mod unreadable_values;
 #[path = "state/worker_types.rs"]
 pub mod worker_types;
 
+/// This service's HAND-AUTHORED type module: the shapes AWS answers with a member the model
+/// snapshot does not declare, generated from the overlay model beside it.
+///
+/// Declared from here rather than from the `@generated` `types/mod.rs`, which a model update
+/// rewrites with only the modules the generator rendered — see that module's own note.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 /// The `com-amazonaws-glue-awsglue` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///

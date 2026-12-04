@@ -298,9 +298,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // item members are echoed as the request sent them, which for a disassociation from
         // the asset itself is nothing at all.
         Ok(DisassociateGlossaryTermsOutput {
-            asset_identifier: Some(input.asset_identifier.clone()),
+            asset_id: Some(input.asset_identifier.clone()),
             iterable_form_name: input.iterable_form_name.clone(),
-            item_identifier: input.item_identifier.clone(),
+            item_id: input.item_identifier.clone(),
             glossary_terms: Some(remaining),
         })
     }

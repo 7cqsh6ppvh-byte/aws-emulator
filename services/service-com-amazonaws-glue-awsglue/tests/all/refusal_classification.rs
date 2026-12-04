@@ -918,12 +918,6 @@ async fn a_member_the_request_supplies_no_value_for_is_glues_own_requirement() {
     // (case, operation, request, the sentence the refusal must carry).
     let rows: Vec<(&str, &str, Value, String)> = vec![
         (
-            "an absent enum member of the catalog's export configuration",
-            "PutDataCatalogExportConfiguration",
-            json!({}),
-            r#"{"Message":"ExportSetting is required."}"#.to_string(),
-        ),
-        (
             "an absent list member of a data quality run start",
             "StartDataQualityRulesetEvaluationRun",
             json!({ "DataSource": evaluation_data_source(), "Role": "dq-role" }),
@@ -1329,27 +1323,25 @@ async fn an_operations_own_refusal_envelope_covers_both_refusal_layers() {
     // (case, the request, the refusal text the envelope must carry).
     let rows: Vec<(&str, Value, String)> = vec![
         (
-            "the requirement this service states",
-            json!({}),
-            "ExportSetting is required.".to_string(),
-        ),
-        (
-            "a value outside the member's enum value set",
-            json!({ "ExportSetting": "MAYBE" }),
-            "1 validation error detected: Value at 'exportSetting' failed to satisfy \
+            "a value outside a member's enum value set",
+            json!({ "Assets": { "S3TablesExport": "MAYBE" } }),
+            "1 validation error detected: Value at 'assets.s3TablesExport' failed to satisfy \
              constraint: Member must satisfy enum value set: [ENABLED, DISABLED]"
                 .to_string(),
         ),
         (
             "a value below another member's length minimum",
-            json!({ "ExportSetting": "ENABLED", "ClientToken": "" }),
+            json!({ "Assets": { "S3TablesExport": "ENABLED" }, "ClientToken": "" }),
             "1 validation error detected: Value at 'clientToken' failed to satisfy \
              constraint: Member must have length greater than or equal to 1"
                 .to_string(),
         ),
         (
             "a value past that member's length maximum",
-            json!({ "ExportSetting": "ENABLED", "ClientToken": "t".repeat(MAX_NAME_CHARS + 1) }),
+            json!({
+                "Assets": { "S3TablesExport": "ENABLED" },
+                "ClientToken": "t".repeat(MAX_NAME_CHARS + 1),
+            }),
             "1 validation error detected: Value at 'clientToken' failed to satisfy \
              constraint: Member must have length less than or equal to 255"
                 .to_string(),

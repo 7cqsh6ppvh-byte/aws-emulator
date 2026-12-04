@@ -490,27 +490,22 @@ async fn updating_a_glossary_the_store_does_not_hold_is_refused() {
 
     let truncated = kept[..kept.len() - 1].to_string();
     let extended = format!("{kept}0");
-    let recased = kept.to_uppercase();
+    // Every row keeps to `GlossaryId`'s pattern `^[a-z0-9]+$`: a value outside it is refused
+    // by that constraint rather than resolved to nothing, so it is no miss row.
     let rows: Vec<(&str, String)> = [
-        ("never minted", "no-such-glossary".to_string()),
+        ("never minted", "nosuchglossary".to_string()),
         ("a prefix of a stored identifier", truncated),
         ("a stored identifier with one more character", extended),
-        ("a stored identifier recased", recased),
-        (
-            "an identifier no mint could produce",
-            "GLOSSARY/NOT/AN/ID".to_string(),
-        ),
         ("a glossary that was deleted", gone.clone()),
     ]
     .into_iter()
-    // A minted identifier is lowercase hexadecimal, so one drawn with no letter at all
-    // recases to itself; such a row would name the stored record, so it is dropped rather
-    // than asserted.
+    // A minted identifier is lowercase base-36, so a row that comes out equal to it would
+    // name the stored record and is dropped rather than asserted.
     .filter(|(_, identifier)| identifier != &kept)
     .collect();
     assert!(
-        rows.len() >= 5,
-        "case the miss table: expected at least five identifiers that miss, got {rows:?}"
+        rows.len() >= 4,
+        "case the miss table: expected at least four identifiers that miss, got {rows:?}"
     );
 
     // The members the update names make no difference to a miss: the identifier is resolved
@@ -577,8 +572,11 @@ async fn updating_a_glossary_the_store_does_not_hold_is_refused() {
 
 /// A value one past a published bound on the update's own members is refused, and the stored
 /// glossary is left exactly as its create wrote it: a name past its length, a name of no
-/// characters, a description past its length, a description of no characters, and a client
-/// token past its length.
+/// characters, a description past its length, and a client token past its length.
+///
+/// An update's `Description` targets `UpdateGlossaryDescription`, whose length is "0..2048"
+/// (`smithy_query operation=UpdateGlossary`), so the empty string is a value the member
+/// admits and is no row of this table.
 #[tokio::test]
 async fn an_update_past_a_published_bound_is_refused() {
     let router = emulator();
@@ -599,10 +597,6 @@ async fn an_update_past_a_published_bound_is_refused() {
         (
             "a description one character past its length bound",
             json!({ "Description": "d".repeat(MAX_DESCRIPTION_LENGTH + 1) }),
-        ),
-        (
-            "a description of no characters at all",
-            json!({ "Description": "" }),
         ),
         (
             "a client token one character past its length bound",

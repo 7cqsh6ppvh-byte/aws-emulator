@@ -1031,6 +1031,11 @@ impl JobEntry {
             maintenance_window: self.maintenance_window.clone(),
             // `ProfileName` names a usage profile, which `CreateJob` cannot set.
             profile_name: None,
+            // "The auto-upgrade assessment information for a job configured with
+            // glueVersion=auto": the assessment is the work `StartJobUpgradeAnalysis`
+            // produces, which this emulator does not serve yet, so no stored job has one and
+            // a read reports none rather than an assessment nothing ran.
+            auto_upgrade_metadata: None,
         }
     }
 }

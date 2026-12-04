@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The ENVELOPE `SearchAssets` answers in: the count of matching assets it reports beside the
-//! page of hits, and the media type the response carries.
+//! The ENVELOPE `SearchAssets` answers in: the page of hits it reports and the media type
+//! the response carries.
 //!
-//! RULE: the asset search answers 200 with a `TotalCount` — how many assets the request
-//! MATCHED, the whole result set the reported page was cut from rather than the page's own
-//! size, present on every answer and 0 when nothing matched — and it is served in the media
-//! type of the REST route the model binds it to (`@http POST /search-assets`,
-//! `smithy_query(query="operation",operation="SearchAssets")`), `application/json`, rather
-//! than in this service's awsJson1_1 media type, which every operation the model binds to no
-//! route keeps.
+//! RULE: the asset search answers 200 with the page of hits the request matched — `Items`,
+//! present on every answer and empty when nothing matched, beside the `NextToken` that
+//! resumes the walk, which are the two members the response binds
+//! (`smithy_query(query="operation",operation="SearchAssets")`) — and it is served in the
+//! media type of the REST route the model binds it to (`@http POST /search-assets`),
+//! `application/json`, rather than in this service's awsJson1_1 media type, which every
+//! operation the model binds to no route keeps.
 //!
 //! The rows differ along what the rule generalises over: how many assets are stored, how many
 //! of them the request selects (none, one, some, all), what selects them (free text or a
-//! filter clause), and how a page size divides the hits — the page the answer carries and the
-//! total it reports come apart exactly there.
+//! filter clause), and how a page size divides the hits.
+//!
+//! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
+//! asserted is HTTP behaviour and not a direct call into a handler.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -87,19 +89,9 @@ fn page_size(case: &str, body: &Value) -> usize {
         .len()
 }
 
-/// The `TotalCount` an answer reports, which must be a number on every answer.
-fn total_count(case: &str, body: &Value) -> i64 {
-    body.get("TotalCount")
-        .and_then(Value::as_i64)
-        .unwrap_or_else(|| {
-            panic!("case {case:?}: every answer must report a numeric TotalCount, got {body}")
-        })
-}
-
-/// A search reports how many assets it matched, whatever the request selected and whatever
-/// the page it was answered with holds.
+/// A search reports the hits it matched, whatever the request selected.
 #[tokio::test]
-async fn a_search_reports_the_number_of_assets_it_matched() {
+async fn a_search_reports_the_assets_it_matched() {
     let router = emulator_with_assets().await;
 
     // (case, the search request, the hits it must report in total)
@@ -125,7 +117,7 @@ async fn a_search_reports_the_number_of_assets_it_matched() {
                 "FilterClause": {
                     "AttributeFilter": {
                         "Attribute": "AssetTypeId",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": ASSET_TYPE },
                     },
                 },
@@ -138,7 +130,7 @@ async fn a_search_reports_the_number_of_assets_it_matched() {
                 "FilterClause": {
                     "AttributeFilter": {
                         "Attribute": "Name",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": "Nothing Stored" },
                     },
                 },
@@ -154,14 +146,13 @@ async fn a_search_reports_the_number_of_assets_it_matched() {
             "case {case:?}: the search must answer 200, got {status} with {body}"
         );
         assert_eq!(
-            total_count(case, &body),
-            *expected,
-            "case {case:?}: expected TotalCount {expected}, got {body}"
-        );
-        assert_eq!(
             page_size(case, &body) as i64,
             *expected,
             "case {case:?}: with no page size asked for, every hit is on the page, got {body}"
+        );
+        assert!(
+            body.get("TotalCount").is_none(),
+            "case {case:?}: the response binds no count of its own, got {body}"
         );
         assert_eq!(
             media_type, SEARCH_MEDIA_TYPE,
@@ -171,11 +162,11 @@ async fn a_search_reports_the_number_of_assets_it_matched() {
     }
 }
 
-/// The count is of the MATCHING assets and not of the page: a request that asks for a page
-/// smaller than its result set is answered with that page and with the whole count, on every
-/// page of the walk.
+/// The page is the PAGE: a request that asks for a page smaller than its result set is
+/// answered with that page and resumed by its own token, until every hit has been reported
+/// exactly once.
 #[tokio::test]
-async fn the_count_is_of_the_matching_assets_and_not_of_the_page() {
+async fn the_page_is_cut_from_the_matching_assets() {
     let router = emulator_with_assets().await;
 
     // (case, the page size asked for, the page sizes the walk must report)
@@ -194,7 +185,7 @@ async fn the_count_is_of_the_matching_assets_and_not_of_the_page() {
                 "FilterClause": {
                     "AttributeFilter": {
                         "Attribute": "AssetTypeId",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": ASSET_TYPE },
                     },
                 },
@@ -211,11 +202,6 @@ async fn the_count_is_of_the_matching_assets_and_not_of_the_page() {
             assert_eq!(
                 media_type, SEARCH_MEDIA_TYPE,
                 "case {case:?}: expected {SEARCH_MEDIA_TYPE}, got {media_type:?}"
-            );
-            assert_eq!(
-                total_count(case, &body),
-                3,
-                "case {case:?}: every page must report the whole count, got {body}"
             );
             pages.push(page_size(case, &body));
             token = body
@@ -237,21 +223,16 @@ async fn the_count_is_of_the_matching_assets_and_not_of_the_page() {
     }
 }
 
-/// An account holding no asset at all answers the same envelope: a page with nothing on it
-/// and a count of nothing, in the search's own media type.
+/// An account holding no asset at all answers the same envelope: a page with nothing on it,
+/// in the search's own media type.
 #[tokio::test]
-async fn a_search_of_an_empty_account_reports_no_hits_and_a_count_of_zero() {
+async fn a_search_of_an_empty_account_reports_no_hits() {
     let router = emulator();
 
     let (status, media_type, body) = search(&router, &json!({ "SearchText": "anything" })).await;
     assert_eq!(
         status, 200,
         "an account holding nothing is searched, not refused, got {status} with {body}"
-    );
-    assert_eq!(
-        total_count("no assets at all", &body),
-        0,
-        "expected a count of zero, got {body}"
     );
     assert_eq!(
         page_size("no assets at all", &body),

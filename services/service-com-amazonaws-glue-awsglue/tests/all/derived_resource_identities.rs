@@ -16,43 +16,14 @@
 //! which resource kind the described ARN names, and whether the create is the first for
 //! that resource or a later one.
 
-use serde_json::{json, Map, Value};
-use smithy_server_runtime::MultiServiceRouter;
+use serde_json::{json, Value};
 
 use crate::wire::{emulator, ok, qualified_asset_type_id, ACCOUNT_ID, REGION};
 
 /// The longest `Name` an asset type accepts: "len 1..128" on `AssetTypeName`
-/// (`smithy_query operation=PutAssetType`), whose pattern
+/// (`smithy_query shape=AssetTypeName`), whose pattern
 /// `^(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$` is what the rows below keep to.
 const MAX_ASSET_TYPE_NAME_LENGTH: usize = 128;
-
-/// Register a form type, so an asset type's form entries reference a form type this
-/// account really holds, and answer the identifier the catalog assigned it.
-async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
-    let stored = ok(
-        router,
-        "PutFormType",
-        &json!({ "Name": name, "Schema": format!("structure {name} {{ a: String }}") }),
-    )
-    .await;
-    stored
-        .get("Id")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("PutFormType must report an Id, got {stored}"))
-        .to_string()
-}
-
-/// A `Forms` map in the modelled `AssetTypeFormReference` shape.
-fn forms(entries: &[(&str, &str)]) -> Value {
-    let mut map = Map::new();
-    for (form_name, form_type_id) in entries {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_id }),
-        );
-    }
-    Value::Object(map)
-}
 
 /// The `Id` of a response that reports an asset type.
 fn asset_type_id(case: &str, body: &Value) -> String {
@@ -77,14 +48,18 @@ fn property_arn(case: &str, body: &Value) -> String {
 // The identifier of an asset type
 // ---------------------------------------------------------------------------
 
-/// `PutAssetType` reports the asset type's `Name` as its `Id` — the identifier every
-/// operation that addresses an asset type carries — so the identity is the one the caller
-/// submitted: a read of it reports the same asset type, a second put under the name reports
-/// the same identifier, and two names are two identities.
+/// A read of an asset type reports its `Name` as the identity every operation that addresses
+/// one carries — so the identity is the name the catalog defines it under: a read of that
+/// name reports the asset type in its catalog-qualified form, a read of either form reports
+/// the same record, and two names are two identities.
+///
+/// The catalog's asset types are seeded into the store, because the model binds no operation
+/// that writes one (see `crate::asset_types`).
 #[tokio::test]
-async fn an_asset_type_is_addressed_by_the_name_it_was_registered_under() {
-    let router = emulator();
-    let order_form = form_type(&router, "OrderForm").await;
+async fn an_asset_type_is_addressed_by_the_name_it_is_defined_under() {
+    let engine: std::sync::Arc<engine::InMemoryEngine> =
+        std::sync::Arc::new(engine::InMemoryEngine::new());
+    let router = crate::wire::emulator_on(std::sync::Arc::clone(&engine));
 
     let mut longest = String::from("A");
     longest.push_str(&"x".repeat(MAX_ASSET_TYPE_NAME_LENGTH - 1));
@@ -95,65 +70,61 @@ async fn an_asset_type_is_addressed_by_the_name_it_was_registered_under() {
         ("a plain name", "OrderAsset".to_string()),
         ("a name carrying digits", "OrderAsset2024".to_string()),
         ("a name carrying an underscore", "order_asset".to_string()),
-        ("a name opening with an underscore", "_orderAsset1".to_string()),
+        (
+            "a name opening with an underscore",
+            "_orderAsset1".to_string(),
+        ),
         ("an all-lowercase name", "orderasset".to_string()),
         ("the longest name the model admits", longest),
     ];
 
     let mut identities: Vec<String> = Vec::new();
     for (case, name) in &names {
-        let created = ok(
-            &router,
-            "PutAssetType",
-            &json!({ "Name": name, "Forms": forms(&[("Details", &order_form)]) }),
-        )
-        .await;
-        let id = asset_type_id(case, &created);
-        assert_eq!(
-            &id, name,
-            "case {case}: the Id a put reports is the name it registered; expected {name:?}, \
-             got {id:?}"
-        );
-        assert_eq!(
-            created.get("Name").and_then(Value::as_str),
-            Some(name.as_str()),
-            "case {case}: the put must report the name it stored, got {created}"
-        );
+        {
+            let state = engine
+                .state::<service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState>();
+            let mut store = state.lock();
+            let mut declared = std::collections::BTreeMap::new();
+            declared.insert("Details".to_string(), "OrderForm".to_string());
+            store.asset_types.insert(
+                name.clone(),
+                service_com_amazonaws_glue_awsglue::state::AssetTypeEntry::new(
+                    name.clone(),
+                    declared,
+                ),
+            );
+        }
 
-        // The identity is usable: the read of that identifier serves the record the put
-        // stored, which is what makes the Id an address rather than a label. The read
+        // The identity is usable: the read of that name serves the record the catalog
+        // defines, which is what makes the name an address rather than a label. The read
         // reports that identity in the catalog-qualified form, which addresses the same
         // record.
-        let read = ok(&router, "GetAssetType", &json!({ "Identifier": id })).await;
+        let read = ok(&router, "GetAssetType", &json!({ "Identifier": name })).await;
         assert_eq!(
             read.get("Id").and_then(Value::as_str),
             Some(qualified_asset_type_id(name).as_str()),
             "case {case}: the read must report the same identity, qualified, got {read}"
         );
         assert_eq!(
-            read.get("Forms"),
-            created.get("Forms"),
-            "case {case}: the read must report the forms the put stored, got {read}"
+            read.get("Name").and_then(Value::as_str),
+            Some(name.as_str()),
+            "case {case}: the read must report the name it is defined under, got {read}"
         );
 
-        // A second put under the same name is an update, and the identity is the name, so
-        // it is unchanged by it.
-        let updated = ok(
+        // The qualified form addresses the same record, so a client holding either reaches
+        // one asset type.
+        let qualified = ok(
             &router,
-            "PutAssetType",
-            &json!({
-                "Name": name,
-                "Forms": forms(&[("Details", &order_form), ("Audit", &order_form)]),
-            }),
+            "GetAssetType",
+            &json!({ "Identifier": qualified_asset_type_id(name) }),
         )
         .await;
         assert_eq!(
-            asset_type_id(case, &updated),
-            id,
-            "case {case}: an update must report the same identifier, got {updated}"
+            qualified, read,
+            "case {case}: both forms must address one record, got {qualified}"
         );
 
-        identities.push(id);
+        identities.push(asset_type_id(case, &read));
     }
 
     let distinct: std::collections::BTreeSet<&String> = identities.iter().collect();

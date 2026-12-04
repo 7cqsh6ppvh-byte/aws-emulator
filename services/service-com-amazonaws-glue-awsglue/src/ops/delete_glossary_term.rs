@@ -95,6 +95,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 pub enum DeleteGlossaryTermErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
+    ConflictException(ConflictException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
     ThrottlingException(ThrottlingException),

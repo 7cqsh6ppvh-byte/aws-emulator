@@ -21,6 +21,8 @@ pub struct GetDataQualityResultInput {
 #[derive(Debug, Clone, Default)]
 pub struct GetDataQualityResultOutput {
     pub result_id: Option<String>,
+    pub evaluation_run_mode: Option<String>,
+    pub data_quality_evaluation_config: Option<String>,
     pub profile_id: Option<String>,
     pub score: Option<f64>,
     pub data_source: Option<DataSource>,

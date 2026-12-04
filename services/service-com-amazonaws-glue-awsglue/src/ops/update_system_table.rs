@@ -1,31 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! @op DeleteAssetType
+//! @op UpdateSystemTable
+//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
+//! asserts NOTHING about `UpdateSystemTable`'s real behaviour. Implement it here — this is
+//! the ONLY file to touch for this operation.
 //!
-//! Removes the asset type the request's `Identifier` names from this account's asset type
-//! namespace ([`crate::state::ComAmazonawsGlueAwsglueState::asset_types`]), so a later
-//! `GetAssetType` of that identifier misses. The identifier is resolved the way every
-//! operation that addresses an asset type resolves one
-//! ([`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`]): either the
-//! `AssetTypeId` the first put under a name minted or that name itself.
-//!
-//! Two things this delete does NOT do:
-//!
-//! * It does not reach the records around the asset type. The form types its `Forms`
-//!   entries referenced are their own records and are left standing — what the delete does
-//!   end is the asset type's own references, so a form type this asset type was the last
-//!   dependant of can then be deleted — and the assets that are instances of it keep the
-//!   identifier their own puts sent.
-//! * It reports no miss. `GetAssetType` models `EntityNotFoundException` and this operation
-//!   does not model it at all, so an identifier this account holds no asset type under is
-//!   answered as the delete of something already absent — the reading `DeleteFormType`
-//!   takes of the same error list.
+//! A 501 from this operation means "nobody has written it yet", never "the emulator is
+//! broken". Replace the `Err(..)` in [`UpdateSystemTable::handle`] with real behaviour and
+//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
+//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
+//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
 //! [`smithy_server_runtime::Operation`]. The framework constructs one per service via
-//! `DeleteAssetType::new(engine)` and drives it through the centralized request walk:
+//! `UpdateSystemTable::new(engine)` and drives it through the centralized request walk:
 //! deserialize → validate → `handle` → serialize. You write ONLY the `handle` body.
 //!
 //! ## Reaching this service's state
@@ -49,7 +39,7 @@
 //!
 //! ---
 //!
-//! # Modeled contract for `DeleteAssetType`
+//! # Modeled contract for `UpdateSystemTable`
 //!
 //! What AWS documents for this operation, from this service's Smithy model. HTML is
 //! stripped and long entries are clipped at ` …`. For the FULL text of any one item,
@@ -59,12 +49,21 @@
 //! smithy_query(query="doc",shape="<Shape>",member="<Member>",model_path="services/service-com-amazonaws-glue-awsglue/smithy-model/com-amazonaws-glue-awsglue.json")
 //! ```
 //!
-//! Deletes an asset type from Glue Data Catalog.
+//! Updates the status of a single Glue system table for the account in the current Region.
+//! Provisioning happens asynchronously; use GetSystemTable to retrieve the resulting state
+//! of the table.
 //!
 //! ## Input
 //!
-//! * `Identifier` (AssetTypeId, len 1..256) **required** — The identifier of the asset type
-//!   to delete.
+//! * `Action` (TableAction, len 1..1024) **required** — The action to perform on the system
+//!   table. Valid values are ENABLE and DISABLE.
+//! * `AdditionalConfiguration` (SystemTablesConfigurationMap, len 0..100) — A map of
+//!   additional configuration properties to apply to the system table.
+//! * `EncryptionConfiguration` (SystemTableEncryptionConfiguration) — The encryption
+//!   configuration to apply to the system table. This field is valid only when Action is
+//!   ENABLE. If you don't specify it, the table is encrypted using SSE_S3.
+//! * `SystemTableType` (SystemTableType, len 1..1024) **required** — The type of the system
+//!   table to update. Valid values are GLUE_JOB_RUNS and GLUE_SESSIONS.
 //!
 //! ## Errors
 //!
@@ -73,6 +72,11 @@
 //!   resource simultaneously.
 //! * `InternalServiceException` (HTTP 500) — An internal service error occurred.
 //! * `InvalidInputException` (HTTP 400) — The input provided was not valid.
+//! * `OperationNotSupportedException` (HTTP 400) — The operation is not available in the
+//!   region.
+//! * `OperationTimeoutException` (HTTP 400) — The operation timed out.
+//! * `ResourceNumberLimitExceededException` (HTTP 400) — A resource numerical limit was
+//!   exceeded.
 //! * `ThrottlingException` (HTTP 400) — The throttling threshhold was exceeded.
 
 #[allow(unused_imports)]
@@ -81,50 +85,53 @@ use super::types::*;
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
-// `DeleteAssetTypeError` enum is never produced.
+// `UpdateSystemTableError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
-// here — hence the `DeleteAssetTypeError` alias below. An operation that models no errors
+// here — hence the `UpdateSystemTableError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.glue#DeleteAssetType")]
+#[smithy_macros::operation_error("com.amazonaws.glue#UpdateSystemTable")]
 #[derive(Debug)]
-pub enum DeleteAssetTypeErrorModeled {
+pub enum UpdateSystemTableErrorModeled {
     AccessDeniedException(AccessDeniedException),
     ConcurrentModificationException(ConcurrentModificationException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
+    OperationNotSupportedException(OperationNotSupportedException),
+    OperationTimeoutException(OperationTimeoutException),
+    ResourceNumberLimitExceededException(ResourceNumberLimitExceededException),
     ThrottlingException(ThrottlingException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
-/// (`crate::ops::delete_asset_type::DeleteAssetTypeError`). Wrapping the modeled enum is what
+/// (`crate::ops::update_system_table::UpdateSystemTableError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
-pub type DeleteAssetTypeError = crate::scaffolded::Scaffolded<DeleteAssetTypeErrorModeled>;
+pub type UpdateSystemTableError = crate::scaffolded::Scaffolded<UpdateSystemTableErrorModeled>;
 
 /// Lets `?` and `.into()` lift a modeled failure into the error channel, so an
 /// implemented handler writes `Err(SomeModeledError.into())` rather than naming the
 /// wrapper variant. See `crate::scaffolded` for how to drop the wrapper entirely once
 /// this operation is implemented.
-impl From<DeleteAssetTypeErrorModeled> for DeleteAssetTypeError {
-    fn from(modeled: DeleteAssetTypeErrorModeled) -> Self {
+impl From<UpdateSystemTableErrorModeled> for UpdateSystemTableError {
+    fn from(modeled: UpdateSystemTableErrorModeled) -> Self {
         crate::scaffolded::Scaffolded::Modeled(modeled)
     }
 }
 
-/// The `DeleteAssetType` operation.
+/// The `UpdateSystemTable` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
 /// [`smithy_server_runtime::Operation`]. Generic over the engine type `Eng`, so this
 /// crate names no concrete engine type: a migrated service that needs state picks a
 /// concrete engine where it mounts the service, not here.
-pub struct DeleteAssetType<Eng> {
+pub struct UpdateSystemTable<Eng> {
     engine: ::std::sync::Arc<Eng>,
 }
 
-impl<Eng> DeleteAssetType<Eng> {
+impl<Eng> UpdateSystemTable<Eng> {
     /// Construct the operation from the shared engine. INFALLIBLE — the engine is a
     /// construction-time dependency, so engine access is guaranteed by the time any
     /// request runs. Called by the generated `EmulatedService::new(engine)` constructor.
@@ -134,15 +141,15 @@ impl<Eng> DeleteAssetType<Eng> {
 }
 
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
-    for DeleteAssetType<Eng>
+    for UpdateSystemTable<Eng>
 {
-    type Input = DeleteAssetTypeInput;
-    type Output = DeleteAssetTypeOutput;
-    type Error = DeleteAssetTypeError;
+    type Input = UpdateSystemTableInput;
+    type Output = UpdateSystemTableOutput;
+    type Error = UpdateSystemTableError;
 
-    const NAME: &'static str = "DeleteAssetType";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_ASSET_TYPE_INPUT_SCHEMA;
-    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::DELETE_ASSET_TYPE_OUTPUT_SCHEMA;
+    const NAME: &'static str = "UpdateSystemTable";
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_SYSTEM_TABLE_INPUT_SCHEMA;
+    const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::UPDATE_SYSTEM_TABLE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
     async fn handle(
@@ -150,39 +157,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // Asset types live in one per-account namespace, so nothing here depends on the
-        // request's Region.
-        let _ = ctx;
-        let Some(state) = crate::state::service_state(&*self.engine) else {
-            // This operation models a server fault, so an unreachable store is reported
-            // as that rather than as a client error the caller could act on.
-            return Err(DeleteAssetTypeErrorModeled::InternalServiceException(
-                InternalServiceException {
-                    message: Some("the Glue asset type store is unavailable".into()),
-                },
-            )
-            .into());
-        };
-
-        let mut store = state.lock();
-        // The record is removed through the one accessor that resolves an `AssetTypeId`, so
-        // the delete reaches the record a get of the same identifier would report. An
-        // identifier that resolves to nothing removes nothing and is still served: this
-        // operation models no miss.
-        match store.remove_asset_type_by_reference(&input.identifier) {
-            Some(removed) => ::tracing::info!(
-                operation = "DeleteAssetType",
-                asset_type = %removed.name,
-                "deleted a Glue asset type"
-            ),
-            None => ::tracing::info!(
-                operation = "DeleteAssetType",
-                "no Glue asset type to delete for the requested identifier"
-            ),
-        }
-
-        // `DeleteAssetTypeResponse` models no members: the delete reports only that it
-        // happened.
-        Ok(DeleteAssetTypeOutput {})
+        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
+        // request metadata. Both are bound here so an implementer has them in scope.
+        let _ = (&input, ctx, &self.engine);
+        // Implement `UpdateSystemTable` here, then delete the SCAFFOLDED marker at the top of
+        // this file. Return modeled failures as
+        // `Err(UpdateSystemTableErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        //
+        // To refuse a bad request this operation models no error for, return
+        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
+        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
+        // not "bad request". Modeled constraints are already refused BEFORE this
+        // handler runs, so reaching here means the input satisfies every one of them.
+        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateSystemTable"))
     }
 }

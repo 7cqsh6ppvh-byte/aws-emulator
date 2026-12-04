@@ -133,16 +133,9 @@ pub struct PartitionError {
     pub error_detail: Option<ErrorDetail>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#ErrorDetail")]
-#[derive(Debug, Clone, Default)]
-pub struct ErrorDetail {
-    pub error_code: Option<String>,
-    pub error_message: Option<String>,
-    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
-    /// structure — this shape's own name. Stamped by
-    /// `crate::state::catalog_error_detail`, which is how every per-item error is built.
-    pub __type: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`PrincipalPermissions`]
+/// is: the Data Catalog writes the type discriminator onto this nested structure too.
+pub use crate::service::types_local::recorded_catalog_shapes::ErrorDetail;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AlreadyExistsException")]
 #[derive(Debug, Clone, Default)]
@@ -180,21 +173,12 @@ pub struct ResourceNotReadyException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Blueprint")]
-#[derive(Debug, Clone, Default)]
-pub struct Blueprint {
-    pub version: Option<i32>,
-    pub name: Option<String>,
-    pub description: Option<String>,
-    pub created_on: Option<::aws_smithy_types::DateTime>,
-    pub last_modified_on: Option<::aws_smithy_types::DateTime>,
-    pub parameter_spec: Option<String>,
-    pub blueprint_location: Option<String>,
-    pub blueprint_service_location: Option<String>,
-    pub status: Option<String>,
-    pub error_message: Option<String>,
-    pub last_active_definition: Option<LastActiveDefinition>,
-}
+/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
+/// restates the published members and adds the one the registration surface answers with
+/// that the snapshot does not bind: the `Version` of the definition a registration holds.
+/// Re-exported here, so every module rendered against the snapshot resolves it through
+/// `types/mod.rs` exactly as it resolves a shape declared here.
+pub use crate::service::types_local::recorded_catalog_shapes::Blueprint;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#LastActiveDefinition")]
 #[derive(Debug, Clone, Default)]
@@ -243,6 +227,7 @@ pub struct CrawlerTargets {
     pub delta_targets: Option<Vec<DeltaTarget>>,
     pub iceberg_targets: Option<Vec<IcebergTarget>>,
     pub hudi_targets: Option<Vec<HudiTarget>>,
+    pub lineage_targets: Option<Vec<LineageTarget>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#S3Target")]
@@ -318,6 +303,12 @@ pub struct HudiTarget {
     pub maximum_traversal_depth: Option<i32>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#LineageTarget")]
+#[derive(Debug, Clone, Default)]
+pub struct LineageTarget {
+    pub connection_name: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#RecrawlPolicy")]
 #[derive(Debug, Clone, Default)]
 pub struct RecrawlPolicy {
@@ -377,10 +368,10 @@ pub struct DataSource {
     pub data_quality_glue_table: Option<DataQualityGlueTable>,
 }
 
-/// `GlueTable` as this service answers one, declared from this crate's overlay model
-/// (`smithy-model/local-additions.json`, see `smithy-model/LOCAL-ADDITIONS.md`): the
-/// snapshot's own five members, with the type discriminator the Data Catalog writes onto
-/// this nested structure beside them.
+/// Declared from this crate's overlay model (`smithy-model/local-additions.json`), which
+/// restates the published members and adds the awsJson1.1 type discriminator the Data
+/// Catalog writes onto this nested structure (`__type`, stamped by
+/// `crate::state::GLUE_TABLE_TYPE_TAG`).
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#GlueTable",
     model = "smithy-model/local-additions.json"
@@ -392,15 +383,11 @@ pub struct GlueTable {
     pub catalog_id: Option<String>,
     pub connection_name: Option<String>,
     pub additional_options: Option<std::collections::HashMap<String, String>>,
-    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
-    /// structure — this shape's own name. Stamped by
-    /// `crate::state::reported_data_source`, which is how every read that echoes a data
-    /// source builds it.
     pub __type: Option<String>,
 }
 
-/// `DataQualityGlueTable` as this service answers one, declared from this crate's overlay
-/// model for the same reason as [`GlueTable`].
+/// Declared from this crate's overlay model, for the same reason [`GlueTable`] is: the
+/// catalog writes a type discriminator onto this nested structure too.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#DataQualityGlueTable",
     model = "smithy-model/local-additions.json"
@@ -413,8 +400,6 @@ pub struct DataQualityGlueTable {
     pub connection_name: Option<String>,
     pub additional_options: Option<std::collections::HashMap<String, String>>,
     pub pre_processing_query: Option<String>,
-    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
-    /// structure — this shape's own name. See [`GlueTable::__type`].
     pub __type: Option<String>,
 }
 
@@ -613,6 +598,7 @@ pub struct Job {
     pub source_control_details: Option<SourceControlDetails>,
     pub maintenance_window: Option<String>,
     pub profile_name: Option<String>,
+    pub auto_upgrade_metadata: Option<AutoUpgradeMetadata>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ExecutionProperty")]
@@ -1947,6 +1933,15 @@ pub struct SourceControlDetails {
     pub auth_token: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#AutoUpgradeMetadata")]
+#[derive(Debug, Clone, Default)]
+pub struct AutoUpgradeMetadata {
+    pub target_version: Option<String>,
+    pub source_version: Option<String>,
+    pub status: Option<String>,
+    pub analysis_id: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#AuditContext")]
 #[derive(Debug, Clone, Default)]
 pub struct AuditContext {
@@ -2262,41 +2257,10 @@ pub struct JobNodeDetails {
     pub job_runs: Option<Vec<JobRun>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#JobRun")]
-#[derive(Debug, Clone, Default)]
-pub struct JobRun {
-    pub id: Option<String>,
-    pub attempt: i32,
-    pub previous_run_id: Option<String>,
-    pub trigger_name: Option<String>,
-    pub job_name: Option<String>,
-    pub job_mode: Option<String>,
-    pub job_run_queuing_enabled: Option<bool>,
-    pub started_on: Option<::aws_smithy_types::DateTime>,
-    pub last_modified_on: Option<::aws_smithy_types::DateTime>,
-    pub completed_on: Option<::aws_smithy_types::DateTime>,
-    pub job_run_state: Option<String>,
-    pub arguments: Option<std::collections::HashMap<String, String>>,
-    pub execution_arguments: Option<std::collections::HashMap<String, String>>,
-    pub error_message: Option<String>,
-    pub predecessor_runs: Option<Vec<Predecessor>>,
-    pub allocated_capacity: i32,
-    pub execution_time: i32,
-    pub timeout: Option<i32>,
-    pub max_capacity: Option<f64>,
-    pub worker_type: Option<String>,
-    pub number_of_workers: Option<i32>,
-    pub security_configuration: Option<String>,
-    pub log_group_name: Option<String>,
-    pub notification_property: Option<NotificationProperty>,
-    pub glue_version: Option<String>,
-    pub dpu_seconds: Option<f64>,
-    pub execution_class: Option<String>,
-    pub maintenance_window: Option<String>,
-    pub profile_name: Option<String>,
-    pub state_detail: Option<String>,
-    pub execution_role_session_policy: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: every read
+/// of a run answers with the arguments its START supplied (`ExecutionArguments`), which the
+/// snapshot does not bind.
+pub use crate::service::types_local::recorded_catalog_shapes::JobRun;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#Predecessor")]
 #[derive(Debug, Clone, Default)]
@@ -2369,6 +2333,39 @@ pub struct FederatedCatalog {
     pub identifier: Option<String>,
     pub connection_name: Option<String>,
     pub connection_type: Option<String>,
+    pub sync_configuration: Option<SyncConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#SyncConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SyncConfiguration {
+    pub role_arn: String,
+    pub assets_sync_configuration: Option<AssetsSyncConfiguration>,
+    pub lineage_sync_configuration: Option<LineageSyncConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetsSyncConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AssetsSyncConfiguration {
+    pub status: String,
+    pub refresh_interval_minutes: Option<i32>,
+    pub managed_crawler_details: Option<ManagedCrawlerDetails>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#ManagedCrawlerDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct ManagedCrawlerDetails {
+    pub crawler_arn: Option<String>,
+    pub status: String,
+    pub error: Option<ErrorDetail>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#LineageSyncConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct LineageSyncConfiguration {
+    pub status: String,
+    pub refresh_interval_minutes: Option<i32>,
+    pub managed_crawler_details: Option<ManagedCrawlerDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#TargetRedshiftCatalog")]
@@ -2403,16 +2400,9 @@ pub struct IcebergOptimizationProperties {
     pub orphan_file_deletion: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#PrincipalPermissions")]
-#[derive(Debug, Clone, Default)]
-pub struct PrincipalPermissions {
-    pub principal: Option<DataLakePrincipal>,
-    pub permissions: Option<Vec<String>>,
-    /// The awsJson1.1 type discriminator the Data Catalog writes onto this nested
-    /// structure — this shape's own name. Stamped by the read projection (see
-    /// `crate::state::tagged_principal_permissions`), never carried over from a request.
-    pub __type: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the Data
+/// Catalog writes the awsJson1.1 type discriminator onto this nested structure.
+pub use crate::service::types_local::recorded_catalog_shapes::PrincipalPermissions;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataLakePrincipal")]
 #[derive(Debug, Clone, Default)]
@@ -2465,6 +2455,7 @@ pub struct AuthenticationConfigurationInput {
     pub o_auth2_properties: Option<OAuth2PropertiesInput>,
     pub secret_arn: Option<String>,
     pub kms_key_arn: Option<String>,
+    pub credential_broker_properties: Option<CredentialBrokerProperties>,
     pub basic_authentication_credentials: Option<BasicAuthenticationCredentials>,
     pub custom_authentication_credentials: Option<std::collections::HashMap<String, String>>,
 }
@@ -2501,6 +2492,14 @@ pub struct OAuth2Credentials {
     pub access_token: Option<String>,
     pub refresh_token: Option<String>,
     pub jwt_token: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#CredentialBrokerProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct CredentialBrokerProperties {
+    pub credential_provider_arn: Option<String>,
+    pub o_auth2_grant_type: Option<String>,
+    pub scopes: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#BasicAuthenticationCredentials")]
@@ -2542,6 +2541,38 @@ pub struct FederatedDatabase {
     pub identifier: Option<String>,
     pub connection_name: Option<String>,
     pub connection_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityEvaluationConfigDataSource")]
+#[derive(Debug, Clone, Default)]
+pub struct DataQualityEvaluationConfigDataSource {
+    pub glue_tables: Option<DataQualityEvaluationConfigGlueTables>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityEvaluationConfigGlueTables")]
+#[derive(Debug, Clone, Default)]
+pub struct DataQualityEvaluationConfigGlueTables {
+    pub catalog_id: String,
+    pub database_name: Option<String>,
+    pub table_name_pattern: Option<String>,
+    pub pre_processing_query: Option<String>,
+    pub connection_name: Option<String>,
+    pub additional_options: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityEvaluationConfigAdditionalRunOptions")]
+#[derive(Debug, Clone, Default)]
+pub struct DataQualityEvaluationConfigAdditionalRunOptions {
+    pub cloud_watch_metrics_enabled: Option<bool>,
+    pub results_s3_prefix: Option<String>,
+    pub composite_rule_evaluation_method: Option<String>,
+    pub row_level_results: Option<RowLevelResultsOptions>,
+    pub profiling_results: Option<ProfilingResultsOptions>,
+    pub observation_scope: Option<String>,
+    pub observation_mode: Option<String>,
+    pub data_quality_rule_results: Option<DataQualityRuleResultsOptions>,
+    pub observation_results: Option<ObservationResultsOptions>,
+    pub custom_log_group_prefix: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataQualityTargetTable")]
@@ -2759,32 +2790,9 @@ pub struct SessionCommand {
     pub python_version: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Session")]
-#[derive(Debug, Clone, Default)]
-pub struct Session {
-    pub id: Option<String>,
-    pub created_on: Option<::aws_smithy_types::DateTime>,
-    pub status: Option<String>,
-    pub error_message: Option<String>,
-    pub description: Option<String>,
-    pub role: Option<String>,
-    pub command: Option<SessionCommand>,
-    pub default_arguments: Option<std::collections::HashMap<String, String>>,
-    pub connections: Option<ConnectionsList>,
-    pub progress: f64,
-    pub max_capacity: Option<f64>,
-    pub security_configuration: Option<String>,
-    pub glue_version: Option<String>,
-    pub number_of_workers: Option<i32>,
-    pub worker_type: Option<String>,
-    pub completed_on: Option<::aws_smithy_types::DateTime>,
-    pub execution_time: Option<f64>,
-    pub dpu_seconds: Option<f64>,
-    pub idle_timeout: Option<i32>,
-    pub timeout: Option<i32>,
-    pub profile_name: Option<String>,
-    pub session_type: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: a read of a
+/// session answers with the `Timeout` the create named, which the snapshot does not bind.
+pub use crate::service::types_local::recorded_catalog_shapes::Session;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#OperationNotSupportedException")]
 #[derive(Debug, Clone, Default)]
@@ -2945,6 +2953,8 @@ pub struct UserDefinedFunctionInput {
     pub function_type: Option<String>,
     pub owner_type: Option<String>,
     pub resource_uris: Option<Vec<ResourceUri>>,
+    pub artifact_location: Option<String>,
+    pub governance_mode: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ResourceUri")]
@@ -2952,6 +2962,7 @@ pub struct UserDefinedFunctionInput {
 pub struct ResourceUri {
     pub resource_type: Option<String>,
     pub uri: Option<String>,
+    pub last_modified: Option<::aws_smithy_types::DateTime>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#CrawlerRunningException")]
@@ -2984,10 +2995,9 @@ pub struct ConditionCheckFailureException {
     pub message: Option<String>,
 }
 
-/// `Capabilities` as the connection-type catalog answers them, declared from this crate's
-/// overlay model (`smithy-model/local-additions.json`): the snapshot's three supported-*
-/// lists, with the four capability flags and the type discriminator the catalog writes onto
-/// this nested structure beside them.
+/// Declared from this crate's overlay model (`smithy-model/local-additions.json`): the
+/// connection-type catalog answers with the four capability flags the snapshot does not
+/// bind, beside the type discriminator it writes onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Capabilities",
     model = "smithy-model/local-additions.json"
@@ -2997,27 +3007,15 @@ pub struct Capabilities {
     pub supported_authentication_types: Vec<String>,
     pub supported_data_operations: Vec<String>,
     pub supported_compute_environments: Vec<String>,
-    /// Whether a source of this connection type can be queried through a federated
-    /// catalog. Derived from the type's own capabilities by the connection-type catalog.
     pub supports_catalog_federation: Option<bool>,
-    /// Whether a connection of this type can route its traffic through a proxy the caller
-    /// states. See [`Self::supports_catalog_federation`].
     pub supports_custom_http_proxy: Option<bool>,
-    /// Whether the entities a source of this type holds can be retrieved through the
-    /// connector. See [`Self::supports_catalog_federation`].
     pub supports_resource_retrieval: Option<bool>,
-    /// Whether the service itself authorizes a connection of this type, so the connection
-    /// carries no credentials of its own. See [`Self::supports_catalog_federation`].
     pub supports_service_managed_authorization: Option<bool>,
-    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
-    /// nested structure — this shape's own name. See [`Property::__type`].
     pub __type: Option<String>,
 }
 
-/// `RestConfiguration` as a read of a REGISTERED connection type answers it, declared from
-/// this crate's overlay model (`smithy-model/local-additions.json`): the snapshot's own
-/// three members, with the type discriminator the catalog writes onto this nested structure
-/// beside them.
+/// Declared from this crate's overlay model, for the same reason [`Capabilities`] is: the
+/// catalog writes a type discriminator onto this nested structure.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#RestConfiguration",
     model = "smithy-model/local-additions.json"
@@ -3027,8 +3025,6 @@ pub struct RestConfiguration {
     pub global_source_configuration: Option<SourceConfiguration>,
     pub validation_endpoint_configuration: Option<SourceConfiguration>,
     pub entity_configurations: Option<std::collections::HashMap<String, EntityConfiguration>>,
-    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
-    /// nested structure — this shape's own name. See [`Property::__type`].
     pub __type: Option<String>,
 }
 
@@ -3156,10 +3152,73 @@ pub struct FilterOverrides {
     pub date_time_format: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetTypeFormReference")]
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorAuthenticationConfiguration")]
 #[derive(Debug, Clone, Default)]
-pub struct AssetTypeFormReference {
-    pub form_type_identifier: String,
+pub struct ConnectorAuthenticationConfiguration {
+    pub authentication_types: Vec<String>,
+    pub o_auth2_properties: Option<ConnectorOAuth2Properties>,
+    pub basic_authentication_properties: Option<BasicAuthenticationProperties>,
+    pub custom_authentication_properties: Option<CustomAuthenticationProperties>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorOAuth2Properties")]
+#[derive(Debug, Clone, Default)]
+pub struct ConnectorOAuth2Properties {
+    pub o_auth2_grant_type: String,
+    pub client_credentials_properties: Option<ClientCredentialsProperties>,
+    pub jwt_bearer_properties: Option<JWTBearerProperties>,
+    pub authorization_code_properties: Option<ConnectorAuthorizationCodeProperties>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#ClientCredentialsProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct ClientCredentialsProperties {
+    pub token_url: Option<ConnectorProperty>,
+    pub request_method: Option<String>,
+    pub content_type: Option<String>,
+    pub client_id: Option<ConnectorProperty>,
+    pub client_secret: Option<ConnectorProperty>,
+    pub scope: Option<ConnectorProperty>,
+    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#JWTBearerProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct JWTBearerProperties {
+    pub token_url: Option<ConnectorProperty>,
+    pub request_method: Option<String>,
+    pub content_type: Option<String>,
+    pub jwt_token: Option<ConnectorProperty>,
+    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#ConnectorAuthorizationCodeProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct ConnectorAuthorizationCodeProperties {
+    pub authorization_code_url: Option<ConnectorProperty>,
+    pub authorization_code: Option<ConnectorProperty>,
+    pub redirect_uri: Option<ConnectorProperty>,
+    pub token_url: Option<ConnectorProperty>,
+    pub request_method: Option<String>,
+    pub content_type: Option<String>,
+    pub client_id: Option<ConnectorProperty>,
+    pub client_secret: Option<ConnectorProperty>,
+    pub scope: Option<ConnectorProperty>,
+    pub prompt: Option<ConnectorProperty>,
+    pub token_url_parameters: Option<Vec<ConnectorProperty>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#BasicAuthenticationProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct BasicAuthenticationProperties {
+    pub username: Option<ConnectorProperty>,
+    pub password: Option<ConnectorProperty>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#CustomAuthenticationProperties")]
+#[derive(Debug, Clone, Default)]
+pub struct CustomAuthenticationProperties {
+    pub authentication_parameters: Vec<ConnectorProperty>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#BlueprintRun")]
@@ -3177,28 +3236,11 @@ pub struct BlueprintRun {
     pub role_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Catalog")]
-#[derive(Debug, Clone, Default)]
-pub struct Catalog {
-    pub catalog_id: Option<String>,
-    pub name: String,
-    pub resource_arn: Option<String>,
-    pub description: Option<String>,
-    pub parameters: Option<std::collections::HashMap<String, String>>,
-    pub create_time: Option<::aws_smithy_types::DateTime>,
-    pub update_time: Option<::aws_smithy_types::DateTime>,
-    pub target_redshift_catalog: Option<TargetRedshiftCatalog>,
-    pub federated_catalog: Option<FederatedCatalog>,
-    pub catalog_properties: Option<CatalogPropertiesOutput>,
-    pub create_table_default_permissions: Option<Vec<PrincipalPermissions>>,
-    pub create_database_default_permissions: Option<Vec<PrincipalPermissions>>,
-    pub allow_full_table_external_data_access: Option<String>,
-    /// The identifier of this catalog, the same value as [`Self::catalog_id`].
-    pub catalog_identifier: Option<String>,
-    /// The kind of catalog this is: whether its databases live in the Glue Data Catalog
-    /// itself or come from a source outside it.
-    pub catalog_type: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the catalog
+/// surface answers with the catalog it is serving under both the id and the identifier a
+/// client keys on (`CatalogIdentifier`) and with the KIND of catalog it is (`CatalogType`),
+/// neither of which the snapshot binds.
+pub use crate::service::types_local::recorded_catalog_shapes::Catalog;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#CatalogPropertiesOutput")]
 #[derive(Debug, Clone, Default)]
@@ -3229,6 +3271,13 @@ pub struct IcebergOptimizationPropertiesOutput {
     pub retention: Option<std::collections::HashMap<String, String>>,
     pub orphan_file_deletion: Option<std::collections::HashMap<String, String>>,
     pub last_updated_time: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#CatalogDiscoveryError")]
+#[derive(Debug, Clone, Default)]
+pub struct CatalogDiscoveryError {
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#Classifier")]
@@ -3441,6 +3490,7 @@ pub struct AuthenticationConfiguration {
     pub authentication_type: Option<String>,
     pub secret_arn: Option<String>,
     pub kms_key_arn: Option<String>,
+    pub credential_broker_properties: Option<CredentialBrokerProperties>,
     pub o_auth2_properties: Option<OAuth2Properties>,
 }
 
@@ -3453,23 +3503,11 @@ pub struct OAuth2Properties {
     pub token_url_parameters_map: Option<std::collections::HashMap<String, String>>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Database")]
-#[derive(Debug, Clone, Default)]
-pub struct Database {
-    pub name: String,
-    pub description: Option<String>,
-    pub location_uri: Option<String>,
-    pub parameters: Option<std::collections::HashMap<String, String>>,
-    pub create_time: Option<::aws_smithy_types::DateTime>,
-    pub create_table_default_permissions: Option<Vec<PrincipalPermissions>>,
-    pub target_database: Option<DatabaseIdentifier>,
-    pub catalog_id: Option<String>,
-    pub federated_database: Option<FederatedDatabase>,
-    /// The id of the Data Catalog that owns this database.
-    pub catalog_identifier: Option<String>,
-    /// The opaque, catalog-assigned id of this database.
-    pub database_id: Option<String>,
-}
+/// Declared from this crate's overlay model, for the same reason [`Blueprint`] is: the catalog
+/// attributes every database it answers with to the catalog that owns it
+/// (`CatalogIdentifier`) and to the id it assigned the database (`DatabaseId`), neither of
+/// which the snapshot binds.
+pub use crate::service::types_local::recorded_catalog_shapes::Database;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DataCatalogEncryptionSettings")]
 #[derive(Debug, Clone, Default)]
@@ -3714,44 +3752,19 @@ pub struct StatementOutputData {
     pub text_plain: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#Table")]
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#SystemTableEncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
-pub struct Table {
-    pub name: String,
-    pub database_name: Option<String>,
-    pub description: Option<String>,
-    pub owner: Option<String>,
-    pub create_time: Option<::aws_smithy_types::DateTime>,
-    pub update_time: Option<::aws_smithy_types::DateTime>,
-    pub last_access_time: Option<::aws_smithy_types::DateTime>,
-    pub last_analyzed_time: Option<::aws_smithy_types::DateTime>,
-    pub retention: i32,
-    pub storage_descriptor: Option<StorageDescriptor>,
-    pub partition_keys: Option<Vec<Column>>,
-    pub view_original_text: Option<String>,
-    pub view_expanded_text: Option<String>,
-    pub table_type: Option<String>,
-    pub parameters: Option<std::collections::HashMap<String, String>>,
-    pub created_by: Option<String>,
-    pub is_registered_with_lake_formation: bool,
-    pub target_table: Option<TableIdentifier>,
-    pub catalog_id: Option<String>,
-    pub version_id: Option<String>,
-    pub federated_table: Option<FederatedTable>,
-    pub view_definition: Option<ViewDefinition>,
-    pub is_multi_dialect_view: Option<bool>,
-    pub is_materialized_view: Option<bool>,
-    pub iceberg_table_metadata: Option<IcebergTableMetadata>,
-    pub status: Option<Box<TableStatus>>,
-    pub rls_properties: Option<RLSProperties>,
-    /// The id of the Data Catalog that owns this table.
-    pub catalog_identifier: Option<String>,
-    /// The catalog-assigned id of the database this table belongs to — the same value
-    /// that database's `Database$DatabaseId` reports.
-    pub database_id: Option<String>,
-    /// Whether a row-level filter is in force on this table.
-    pub is_row_filtering_enabled: Option<bool>,
+pub struct SystemTableEncryptionConfiguration {
+    pub encryption_type: String,
+    pub kms_key_arn: Option<String>,
 }
+
+/// Declared from this crate's overlay model, which restates the published members and adds
+/// the three the Data Catalog answers with that the snapshot does not bind: the catalog and
+/// database identity it attributes every table to (`CatalogIdentifier`, `DatabaseId`) and the
+/// row-filtering flag it reports beside the table's row-level security policy
+/// (`IsRowFilteringEnabled`).
+pub use crate::service::types_local::recorded_catalog_shapes::Table;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ViewDefinition")]
 #[derive(Debug, Clone, Default)]
@@ -3859,6 +3872,8 @@ pub struct UserDefinedFunction {
     pub owner_type: Option<String>,
     pub create_time: Option<::aws_smithy_types::DateTime>,
     pub resource_uris: Option<Vec<ResourceUri>>,
+    pub artifact_location: Option<String>,
+    pub governance_mode: Option<String>,
     pub catalog_id: Option<String>,
 }
 
@@ -3950,8 +3965,16 @@ pub const AGG_FUNCTION_VALUES: &[&str] = &["avg", "count", "countDistinct", "fir
 pub const ALLOW_FULL_TABLE_EXTERNAL_DATA_ACCESS_ENUM_VALUES: &[&str] = &["False", "True"];
 
 
+/// The values `AnalysisType` accepts on the wire.
+pub const ANALYSIS_TYPE_VALUES: &[&str] = &["AUTO_UPGRADE"];
+
+
 /// The values `AuthenticationType` accepts on the wire.
 pub const AUTHENTICATION_TYPE_VALUES: &[&str] = &["BASIC", "CUSTOM", "IAM", "OAUTH2"];
+
+
+/// The values `AutoUpgradeStatus` accepts on the wire.
+pub const AUTO_UPGRADE_STATUS_VALUES: &[&str] = &["OBSERVING", "STOPPED", "UPGRADE_FAILED", "UPGRADE_SUCCEEDED", "UPGRADING", "WAITING_FOR_CONSENT"];
 
 
 /// The values `BackfillErrorCode` accepts on the wire.
@@ -3964,6 +3987,10 @@ pub const BLUEPRINT_RUN_STATE_VALUES: &[&str] = &["FAILED", "ROLLING_BACK", "RUN
 
 /// The values `BlueprintStatus` accepts on the wire.
 pub const BLUEPRINT_STATUS_VALUES: &[&str] = &["ACTIVE", "CREATING", "FAILED", "UPDATING"];
+
+
+/// The values `CatalogDiscoveryMode` accepts on the wire.
+pub const CATALOG_DISCOVERY_MODE_VALUES: &[&str] = &["OPTED_IN", "OPTED_OUT"];
 
 
 /// The values `CatalogEncryptionMode` accepts on the wire.
@@ -4042,6 +4069,10 @@ pub const CRAWLER_HISTORY_STATE_VALUES: &[&str] = &["COMPLETED", "FAILED", "RUNN
 pub const CRAWLER_LINEAGE_SETTINGS_VALUES: &[&str] = &["DISABLE", "ENABLE"];
 
 
+/// The values `CrawlerProvisioningStatus` accepts on the wire.
+pub const CRAWLER_PROVISIONING_STATUS_VALUES: &[&str] = &["FAILED", "PROVISIONED", "PROVISIONING"];
+
+
 /// The values `CrawlerState` accepts on the wire.
 pub const CRAWLER_STATE_VALUES: &[&str] = &["READY", "RUNNING", "STOPPING"];
 
@@ -4080,6 +4111,22 @@ pub const DATA_QUALITY_ENCRYPTION_MODE_VALUES: &[&str] = &["DISABLED", "SSE-KMS"
 
 /// The values `DataQualityEngine` accepts on the wire.
 pub const DATA_QUALITY_ENGINE_VALUES: &[&str] = &["PYTHON", "SPARK"];
+
+
+/// The values `DataQualityEvaluationConfigLevel` accepts on the wire.
+pub const DATA_QUALITY_EVALUATION_CONFIG_LEVEL_VALUES: &[&str] = &["CATALOG", "DATABASE", "TABLE"];
+
+
+/// The values `DataQualityEvaluationConfigManagedRuleset` accepts on the wire.
+pub const DATA_QUALITY_EVALUATION_CONFIG_MANAGED_RULESET_VALUES: &[&str] = &["ADVANCED", "SIMPLE"];
+
+
+/// The values `DataQualityEvaluationConfigTrigger` accepts on the wire.
+pub const DATA_QUALITY_EVALUATION_CONFIG_TRIGGER_VALUES: &[&str] = &["METADATA_CHANGE", "ONCE", "SCHEDULE"];
+
+
+/// The values `DataQualityEvaluationRunMode` accepts on the wire.
+pub const DATA_QUALITY_EVALUATION_RUN_MODE_VALUES: &[&str] = &["EVALUATION_CONFIG", "ON_DEMAND"];
 
 
 /// The values `DataQualityModelStatus` accepts on the wire.
@@ -4176,6 +4223,10 @@ pub const GLUE_RECORD_TYPE_VALUES: &[&str] = &["BIGDECIMAL", "BYTE", "DATE", "DO
 
 /// The values `GlueResourceType` accepts on the wire.
 pub const GLUE_RESOURCE_TYPE_VALUES: &[&str] = &["JOB", "SESSION"];
+
+
+/// The values `GovernanceMode` accepts on the wire.
+pub const GOVERNANCE_MODE_VALUES: &[&str] = &["IAM_ONLY", "LAKE_FORMATION"];
 
 
 /// The values `HTTPMethod` accepts on the wire.
@@ -4291,7 +4342,7 @@ pub const NODE_TYPE_VALUES: &[&str] = &["CRAWLER", "JOB", "TRIGGER"];
 
 
 /// The values `OAuth2GrantType` accepts on the wire.
-pub const O_AUTH2_GRANT_TYPE_VALUES: &[&str] = &["AUTHORIZATION_CODE", "CLIENT_CREDENTIALS", "JWT_BEARER", "REFRESH_TOKEN"];
+pub const O_AUTH2_GRANT_TYPE_VALUES: &[&str] = &["AUTHORIZATION_CODE", "CLIENT_CREDENTIALS", "JWT_BEARER", "REFRESH_TOKEN", "TOKEN_EXCHANGE"];
 
 
 /// The values `ObservationConfiguration` accepts on the wire.
@@ -4402,8 +4453,8 @@ pub const SCHEMA_STATUS_VALUES: &[&str] = &["AVAILABLE", "DELETING", "PENDING"];
 pub const SCHEMA_VERSION_STATUS_VALUES: &[&str] = &["AVAILABLE", "DELETING", "FAILURE", "PENDING"];
 
 
-/// The values `SearchFilterOperator` accepts on the wire.
-pub const SEARCH_FILTER_OPERATOR_VALUES: &[&str] = &["equals", "greaterThan", "greaterThanOrEquals", "lessThan", "lessThanOrEquals", "notExists"];
+/// The values `SearchFilterComparator` accepts on the wire.
+pub const SEARCH_FILTER_COMPARATOR_VALUES: &[&str] = &["EQUALS", "GREATER_THAN", "GREATER_THAN_OR_EQUALS", "LESS_THAN", "LESS_THAN_OR_EQUALS", "NOT_EXISTS"];
 
 
 /// The values `SearchSortOrder` accepts on the wire.
@@ -4454,8 +4505,16 @@ pub const STATEMENT_STATE_VALUES: &[&str] = &["AVAILABLE", "CANCELLED", "CANCELL
 pub const STATISTIC_EVALUATION_LEVEL_VALUES: &[&str] = &["Column", "Dataset", "Multicolumn"];
 
 
+/// The values `Status` accepts on the wire.
+pub const STATUS_VALUES: &[&str] = &["FAILED", "OBSERVING", "STOPPED", "SUCCEEDED", "TIMEOUT", "UPGRADING", "WAITING_FOR_CONSENT"];
+
+
 /// The values `SubObjectSourceType` accepts on the wire.
 pub const SUB_OBJECT_SOURCE_TYPE_VALUES: &[&str] = &["HIVE_CSV", "HIVE_JSON", "HIVE_ORC", "HIVE_PARQUET", "ICEBERG", "PLAIN_PARQUET"];
+
+
+/// The values `SyncStatus` accepts on the wire.
+pub const SYNC_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `TableAttributes` accepts on the wire.
@@ -4526,6 +4585,10 @@ pub const UPDATE_BEHAVIOR_VALUES: &[&str] = &["LOG", "UPDATE_IN_DATABASE"];
 pub const UPDATE_CATALOG_BEHAVIOR_VALUES: &[&str] = &["LOG", "UPDATE_IN_DATABASE"];
 
 
+/// The values `UpgradeConsent` accepts on the wire.
+pub const UPGRADE_CONSENT_VALUES: &[&str] = &["APPROVE", "DECLINE"];
+
+
 /// The values `ViewDialect` accepts on the wire.
 pub const VIEW_DIALECT_VALUES: &[&str] = &["ATHENA", "REDSHIFT", "SPARK"];
 
@@ -4535,7 +4598,7 @@ pub const VIEW_UPDATE_ACTION_VALUES: &[&str] = &["ADD", "ADD_OR_REPLACE", "DROP"
 
 
 /// The values `WorkerType` accepts on the wire.
-pub const WORKER_TYPE_VALUES: &[&str] = &["G.025X", "G.1X", "G.2X", "G.4X", "G.8X", "Standard", "Z.2X"];
+pub const WORKER_TYPE_VALUES: &[&str] = &["G.025X", "G.12X", "G.12X.GRAVITON", "G.16X", "G.16X.GRAVITON", "G.1X", "G.1X.GRAVITON", "G.2X", "G.2X.GRAVITON", "G.4X", "G.4X.GRAVITON", "G.8X", "G.8X.GRAVITON", "R.1X", "R.1X.GRAVITON", "R.2X", "R.2X.GRAVITON", "R.4X", "R.4X.GRAVITON", "R.8X", "R.8X.GRAVITON", "Standard", "Z.2X"];
 
 
 /// The values `WorkflowRunStatus` accepts on the wire.

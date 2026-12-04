@@ -88,13 +88,13 @@
 //! the `FormTypeId` a put reports, which IS that name ([`FormTypeEntry::id`]) — which is
 //! the shape every operation that reads, deletes or attaches to one takes.
 //!
-//! ASSET TYPES — the asset structures `PutAssetType` registers, each naming the forms an
+//! ASSET TYPES — the asset structures the Data Catalog DEFINES, each naming the forms an
 //! asset of that type includes — sit in their own per-account namespace beside the form
 //! types they reference ([`ComAmazonawsGlueAwsglueState::asset_types`]), keyed by asset
-//! type name for the same reason: a put names its asset type by `Name` alone and no
-//! `CatalogId`. Each of its form references carries the `FormTypeId` of a form type in
-//! this same store, and the asset type is itself ADDRESSED by the opaque `AssetTypeId` the
-//! first put under a name mints.
+//! type name: `GetAssetType` and `ListAssetTypes` are the only operations the model binds
+//! for them ("lists the asset types defined in Glue Data Catalog"), and each takes no
+//! `CatalogId`. Each of its form references carries the `FormTypeId` of a form type in this
+//! same store, and the asset type is itself ADDRESSED by the `AssetTypeId` that IS its name.
 //!
 //! ASSETS — the catalog entities `PutAsset` registers, each one an instance of an asset
 //! type carrying its metadata forms — sit in their own per-account namespace beside the
@@ -403,7 +403,7 @@ use std::time::{Duration, SystemTime};
 use self::catalog_encryption::ObjectEncryption;
 
 use crate::ops::types::{
-    Action, AssetFormEntry, AssetFormRecord, AssetTypeFormReference, CatalogImportStatus,
+    Action, AssetFormEntry, AssetFormRecord, AssetTypeFormOutput, CatalogImportStatus,
     AuthenticationConfigurationInput,
     CatalogInput,
     CatalogProperties,
@@ -670,11 +670,10 @@ pub const FIRST_CLASSIFIER_VERSION: i64 = 1;
 pub const MAX_FORM_TYPES: usize = 1_000;
 
 /// Ceiling on the asset types this emulator will hold, for the same reason as
-/// [`MAX_FORM_TYPES`]: `PutAssetType` writes a record any caller can reach, each one
-/// carrying up to the modelled 100 form references, so the number of records one process
-/// will hold is bounded here. A put that would add one past the ceiling is refused rather
-/// than stored; `PutAssetType` models no limit error, so the refusal is the closest client
-/// error it does model (`InvalidInputException`).
+/// [`MAX_FORM_TYPES`]: an asset type record carries up to the modelled 100 form references,
+/// so the number of records one process will hold is bounded here. No operation the model
+/// binds writes one — the catalog DEFINES its asset types — so this bounds what the store
+/// holds rather than what a request can add.
 pub const MAX_ASSET_TYPES: usize = 1_000;
 
 /// Ceiling on the assets this emulator will hold, for the same reason as
@@ -1259,17 +1258,16 @@ pub struct ComAmazonawsGlueAwsglueState {
     pub form_types: BTreeMap<String, FormTypeEntry>,
     /// Every asset type this emulator holds, keyed by `AssetTypeName`.
     ///
-    /// Per account and beside the catalog tree, like form types: `PutAssetType` names an
-    /// asset type by `Name` alone, with no `CatalogId` member, and that name is what
-    /// decides whether a put creates an asset type or updates the one already stored.
-    /// Ordered, so `ListAssetTypes` has one deterministic order to page over. The key is
-    /// the name exactly as sent — the model documents no case fold for `AssetTypeName`.
+    /// Per account and beside the catalog tree, like form types: an asset type is named by
+    /// `AssetTypeName` alone, with no `CatalogId`, and the catalog's own definitions are
+    /// what this map holds — no operation the model binds writes one. Ordered, so
+    /// `ListAssetTypes` has one deterministic order to page over. The key is the name
+    /// exactly as defined — the model documents no case fold for `AssetTypeName`.
     ///
     /// An asset type is ADDRESSED by an `Identifier` rather than by this key:
-    /// `GetAssetType` and `DeleteAssetType` take one targeting `AssetTypeId`, the same
-    /// shape `PutAssetType`'s `Id` carries, and a client holds either that minted id or
-    /// the name it registered the asset type under. [`Self::asset_type_by_reference`] is
-    /// that resolution.
+    /// `GetAssetType` takes one targeting `AssetTypeId`, and a client holds either the
+    /// catalog-qualified id a read reports or the name the type is defined under.
+    /// [`Self::asset_type_by_reference`] is that resolution.
     pub asset_types: BTreeMap<String, AssetTypeEntry>,
     /// Every asset this emulator holds, keyed by its `AssetId`.
     ///
@@ -4132,10 +4130,10 @@ impl ComAmazonawsGlueAwsglueState {
     /// type under that id.
     ///
     /// Every operation that ADDRESSES an asset type does so by an `AssetTypeId`
-    /// (`GetAssetType$Identifier`, `DeleteAssetType$Identifier` and `PutAsset$AssetTypeId`
-    /// all target that shape), while the records are keyed by the name a put addresses
-    /// them by — so the id resolution is a walk, bounded by [`MAX_ASSET_TYPES`]. One copy,
-    /// shared, so no two operations can disagree about which record an id names.
+    /// (`GetAssetType$Identifier` targets that shape), while the records are keyed by the
+    /// name the catalog defines them under — so the id resolution is a walk, bounded by
+    /// [`MAX_ASSET_TYPES`]. One copy, shared, so no two operations can disagree about which
+    /// record an id names.
     pub fn asset_type_by_id(&self, id: &str) -> Option<&AssetTypeEntry> {
         self.asset_types
             .values()

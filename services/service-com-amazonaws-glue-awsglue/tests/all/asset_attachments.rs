@@ -50,18 +50,10 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
     id_of(name, &stored)
 }
 
-/// Register an asset type over one form type and answer the identifier the put reported.
-async fn asset_type(router: &MultiServiceRouter, name: &str, form_type_id: &str) -> String {
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({
-            "Name": name,
-            "Forms": { "Details": { "FormTypeIdentifier": form_type_id } },
-        }),
-    )
-    .await;
-    id_of(name, &stored)
+/// The identifier of an asset type for an asset to be an instance of: the model binds no
+/// operation that writes one, so `PutAsset` stores it as sent (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// Store an asset carrying one form and answer the identifier it was stored under.
@@ -74,13 +66,13 @@ async fn put_asset(
     ok(
         router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": identifier,
             "AssetTypeId": asset_type_id,
             "Name": "Orders Table",
             "Description": "Order transactions",
             "Forms": { "Details": { "FormTypeId": form_type_id, "Content": "{\"a\":1}" } },
-        }),
+        })),
     )
     .await;
     identifier.to_string()
@@ -131,12 +123,12 @@ async fn put_attachment(
     ok(
         router,
         "PutAttachment",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "AssetIdentifier": asset,
             "AttachmentName": name,
             "FormTypeId": form_type_id,
             "Content": content,
-        }),
+        })),
     )
     .await
 }
@@ -158,7 +150,7 @@ async fn an_attachment_is_read_back_off_the_asset_it_was_written_onto() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
     let sensitivity = form_type(&router, "SensitivityForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
 
     // The names keep to `AttachmentName`'s pattern `^[a-zA-Z][a-zA-Z0-9_]*$` and its
     // "len 1..256" (`smithy_query shape=AttachmentName`).
@@ -221,13 +213,11 @@ async fn an_attachment_is_read_back_off_the_asset_it_was_written_onto() {
         let written = put_attachment(&router, &asset, name, form_type_id, sent).await;
         assert_eq!(
             (
-                written.get("AssetIdentifier").and_then(Value::as_str),
                 written.get("AssetId").and_then(Value::as_str),
                 written.get("AttachmentName").and_then(Value::as_str),
                 written.get("FormTypeId").and_then(Value::as_str),
             ),
             (
-                Some(asset.as_str()),
                 Some(asset.as_str()),
                 Some(name.as_str()),
                 Some(*form_type_id),
@@ -291,7 +281,7 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
     let sensitivity = form_type(&router, "SensitivityForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let asset = put_asset(&router, "accumulating", &asset_type_id, &details).await;
 
     // (case, attachment name, the form type, the content, the names the asset holds after)
@@ -371,10 +361,10 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
         "Content": r#"{"token":"first"}"#,
         "ClientToken": "a-client-token",
     });
-    ok(&router, "PutAttachment", &tokened).await;
+    ok(&router, "PutAttachment", &crate::wire::written_as_reported(&tokened)).await;
     let mut retried = tokened.clone();
     retried["Content"] = json!(r#"{"token":"retried"}"#);
-    ok(&router, "PutAttachment", &retried).await;
+    ok(&router, "PutAttachment", &crate::wire::written_as_reported(&retried)).await;
     let read = get_asset(&router, &asset).await;
     assert_eq!(
         attachments("a retried tokened write", &read)
@@ -386,7 +376,12 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
 
     let mut other_token = retried.clone();
     other_token["ClientToken"] = json!("another-client-token");
-    ok(&router, "PutAttachment", &other_token).await;
+    ok(
+        &router,
+        "PutAttachment",
+        &crate::wire::written_as_reported(&other_token),
+    )
+    .await;
     let read = get_asset(&router, &asset).await;
     assert_eq!(
         attachments("a write under another token", &read)
@@ -411,7 +406,7 @@ async fn attachments_accumulate_by_name_and_one_name_holds_one_attachment() {
 async fn the_attachments_one_asset_may_hold_are_bounded() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let asset = put_asset(&router, "bounded", &asset_type_id, &details).await;
 
     for index in 0..MAX_ASSET_ATTACHMENTS {
@@ -434,12 +429,12 @@ async fn the_attachments_one_asset_may_hold_are_bounded() {
     let (status, body) = call(
         &router,
         "PutAttachment",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "AssetIdentifier": &asset,
             "AttachmentName": "oneTooMany",
             "FormTypeId": &details,
             "Content": "{}",
-        }),
+        })),
     )
     .await;
     assert_eq!(
@@ -486,7 +481,7 @@ async fn the_attachments_one_asset_may_hold_are_bounded() {
 async fn a_delete_removes_the_one_attachment_its_name_keys() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let asset = put_asset(&router, "deleting", &asset_type_id, &details).await;
 
     for name in ["audit", "sensitivity", "zeta"] {
@@ -513,10 +508,10 @@ async fn a_delete_removes_the_one_attachment_its_name_keys() {
         .await;
         assert_eq!(
             (
-                deleted.get("AssetIdentifier").and_then(Value::as_str),
-                deleted.get("Identifier").and_then(Value::as_str),
+                deleted.get("AssetId").and_then(Value::as_str),
+                deleted.get("AttachmentName").and_then(Value::as_str),
             ),
-            (Some(asset.as_str()), Some(asset.as_str())),
+            (Some(asset.as_str()), Some(*name)),
             "case {case}: the delete must report the asset it was addressed to, got {deleted}"
         );
 
@@ -587,7 +582,7 @@ async fn a_delete_removes_the_one_attachment_its_name_keys() {
 async fn an_attachment_write_refuses_references_that_resolve_to_nothing() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let asset = put_asset(&router, "refusing", &asset_type_id, &details).await;
 
     // (case, the request, the error the write must be refused with)
@@ -649,7 +644,12 @@ async fn an_attachment_write_refuses_references_that_resolve_to_nothing() {
     ];
 
     for (case, request, expected) in &rows {
-        let (status, body) = call(&router, "PutAttachment", request).await;
+        let (status, body) = call(
+            &router,
+            "PutAttachment",
+            &crate::wire::written_as_reported(request),
+        )
+        .await;
         assert_eq!(
             status, 400,
             "case {case}: expected 400, got {status} with {body}"
@@ -690,8 +690,7 @@ async fn an_attachment_write_refuses_references_that_resolve_to_nothing() {
 #[tokio::test]
 async fn the_catalogs_own_form_carries_the_assets_resource_document() {
     let router = emulator();
-    let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
 
     // (case, the asset's Name, its Description, the document the catalog's form must carry)
     let rows: Vec<(&str, &str, Option<&str>, &str)> = vec![
@@ -744,7 +743,7 @@ async fn the_catalogs_own_form_carries_the_assets_resource_document() {
         if let Some(description) = description {
             request["Description"] = json!(description);
         }
-        ok(&router, "PutAsset", &request).await;
+        ok(&router, "PutAsset", &crate::wire::written_as_reported(&request)).await;
 
         let read = get_asset(&router, &identifier).await;
         let catalog_form = read
@@ -825,7 +824,7 @@ async fn the_catalogs_own_form_carries_the_assets_resource_document() {
             r#"{"name":"After","description":"the second description"}"#,
         ),
     ] {
-        ok(&router, "PutAsset", &request).await;
+        ok(&router, "PutAsset", &crate::wire::written_as_reported(&request)).await;
         let read = get_asset(&router, identifier).await;
         assert_eq!(
             read.get("Forms")

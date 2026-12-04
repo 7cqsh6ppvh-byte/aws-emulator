@@ -22,6 +22,7 @@
 //! entity's identifier forms the call addressed it by.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use serde_json::{json, Map, Value};
 use service_com_amazonaws_glue_awsglue::state::MAX_ASSET_FORMS;
@@ -71,19 +72,11 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
 }
 
 /// Register an asset type over one form type and answer the identifier the put reported.
-async fn asset_type(router: &MultiServiceRouter, name: &str, form_type_id: &str) -> String {
-    let mut forms = Map::new();
-    forms.insert(
-        "Details".to_string(),
-        json!({ "FormTypeIdentifier": form_type_id }),
-    );
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": name, "Forms": Value::Object(forms) }),
-    )
-    .await;
-    id_of(name, &stored)
+///
+/// Nothing registers one: the model binds no operation that writes an asset type, so
+/// `PutAsset` stores the `AssetTypeIdentifier` as sent (`src/ops/put_asset.rs`).
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// The `GetAsset` response for the asset `identifier` names.
@@ -299,14 +292,15 @@ async fn the_catalog_mints_its_own_identifier_shape_for_a_glossary_and_a_term() 
 // The glossary a page of terms was listed under
 // ---------------------------------------------------------------------------
 
-/// Every page `ListGlossaryTerms` answers names the glossary it was listed under, echoed
-/// from the request, so a client paging several glossaries attributes each page to its
-/// glossary.
+/// Every page `ListGlossaryTerms` answers reports the terms of the glossary the request
+/// names and nothing else: the response binds `Items` and `NextToken` only
+/// (`smithy_query operation=ListGlossaryTerms`), so a page carries no glossary identifier of
+/// its own and a client attributes a page to its glossary from the request it sent.
 ///
 /// The rows differ along how many terms the glossary holds, whether the page is the first
-/// or a later one, the page size, and whether the glossary identifier resolves at all.
+/// or a later one, and the page size.
 #[tokio::test]
-async fn a_page_of_glossary_terms_names_the_glossary_it_was_listed_under() {
+async fn a_page_of_glossary_terms_reports_the_terms_of_the_glossary_it_names() {
     let router = emulator();
 
     // (case, how many terms the glossary holds)
@@ -316,7 +310,7 @@ async fn a_page_of_glossary_terms_names_the_glossary_it_was_listed_under() {
         ("a glossary holding three terms", 3),
     ];
 
-    let mut glossaries: Vec<(&str, String)> = Vec::new();
+    let mut glossaries: Vec<(&str, String, Vec<String>)> = Vec::new();
     for (case, term_count) in &rows {
         let created = create_glossary(
             &router,
@@ -324,37 +318,50 @@ async fn a_page_of_glossary_terms_names_the_glossary_it_was_listed_under() {
         )
         .await;
         let glossary_id = id_of(case, &created);
+        let mut names: Vec<String> = Vec::new();
         for index in 0..*term_count {
+            let name = format!("Term{term_count}_{index}");
             ok(
                 &router,
                 "CreateGlossaryTerm",
                 &json!({
                     "GlossaryIdentifier": &glossary_id,
-                    "Name": format!("Term{term_count}_{index}"),
+                    "Name": &name,
                 }),
             )
             .await;
+            names.push(name);
         }
-        glossaries.push((case, glossary_id));
+        glossaries.push((case, glossary_id, names));
     }
 
-    for (case, glossary_id) in &glossaries {
+    for (case, glossary_id, expected) in &glossaries {
         // The whole listing, and then one term at a time, so a later page is covered too.
-        for page_size in [None, Some(1), Some(1000)] {
+        // The page sizes are inside `GlossaryTermMaxResults`'s published range 1..100
+        // (`smithy_query operation=ListGlossaryTerms`).
+        for page_size in [None, Some(1), Some(100)] {
             let mut request = json!({ "GlossaryIdentifier": glossary_id });
             if let Some(size) = page_size {
                 request["MaxResults"] = json!(size);
             }
             let mut page = ok(&router, "ListGlossaryTerms", &request).await;
+            let mut listed: Vec<String> = Vec::new();
             let mut pages = 0;
             loop {
                 pages += 1;
-                assert_eq!(
-                    page.get("GlossaryId").and_then(Value::as_str),
-                    Some(glossary_id.as_str()),
-                    "case {case} at page size {page_size:?}: page {pages} must name the \
-                     glossary it was listed under, got {page}"
+                assert!(
+                    page.get("GlossaryId").is_none(),
+                    "case {case} at page size {page_size:?}: page {pages} binds no glossary \
+                     identifier of its own, got {page}"
                 );
+                for item in page["Items"].as_array().unwrap_or(&Vec::new()) {
+                    listed.push(
+                        item["Name"]
+                            .as_str()
+                            .unwrap_or_else(|| panic!("case {case}: an item carries a Name"))
+                            .to_string(),
+                    );
+                }
                 let Some(token) = page.get("NextToken").and_then(Value::as_str) else {
                     break;
                 };
@@ -362,21 +369,29 @@ async fn a_page_of_glossary_terms_names_the_glossary_it_was_listed_under() {
                 next["NextToken"] = json!(token);
                 page = ok(&router, "ListGlossaryTerms", &next).await;
             }
+            let mut sorted = expected.clone();
+            sorted.sort();
+            listed.sort();
+            assert_eq!(
+                listed, sorted,
+                "case {case} at page size {page_size:?}: expected the glossary's own terms, \
+                 got {listed:?}"
+            );
         }
     }
 
     // The operation models no not-found error, so a listing for a glossary this account
-    // holds nothing under is served — and still names the glossary it was asked for.
+    // holds nothing under is served, and reports no term.
     let page = ok(
         &router,
         "ListGlossaryTerms",
-        &json!({ "GlossaryIdentifier": "no-such-glossary" }),
+        &json!({ "GlossaryIdentifier": "nosuchglossary" }),
     )
     .await;
     assert_eq!(
-        page.get("GlossaryId").and_then(Value::as_str),
-        Some("no-such-glossary"),
-        "case a glossary identifier that resolves to nothing: the page must still name it, \
+        page["Items"].as_array().map(Vec::len),
+        Some(0),
+        "case a glossary identifier that resolves to nothing: the page must report no term, \
          got {page}"
     );
 }
@@ -394,8 +409,7 @@ async fn a_page_of_glossary_terms_names_the_glossary_it_was_listed_under() {
 #[tokio::test]
 async fn an_association_reports_the_asset_it_was_addressed_to() {
     let router = emulator();
-    let details = form_type(&router, "OrderForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let glossary = create_glossary(&router, &json!({ "Name": "AssociationGlossary" })).await;
     let glossary_id = id_of("the association's glossary", &glossary);
 
@@ -431,12 +445,12 @@ async fn an_association_reports_the_asset_it_was_addressed_to() {
         ok(
             &router,
             "PutAsset",
-            &json!({
+            &crate::wire::written_as_reported(&json!({
                 "Identifier": identifier,
                 "AssetTypeId": &asset_type_id,
                 "Name": "Orders",
                 "Forms": {},
-            }),
+            })),
         )
         .await;
 
@@ -448,11 +462,8 @@ async fn an_association_reports_the_asset_it_was_addressed_to() {
         )
         .await;
         assert_eq!(
-            (
-                answered.get("Identifier").and_then(Value::as_str),
-                answered.get("AssetIdentifier").and_then(Value::as_str),
-            ),
-            (Some(identifier.as_str()), Some(identifier.as_str())),
+            answered.get("AssetId").and_then(Value::as_str),
+            Some(identifier.as_str()),
             "case {case}: the association must report the asset it was addressed to, got \
              {answered}"
         );
@@ -475,7 +486,7 @@ async fn an_association_reports_the_asset_it_was_addressed_to() {
         )
         .await;
         assert_eq!(
-            repeated.get("Identifier").and_then(Value::as_str),
+            repeated.get("AssetId").and_then(Value::as_str),
             Some(identifier.as_str()),
             "case {case}: a repeated association must report the same asset, got {repeated}"
         );
@@ -501,7 +512,7 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
     let audit = form_type(&router, "AuditForm").await;
-    let asset_type_id = asset_type(&router, "OrderAssetType", &details).await;
+    let asset_type_id = asset_type("OrderAssetType");
     let glossary = create_glossary(&router, &json!({ "Name": "AssetGlossary" })).await;
     let term = ok(
         &router,
@@ -554,12 +565,12 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
         ok(
             &router,
             "PutAsset",
-            &json!({
+            &crate::wire::written_as_reported(&json!({
                 "Identifier": identifier,
                 "AssetTypeId": asset_type_address,
                 "Name": "Orders",
                 "Forms": forms,
-            }),
+            })),
         )
         .await;
         if *associate {
@@ -696,12 +707,12 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": "bounded",
             "AssetTypeId": &asset_type_id,
             "Name": "Orders",
             "Forms": Value::Object(at_ceiling),
-        }),
+        })),
     )
     .await;
     let read = get_asset(&router, "bounded").await;
@@ -715,12 +726,12 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
     let (status, body) = call(
         &router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": "one-form-too-many",
             "AssetTypeId": &asset_type_id,
             "Name": "Orders",
             "Forms": Value::Object(past_ceiling),
-        }),
+        })),
     )
     .await;
     assert_eq!(
@@ -748,14 +759,14 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &crate::wire::written_as_reported(&json!({
             "Identifier": "shadowing",
             "AssetTypeId": &asset_type_id,
             "Name": "Orders",
             "Forms": {
                 CATALOG_RESOURCE_FORM_NAME: { "FormTypeId": &details, "Content": "{\"a\":1}" },
             },
-        }),
+        })),
     )
     .await;
     let read = get_asset(&router, "shadowing").await;
@@ -792,7 +803,7 @@ async fn a_read_of_an_asset_reports_every_collection_it_can_carry() {
 async fn a_forms_content_is_reported_as_the_document_it_carries() {
     let router = emulator();
     let details = form_type(&router, "DetailsForm").await;
-    let asset_type_id = asset_type(&router, "ContentAssetType", &details).await;
+    let asset_type_id = asset_type("ContentAssetType");
 
     // (case, the content the put sends, the content the read must report)
     let rows: Vec<(&str, &str, &str)> = vec![
@@ -855,12 +866,12 @@ async fn a_forms_content_is_reported_as_the_document_it_carries() {
         let stored = ok(
             &router,
             "PutAsset",
-            &json!({
+            &crate::wire::written_as_reported(&json!({
                 "Identifier": &identifier,
                 "AssetTypeId": &asset_type_id,
                 "Name": "Content",
                 "Forms": { "Details": { "FormTypeId": &details, "Content": sent } },
-            }),
+            })),
         )
         .await;
 
@@ -896,12 +907,12 @@ async fn a_forms_content_is_reported_as_the_document_it_carries() {
         ok(
             &router,
             "PutAsset",
-            &json!({
+            &crate::wire::written_as_reported(&json!({
                 "Identifier": "one-document",
                 "AssetTypeId": &asset_type_id,
                 "Name": "Content",
                 "Forms": { "Details": { "FormTypeId": &details, "Content": content } },
-            }),
+            })),
         )
         .await;
         let read = get_asset(&router, "one-document").await;
@@ -921,35 +932,45 @@ async fn a_forms_content_is_reported_as_the_document_it_carries() {
 // ---------------------------------------------------------------------------
 
 /// A read of an asset type reports its identity in the catalog-qualified form
-/// `glue_<accountId>::<name>`, while the put that registers it reports the bare name — and
-/// BOTH forms address the record, so a client that kept either reaches the same asset type
-/// through the read and the delete.
+/// `glue_<accountId>::<name>`, and BOTH that form and the bare name address the record, so a
+/// client that kept either reaches the same asset type.
 ///
-/// The rows differ along the form and length of the asset type's name.
+/// The rows differ along the form and length of the asset type's name. The catalog's asset
+/// types are seeded into the store, because the model binds no operation that writes one
+/// (see `crate::asset_types`).
 #[tokio::test]
 async fn an_asset_type_reads_back_under_its_catalog_qualified_id() {
-    let router = emulator();
-    let details = form_type(&router, "DetailsForm").await;
+    let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
+    let router = crate::wire::emulator_on(Arc::clone(&engine));
 
     let mut longest = String::from("A");
     longest.push_str(&"x".repeat(127));
     // The names keep to `AssetTypeName`'s pattern `^(?![0-9_])\w+$|^_\w*[a-zA-Z0-9]\w*$`
-    // and its "len 1..128" (`smithy_query operation=PutAssetType`).
+    // and its "len 1..128" (`smithy_query shape=AssetTypeName`).
     let names: Vec<(&str, String)> = vec![
         ("the shortest name the model admits", "A".to_string()),
         ("a plain name", "OrderAssetType".to_string()),
         ("a name carrying digits", "OrderAsset2024".to_string()),
         ("a name carrying an underscore", "order_asset".to_string()),
-        ("a name opening with an underscore", "_orderAsset1".to_string()),
+        (
+            "a name opening with an underscore",
+            "_orderAsset1".to_string(),
+        ),
         ("the longest name the model admits", longest),
     ];
 
     for (case, name) in &names {
-        let reported = asset_type(&router, name, &details).await;
-        assert_eq!(
-            &reported, name,
-            "case {case}: the put must report the name it registered, got {reported:?}"
-        );
+        {
+            let state = engine.state::<service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState>();
+            let mut store = state.lock();
+            store.asset_types.insert(
+                name.clone(),
+                service_com_amazonaws_glue_awsglue::state::AssetTypeEntry::new(
+                    name.clone(),
+                    std::collections::BTreeMap::new(),
+                ),
+            );
+        }
 
         let qualified = qualified_asset_type_id(name);
         // Both forms address the record, and each read reports the qualified form.
@@ -965,33 +986,14 @@ async fn an_asset_type_reads_back_under_its_catalog_qualified_id() {
                  got {read}"
             );
         }
-
-        // The delete resolves the qualified form too, and the record is gone afterwards.
-        ok(
-            &router,
-            "DeleteAssetType",
-            &json!({ "Identifier": &qualified }),
-        )
-        .await;
-        let (status, body) = call(
-            &router,
-            "GetAssetType",
-            &json!({ "Identifier": &qualified }),
-        )
-        .await;
-        assert_eq!(
-            status, 400,
-            "case {case}: a deleted asset type must miss under its qualified id, got \
-             {status} with {body}"
-        );
     }
 
-    // A qualified identifier for a name this account holds no asset type under resolves to
+    // A qualified identifier for a name this catalog defines no asset type under resolves to
     // nothing, so the form itself is not what makes a read succeed.
     let (status, body) = call(
         &router,
         "GetAssetType",
-        &json!({ "Identifier": qualified_asset_type_id("NeverRegistered") }),
+        &json!({ "Identifier": qualified_asset_type_id("NeverDefined") }),
     )
     .await;
     assert_eq!(

@@ -12,24 +12,26 @@
 //! free identifier stores an asset stamped with the instant it was served and a put under
 //! an identifier already stored REPLACES that asset's asset type, name, description and
 //! forms while keeping the creation instant, a read of that identifier reports what the
-//! latest put stored, and the asset type an asset names and the form type each of its form
-//! entries names must be ones this account holds.
+//! latest put stored, and the form type each of its form entries names must be one this
+//! account holds.
 //!
 //! The suites are tables whose rows differ along what the rule generalises over: the form
 //! and length of the identifier, whether a description is sent, the number and keys of the
 //! forms, whether a form entry carries a form type, content, both or neither, whether the
-//! asset type and the form types are addressed by minted identifier or by registered name,
-//! what an update changes, and whether the put carried an idempotency token.
+//! form types are addressed by minted identifier or by registered name, what an update
+//! changes, and whether the put carried an idempotency token.
 
 use std::sync::Arc;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use service_com_amazonaws_glue_awsglue::state::{
     AssetEntry, ComAmazonawsGlueAwsglueState, CATALOG_RESOURCE_FORM_NAME, MAX_ASSETS,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::wire::{assert_catalog_form, call, emulator, emulator_on, error_code, ok};
+use crate::wire::{
+    assert_catalog_form, call, emulator, emulator_on, error_code, ok, written_as_reported,
+};
 
 /// The longest `Identifier` the model accepts: "len 1..1087" on `AssetId`
 /// (`smithy_query shape=AssetId`), whose pattern `^[a-zA-Z0-9\-\:\/\.\_\*]+$` is what the
@@ -52,32 +54,16 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Register an asset type over the form types `forms` names and return the `AssetTypeId`
-/// the catalog minted for it, so an asset can be an instance of an asset type this account
-/// really holds.
-async fn asset_type(
-    router: &MultiServiceRouter,
-    name: &str,
-    forms: &[(&str, &str)],
-) -> String {
-    let mut map = Map::new();
-    for (form_name, form_type_id) in forms {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_id }),
-        );
-    }
-    let stored = ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": name, "Forms": Value::Object(map) }),
-    )
-    .await;
-    stored
-        .get("Id")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("PutAssetType must report an Id, got {stored}"))
-        .to_string()
+/// The identifier of an asset type for an asset to be an instance of.
+///
+/// Nothing REGISTERS one: the model binds `GetAssetType` and `ListAssetTypes` and no
+/// operation that writes an asset type ("lists the asset types defined in Glue Data
+/// Catalog"), so `PutAsset` stores the `AssetTypeIdentifier` the request sends as sent and
+/// reports it back — there is no registry a client can add to for it to be resolved against
+/// (`src/ops/put_asset.rs`). The `forms` a row names are the form types its own `Forms` map
+/// references, which `PutFormType` does write.
+fn asset_type(name: &str) -> String {
+    name.to_string()
 }
 
 /// The `GetAsset` response for the asset `identifier` names.
@@ -128,12 +114,7 @@ async fn put_assets_are_read_back_from_the_store() {
     let router = emulator();
     let order_form = form_type(&router, "OrderForm").await;
     let audit_form = form_type(&router, "AuditForm").await;
-    let order_asset_type = asset_type(
-        &router,
-        "OrderAssetType",
-        &[("Details", &order_form), ("Audit", &audit_form)],
-    )
-    .await;
+    let order_asset_type = asset_type("OrderAssetType");
 
     let long_identifier = identifier_of_length(MAX_ASSET_ID_LENGTH);
     let cases: Vec<(&str, Value)> = vec![
@@ -255,7 +236,7 @@ async fn put_assets_are_read_back_from_the_store() {
         let identifier = request["Identifier"].as_str().expect("the row has one");
         let sent_forms = &request["Forms"];
 
-        let stored = ok(&router, "PutAsset", request).await;
+        let stored = ok(&router, "PutAsset", &written_as_reported(request)).await;
         assert_eq!(
             (
                 stored.get("Id"),
@@ -341,21 +322,19 @@ async fn a_put_under_a_stored_identifier_updates_that_asset() {
     let router = emulator();
     let order_form = form_type(&router, "OrderForm").await;
     let audit_form = form_type(&router, "AuditForm").await;
-    let order_asset_type =
-        asset_type(&router, "OrderAssetType", &[("Details", &order_form)]).await;
-    let audited_asset_type =
-        asset_type(&router, "AuditedAssetType", &[("Audit", &audit_form)]).await;
+    let order_asset_type = asset_type("OrderAssetType");
+    let audited_asset_type = asset_type("AuditedAssetType");
 
     // A bystander asset, to prove an update is scoped to the identifier it names.
     let bystander = ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": "bystander",
             "AssetTypeId": &order_asset_type,
             "Name": "Bystander",
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{\"a\":\"b\"}" } },
-        }),
+        })),
     )
     .await;
 
@@ -482,10 +461,10 @@ async fn a_put_under_a_stored_identifier_updates_that_asset() {
 
     for (case, before, after) in &cases {
         let identifier = before["Identifier"].as_str().expect("the row has one");
-        let created = ok(&router, "PutAsset", before).await;
+        let created = ok(&router, "PutAsset", &written_as_reported(before)).await;
         let created_at = instant(case, &created, "CreatedAt");
 
-        let updated = ok(&router, "PutAsset", after).await;
+        let updated = ok(&router, "PutAsset", &written_as_reported(after)).await;
         assert_eq!(
             (
                 updated.get("Id"),
@@ -552,8 +531,7 @@ async fn a_put_under_a_stored_identifier_updates_that_asset() {
 async fn a_put_retried_under_its_own_token_is_idempotent() {
     let router = emulator();
     let order_form = form_type(&router, "OrderForm").await;
-    let order_asset_type =
-        asset_type(&router, "OrderAssetType", &[("Details", &order_form)]).await;
+    let order_asset_type = asset_type("OrderAssetType");
 
     let rows: Vec<(&str, &str, Option<&str>, bool)> = vec![
         ("the same token", "retried", Some("token-one"), true),
@@ -570,7 +548,7 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{\"a\":\"1\"}" } },
             "ClientToken": "token-one",
         });
-        let created = ok(&router, "PutAsset", &put).await;
+        let created = ok(&router, "PutAsset", &written_as_reported(&put)).await;
         let first_read = get(&router, identifier).await;
         let created_at = instant(case, &created, "CreatedAt");
         let first_update = instant(case, &first_read, "UpdatedAt");
@@ -587,7 +565,7 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
             }
         }
 
-        let answered = ok(&router, "PutAsset", &put).await;
+        let answered = ok(&router, "PutAsset", &written_as_reported(&put)).await;
         let read = get(&router, identifier).await;
         let expected_name = if idempotent { "First" } else { "Second" };
         let expected_forms = if idempotent {
@@ -633,11 +611,11 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
     }
 
     // A retry is served only while the request it retries is one this catalog would still
-    // serve: the references are resolved before the token is read, so a retry naming an
-    // asset type the store no longer holds is refused like any other put naming an entity
-    // that does not exist, and the stored asset is left as it was.
+    // serve: the references are resolved before the token is read, so a retry naming a form
+    // type the store no longer holds is refused like any other put naming an entity that does
+    // not exist, and the stored asset is left as it was.
     let gone_form = form_type(&router, "GoneForm").await;
-    let gone_asset_type = asset_type(&router, "GoneAssetType", &[("Details", &gone_form)]).await;
+    let gone_asset_type = asset_type("GoneAssetType");
     let request = json!({
         "Identifier": "stale-retry",
         "AssetTypeId": &gone_asset_type,
@@ -645,28 +623,28 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
         "Forms": { "Details": { "FormTypeId": &gone_form, "Content": "{\"a\":\"1\"}" } },
         "ClientToken": "token-three",
     });
-    let created = ok(&router, "PutAsset", &request).await;
+    let created = ok(&router, "PutAsset", &written_as_reported(&request)).await;
     ok(
         &router,
-        "DeleteAssetType",
-        &json!({ "Identifier": &gone_asset_type }),
+        "DeleteFormType",
+        &json!({ "Identifier": &gone_form }),
     )
     .await;
 
-    let (status, body) = call(&router, "PutAsset", &request).await;
+    let (status, body) = call(&router, "PutAsset", &written_as_reported(&request)).await;
     assert_eq!(
         status, 400,
-        "case a retry whose asset type is gone: expected 400, got {status} with {body}"
+        "case a retry whose form type is gone: expected 400, got {status} with {body}"
     );
     assert!(
         error_code(&body).contains("EntityNotFoundException"),
-        "case a retry whose asset type is gone: expected EntityNotFoundException, got {body}"
+        "case a retry whose form type is gone: expected EntityNotFoundException, got {body}"
     );
     let read = get(&router, "stale-retry").await;
     assert_eq!(
-        Some(&stored_forms("a retry whose asset type is gone", &read)),
+        Some(&stored_forms("a retry whose form type is gone", &read)),
         created.get("Forms"),
-        "case a retry whose asset type is gone: the stored asset must be left as it was, got \
+        "case a retry whose form type is gone: the stored asset must be left as it was, got \
          {read}"
     );
 }
@@ -684,17 +662,16 @@ async fn a_put_retried_under_its_own_token_is_idempotent() {
 async fn reading_an_unknown_asset_is_refused() {
     let router = emulator();
     let order_form = form_type(&router, "OrderForm").await;
-    let order_asset_type =
-        asset_type(&router, "OrderAssetType", &[("Details", &order_form)]).await;
+    let order_asset_type = asset_type("OrderAssetType");
     ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": "stored-asset",
             "AssetTypeId": &order_asset_type,
             "Name": "Stored",
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{}" } },
-        }),
+        })),
     )
     .await;
 
@@ -729,72 +706,22 @@ async fn reading_an_unknown_asset_is_refused() {
     );
 }
 
-/// A put naming an asset type this account does not hold, or a form entry naming a form
-/// type it does not hold, is refused with the modelled `EntityNotFoundException`, and
-/// nothing is stored under the identifier the refused put named. The rows differ along
-/// which reference misses, how it misses, and where in the form map a missing reference
-/// sits.
+/// A form entry naming a form type this account does not hold is refused with the modelled
+/// `EntityNotFoundException`, and nothing is stored under the identifier the refused put
+/// named. The rows differ along how the reference misses and where in the form map a missing
+/// reference sits.
+///
+/// The asset TYPE a put names is not resolved at all: the model binds no operation that
+/// writes an asset type, so there is no registry a client can add to and the identifier is
+/// stored as sent (`src/ops/put_asset.rs`) — which the last two rows assert.
 #[tokio::test]
-async fn a_put_naming_an_unregistered_asset_type_or_form_type_is_refused() {
+async fn a_put_naming_an_unregistered_form_type_is_refused() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
     let order_form = form_type(&router, "OrderForm").await;
-    let order_asset_type =
-        asset_type(&router, "OrderAssetType", &[("Details", &order_form)]).await;
+    let order_asset_type = asset_type("OrderAssetType");
 
-    let truncated_type = &order_asset_type[..order_asset_type.len() - 1];
-    let extended_type = format!("{order_asset_type}0");
     let rows: Vec<(&str, &str, Value)> = vec![
-        (
-            "an asset type identifier that was never minted",
-            "missing-type",
-            json!({
-                "Identifier": "missing-type",
-                "AssetTypeId": "no-such-asset-type",
-                "Name": "Order",
-                "Forms": {},
-            }),
-        ),
-        (
-            "a prefix of a minted asset type identifier",
-            "truncated-type",
-            json!({
-                "Identifier": "truncated-type",
-                "AssetTypeId": truncated_type,
-                "Name": "Order",
-                "Forms": {},
-            }),
-        ),
-        (
-            "a minted asset type identifier with one more character",
-            "extended-type",
-            json!({
-                "Identifier": "extended-type",
-                "AssetTypeId": &extended_type,
-                "Name": "Order",
-                "Forms": {},
-            }),
-        ),
-        (
-            "an asset type named by a recased registered name",
-            "recased-type",
-            json!({
-                "Identifier": "recased-type",
-                "AssetTypeId": "orderassettype",
-                "Name": "Order",
-                "Forms": {},
-            }),
-        ),
-        (
-            "the identifier of a form type rather than an asset type",
-            "wrong-kind-type",
-            json!({
-                "Identifier": "wrong-kind-type",
-                "AssetTypeId": &order_form,
-                "Name": "Order",
-                "Forms": {},
-            }),
-        ),
         (
             "a form entry naming a form type that was never registered",
             "missing-form-type",
@@ -831,7 +758,7 @@ async fn a_put_naming_an_unregistered_asset_type_or_form_type_is_refused() {
     ];
 
     for (case, identifier, request) in &rows {
-        let (status, body) = call(&router, "PutAsset", request).await;
+        let (status, body) = call(&router, "PutAsset", &written_as_reported(request)).await;
         assert_eq!(
             status, 400,
             "case {case}: expected 400, got {status} with {body}"
@@ -856,12 +783,12 @@ async fn a_put_naming_an_unregistered_asset_type_or_form_type_is_refused() {
     let served = ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": "resolving",
             "AssetTypeId": &order_asset_type,
             "Name": "Order",
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{}" } },
-        }),
+        })),
     )
     .await;
     let read = get(&router, "resolving").await;
@@ -870,6 +797,37 @@ async fn a_put_naming_an_unregistered_asset_type_or_form_type_is_refused() {
         served.get("Forms"),
         "case every reference resolves: expected the stored forms, got {read}"
     );
+
+    // An asset type identifier the catalog defines nothing under is STORED as sent and
+    // reported back: with no operation that writes an asset type, a put cannot be asked to
+    // resolve one. The rows differ in how far the identifier is from one the catalog defines.
+    for (case, identifier, asset_type_identifier) in [
+        ("never defined", "unresolved-type", "no-such-asset-type"),
+        ("a form type's identifier", "wrong-kind-type", order_form.as_str()),
+    ] {
+        let stored = ok(
+            &router,
+            "PutAsset",
+            &written_as_reported(&json!({
+                "Identifier": identifier,
+                "AssetTypeId": asset_type_identifier,
+                "Name": "Order",
+                "Forms": {},
+            })),
+        )
+        .await;
+        assert_eq!(
+            stored.get("AssetTypeId").and_then(Value::as_str),
+            Some(asset_type_identifier),
+            "case {case}: the put must report the asset type identifier it stored, got {stored}"
+        );
+        let read = get(&router, identifier).await;
+        assert_eq!(
+            read.get("AssetTypeId").and_then(Value::as_str),
+            Some(asset_type_identifier),
+            "case {case}: the read must report the stored asset type identifier, got {read}"
+        );
+    }
 }
 
 /// The store holds a bounded number of assets: the put at the ceiling succeeds, the one
@@ -881,8 +839,7 @@ async fn a_put_that_would_grow_the_store_past_the_asset_ceiling_is_refused() {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let router = emulator_on(engine.clone());
     let order_form = form_type(&router, "OrderForm").await;
-    let order_asset_type =
-        asset_type(&router, "OrderAssetType", &[("Details", &order_form)]).await;
+    let order_asset_type = asset_type("OrderAssetType");
 
     // Reaching the ceiling over the wire would take a thousand requests and would exercise
     // the transport rather than the bound.
@@ -919,9 +876,9 @@ async fn a_put_that_would_grow_the_store_past_the_asset_ceiling_is_refused() {
         "Forms": {},
     });
 
-    ok(&router, "PutAsset", &last).await;
+    ok(&router, "PutAsset", &written_as_reported(&last)).await;
 
-    let (status, body) = call(&router, "PutAsset", &past).await;
+    let (status, body) = call(&router, "PutAsset", &written_as_reported(&past)).await;
     assert_eq!(
         status,
         400,
@@ -937,12 +894,12 @@ async fn a_put_that_would_grow_the_store_past_the_asset_ceiling_is_refused() {
     let updated = ok(
         &router,
         "PutAsset",
-        &json!({
+        &written_as_reported(&json!({
             "Identifier": "last-asset",
             "AssetTypeId": &order_asset_type,
             "Name": "Last, updated",
             "Forms": { "Details": { "FormTypeId": &order_form, "Content": "{}" } },
-        }),
+        })),
     )
     .await;
     assert_eq!(
@@ -955,5 +912,5 @@ async fn a_put_that_would_grow_the_store_past_the_asset_ceiling_is_refused() {
         let state = engine.state::<ComAmazonawsGlueAwsglueState>();
         state.lock().assets.remove("seeded-0");
     }
-    ok(&router, "PutAsset", &past).await;
+    ok(&router, "PutAsset", &written_as_reported(&past)).await;
 }

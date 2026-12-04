@@ -23,12 +23,13 @@ here is a stub, because the value is written by its own generated type.
 ## The awsJson1.1 type discriminator on a nested structure
 
 `GlueTable$__type`, `DataQualityGlueTable$__type`, `Property$__type`,
-`AuthConfiguration$__type`, `Capabilities$__type`, `RestConfiguration$__type`
+`AuthConfiguration$__type`, `Capabilities$__type`, `RestConfiguration$__type`,
+`PrincipalPermissions$__type`, `ErrorDetail$__type`
 
 - **What AWS does**: the Data Catalog's awsJson1.1 serializer tags the nested structures it
   answers with a `__type` member whose value is that structure's own Smithy shape name,
   unqualified, so a client that dispatches on the tag can identify the entry. The snapshot
-  declares the member on `PrincipalPermissions` and `ErrorDetail` and not on these six.
+  declares the member on none of them.
 - **Where it is stamped**: `crate::state::reported_data_source` for the two table shapes
   inside a `DataSource`, and the connection-type catalog's own builders
   (`crate::state::connection_type_catalog`) for the shapes of the connection-type
@@ -83,6 +84,50 @@ here is a stub, because the value is written by its own generated type.
   (`crate::state::connection_type_publication`) and the family's own categories for the
   first three, `crate::state::connection_type_logo_url` for the logo, and the stored
   registration for the declaration.
+
+## The catalog, database and resource identity the catalog answers with
+
+`Table$CatalogIdentifier`, `Table$DatabaseId`, `Table$IsRowFilteringEnabled`,
+`Database$CatalogIdentifier`, `Database$DatabaseId`, `Catalog$CatalogIdentifier`,
+`Catalog$CatalogType`, `Blueprint$Version`, `JobRun$ExecutionArguments`, `Session$Timeout`
+
+- **What AWS does**: every read of a Data Catalog table or database attributes it to the
+  catalog that owns it and to the id the catalog assigned the database, and a table reports
+  whether a row-level filter is in force on it; a read of a catalog reports the identifier a
+  client keys on beside the id, and the KIND of catalog it is; a blueprint registration
+  reports the version of the definition it holds; every read of a job run reports the
+  arguments its START supplied beside the job's own defaults; and a read of a session reports
+  the timeout the create named beside the idle one. The snapshot binds none of these ten
+  members.
+- **Where they are declared**: `src/ops/types/recorded_catalog_shapes.rs`, which holds the ONE
+  `Table`, `Database`, `Catalog`, `Blueprint`, `JobRun`, `Session`, `PrincipalPermissions` and
+  `ErrorDetail` type of this crate. The module is DECLARED from `src/ops/types_local/mod.rs`
+  (reached as `crate::service::types_local`), not from the `@generated` `types/mod.rs`, which
+  a model update rewrites with only the modules the generator rendered; the generated
+  `shared_types.rs` re-exports each type, so every module rendered against the snapshot
+  resolves it through `types/mod.rs` as before.
+- **Where they are filled**: `crate::state::catalog`'s projections — `TableEntry::to_table`
+  and `DatabaseEntry::to_database` for the table and database identity (the `DatabaseId` is
+  read off the database the table belongs to, so the two reads cannot disagree) and
+  `CatalogEntry::to_catalog` for the catalog's — plus `BlueprintEntry::to_blueprint`,
+  `JobRunEntry::to_job_run` and `SessionEntry::to_session`.
+
+`tests/all/catalog_identity.rs` and `tests/all/catalog_projections.rs` pin the table and
+database identity on the wire, `tests/all/started_run_and_session_configuration.rs` the run's
+arguments and the session's timeout, and `tests/all/data_catalog.rs` the catalog's own
+members.
+
+## After a model refresh
+
+The hand-authored module's `mod` line is out of the generator's reach, so the crate keeps
+building through it. What the op-stub generator does rewrite is
+`src/ops/types/shared_types.rs`, into which it renders a `Table`, `Database`, `Catalog`,
+`Blueprint`, `JobRun`, `Session`, `PrincipalPermissions` and `ErrorDetail` of its own — so a
+refresh of the snapshot leaves that one file to redo, which the compiler points at: drop those
+rendered declarations and leave the re-exports of the local ones in their place (that module
+loads the snapshot alone, so a declaration carrying an unmodelled member does not resolve
+there). Then restate in `local-additions.json` whatever members the refreshed snapshot added
+to those shapes.
 
 `tests/all/data_quality_run_reported_members.rs` pins the data-source tag (and the resolved
 `CatalogId` beside it) on the wire, `tests/all/connection_type_registration.rs` the

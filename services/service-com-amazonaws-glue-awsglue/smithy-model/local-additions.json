@@ -354,6 +354,275 @@
           "traits": { "smithy.api#enumValue": "PYTHON" }
         }
       }
+    },
+
+    "com.amazonaws.glue#Table": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "DatabaseName": { "target": "com.amazonaws.glue#NameString" },
+        "Description": { "target": "com.amazonaws.glue#DescriptionString" },
+        "Owner": { "target": "com.amazonaws.glue#NameString" },
+        "CreateTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "UpdateTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "LastAccessTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "LastAnalyzedTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "Retention": {
+          "target": "com.amazonaws.glue#NonNegativeInteger",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "StorageDescriptor": { "target": "com.amazonaws.glue#StorageDescriptor" },
+        "PartitionKeys": { "target": "com.amazonaws.glue#ColumnList" },
+        "ViewOriginalText": { "target": "com.amazonaws.glue#ViewTextString" },
+        "ViewExpandedText": { "target": "com.amazonaws.glue#ViewTextString" },
+        "TableType": { "target": "com.amazonaws.glue#TableTypeString" },
+        "Parameters": { "target": "com.amazonaws.glue#ParametersMap" },
+        "CreatedBy": { "target": "com.amazonaws.glue#NameString" },
+        "IsRegisteredWithLakeFormation": {
+          "target": "com.amazonaws.glue#Boolean",
+          "traits": { "smithy.api#default": false }
+        },
+        "TargetTable": { "target": "com.amazonaws.glue#TableIdentifier" },
+        "CatalogId": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "VersionId": { "target": "com.amazonaws.glue#VersionString" },
+        "FederatedTable": { "target": "com.amazonaws.glue#FederatedTable" },
+        "ViewDefinition": { "target": "com.amazonaws.glue#ViewDefinition" },
+        "IsMultiDialectView": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "IsMaterializedView": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "IcebergTableMetadata": { "target": "com.amazonaws.glue#IcebergTableMetadata" },
+        "Status": { "target": "com.amazonaws.glue#TableStatus" },
+        "CatalogIdentifier": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "DatabaseId": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "IsRowFilteringEnabled": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "RLSProperties": { "target": "com.amazonaws.glue#RLSProperties" }
+      }
+    },
+    "com.amazonaws.glue#Database": {
+      "type": "structure",
+      "members": {
+        "Name": {
+          "target": "com.amazonaws.glue#NameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "Description": { "target": "com.amazonaws.glue#DescriptionString" },
+        "LocationUri": { "target": "com.amazonaws.glue#URI" },
+        "Parameters": { "target": "com.amazonaws.glue#ParametersMap" },
+        "CreateTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "CreateTableDefaultPermissions": {
+          "target": "com.amazonaws.glue#PrincipalPermissionsList"
+        },
+        "TargetDatabase": { "target": "com.amazonaws.glue#DatabaseIdentifier" },
+        "CatalogId": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "FederatedDatabase": { "target": "com.amazonaws.glue#FederatedDatabase" },
+        "CatalogIdentifier": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "DatabaseId": { "target": "com.amazonaws.glue#CatalogIdString" }
+      }
+    },
+    "com.amazonaws.glue#PrincipalPermissions": {
+      "type": "structure",
+      "members": {
+        "Principal": { "target": "com.amazonaws.glue#DataLakePrincipal" },
+        "Permissions": { "target": "com.amazonaws.glue#PermissionList" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+    "com.amazonaws.glue#ErrorDetail": {
+      "type": "structure",
+      "members": {
+        "ErrorCode": { "target": "com.amazonaws.glue#NameString" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#DescriptionString" },
+        "__type": { "target": "smithy.api#String" }
+      }
+    },
+
+    "com.amazonaws.glue#Blueprint": {
+      "type": "structure",
+      "members": {
+        "Name": { "target": "com.amazonaws.glue#OrchestrationNameString" },
+        "Description": { "target": "com.amazonaws.glue#Generic512CharString" },
+        "CreatedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "LastModifiedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "ParameterSpec": { "target": "com.amazonaws.glue#GenericString" },
+        "BlueprintLocation": { "target": "com.amazonaws.glue#GenericString" },
+        "BlueprintServiceLocation": { "target": "com.amazonaws.glue#GenericString" },
+        "Status": { "target": "com.amazonaws.glue#GenericString" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#GenericString" },
+        "Version": { "target": "smithy.api#Integer" },
+        "LastActiveDefinition": { "target": "com.amazonaws.glue#LastActiveDefinition" }
+      }
+    },
+    "com.amazonaws.glue#Catalog": {
+      "type": "structure",
+      "members": {
+        "CatalogId": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "Name": {
+          "target": "com.amazonaws.glue#CatalogNameString",
+          "traits": { "smithy.api#required": {} }
+        },
+        "ResourceArn": { "target": "com.amazonaws.glue#GenericString" },
+        "Description": { "target": "com.amazonaws.glue#DescriptionString" },
+        "Parameters": { "target": "com.amazonaws.glue#ParametersMap" },
+        "CreateTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "UpdateTime": { "target": "com.amazonaws.glue#Timestamp" },
+        "TargetRedshiftCatalog": { "target": "com.amazonaws.glue#TargetRedshiftCatalog" },
+        "FederatedCatalog": { "target": "com.amazonaws.glue#FederatedCatalog" },
+        "CatalogProperties": { "target": "com.amazonaws.glue#CatalogPropertiesOutput" },
+        "CreateTableDefaultPermissions": {
+          "target": "com.amazonaws.glue#PrincipalPermissionsList"
+        },
+        "CreateDatabaseDefaultPermissions": {
+          "target": "com.amazonaws.glue#PrincipalPermissionsList"
+        },
+        "AllowFullTableExternalDataAccess": { "target": "com.amazonaws.glue#GenericString" },
+        "CatalogIdentifier": { "target": "com.amazonaws.glue#CatalogIdString" },
+        "CatalogType": { "target": "com.amazonaws.glue#GenericString" }
+      }
+    },
+
+    "com.amazonaws.glue#OrchestrationNameString": { "type": "string" },
+    "com.amazonaws.glue#Generic512CharString": { "type": "string" },
+    "com.amazonaws.glue#GenericString": { "type": "string" },
+    "com.amazonaws.glue#CatalogNameString": { "type": "string" },
+    "com.amazonaws.glue#LastActiveDefinition": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#TargetRedshiftCatalog": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#FederatedCatalog": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#CatalogPropertiesOutput": { "type": "structure", "members": {} },
+
+    "com.amazonaws.glue#JobRun": {
+      "type": "structure",
+      "members": {
+        "Id": { "target": "com.amazonaws.glue#GenericString" },
+        "Attempt": {
+          "target": "smithy.api#Integer",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "PreviousRunId": { "target": "com.amazonaws.glue#GenericString" },
+        "TriggerName": { "target": "com.amazonaws.glue#NameString" },
+        "JobName": { "target": "com.amazonaws.glue#NameString" },
+        "JobMode": { "target": "com.amazonaws.glue#GenericString" },
+        "JobRunQueuingEnabled": { "target": "com.amazonaws.glue#NullableBoolean" },
+        "StartedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "LastModifiedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "CompletedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "JobRunState": { "target": "com.amazonaws.glue#GenericString" },
+        "Arguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#GenericString" },
+        "PredecessorRuns": { "target": "com.amazonaws.glue#PredecessorList" },
+        "AllocatedCapacity": {
+          "target": "smithy.api#Integer",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "ExecutionTime": {
+          "target": "smithy.api#Integer",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "Timeout": { "target": "smithy.api#Integer" },
+        "MaxCapacity": { "target": "smithy.api#Double" },
+        "WorkerType": { "target": "com.amazonaws.glue#GenericString" },
+        "NumberOfWorkers": { "target": "smithy.api#Integer" },
+        "SecurityConfiguration": { "target": "com.amazonaws.glue#NameString" },
+        "LogGroupName": { "target": "com.amazonaws.glue#GenericString" },
+        "NotificationProperty": { "target": "com.amazonaws.glue#NotificationProperty" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GenericString" },
+        "DPUSeconds": { "target": "smithy.api#Double" },
+        "ExecutionClass": { "target": "com.amazonaws.glue#GenericString" },
+        "MaintenanceWindow": { "target": "com.amazonaws.glue#GenericString" },
+        "ProfileName": { "target": "com.amazonaws.glue#NameString" },
+        "StateDetail": { "target": "com.amazonaws.glue#GenericString" },
+        "ExecutionRoleSessionPolicy": { "target": "com.amazonaws.glue#GenericString" },
+        "ExecutionArguments": { "target": "com.amazonaws.glue#GenericMap" }
+      }
+    },
+    "com.amazonaws.glue#GenericMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#GenericString" },
+      "value": { "target": "com.amazonaws.glue#GenericString" }
+    },
+    "com.amazonaws.glue#Predecessor": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#PredecessorList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#Predecessor" }
+    },
+    "com.amazonaws.glue#NotificationProperty": { "type": "structure", "members": {} },
+
+    "com.amazonaws.glue#Session": {
+      "type": "structure",
+      "members": {
+        "Id": { "target": "com.amazonaws.glue#NameString" },
+        "CreatedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "Status": { "target": "com.amazonaws.glue#GenericString" },
+        "ErrorMessage": { "target": "com.amazonaws.glue#DescriptionString" },
+        "Description": { "target": "com.amazonaws.glue#DescriptionString" },
+        "Role": { "target": "com.amazonaws.glue#GenericString" },
+        "Command": { "target": "com.amazonaws.glue#SessionCommand" },
+        "DefaultArguments": { "target": "com.amazonaws.glue#GenericMap" },
+        "Connections": { "target": "com.amazonaws.glue#ConnectionsList" },
+        "Progress": {
+          "target": "smithy.api#Double",
+          "traits": { "smithy.api#default": 0 }
+        },
+        "MaxCapacity": { "target": "smithy.api#Double" },
+        "SecurityConfiguration": { "target": "com.amazonaws.glue#NameString" },
+        "GlueVersion": { "target": "com.amazonaws.glue#GenericString" },
+        "NumberOfWorkers": { "target": "smithy.api#Integer" },
+        "WorkerType": { "target": "com.amazonaws.glue#GenericString" },
+        "CompletedOn": { "target": "com.amazonaws.glue#Timestamp" },
+        "ExecutionTime": { "target": "smithy.api#Double" },
+        "DPUSeconds": { "target": "smithy.api#Double" },
+        "IdleTimeout": { "target": "smithy.api#Integer" },
+        "Timeout": { "target": "smithy.api#Integer" },
+        "ProfileName": { "target": "com.amazonaws.glue#NameString" },
+        "SessionType": { "target": "com.amazonaws.glue#GenericString" }
+      }
+    },
+    "com.amazonaws.glue#SessionCommand": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ConnectionsList": { "type": "structure", "members": {} },
+
+    "com.amazonaws.glue#Timestamp": { "type": "timestamp" },
+    "com.amazonaws.glue#NonNegativeInteger": {
+      "type": "integer",
+      "traits": { "smithy.api#range": { "min": 0 }, "smithy.api#default": 0 }
+    },
+    "com.amazonaws.glue#Boolean": { "type": "boolean", "traits": { "smithy.api#default": false } },
+    "com.amazonaws.glue#NullableBoolean": { "type": "boolean" },
+    "com.amazonaws.glue#URI": { "type": "string" },
+    "com.amazonaws.glue#ViewTextString": { "type": "string" },
+    "com.amazonaws.glue#TableTypeString": { "type": "string" },
+    "com.amazonaws.glue#CatalogIdString": { "type": "string" },
+    "com.amazonaws.glue#VersionString": { "type": "string" },
+    "com.amazonaws.glue#KeyString": { "type": "string" },
+    "com.amazonaws.glue#ParametersMapValue": { "type": "string" },
+    "com.amazonaws.glue#ParametersMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.glue#KeyString" },
+      "value": { "target": "com.amazonaws.glue#ParametersMapValue" }
+    },
+    "com.amazonaws.glue#Column": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ColumnList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#Column" }
+    },
+    "com.amazonaws.glue#StorageDescriptor": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#TableIdentifier": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#FederatedTable": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#ViewDefinition": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#IcebergTableMetadata": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#TableStatus": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#RLSProperties": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DatabaseIdentifier": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#FederatedDatabase": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#DataLakePrincipal": { "type": "structure", "members": {} },
+    "com.amazonaws.glue#Permission": { "type": "string" },
+    "com.amazonaws.glue#PermissionList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#Permission" }
+    },
+    "com.amazonaws.glue#PrincipalPermissionsList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.glue#PrincipalPermissions" }
     }
   }
 }

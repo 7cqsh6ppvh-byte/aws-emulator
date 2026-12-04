@@ -3,10 +3,10 @@
 //! @op ListAssetTypes
 //!
 //! Reports the asset types this account holds
-//! ([`crate::state::ComAmazonawsGlueAwsglueState::asset_types`]) — the same records
-//! `PutAssetType` wrote and `GetAssetType` reads back — projected to the two summary
-//! members `AssetTypeItem` declares and served one `MaxResults`-sized page at a time in
-//! asset-type-name order with a `NextToken` that resumes the walk. Reporting only —
+//! ([`crate::state::ComAmazonawsGlueAwsglueState::asset_types`]) — "the asset types defined
+//! in Glue Data Catalog", the same records `GetAssetType` reads back — projected to the two
+//! summary members `AssetTypeItem` declares and served one `MaxResults`-sized page at a time
+//! in asset-type-name order with a `NextToken` that resumes the walk. Reporting only —
 //! nothing is written.
 //!
 //! ## Shape of an operation
@@ -171,10 +171,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Reporting only: the stored asset types are projected out and nothing is written.
         let store = state.lock();
-        // The records are keyed by the name they were registered under — the member that
-        // identifies an asset type to a caller, which `PutAssetType` makes the record's
-        // identity — so the store already holds them in the order one page follows another
-        // in, exactly as the sibling business-catalog listings order theirs by name.
+        // The records are keyed by the name the catalog defines them under — the member that
+        // identifies an asset type to a caller, which IS the record's identity — so the
+        // store already holds them in the order one page follows another in, exactly as the
+        // sibling business-catalog listings order theirs by name.
         let asset_types: Vec<&crate::state::AssetTypeEntry> = store.asset_types.values().collect();
 
         // The token is the last name of the previous page, so the page resumes at the first

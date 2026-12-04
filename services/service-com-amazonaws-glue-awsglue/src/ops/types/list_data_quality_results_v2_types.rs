@@ -27,6 +27,8 @@ pub struct DataQualityResultsV2FilterCriteria {
     pub published_before: Option<::aws_smithy_types::DateTime>,
     pub dimensions: Option<std::collections::HashMap<String, String>>,
     pub evaluation_context: Option<String>,
+    pub evaluation_run_mode: Option<String>,
+    pub data_quality_evaluation_config: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#ListDataQualityResultsV2Response")]
@@ -40,6 +42,8 @@ pub struct ListDataQualityResultsV2Output {
 #[derive(Debug, Clone, Default)]
 pub struct DataQualityResultsV2Description {
     pub result_id: Option<String>,
+    pub evaluation_run_mode: Option<String>,
+    pub data_quality_evaluation_config: Option<String>,
     pub data_source: Option<DataSource>,
     pub result_published_on: Option<::aws_smithy_types::DateTime>,
     pub dimensions: Option<std::collections::HashMap<String, String>>,

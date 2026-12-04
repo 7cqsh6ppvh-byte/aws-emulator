@@ -203,12 +203,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .skip(start)
             .take(page_size)
             .map(|term| GlossaryTermItem {
-                // `GlossaryTermItem` is a SUMMARY: the model gives it an id, a name and the
-                // short description only, so the long description a term may carry is
-                // reported by `GetGlossaryTerm` and not here.
+                // `GlossaryTermItem` is a SUMMARY: the model gives it an id, a name, the
+                // short description and the two instants, so the long description a term may
+                // carry is reported by `GetGlossaryTerm` and not here. Every member comes
+                // from the stored term, so a listing and a read of one term agree.
                 id: Some(term.id.clone()),
                 name: Some(term.name.clone()),
                 short_description: term.short_description.clone(),
+                created_at: Some(crate::state::to_date_time(term.created_at)),
+                updated_at: Some(crate::state::to_date_time(term.updated_at)),
             })
             .collect();
         let end = start.saturating_add(page.len());
@@ -224,10 +227,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListGlossaryTermsOutput {
             items: Some(page),
             next_token,
-            // The page names the glossary it was listed under, echoed from the request
-            // that asked for it, so a client paging several glossaries can attribute a
-            // page to its glossary without holding the request beside it.
-            glossary_id: Some(input.glossary_identifier.clone()),
         })
     }
 }

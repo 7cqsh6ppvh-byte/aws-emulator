@@ -262,6 +262,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // for it and reports no profile of its own. The statistics the publish carried name
             // the publisher's own profiles, and are kept on the record.
             profile_id: None,
+            // A published result was evaluated elsewhere: nothing of this service configured
+            // that evaluation, so neither the data quality evaluation config a configured run
+            // names nor the mode it ran in is reported. (The configs are the resource
+            // `CreateDataQualityEvaluationConfig` writes, which this emulator does not serve
+            // yet.)
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
         })
     }
 }

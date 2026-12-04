@@ -103,8 +103,10 @@ fn clause_around_the_set(value: &str, member_path: &str) -> (String, String) {
     )
 }
 
-/// The value set a constraint clause states, as a sorted list — so the assertion is about
-/// membership and not about the order the service lists the set in.
+/// The value set a constraint clause states, as a sorted list of DISTINCT values — so the
+/// assertion is about membership and not about the order the service lists the set in, nor
+/// about a value the model's enum declares under more than one member name (the `WorkerType`
+/// enum carries several, e.g. `R.4X`).
 fn stated_set(case: &str, message: &str, value: &str, member_path: &str) -> Vec<String> {
     let (opening, closing) = clause_around_the_set(value, member_path);
     let rest = message.strip_prefix(&opening).unwrap_or_else(|| {
@@ -113,7 +115,12 @@ fn stated_set(case: &str, message: &str, value: &str, member_path: &str) -> Vec<
     let inside = rest.strip_suffix(&closing).unwrap_or_else(|| {
         panic!("case {case:?}: expected a clause closing {closing:?}, got {message:?}")
     });
-    let mut stated: Vec<String> = inside.split(", ").map(str::to_string).collect();
+    let mut stated: Vec<String> = inside
+        .split(", ")
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<String>>()
+        .into_iter()
+        .collect();
     stated.sort();
     stated
 }

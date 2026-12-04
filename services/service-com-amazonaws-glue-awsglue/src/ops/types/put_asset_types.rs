@@ -14,12 +14,19 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAssetRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct PutAssetInput {
-    pub asset_type_id: String,
+    pub asset_type_identifier: Option<String>,
     pub identifier: String,
     pub name: String,
     pub description: Option<String>,
-    pub forms: std::collections::HashMap<String, AssetFormEntry>,
+    pub forms: std::collections::HashMap<String, AssetFormInput>,
     pub client_token: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.glue#AssetFormInput")]
+#[derive(Debug, Clone, Default)]
+pub struct AssetFormInput {
+    pub form_type_identifier: Option<String>,
+    pub content: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#PutAssetResponse")]
@@ -28,6 +35,7 @@ pub struct PutAssetOutput {
     pub id: String,
     pub name: String,
     pub description: Option<String>,
+    pub asset_type_id: String,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub forms: Option<std::collections::HashMap<String, AssetFormEntry>>,
 }

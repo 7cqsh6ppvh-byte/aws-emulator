@@ -379,15 +379,15 @@ async fn reading_an_unknown_glossary_is_refused() {
 
     let truncated = &id[..id.len() - 1];
     let extended = format!("{id}0");
-    let recased = id.to_uppercase();
-    // Every row must name an identifier the store does NOT hold. A minted identifier is
-    // lowercase hexadecimal, so one drawn with no letter at all recases to itself; such a
-    // row would name the stored record, so it is dropped rather than asserted.
+    // Every row must name an identifier the store does NOT hold, and one `GlossaryId`'s
+    // pattern admits: `^[a-z0-9]+$` (`smithy_query shape=GlossaryId`), so a row that recased
+    // a minted identifier would be refused by that constraint rather than resolved to
+    // nothing and is not a miss row. A minted identifier is lowercase base-36, so a row that
+    // comes out equal to it would name the stored record and is dropped rather than asserted.
     let rows: Vec<(&str, &str)> = [
-        ("never minted", "no-such-glossary"),
+        ("never minted", "nosuchglossary"),
         ("a prefix of a stored identifier", truncated),
         ("a stored identifier with one more character", &extended),
-        ("a stored identifier recased", &recased),
     ]
     .into_iter()
     .filter(|(_, identifier)| *identifier != id.as_str())

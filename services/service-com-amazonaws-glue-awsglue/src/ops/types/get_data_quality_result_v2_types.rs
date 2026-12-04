@@ -21,6 +21,8 @@ pub struct GetDataQualityResultV2Input {
 #[derive(Debug, Clone, Default)]
 pub struct GetDataQualityResultV2Output {
     pub result_id: Option<String>,
+    pub evaluation_run_mode: Option<String>,
+    pub data_quality_evaluation_config: Option<String>,
     pub data_source: Option<DataSource>,
     pub profile_id: Option<String>,
     pub dimensions: Option<std::collections::HashMap<String, String>>,

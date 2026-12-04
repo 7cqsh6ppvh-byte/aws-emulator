@@ -267,16 +267,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "deleted an attachment from a Glue asset"
         );
 
-        // The delete reports the asset it was addressed to, under BOTH names this surface
-        // carries it under — the modelled `AssetIdentifier` and the `Identifier` the
-        // recording shows beside it — so a caller that reads either correlates the answer
-        // with the asset it just changed; the two item members are echoed as the request
-        // sent them, which for a delete from the asset itself is nothing at all.
+        // The delete reports the asset it was addressed to and the attachment it took off,
+        // read back from the request it served, under the names the model gives the answer
+        // (`AssetId`, `AttachmentName`); the two item members are echoed as the request sent
+        // them, which for a delete from the asset itself is nothing at all.
         Ok(DeleteAttachmentOutput {
-            asset_identifier: Some(input.asset_identifier.clone()),
+            asset_id: Some(input.asset_identifier.clone()),
             iterable_form_name: input.iterable_form_name.clone(),
-            item_identifier: input.item_identifier.clone(),
-            identifier: Some(input.asset_identifier.clone()),
+            item_id: input.item_identifier.clone(),
+            attachment_name: Some(input.attachment_name.clone()),
         })
     }
 }

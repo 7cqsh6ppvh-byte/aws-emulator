@@ -42,25 +42,16 @@ async fn form_type(router: &MultiServiceRouter, name: &str) -> String {
         .to_string()
 }
 
-/// Register the one asset type these suites use, over one form type, and report the form
-/// type's identifier — which the assets below name in their own forms.
+/// Register the one form type these suites' assets name in their own forms, and report its
+/// identifier.
+///
+/// Nothing registers the asset type itself: the model binds no operation that writes one, so
+/// `PutAsset` stores the `AssetTypeIdentifier` as sent (`src/ops/put_asset.rs`).
 ///
 /// `pub(crate)` because the suite that asserts the search's own ENVELOPE
 /// ([`crate::search_assets_envelope`]) searches over assets staged exactly this way.
 pub(crate) async fn given_asset_type(router: &MultiServiceRouter) -> String {
-    let form = form_type(router, "TableForm").await;
-    let mut forms = Map::new();
-    forms.insert(
-        "Details".to_string(),
-        json!({ "FormTypeIdentifier": &form }),
-    );
-    ok(
-        router,
-        "PutAssetType",
-        &json!({ "Name": ASSET_TYPE, "Forms": Value::Object(forms) }),
-    )
-    .await;
-    form
+    form_type(router, "TableForm").await
 }
 
 /// One asset to stage: its identifier, its name, the description it carries (if any) and the
@@ -91,7 +82,7 @@ pub(crate) async fn put_asset(router: &MultiServiceRouter, form_type_id: &str, a
     if let Some(description) = asset.description {
         body["Description"] = json!(description);
     }
-    ok(router, "PutAsset", &body).await;
+    ok(router, "PutAsset", &crate::wire::written_as_reported(&body)).await;
 }
 
 /// Search, asserting the modelled 200, and report the answer.
@@ -331,7 +322,7 @@ async fn a_hit_reports_the_members_the_assets_own_read_reports() {
                 "FilterClause": {
                     "AttributeFilter": {
                         "Attribute": "Id",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": asset.id },
                     },
                 },
@@ -355,12 +346,12 @@ async fn a_hit_reports_the_members_the_assets_own_read_reports() {
             "case {case}: the hit must report the asset's own identifier, got {hit} for {read}"
         );
         assert_eq!(
-            hit.get("AssetName"),
+            hit.get("Name"),
             read.get("Name"),
             "case {case}: the hit must report the name the read reports, got {hit} for {read}"
         );
         assert_eq!(
-            hit.get("AssetDescription"),
+            hit.get("Description"),
             read.get("Description"),
             "case {case}: the hit must report the description the read reports, got {hit} for \
              {read}"
@@ -448,7 +439,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "equals on the identifier",
             json!({ "AttributeFilter": {
                 "Attribute": "Id",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "mu-asset" },
             }}),
             vec!["mu-asset"],
@@ -457,7 +448,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "equals on the name",
             json!({ "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "Zeta" },
             }}),
             vec!["zeta-asset"],
@@ -466,7 +457,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "equals on the name under the search's own spelling of it",
             json!({ "AttributeFilter": {
                 "Attribute": "assetName",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "Zeta" },
             }}),
             vec!["zeta-asset"],
@@ -475,7 +466,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "equals on the asset type every asset is an instance of",
             json!({ "AttributeFilter": {
                 "Attribute": "AssetTypeId",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": ASSET_TYPE },
             }}),
             vec!["alpha-asset", "mu-asset", "zeta-asset"],
@@ -484,7 +475,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "greaterThan on the name",
             json!({ "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "greaterThan",
+                "Comparator": "GREATER_THAN",
                 "Value": { "StringValue": "Mu" },
             }}),
             vec!["zeta-asset"],
@@ -493,26 +484,26 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "lessThanOrEquals on the name",
             json!({ "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "lessThanOrEquals",
+                "Comparator": "LESS_THAN_OR_EQUALS",
                 "Value": { "StringValue": "Mu" },
             }}),
             vec!["alpha-asset", "mu-asset"],
         ),
         (
             "notExists on the description",
-            json!({ "AttributeFilter": { "Attribute": "Description", "Operator": "notExists" }}),
+            json!({ "AttributeFilter": { "Attribute": "Description", "Comparator": "NOT_EXISTS" }}),
             vec!["mu-asset"],
         ),
         (
             "notExists on a member every asset carries",
-            json!({ "AttributeFilter": { "Attribute": "Name", "Operator": "notExists" }}),
+            json!({ "AttributeFilter": { "Attribute": "Name", "Comparator": "NOT_EXISTS" }}),
             vec![],
         ),
         (
             "equals on one of the glossary terms the asset carries",
             json!({ "AttributeFilter": {
                 "Attribute": "GlossaryTerms",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": &term_id },
             }}),
             vec!["mu-asset"],
@@ -521,7 +512,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "greaterThanOrEquals on an instant before every asset was stored",
             json!({ "AttributeFilter": {
                 "Attribute": "CreatedAt",
-                "Operator": "greaterThanOrEquals",
+                "Comparator": "GREATER_THAN_OR_EQUALS",
                 "Value": { "StringValue": "1970-01-01T00:00:00Z" },
             }}),
             vec!["alpha-asset", "mu-asset", "zeta-asset"],
@@ -530,7 +521,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "lessThan the same instant, as epoch seconds",
             json!({ "AttributeFilter": {
                 "Attribute": "UpdatedAt",
-                "Operator": "lessThan",
+                "Comparator": "LESS_THAN",
                 "Value": { "LongValue": 0 },
             }}),
             vec![],
@@ -558,10 +549,10 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             json!({ "AndAllFilters": [
                 { "AttributeFilter": {
                     "Attribute": "AssetTypeId",
-                    "Operator": "equals",
+                    "Comparator": "EQUALS",
                     "Value": { "StringValue": ASSET_TYPE },
                 }},
-                { "AttributeFilter": { "Attribute": "Description", "Operator": "notExists" }},
+                { "AttributeFilter": { "Attribute": "Description", "Comparator": "NOT_EXISTS" }},
             ]}),
             vec!["mu-asset"],
         ),
@@ -570,12 +561,12 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             json!({ "OrAnyFilters": [
                 { "AttributeFilter": {
                     "Attribute": "Id",
-                    "Operator": "equals",
+                    "Comparator": "EQUALS",
                     "Value": { "StringValue": "alpha-asset" },
                 }},
                 { "AttributeFilter": {
                     "Attribute": "Id",
-                    "Operator": "equals",
+                    "Comparator": "EQUALS",
                     "Value": { "StringValue": "zeta-asset" },
                 }},
             ]}),
@@ -587,16 +578,16 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
                 { "OrAnyFilters": [
                     { "AttributeFilter": {
                         "Attribute": "Name",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": "Alpha" },
                     }},
                     { "AttributeFilter": {
                         "Attribute": "Name",
-                        "Operator": "equals",
+                        "Comparator": "EQUALS",
                         "Value": { "StringValue": "Mu" },
                     }},
                 ]},
-                { "AttributeFilter": { "Attribute": "Description", "Operator": "notExists" }},
+                { "AttributeFilter": { "Attribute": "Description", "Comparator": "NOT_EXISTS" }},
             ]}),
             vec!["mu-asset"],
         ),
@@ -620,7 +611,7 @@ async fn a_filter_selects_the_assets_whose_attribute_values_satisfy_it() {
             "SearchText": "the",
             "FilterClause": { "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "Zeta" },
             }},
         }),
@@ -931,7 +922,7 @@ async fn a_search_finds_an_asset_until_it_is_deleted() {
             "by a filter on its identifier",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "Id",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "lifecycle-asset" },
             }}}),
         ),
@@ -939,7 +930,7 @@ async fn a_search_finds_an_asset_until_it_is_deleted() {
             "by a filter on its name",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "AssetName",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "Lifecycle Asset" },
             }}}),
         ),
@@ -1010,7 +1001,7 @@ async fn a_search_changes_nothing_a_later_caller_sees() {
             "a filtered search",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "AssetTypeId",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": ASSET_TYPE },
             }}}),
         ),
@@ -1080,7 +1071,7 @@ async fn a_request_this_search_cannot_evaluate_is_refused() {
             "a filter on an attribute no asset carries",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "Owner",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "finance" },
             }}}),
             "Attribute Owner is not a searchable attribute of an asset".to_string(),
@@ -1108,7 +1099,7 @@ async fn a_request_this_search_cannot_evaluate_is_refused() {
             "an attribute filter on an attribute holding a map",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "Forms",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "StringValue": "Details" },
             }}}),
             "Attribute Forms holds a map of values, so it is compared by a MapFilter naming \
@@ -1125,7 +1116,7 @@ async fn a_request_this_search_cannot_evaluate_is_refused() {
             "a number compared against an attribute holding text",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
                 "Value": { "LongValue": 7 },
             }}}),
             "Value is a LongValue, which the attribute Name is not compared against: it holds \
@@ -1136,7 +1127,7 @@ async fn a_request_this_search_cannot_evaluate_is_refused() {
             "text that is no timestamp compared against an instant",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "UpdatedAt",
-                "Operator": "lessThan",
+                "Comparator": "LESS_THAN",
                 "Value": { "StringValue": "yesterday" },
             }}}),
             "Value yesterday is not a timestamp, which the attribute UpdatedAt is compared \
@@ -1147,9 +1138,9 @@ async fn a_request_this_search_cannot_evaluate_is_refused() {
             "a comparison with no value to compare",
             json!({ "FilterClause": { "AttributeFilter": {
                 "Attribute": "Name",
-                "Operator": "equals",
+                "Comparator": "EQUALS",
             }}}),
-            "Value is required on an AttributeFilter whose Operator is equals".to_string(),
+            "Value is required on an AttributeFilter whose Comparator is EQUALS".to_string(),
         ),
     ];
 

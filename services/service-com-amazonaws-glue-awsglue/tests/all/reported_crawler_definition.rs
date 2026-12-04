@@ -35,10 +35,10 @@ use crate::wire::{emulator, ok, ACCOUNT_ID};
 /// The database the crawlers of this suite write their tables into.
 const DATABASE: &str = "reported_crawler_db";
 
-/// Every target list a crawler reports: the eight the published `CrawlerTargets` binds
+/// Every target list a crawler reports: the nine the published `CrawlerTargets` binds
 /// (`smithy_query shape=CrawlerTargets`) and the REST catalog list the service reports
 /// beside them.
-const TARGET_LISTS: [&str; 9] = [
+const TARGET_LISTS: [&str; 10] = [
     "S3Targets",
     "JdbcTargets",
     "MongoDBTargets",
@@ -47,6 +47,7 @@ const TARGET_LISTS: [&str; 9] = [
     "DeltaTargets",
     "IcebergTargets",
     "HudiTargets",
+    "LineageTargets",
     "RestCatalogTargets",
 ];
 

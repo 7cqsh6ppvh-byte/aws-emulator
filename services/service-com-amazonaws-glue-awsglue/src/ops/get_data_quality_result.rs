@@ -268,6 +268,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             analyzer_results: None,
             observations: None,
             aggregated_metrics: None,
+            // The run this result came out of named no data quality evaluation config and
+            // ran in no mode of one: the configs are the resource
+            // `CreateDataQualityEvaluationConfig` writes, which this emulator does not serve
+            // yet, so no run of it can have been configured by one and the two members a
+            // configured run would report carry nothing.
+            evaluation_run_mode: None,
+            data_quality_evaluation_config: None,
         })
     }
 }

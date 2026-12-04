@@ -110,10 +110,10 @@ pub fn glossary_term_already_exists_message(glossary: &str, name: &str) -> Strin
 /// A stored form type: the schema for structured metadata `PutFormType` registers in the
 /// Data Catalog.
 ///
-/// Every member of the modelled form type is held here — its id, its name and its schema
-/// — and nothing else: the model gives a form type no status, owner or timestamp. The
-/// name and the schema come from the request, and the id is derived from the name (see
-/// [`Self::id`]).
+/// Every member of the modelled form type is held here — its id, its name, its schema and
+/// the instant it was last written — and nothing else: the model gives a form type no
+/// status or owner. The name and the schema come from the request, the id is derived from
+/// the name (see [`Self::id`]) and the instant is the clock's.
 #[derive(Debug, Clone)]
 pub struct FormTypeEntry {
     /// `FormTypeId`: the identifier a client addresses this form type by, which is the
@@ -132,16 +132,22 @@ pub struct FormTypeEntry {
     /// "The Smithy IDL schema definition for the form type", stored exactly as sent: the
     /// catalog reports back the schema text the client wrote, not a re-rendering of it.
     pub schema: String,
+    /// "The timestamp at which the form type was last updated" (`FormTypeItem$UpdatedAt`):
+    /// the instant the put that last stored this record was served, so a read of the form
+    /// type and a listing of it report one instant and an update moves it.
+    pub updated_at: SystemTime,
 }
 
 impl FormTypeEntry {
     /// The record a put stores for a name this store does not hold yet: the request's
-    /// name and schema, under a freshly minted id.
-    pub fn new(name: String, schema: String) -> Self {
+    /// name and schema, under a freshly minted id, stamped with the instant the put was
+    /// served.
+    pub fn new(name: String, schema: String, updated_at: SystemTime) -> Self {
         Self {
             id: name.clone(),
             name,
             schema,
+            updated_at,
         }
     }
 }
@@ -290,43 +296,40 @@ pub fn asset_type_name_from_qualified_id(identifier: &str) -> Option<&str> {
         .filter(|name| !name.is_empty())
 }
 
-/// A stored asset type: the structure of an asset `PutAssetType` registers in the Data
-/// Catalog, as the set of forms an asset of that type includes.
+/// A stored asset type: the structure of an asset the Data Catalog DEFINES, as the set of
+/// forms an asset of that type includes.
 ///
 /// Every member of the modelled asset type is held here — its id, its name and its forms
 /// — and nothing else: the model gives an asset type no status, owner or timestamp. The
-/// name and the forms come from the request, and the id is derived from the name (see
-/// [`Self::id`]).
+/// id is derived from the name (see [`Self::id`]).
+///
+/// The surface is read-only: the model binds `GetAssetType` and `ListAssetTypes` and no
+/// operation that writes one ("lists the asset types DEFINED in Glue Data Catalog"), so
+/// what this store holds is whatever the catalog itself defines and no request adds to it.
 #[derive(Debug, Clone)]
 pub struct AssetTypeEntry {
-    /// `AssetTypeId` as the put that registers an asset type reports it: the NAME the
-    /// caller supplied.
+    /// `AssetTypeId` as a read of an asset type reports it: the asset type's NAME.
     ///
-    /// Not an opaque per-record id: "if an asset type with the given name already exists,
-    /// it is updated" makes the name the record's identity, and `AssetTypeName`'s
-    /// `length 1..128` sits inside `AssetTypeId`'s `length 1..256`, so every name is a
-    /// usable identifier — exactly as a form type's is ([`FormTypeEntry::id`]). A read of
-    /// the asset type reports the same identity in its catalog-qualified form
-    /// ([`Self::qualified_id`]), and both forms address this record
-    /// ([`ComAmazonawsGlueAwsglueState::asset_type_by_reference`]).
+    /// Not an opaque per-record id: `AssetTypeName`'s `length 1..128` sits inside
+    /// `AssetTypeId`'s `length 1..256`, so every name is a usable identifier — exactly as
+    /// a form type's is ([`FormTypeEntry::id`]). A read of the asset type reports the same
+    /// identity in its catalog-qualified form ([`Self::qualified_id`]), and both forms
+    /// address this record ([`ComAmazonawsGlueAwsglueState::asset_type_by_reference`]).
     pub id: String,
     /// The asset type's name, which is also its key in
     /// [`ComAmazonawsGlueAwsglueState::asset_types`].
     pub name: String,
     /// "The forms that make up the asset type, keyed by form name", each value the
-    /// identifier of the form type that defines that form's schema, stored exactly as the
-    /// put sent it (`AssetTypeFormReference$FormTypeIdentifier`, the reference's only
-    /// member) so a read reports the identifier the client wrote. It resolved against this
-    /// store's form types when it was stored
-    /// ([`ComAmazonawsGlueAwsglueState::form_type_by_reference`]), so it is either a
-    /// minted `FormTypeId` or the `FormTypeName` the form type was registered under.
+    /// identifier of the form type that defines that form's schema
+    /// (`AssetTypeFormOutput$FormTypeId`, the structure's only member), so a read reports
+    /// the form type each form of the asset type is defined by.
     /// Ordered by form name, so two reads of one asset type report the forms in one order.
     pub forms: BTreeMap<String, String>,
 }
 
 impl AssetTypeEntry {
-    /// The record a put stores for a name this store does not hold yet: the request's
-    /// name and form references, under the identifier that name derives.
+    /// The record this store holds for an asset type the Data Catalog defines, under the
+    /// identifier that name derives.
     pub fn new(name: String, forms: BTreeMap<String, String>) -> Self {
         Self {
             id: name.clone(),
@@ -345,16 +348,16 @@ impl AssetTypeEntry {
         catalog_qualified_id(&self.name)
     }
 
-    /// This record's forms as the modelled `AssetTypeFormsMap`, which is what every
+    /// This record's forms as the modelled `AssetTypeFormOutputMap`, which is what every
     /// operation that reports an asset type answers with.
-    pub fn forms_map(&self) -> HashMap<String, AssetTypeFormReference> {
+    pub fn forms_map(&self) -> HashMap<String, AssetTypeFormOutput> {
         self.forms
             .iter()
             .map(|(form_name, form_type_id)| {
                 (
                     form_name.clone(),
-                    AssetTypeFormReference {
-                        form_type_identifier: form_type_id.clone(),
+                    AssetTypeFormOutput {
+                        form_type_id: Some(form_type_id.clone()),
                     },
                 )
             })
@@ -474,6 +477,19 @@ pub fn iterable_form_name_required_message() -> String {
     "IterableFormName is required when ItemIdentifier is specified".to_string()
 }
 
+/// The message this surface refuses a `PutAsset` that names no asset type with: the value of
+/// that refusal's `InvalidInputException$Message`.
+///
+/// "The identifier of the asset type for the asset. This field is required."
+/// (`PutAssetRequest$AssetTypeIdentifier`) — the member carries no `@required` trait, so the
+/// request-boundary walk admits a body without it and this surface is what states the
+/// requirement its documentation declares. Worded like the other required-member refusals of
+/// this surface ([`item_identifier_required_message`]): the member's own name, then what is
+/// asked of it.
+pub fn asset_type_identifier_required_message() -> String {
+    "AssetTypeIdentifier is required".to_string()
+}
+
 /// The message this surface refuses a request that targets an item inside an iterable form
 /// an asset does not carry with: the value of that refusal's
 /// `EntityNotFoundException$Message`.
@@ -590,11 +606,12 @@ pub struct AssetEntry {
 #[derive(Debug, Clone)]
 pub struct AssetAttachment {
     /// "The identifier of the form type for this attachment"
-    /// (`PutAttachmentRequest$FormTypeId`), stored exactly as the write addressed it —
-    /// either the minted `FormTypeId` or the `FormTypeName` the form type was registered
+    /// (`PutAttachmentRequest$FormTypeIdentifier`), stored exactly as the write addressed it
+    /// — either the minted `FormTypeId` or the `FormTypeName` the form type was registered
     /// under, the two forms [`ComAmazonawsGlueAwsglueState::form_type_by_reference`]
-    /// resolves — so a read reports the identifier the client wrote.
-    pub form_type_id: String,
+    /// resolves — so a read reports the identifier the client wrote, and `None` for a write
+    /// that named no form type at all (the member carries no `@required` trait).
+    pub form_type_id: Option<String>,
     /// "The JSON content of the form, conforming to the schema of the specified form type"
     /// (`PutAttachmentRequest$Content`), stored exactly as the write sent the text; a read
     /// of the asset reports the DOCUMENT that text carries ([`compact_json_content`]).
@@ -881,7 +898,7 @@ impl AssetEntry {
             (
                 name.clone(),
                 AssetFormEntry {
-                    form_type_id: Some(attachment.form_type_id.clone()),
+                    form_type_id: attachment.form_type_id.clone(),
                     content: Some(compact_json_content(&attachment.content)),
                 },
             )
@@ -1301,7 +1318,7 @@ pub(super) fn merged_glossary_terms(
 /// namespace, then the thing inside it, exactly as the catalog's own form name
 /// ([`CATALOG_RESOURCE_FORM_NAME`]) is — with the catalog entity's own kind as the name,
 /// because what such an asset is an instance of is a Data Catalog table. It is not the id of
-/// any asset type a caller registered: no `PutAssetType` wrote it, which is why
+/// an asset type the catalog defines, which is why
 /// [`ComAmazonawsGlueAwsglueState::asset_type_by_reference`] resolves it to nothing and a
 /// read reports the identifier itself as the asset's type.
 pub const CATALOG_TABLE_ASSET_TYPE_ID: &str = "catalog::Table";

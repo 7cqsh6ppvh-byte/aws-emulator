@@ -175,11 +175,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Every member comes from the store, so two reads of one form type agree and a
-        // read after an update reports the schema that update stored.
+        // read after an update reports the schema that update stored, with the instant that
+        // update stamped.
         Ok(GetFormTypeOutput {
             id: Some(entry.id.clone()),
             name: Some(entry.name.clone()),
             schema: Some(entry.schema.clone()),
+            updated_at: Some(crate::state::to_date_time(entry.updated_at)),
         })
     }
 }

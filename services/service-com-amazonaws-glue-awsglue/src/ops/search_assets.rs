@@ -537,7 +537,12 @@ fn searchable_fields(asset: &AssetEntry) -> Vec<(u32, &str)> {
     }
     for (attachment_name, attachment) in &asset.attachments {
         fields.push((METADATA_WEIGHT, attachment_name.as_str()));
-        fields.push((METADATA_WEIGHT, attachment.form_type_id.as_str()));
+        fields.extend(
+            attachment
+                .form_type_id
+                .as_deref()
+                .map(|form_type| (METADATA_WEIGHT, form_type)),
+        );
         fields.push((METADATA_WEIGHT, attachment.content.as_str()));
     }
     fields
@@ -729,35 +734,44 @@ fn read_clauses(
         .collect()
 }
 
-/// Read one `AttributeFilter`: the attribute it names, the operator it compares by and the
+/// Read one `AttributeFilter`: the attribute it names, the comparator it compares by and the
 /// value it compares against, each refused where it names something this search cannot
 /// evaluate.
 fn read_attribute_filter(filter: &SearchAttributeFilter) -> Result<Filter, SearchAssetsError> {
     let Some(attribute) = Attribute::named(&filter.attribute) else {
         return Err(invalid_input(attribute_not_searchable(&filter.attribute)));
     };
-    // `notExists` compares nothing: it asks whether the asset carries any value for the
+    // "The comparison operator. ... This field is required." (`Comparator`): the member
+    // carries no `@required` trait, so a clause without it reaches here and what the
+    // documentation requires is stated here rather than answered from a comparison the
+    // request never asked for.
+    let Some(comparator) = filter.comparator.as_deref() else {
+        return Err(invalid_input(
+            "Comparator is required on an AttributeFilter".to_string(),
+        ));
+    };
+    // `NOT_EXISTS` compares nothing: it asks whether the asset carries any value for the
     // attribute at all, which every attribute — a map among them — can answer, and which
     // needs no `Value` beside it.
-    if filter.operator == "notExists" {
+    if comparator == "NOT_EXISTS" {
         return Ok(Filter::Compare {
             subject: Subject::Attribute(attribute),
             test: Test::NotExists,
         });
     }
-    let order = match filter.operator.as_str() {
-        "equals" => Order::Equals,
-        "greaterThan" => Order::GreaterThan,
-        "greaterThanOrEquals" => Order::GreaterThanOrEquals,
-        "lessThan" => Order::LessThan,
-        "lessThanOrEquals" => Order::LessThanOrEquals,
-        // An operator outside the enum the member targets is refused with the catalog's own
+    let order = match comparator {
+        "EQUALS" => Order::Equals,
+        "GREATER_THAN" => Order::GreaterThan,
+        "GREATER_THAN_OR_EQUALS" => Order::GreaterThanOrEquals,
+        "LESS_THAN" => Order::LessThan,
+        "LESS_THAN_OR_EQUALS" => Order::LessThanOrEquals,
+        // A comparator outside the enum the member targets is refused with the catalog's own
         // sentence naming the value the request sent, in the spelling the model declares the
         // values in.
         other => {
             return Err(invalid_input(format!(
-                "Operator {other} is not one of equals, greaterThan, greaterThanOrEquals, \
-                 lessThan, lessThanOrEquals, notExists"
+                "Comparator {other} is not one of EQUALS, GREATER_THAN, \
+                 GREATER_THAN_OR_EQUALS, LESS_THAN, LESS_THAN_OR_EQUALS, NOT_EXISTS"
             )))
         }
     };
@@ -772,8 +786,7 @@ fn read_attribute_filter(filter: &SearchAttributeFilter) -> Result<Filter, Searc
     }
     let Some(value) = filter.value.as_ref() else {
         return Err(invalid_input(format!(
-            "Value is required on an AttributeFilter whose Operator is {}",
-            filter.operator
+            "Value is required on an AttributeFilter whose Comparator is {comparator}"
         )));
     };
     let test = if attribute.is_instant() {
@@ -846,8 +859,9 @@ fn read_map_filter(filter: &SearchMapFilter) -> Result<Filter, SearchAssetsError
 fn result_item(asset: &AssetEntry) -> SearchResultItem {
     SearchResultItem {
         id: Some(asset.id.clone()),
-        asset_name: Some(asset.name.clone()),
-        asset_description: asset.description.clone(),
+        name: Some(asset.name.clone()),
+        description: asset.description.clone(),
+        created_at: Some(crate::state::to_date_time(asset.created_at)),
         updated_at: Some(crate::state::to_date_time(asset.updated_at)),
         asset_type_id: Some(asset.asset_type_id.clone()),
     }
@@ -1037,13 +1051,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // `Items` is reported even when the search matched nothing, so a client can tell "no
-        // hit" from "not reported" — and `TotalCount` reports how many assets MATCHED, the
-        // whole result set this page was cut from rather than the page's own size, so a
-        // client can size the result set from one call (0 when nothing matched).
+        // hit" from "not reported".
         Ok(SearchAssetsOutput {
             items: Some(items),
             next_token,
-            total_count: i32::try_from(matching.len()).unwrap_or(i32::MAX),
         })
     }
 }

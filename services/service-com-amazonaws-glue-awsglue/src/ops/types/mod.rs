@@ -14,12 +14,18 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// The schema-and-serializer macros a response structure needs when the service reports a
-// member this crate's on-disk model does not declare — see that module's own note.
-// `#[macro_use]`, and declared FIRST, so the macros are in the textual scope of every
-// `_types` module below.
+// The HAND-WRITTEN type modules of this crate, declared ahead of the generated ones
+// because the first of them exports the macros the generated modules below expand.
+//
+// A model update rewrites this file listing exactly the modules the generator rendered,
+// so these two lines are restored with it: `recorded_catalog_members` carries the schema
+// and serializer macros a response structure needs for a member the model does not
+// declare, and `#[macro_use]` puts them in the textual scope of every module declared
+// after it (a `macro_rules!` is only in scope downwards from its declaration, and
+// `ops/mod.rs` is itself generated, so there is nowhere earlier to declare it).
 #[macro_use]
 mod recorded_catalog_members;
+pub mod reported_types;
 
 pub mod associate_glossary_terms_types;
 pub mod batch_create_partition_types;
@@ -55,6 +61,7 @@ pub mod create_column_statistics_task_settings_types;
 pub mod create_connection_types;
 pub mod create_crawler_types;
 pub mod create_custom_entity_type_types;
+pub mod create_data_quality_evaluation_config_types;
 pub mod create_data_quality_ruleset_types;
 pub mod create_database_types;
 pub mod create_dev_endpoint_types;
@@ -79,7 +86,6 @@ pub mod create_trigger_types;
 pub mod create_usage_profile_types;
 pub mod create_user_defined_function_types;
 pub mod create_workflow_types;
-pub mod delete_asset_type_types;
 pub mod delete_asset_types;
 pub mod delete_attachment_types;
 pub mod delete_blueprint_types;
@@ -92,6 +98,7 @@ pub mod delete_connection_type_types;
 pub mod delete_connection_types;
 pub mod delete_crawler_types;
 pub mod delete_custom_entity_type_types;
+pub mod delete_data_quality_evaluation_config_types;
 pub mod delete_data_quality_ruleset_types;
 pub mod delete_database_types;
 pub mod delete_dev_endpoint_types;
@@ -129,6 +136,7 @@ pub mod get_asset_types;
 pub mod get_blueprint_run_types;
 pub mod get_blueprint_runs_types;
 pub mod get_blueprint_types;
+pub mod get_catalog_discovery_types;
 pub mod get_catalog_import_status_types;
 pub mod get_catalog_types;
 pub mod get_catalogs_types;
@@ -148,6 +156,7 @@ pub mod get_custom_entity_type_types;
 pub mod get_dashboard_url_types;
 pub mod get_data_catalog_encryption_settings_types;
 pub mod get_data_catalog_export_configuration_types;
+pub mod get_data_quality_evaluation_config_types;
 pub mod get_data_quality_model_result_types;
 pub mod get_data_quality_model_types;
 pub mod get_data_quality_result_types;
@@ -171,7 +180,9 @@ pub mod get_job_bookmark_types;
 pub mod get_job_run_types;
 pub mod get_job_runs_types;
 pub mod get_job_types;
+pub mod get_job_upgrade_analysis_types;
 pub mod get_jobs_types;
+pub mod get_lineage_node_types;
 pub mod get_mapping_types;
 pub mod get_materialized_view_refresh_task_run_types;
 pub mod get_ml_task_run_types;
@@ -196,6 +207,7 @@ pub mod get_session_types;
 pub mod get_statement_types;
 pub mod get_system_logs_for_job_run_types;
 pub mod get_system_logs_for_session_types;
+pub mod get_system_table_types;
 pub mod get_table_optimizer_types;
 pub mod get_table_types;
 pub mod get_table_version_types;
@@ -222,6 +234,7 @@ pub mod list_connection_types_types;
 pub mod list_crawlers_types;
 pub mod list_crawls_types;
 pub mod list_custom_entity_types_types;
+pub mod list_data_quality_evaluation_configs_types;
 pub mod list_data_quality_results_types;
 pub mod list_data_quality_results_v2_types;
 pub mod list_data_quality_rule_recommendation_runs_types;
@@ -250,10 +263,11 @@ pub mod list_triggers_types;
 pub mod list_usage_profiles_types;
 pub mod list_workflows_types;
 pub mod modify_integration_types;
+pub mod post_lineage_event_types;
 pub mod publish_data_quality_result_v2_types;
-pub mod put_asset_type_types;
 pub mod put_asset_types;
 pub mod put_attachment_types;
+pub mod put_catalog_discovery_types;
 pub mod put_data_catalog_encryption_settings_types;
 pub mod put_data_catalog_export_configuration_types;
 pub mod put_data_quality_profile_annotation_types;
@@ -281,6 +295,7 @@ pub mod start_data_quality_ruleset_evaluation_run_types;
 pub mod start_export_labels_task_run_types;
 pub mod start_import_labels_task_run_types;
 pub mod start_job_run_types;
+pub mod start_job_upgrade_analysis_types;
 pub mod start_materialized_view_refresh_task_run_types;
 pub mod start_ml_evaluation_task_run_types;
 pub mod start_ml_labeling_set_generation_task_run_types;
@@ -290,6 +305,7 @@ pub mod stop_column_statistics_task_run_schedule_types;
 pub mod stop_column_statistics_task_run_types;
 pub mod stop_crawler_schedule_types;
 pub mod stop_crawler_types;
+pub mod stop_job_upgrade_analysis_types;
 pub mod stop_materialized_view_refresh_task_run_types;
 pub mod stop_session_types;
 pub mod stop_trigger_types;
@@ -307,6 +323,7 @@ pub mod update_column_statistics_task_settings_types;
 pub mod update_connection_types;
 pub mod update_crawler_schedule_types;
 pub mod update_crawler_types;
+pub mod update_data_quality_evaluation_config_types;
 pub mod update_data_quality_ruleset_types;
 pub mod update_database_types;
 pub mod update_dev_endpoint_types;
@@ -322,6 +339,7 @@ pub mod update_partition_types;
 pub mod update_registry_types;
 pub mod update_schema_types;
 pub mod update_source_control_from_job_types;
+pub mod update_system_table_types;
 pub mod update_table_optimizer_types;
 pub mod update_table_types;
 pub mod update_trigger_types;
@@ -329,16 +347,10 @@ pub mod update_usage_profile_types;
 pub mod update_user_defined_function_types;
 pub mod update_workflow_types;
 
-/// Hand-written, output-only projections for the responses that carry a member the
-/// published shape does not bind. Declared here beside the generated modules; the glob
-/// re-export below is what makes them resolve through `use super::types::*` like any other
-/// shape.
-pub mod reported_types;
-
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use associate_glossary_terms_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use reported_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_glossary_terms_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_create_partition_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -406,6 +418,8 @@ pub use create_crawler_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_custom_entity_type_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_data_quality_evaluation_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_data_quality_ruleset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_database_types::*;
@@ -454,8 +468,6 @@ pub use create_user_defined_function_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_workflow_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use delete_asset_type_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_asset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_attachment_types::*;
@@ -479,6 +491,8 @@ pub use delete_connection_types::*;
 pub use delete_crawler_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_custom_entity_type_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_data_quality_evaluation_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_data_quality_ruleset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -554,6 +568,8 @@ pub use get_blueprint_runs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_blueprint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_catalog_discovery_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_catalog_import_status_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_catalog_types::*;
@@ -591,6 +607,8 @@ pub use get_dashboard_url_types::*;
 pub use get_data_catalog_encryption_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_data_catalog_export_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_data_quality_evaluation_config_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_data_quality_model_result_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -638,7 +656,11 @@ pub use get_job_runs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_job_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_job_upgrade_analysis_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_jobs_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_lineage_node_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_mapping_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -687,6 +709,8 @@ pub use get_statement_types::*;
 pub use get_system_logs_for_job_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_system_logs_for_session_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_system_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_table_optimizer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -739,6 +763,8 @@ pub use list_crawlers_types::*;
 pub use list_crawls_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_custom_entity_types_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_data_quality_evaluation_configs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_data_quality_results_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -796,13 +822,15 @@ pub use list_workflows_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use modify_integration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use publish_data_quality_result_v2_types::*;
+pub use post_lineage_event_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use put_asset_type_types::*;
+pub use publish_data_quality_result_v2_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_asset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_attachment_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_catalog_discovery_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_data_catalog_encryption_settings_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -858,6 +886,8 @@ pub use start_import_labels_task_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_job_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_job_upgrade_analysis_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_materialized_view_refresh_task_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_ml_evaluation_task_run_types::*;
@@ -875,6 +905,8 @@ pub use stop_column_statistics_task_run_types::*;
 pub use stop_crawler_schedule_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use stop_crawler_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use stop_job_upgrade_analysis_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use stop_materialized_view_refresh_task_run_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -910,6 +942,8 @@ pub use update_crawler_schedule_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_crawler_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_data_quality_evaluation_config_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_data_quality_ruleset_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_database_types::*;
@@ -939,6 +973,8 @@ pub use update_registry_types::*;
 pub use update_schema_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_source_control_from_job_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_system_table_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_table_optimizer_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

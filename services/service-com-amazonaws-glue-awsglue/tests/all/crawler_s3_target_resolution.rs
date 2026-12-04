@@ -73,10 +73,10 @@ async fn reported_crawler(router: &MultiServiceRouter, name: &str) -> Value {
     ok(router, "GetCrawler", &json!({ "Name": name })).await["Crawler"].clone()
 }
 
-/// Every target list a crawler reports: the eight the published `CrawlerTargets` binds
+/// Every target list a crawler reports: the nine the published `CrawlerTargets` binds
 /// (`smithy_query shape=CrawlerTargets`) and the REST catalog list the service reports beside
 /// them.
-const REPORTED_TARGET_LISTS: [&str; 9] = [
+const REPORTED_TARGET_LISTS: [&str; 10] = [
     "S3Targets",
     "JdbcTargets",
     "MongoDBTargets",
@@ -85,6 +85,7 @@ const REPORTED_TARGET_LISTS: [&str; 9] = [
     "DeltaTargets",
     "IcebergTargets",
     "HudiTargets",
+    "LineageTargets",
     "RestCatalogTargets",
 ];
 

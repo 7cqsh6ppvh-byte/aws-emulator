@@ -4,15 +4,15 @@
 //!
 //! Reports the asset type the request's `Identifier` names, read out of this account's
 //! asset type namespace ([`crate::state::ComAmazonawsGlueAwsglueState::asset_types`]) by
-//! the `AssetTypeId` `PutAssetType` minted for it or by the `AssetTypeName` it was
-//! registered under, whichever the caller holds: these catalog metadata records are
-//! addressed by the identifier a client has, and a client that put an asset type under a
-//! name goes on to read it back under that name — observed of this slice's clients, and of
-//! the form type references they build out of the names they registered, which is why
+//! the `AssetTypeId` a read reports for it or by the `AssetTypeName` the catalog defines it
+//! under, whichever the caller holds: these catalog metadata records are addressed by the
+//! identifier a client has, and a client that holds a name goes on to read it back under
+//! that name — observed of this slice's clients, and of the form type references they build
+//! out of the names they registered, which is why
 //! [`crate::state::ComAmazonawsGlueAwsglueState::asset_type_by_reference`] and its form
 //! type counterpart are one shared resolution rather than two. Read-only: the record is
-//! projected out and nothing is written, so what a later caller sees is what the last put
-//! stored. An identifier this account holds no asset type under is refused with the
+//! projected out and nothing is written, so what a later caller sees is what the catalog
+//! holds. An identifier this account holds no asset type under is refused with the
 //! modelled `EntityNotFoundException`.
 //!
 //! ## Shape of an operation

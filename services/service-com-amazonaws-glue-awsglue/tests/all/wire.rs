@@ -236,14 +236,61 @@ pub fn constraint_message(body: &Value) -> String {
         .to_string()
 }
 
-/// The `Id` a READ of the business-catalog asset type registered under `name` reports: the
-/// catalog-qualified form `glue_<accountId>::<name>`, where the put that registered it
-/// reports the bare `name`.
+/// The `Id` a READ of the business-catalog asset type defined under `name` reports: the
+/// catalog-qualified form `glue_<accountId>::<name>`, where the record's own identity is the
+/// bare `name`.
 ///
 /// One copy, shared: every suite that reads an asset type back expects the same form, and
 /// both forms address the record.
 pub fn qualified_asset_type_id(name: &str) -> String {
     format!("glue_{ACCOUNT_ID}::{name}")
+}
+
+/// The `PutAsset`/`PutAttachment` body for a row written in the spelling a READ of the asset
+/// reports: the asset type under `AssetTypeId` and each form's form type under `FormTypeId`.
+///
+/// The WRITE takes the same two values under the names its own input shapes give them —
+/// `PutAssetRequest$AssetTypeIdentifier`, `AssetFormInput$FormTypeIdentifier` and
+/// `PutAttachmentRequest$FormTypeIdentifier` — while every read reports them as
+/// `AssetTypeId` and `AssetFormEntry$FormTypeId`
+/// (`smithy_query(query="shape", shape="AssetFormInput,AssetFormEntry")`). A suite writes one
+/// row and asserts the read against it, so this is the ONE place the request's own spelling
+/// is put on it; a member the row already states in the request's spelling is left alone.
+pub fn written_as_reported(row: &Value) -> Value {
+    let Value::Object(members) = row else {
+        return row.clone();
+    };
+    let mut request = serde_json::Map::new();
+    for (key, value) in members {
+        match key.as_str() {
+            "AssetTypeId" => {
+                request.insert("AssetTypeIdentifier".to_string(), value.clone());
+            }
+            "FormTypeId" => {
+                request.insert("FormTypeIdentifier".to_string(), value.clone());
+            }
+            "Forms" => {
+                request.insert("Forms".to_string(), forms_written_as_reported(value));
+            }
+            other => {
+                request.insert(other.to_string(), value.clone());
+            }
+        }
+    }
+    Value::Object(request)
+}
+
+/// The `Forms` map of such a row, with every entry's `FormTypeId` put under the name the
+/// input shape gives it ([`written_as_reported`]).
+fn forms_written_as_reported(forms: &Value) -> Value {
+    let Value::Object(entries) = forms else {
+        return forms.clone();
+    };
+    let mut written = serde_json::Map::new();
+    for (form_name, entry) in entries {
+        written.insert(form_name.clone(), written_as_reported(entry));
+    }
+    Value::Object(written)
 }
 
 /// Assert that `form` is the catalog's OWN form on the asset `read` reports: it names the

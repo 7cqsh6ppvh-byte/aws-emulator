@@ -90,6 +90,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-glue-awsglue.json");
 #[smithy_macros::operation_error("com.amazonaws.glue#GetDataCatalogExportConfiguration")]
 #[derive(Debug)]
 pub enum GetDataCatalogExportConfigurationErrorModeled {
+    AccessDeniedException(AccessDeniedException),
     EntityNotFoundException(EntityNotFoundException),
     InternalServiceException(InternalServiceException),
     InvalidInputException(InvalidInputException),
@@ -175,15 +176,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // that is not there.
         let s3_table_bucket_arn = crate::state::export_table_bucket_arn(&*self.engine, &region);
 
-        // Reporting only: the record is read as the last write left it, and the status is
-        // derived from the due instant stored on it, so two reads of an unchanged
-        // configuration differ in nothing but that derived status.
+        // Reporting only: the record is read as the last write left it, and each export's
+        // status is derived from the due instant stored on it, so two reads of an unchanged
+        // configuration differ in nothing but those derived statuses.
         let store = state.lock();
         Ok(store
             .data_catalog_export_configuration(&catalog_id)
             .map_or_else(
-                crate::state::unconfigured_data_catalog_export,
-                |configuration| configuration.to_output(now, s3_table_bucket_arn),
+                || crate::state::unconfigured_data_catalog_export(s3_table_bucket_arn.clone()),
+                |configuration| configuration.to_output(now, s3_table_bucket_arn.clone()),
             ))
     }
 }

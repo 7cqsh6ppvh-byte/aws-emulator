@@ -21,7 +21,7 @@
 //! refused value sits in the request, whether the entities it names exist, which member or
 //! optimizer type is in play, which operation of a surface asks, and how a reference misses.
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok, ACCOUNT_ID};
@@ -1027,72 +1027,50 @@ async fn a_duplicate_trigger_create_is_a_mismatch_only_when_the_definition_diffe
 // The business catalog's JSON-wrapped refusals
 // ---------------------------------------------------------------------------
 
-/// A `Forms` map sending every `(form name, form type identifier)` pair.
-fn forms(entries: &[(&str, &str)]) -> Value {
-    let mut map = Map::new();
-    for (form_name, form_type_identifier) in entries {
-        map.insert(
-            (*form_name).to_string(),
-            json!({ "FormTypeIdentifier": form_type_identifier }),
-        );
-    }
-    Value::Object(map)
-}
-
-/// `GetAssetType` for an identifier this account holds no asset type under is
+/// `GetAssetType` for an identifier this catalog defines no asset type under is
 /// `EntityNotFoundException` whose `Message` is a JSON DOCUMENT carrying the sentence under
 /// a `Message` key — the way every refusal of this surface is put on the wire, so a client
 /// that parses `Message` as JSON reads the sentence.
 ///
-/// The rows differ along how the identifier misses: never registered, the name of an asset
-/// type that was deleted, the identifier the catalog minted for it, a recased name, and a
-/// name that only prefixes a stored one.
+/// The rows differ along how the identifier misses: never defined, the name of an asset type
+/// the store no longer holds, a recased name, a name that only prefixes a defined one, and
+/// one with a character too many. The catalog's asset types are seeded into the store,
+/// because the model binds no operation that writes one (see `crate::asset_types`).
 #[tokio::test]
 async fn the_asset_type_miss_is_a_json_document_naming_the_identifier() {
-    let router = emulator();
-    let form = ok(
-        &router,
-        "PutFormType",
-        &json!({ "Name": "ClassForm", "Schema": "structure ClassForm { a: String }" }),
-    )
-    .await;
-    let form_id = form["Id"].as_str().expect("PutFormType reports an Id");
-    let entries = forms(&[("details", form_id)]);
+    let engine: std::sync::Arc<engine::InMemoryEngine> =
+        std::sync::Arc::new(engine::InMemoryEngine::new());
+    let router = crate::wire::emulator_on(std::sync::Arc::clone(&engine));
 
     // An asset type that is kept, so each row below is about the identifier it names and
     // not about an empty namespace.
-    ok(
-        &router,
-        "PutAssetType",
-        &json!({ "Name": "KeptAssetType", "Forms": entries }),
-    )
-    .await;
-    // One that is registered and then deleted, so a row names an address that WAS live.
-    let gone = ok(
-        &router,
-        "PutAssetType",
-        &json!({ "Name": "GoneAssetType", "Forms": entries }),
-    )
-    .await;
-    let gone_id = gone["Id"]
-        .as_str()
-        .expect("PutAssetType reports an Id")
-        .to_string();
-    ok(
-        &router,
-        "DeleteAssetType",
-        &json!({ "Identifier": "GoneAssetType" }),
-    )
-    .await;
+    {
+        let state = engine
+            .state::<service_com_amazonaws_glue_awsglue::state::ComAmazonawsGlueAwsglueState>();
+        let mut store = state.lock();
+        for name in ["KeptAssetType", "GoneAssetType"] {
+            store.asset_types.insert(
+                name.to_string(),
+                service_com_amazonaws_glue_awsglue::state::AssetTypeEntry::new(
+                    name.to_string(),
+                    std::collections::BTreeMap::new(),
+                ),
+            );
+        }
+        // One the store no longer holds, so a row names an address that WAS live.
+        store.asset_types.remove("GoneAssetType");
+    }
 
     let rows: Vec<(&str, String)> = vec![
-        ("never registered", "NoSuchAssetType".to_string()),
-        ("a deleted asset type, by name", "GoneAssetType".to_string()),
-        ("a deleted asset type, by its minted id", gone_id),
-        ("a stored name recased", "KEPTASSETTYPE".to_string()),
-        ("a prefix of a stored name", "KeptAssetTyp".to_string()),
+        ("never defined", "NoSuchAssetType".to_string()),
         (
-            "a stored name with one more character",
+            "an asset type the store no longer holds",
+            "GoneAssetType".to_string(),
+        ),
+        ("a defined name recased", "KEPTASSETTYPE".to_string()),
+        ("a prefix of a defined name", "KeptAssetTyp".to_string()),
+        (
+            "a defined name with one more character",
             "KeptAssetTypes".to_string(),
         ),
     ];
@@ -1114,8 +1092,9 @@ async fn the_asset_type_miss_is_a_json_document_naming_the_identifier() {
         );
         // The wording is a document a client can parse, not a sentence that merely looks
         // like one.
-        let parsed: Value = serde_json::from_str(&message)
-            .unwrap_or_else(|error| panic!("case {case}: Message must be JSON ({error}): {message}"));
+        let parsed: Value = serde_json::from_str(&message).unwrap_or_else(|error| {
+            panic!("case {case}: Message must be JSON ({error}): {message}")
+        });
         assert_eq!(
             parsed["Message"].as_str(),
             Some(format!("Asset type {identifier} not found.").as_str()),
@@ -1134,6 +1113,6 @@ async fn the_asset_type_miss_is_a_json_document_naming_the_identifier() {
     assert_eq!(
         read["Name"].as_str(),
         Some("KeptAssetType"),
-        "case the stored asset type: a refused read must change nothing, got {read}"
+        "case the defined asset type: a refused read must change nothing, got {read}"
     );
 }

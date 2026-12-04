@@ -24,9 +24,9 @@ pub struct DisassociateGlossaryTermsInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#DisassociateGlossaryTermsResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct DisassociateGlossaryTermsOutput {
-    pub asset_identifier: Option<String>,
+    pub asset_id: Option<String>,
     pub iterable_form_name: Option<String>,
-    pub item_identifier: Option<String>,
+    pub item_id: Option<String>,
     pub glossary_terms: Option<Vec<String>>,
 }
 

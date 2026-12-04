@@ -281,7 +281,7 @@ async fn terms_associate_with_a_catalog_table() {
             )
             .await;
             assert_eq!(
-                answered.get("AssetIdentifier").and_then(Value::as_str),
+                answered.get("AssetId").and_then(Value::as_str),
                 Some(identifier.as_str()),
                 "case {case}: the association must name the asset it wrote to, got {answered}"
             );
@@ -339,7 +339,7 @@ async fn terms_disassociate_from_a_catalog_table() {
         Removal {
             case: "an id the table does not carry, which removes nothing",
             start: vec![first.clone()],
-            removed: vec!["no-such-term".to_string()],
+            removed: vec!["nosuchterm".to_string()],
             expected: vec![first.clone()],
         },
         Removal {
@@ -385,7 +385,7 @@ async fn terms_disassociate_from_a_catalog_table() {
             row.expected
         );
         assert_eq!(
-            answered.get("AssetIdentifier").and_then(Value::as_str),
+            answered.get("AssetId").and_then(Value::as_str),
             Some(identifier.as_str()),
             "case {case}: the disassociation must name the asset it wrote to, got {answered}"
         );
@@ -522,7 +522,7 @@ async fn an_association_with_an_unresolvable_reference_is_refused() {
         (
             "one held term beside one that resolves to nothing",
             guarded.clone(),
-            vec![held.clone(), "no-such-term".to_string()],
+            vec![held.clone(), "nosuchterm".to_string()],
             "InvalidInputException",
         ),
     ];
