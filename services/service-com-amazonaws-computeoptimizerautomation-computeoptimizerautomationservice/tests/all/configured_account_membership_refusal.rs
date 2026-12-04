@@ -205,11 +205,15 @@ async fn a_configured_account_is_refused_by_both_membership_operations() {
             vec![MEMBER_A, MEMBER_C, MEMBER_B],
             Some(MEMBER_C),
         ),
+        // The calling account carries no configuration of its own — it is the
+        // management account this emulator serves, which an organization
+        // enrollment configuration can't be created for — so it is named here
+        // BESIDE a configured account: the refusal is about that one.
         (
-            "the-calling-account",
-            vec![caller_id],
-            vec![caller_id],
-            Some(caller_id),
+            "the-calling-account-beside-a-configured-account",
+            vec![MEMBER_A],
+            vec![caller_id, MEMBER_A],
+            Some(MEMBER_A),
         ),
         (
             "no-configured-account-named",

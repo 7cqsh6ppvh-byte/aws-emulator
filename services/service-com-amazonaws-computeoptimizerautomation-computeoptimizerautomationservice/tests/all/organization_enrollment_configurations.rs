@@ -25,9 +25,11 @@
 //! through the same [`MultiServiceRouter`](smithy_server_runtime::MultiServiceRouter)
 //! the emulator binary mounts — using the harness `automation_rule_lifecycle`
 //! owns. The cases about the organization HIERARCHY (an OU inheriting from its
-//! parent, the refusal of a configuration on the management account) need the
-//! Organizations control plane mounted beside this one, so they live in the
-//! cross-service suite `compute_optimizer_organization_enrollment_hierarchy`.
+//! parent) need the Organizations control plane mounted beside this one, so they
+//! live in the cross-service suite
+//! `compute_optimizer_organization_enrollment_hierarchy`; the refusal of a target
+//! naming the management account is
+//! [`crate::management_account_enrollment_target`]'s.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizerautomation_computeoptimizerautomationservice::state;
@@ -148,7 +150,14 @@ fn listed_configuration(listed: &[Value], target_id: &str) -> Option<Value> {
 
 /// The `AccountInfo` `ListAccounts` reports for `account_id` — the second,
 /// independent reader of the effective organization rule mode.
-async fn listed_account(router: &MultiServiceRouter, account_id: &str, case: &str) -> Value {
+///
+/// `pub(crate)` so the sibling suites about that mode read it through this one
+/// walk rather than growing a copy of it.
+pub(crate) async fn listed_account(
+    router: &MultiServiceRouter,
+    account_id: &str,
+    case: &str,
+) -> Value {
     let mut token: Option<String> = None;
     loop {
         let mut request = json!({});
@@ -763,9 +772,9 @@ async fn a_put_naming_no_configuration_is_refused_and_stores_nothing() {
     }
 }
 
-/// One row of the caller's own-enrollment table: the case name, the mode a put
-/// configured for the caller (or none), and the mode, source type and source
-/// target the readers must then report.
+/// One row of the caller's own-enrollment table: the case name, the membership
+/// call that sets a mode on the caller's own account (or none), and the mode,
+/// source type and source target the readers must then report.
 type OwnEnrollmentRow<'a> = (
     &'a str,
     Option<&'a str>,
@@ -779,42 +788,49 @@ type OwnEnrollmentRow<'a> = (
 /// `organizationEnrollmentConfigurationStatus` for an account that is in no
 /// organization — the member "is omitted for management accounts and accounts
 /// that aren't in an organization".
+///
+/// No row stores a CONFIGURATION on the caller's own account: that account is the
+/// management account this emulator serves, and "Organization enrollment
+/// configurations can't be created for the management account", which the last
+/// assertion here pins — so the modes it reports are the one set on the account
+/// itself (`Direct`) and the default.
 #[tokio::test]
 async fn the_callers_own_enrollment_read_reports_the_effective_mode() {
     let (router, _engine) = emulator_with_engine();
     let caller = state::caller_account_id();
 
-    // (case, what is stored for the caller, the mode and source it must report).
+    // (case, the membership call that sets the caller's own mode, the mode and
+    // source it must report).
     let rows: Vec<OwnEnrollmentRow<'_>> = vec![
         (
-            "nothing-configured",
+            "nothing-set",
             None,
             state::ORGANIZATION_RULE_MODE_NONE_ALLOWED,
             SOURCE_DEFAULT,
             None,
         ),
         (
-            "configured-any-allowed",
-            Some(RULE_MODES[0]),
+            "associated-any-allowed",
+            Some("AssociateAccounts"),
             RULE_MODES[0],
-            SOURCE_APPLIED,
-            Some(caller.as_str()),
+            SOURCE_DIRECT,
+            None,
         ),
         (
-            "configured-none-allowed",
-            Some(RULE_MODES[1]),
+            "disassociated-none-allowed",
+            Some("DisassociateAccounts"),
             RULE_MODES[1],
-            SOURCE_APPLIED,
-            Some(caller.as_str()),
+            SOURCE_DIRECT,
+            None,
         ),
     ];
 
-    for (case, configured, mode, source_type, source_target_id) in rows {
-        if let Some(configured) = configured {
+    for (case, membership, mode, source_type, source_target_id) in rows {
+        if let Some(membership) = membership {
             call_ok(
                 &router,
-                "PutOrganizationEnrollmentConfiguration",
-                &put_request(&account_target(&caller), configured),
+                membership,
+                &json!({"accountIds": [caller.clone()]}),
                 case,
             )
             .await;
@@ -841,6 +857,22 @@ async fn the_callers_own_enrollment_read_reports_the_effective_mode() {
             case,
         );
     }
+
+    // The one source no call can supply for this account: a configuration on it.
+    // The put naming the management account is refused, so `Applied` never
+    // appears above — the refusal itself is pinned by
+    // `crate::management_account_enrollment_target`.
+    assert_refused(
+        call(
+            &router,
+            "PutOrganizationEnrollmentConfiguration",
+            &put_request(&account_target(&caller), RULE_MODES[0]),
+        )
+        .await,
+        400,
+        "InvalidParameterValueException",
+        "configuring-the-callers-own-account",
+    );
 }
 
 /// A replayed `clientToken` makes the put and the delete idempotent, the same

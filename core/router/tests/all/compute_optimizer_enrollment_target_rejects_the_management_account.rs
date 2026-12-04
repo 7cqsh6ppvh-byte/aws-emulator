@@ -3,23 +3,26 @@
 //! The ORGANIZATION TARGET of Compute Optimizer Automation's organization enrollment
 //! configurations, against the management account AWS Organizations records.
 //!
-//! RULE: a request whose `OrganizationTarget` names the account the organization records as
-//! its management account is refused with the modelled 400
-//! `InvalidParameterValueException` naming that target, on EVERY operation that carries one
-//! — "The management account can't be specified as an account target", and its `accountId`
-//! member adds "You can't specify the management account"
-//! (`smithy_query(query="shape",shape="OrganizationTarget")`) — and the refusal happens
-//! before anything is read or written, so it stores no configuration, removes none and
-//! consumes no client token. Which account that is belongs to AWS Organizations: while the
-//! caller is in no organization no account is the management account, so the same requests
-//! are served.
+//! RULE: a request whose `OrganizationTarget` names the organization's management account
+//! is refused with the modelled 400 `InvalidParameterValueException` naming that target, on
+//! EVERY operation that carries one — "The management account can't be specified as an
+//! account target", and its `accountId` member adds "You can't specify the management
+//! account" (`smithy_query(query="shape",shape="OrganizationTarget")`) — and the refusal
+//! happens before anything is read or written, so it stores no configuration, removes none
+//! and consumes no client token. The account this emulator serves is that management
+//! account, which `CreateOrganization` makes the master account of the organization it
+//! creates, so recording the organization does not change which target is refused; the
+//! master account Organizations records is refused whichever account it names, and every
+//! other target is served.
 //!
-//! Only a cross-service suite can pin this: the management account is a record the
-//! Organizations control plane owns (`DescribeOrganization$Organization$MasterAccountId`),
-//! while the target validation and the configuration store are Compute Optimizer
-//! Automation's. Both services are mounted on ONE engine, exactly as
-//! `core/router/src/lib.rs` mounts them, and every assertion goes over the wire each
-//! service publishes.
+//! Only a cross-service suite can pin the Organizations half of that: the master account is
+//! a record the Organizations control plane owns
+//! (`DescribeOrganization$Organization$MasterAccountId`), while the target validation and
+//! the configuration store are Compute Optimizer Automation's. Both services are mounted on
+//! ONE engine, exactly as `core/router/src/lib.rs` mounts them, and every assertion goes
+//! over the wire each service publishes. The refusal with that control plane absent is the
+//! Compute Optimizer Automation crate's own suite
+//! (`management_account_enrollment_target`).
 //!
 //! The rows span what the rule generalises over: both operations that carry an
 //! `OrganizationTarget` (the put and the delete), both union members (`accountId` and
@@ -468,30 +471,52 @@ async fn a_refused_delete_consumes_no_client_token_and_removes_no_configuration(
     );
 }
 
-/// Which account is the management account belongs to AWS Organizations: while the caller
-/// is in no organization, no account is, so the very same target is served; once the
-/// organization records it, both operations refuse it — and the configuration stored
-/// earlier survives the refused delete.
+/// The account this emulator serves is the organization's management account whether or not
+/// Organizations records the organization yet: both operations refuse that target before the
+/// organization exists and after it does, while another account's is served either way.
+///
+/// Every operation of Compute Optimizer Automation is served as that account's own
+/// management-account call — none of them refuses a caller for not being the management
+/// account — and `CreateOrganization` makes exactly that account the master account of the
+/// organization it creates, which is read back off Organizations here rather than assumed.
 #[tokio::test]
-async fn no_account_is_the_management_account_before_the_organization_exists() {
+async fn the_account_this_emulator_serves_is_the_management_account_before_the_organization_exists()
+{
     let emulator = Emulator::mounted().await;
-    // The account the emulator presents, which `CreateOrganization` makes the management
-    // account of the organization it creates — asserted below rather than assumed.
     let account = engine::emulator_account_id().to_string();
     let target = json!({"accountId": account.clone()});
+    // An `AccountId` (`^[0-9]{12}$`) that is not the account the emulator serves, so no
+    // record anywhere makes it a management account.
+    let other = "111111111111";
 
-    assert_served(
+    assert_target_refused(
         &emulator.delete(&target, Some("before-the-organization")).await,
+        &account,
         "delete-before-the-organization",
     );
-    assert_served(
+    assert_target_refused(
         &emulator.put(&target, NONE_ALLOWED).await,
+        &account,
         "put-before-the-organization",
     );
+    assert!(
+        emulator
+            .stored_target_ids("before-the-organization")
+            .await
+            .is_empty(),
+        "case \"before-the-organization\": the refused put stored no configuration"
+    );
+
+    // Another account is no organization's management account, so the same request naming
+    // it is served and its configuration is stored.
+    assert_served(
+        &emulator.put(&json!({"accountId": other}), ANY_ALLOWED).await,
+        "put-for-another-account",
+    );
     assert_eq!(
-        emulator.stored_target_ids("before-the-organization").await,
-        vec![account.clone()],
-        "case \"before-the-organization\": the served put stored the configuration"
+        emulator.stored_target_ids("put-for-another-account").await,
+        vec![other.to_string()],
+        "case \"put-for-another-account\": the served put stored the configuration"
     );
 
     emulator
@@ -504,6 +529,8 @@ async fn no_account_is_the_management_account_before_the_organization_exists() {
          account"
     );
 
+    // Recording the organization changes nothing: the same target is still refused, and the
+    // configuration stored earlier survives the refused delete.
     assert_target_refused(
         &emulator.put(&target, ANY_ALLOWED).await,
         &account,
@@ -516,7 +543,7 @@ async fn no_account_is_the_management_account_before_the_organization_exists() {
     );
     assert_eq!(
         emulator.stored_target_ids("after-the-organization").await,
-        vec![account.clone()],
+        vec![other.to_string()],
         "case \"after-the-organization\": the refused delete removed nothing and the \
          refused put stored nothing"
     );

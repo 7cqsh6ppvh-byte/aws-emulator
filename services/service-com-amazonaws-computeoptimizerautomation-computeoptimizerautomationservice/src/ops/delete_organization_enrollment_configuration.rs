@@ -199,8 +199,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the rule the `OrganizationTarget` union states for every operation
         // that carries one, so a request naming it is refused here BEFORE the
         // client-token ledger and the store are reached, exactly as the sibling
-        // put refuses it. Which account is the management account is read from
-        // the Organizations store rather than assumed here.
+        // put refuses it. Which account that is holds whether or not an
+        // organization is recorded yet
+        // (`crate::state::OrganizationHierarchy::is_management_account`).
         let hierarchy = crate::state::OrganizationHierarchy::read(&*self.engine);
         if hierarchy.is_management_account(&target_id) {
             return Err(invalid_parameter(

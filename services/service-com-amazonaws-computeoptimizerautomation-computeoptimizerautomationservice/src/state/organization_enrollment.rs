@@ -29,7 +29,8 @@ use std::collections::BTreeMap;
 use service_com_amazonaws_organizations_awsorganizationsv20161128::state as organizations_state;
 
 use super::{
-    canonical_membership, ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
+    caller_account_id, canonical_membership,
+    ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState,
     ORGANIZATION_RULE_MODE_NONE_ALLOWED,
 };
 use crate::ops::types::{
@@ -193,14 +194,20 @@ impl EffectiveRuleMode {
 ///
 /// Empty (`root_id` and `management_account_id` absent, no OUs, no accounts)
 /// while that store holds no organization, which is the state an account that
-/// has never called `organizations:CreateOrganization` is in.
+/// has never called `organizations:CreateOrganization` is in. Which account is
+/// the MANAGEMENT account is not read off that emptiness, because this emulator
+/// serves one account and this service serves it as the management account
+/// whether or not an organization is recorded yet
+/// ([`Self::is_management_account`]).
 #[derive(Debug, Clone, Default)]
 pub struct OrganizationHierarchy {
     /// The organization root's id, or `None` while this account is in no
     /// organization.
     pub root_id: Option<String>,
-    /// The organization's management account id — its master account — or
-    /// `None` while there is no organization.
+    /// The master account the Organizations store records for the organization,
+    /// or `None` while that store holds none. Ask
+    /// [`Self::is_management_account`] rather than this field: the account this
+    /// emulator serves is the management account either way.
     pub management_account_id: Option<String>,
     /// Every OU id -> the root id or OU id it hangs under, in ascending OU id
     /// order.
@@ -268,9 +275,24 @@ impl OrganizationHierarchy {
         self.account_parents.contains_key(account_id)
     }
 
-    /// Is `account_id` this organization's management account?
+    /// Is `account_id` the organization's management account?
+    ///
+    /// Answered WITHOUT making the fact conditional on the Organizations store
+    /// holding an organization: the account this emulator serves
+    /// ([`caller_account_id`]) is the organization's management account for
+    /// every operation of this service — the association and listing operations
+    /// are served as that account's own calls, which is why none of them can
+    /// refuse a caller for not being it — and `organizations:CreateOrganization`
+    /// makes exactly that account the master account of the organization it
+    /// creates. So it is the management account while that store holds no
+    /// organization too, and it stays one once the store holds one.
+    ///
+    /// The master account the store DOES record is a management account as well,
+    /// whichever account it names: that record is the organization's own answer
+    /// to who manages it ([`Self::read`]).
     pub fn is_management_account(&self, account_id: &str) -> bool {
-        self.management_account_id.as_deref() == Some(account_id)
+        account_id == caller_account_id()
+            || self.management_account_id.as_deref() == Some(account_id)
     }
 
     /// The nodes above `id`, CLOSEST PARENT FIRST and ending at the root: the
