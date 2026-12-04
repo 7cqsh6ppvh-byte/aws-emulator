@@ -472,14 +472,16 @@ pub fn maintenance_window_refusal(value: &str) -> Option<String> {
 /// due instant out) is still reported, and still gated, as that status.
 pub const CLUSTER_TRANSITION: Duration = Duration::from_secs(3);
 
-/// How long a snapshot stays in the status the call that started the work
-/// returned — `creating` after a create or a copy before the clock owes it
-/// `available`, and `deleting` after a delete before the clock owes its removal.
+/// How long a snapshot stays `creating` after the call that TAKES it, and
+/// `restoring` while a cache is being created from it.
 ///
-/// The same span, for the same reason, as [`CLUSTER_TRANSITION`]: a client that
-/// takes a snapshot and acts on it — or on the cluster it was taken of — straight
-/// away meets it still in its transient status, so the refusals that phase carries
-/// are reachable, and a client waiting for it to settle converges in one poll.
+/// The same span, for the same reason, as [`CLUSTER_TRANSITION`] — and the SAME
+/// span the source spends in `snapshotting`, because the two are one piece of
+/// work: a client that takes a snapshot and acts on it, or on the cluster it was
+/// taken of, straight away meets both still in their transient status, so the
+/// refusals that phase carries are reachable. A snapshot change that holds no
+/// other resource up is owed its settled state from its own call instead
+/// ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]).
 pub const SNAPSHOT_TRANSITION: Duration = CLUSTER_TRANSITION;
 
 /// How long the TEARDOWN a `DeleteReplicationGroup` began takes: the span the group and the

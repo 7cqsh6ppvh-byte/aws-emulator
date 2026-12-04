@@ -88,3 +88,29 @@ Cause 2 (elasticache.snapshot-of-a-single-node-cluster-copies-and-deletes):
    Observed today: the check never reaches any of steps 2-6's assertions — `Check timed out after 60.0s`.
 
 Re-replay both checks in trace_ids to confirm: elasticache.e2e-cluster-snapshot-restore-data-persists and elasticache.snapshot-of-a-single-node-cluster-copies-and-deletes.
+
+## Resolution (Cause 2 fixed; Cause 1 declined — the poll cadence of three REQUIRED windows, not a withheld answer)
+
+Cause 2 is fixed and the check now PASSES on re-replay. A snapshot change this service has
+already carried out when its call returns — a COPY of a stored snapshot, and the REMOVAL a
+`DeleteSnapshot` begins — is now owed its settled state from that call: the call still answers
+`creating` / `deleting`, and the very next call reports the record as it then stands, so the
+copy and the two delete stages cost a polling client no interval at all. The snapshot being
+TAKEN keeps the service's transition span, because its source cluster is `snapshotting` for
+exactly that span and that status is what a delete of the cluster (and of the replication
+group it belongs to) is refused in; settling the snapshot ahead of its source would hand a
+client that polled the snapshot to `available` a cluster that then refuses the delete.
+
+Cause 1 is declined. No call in its flow is refused or unimplemented, and every property it
+would assert is already served and pinned by
+`tests/all/snapshot_restore_round_trip_convergence_bound.rs`, which drives the same recorded
+flow — a key written over RESP at the published endpoint, a snapshot taken, the cluster torn
+down until it stops resolving, a cluster created with `SnapshotName` and the key read back —
+and bounds every stage at ONE read past its due instant. What remains is the replayed client's
+cadence: that check waits on THREE cache-cluster windows (a create, a teardown, a second
+create) at `interval_s=20`, and each window is one AWS records and other checks of this suite
+assert (see `20261202T174200Z-elasticache-transient-lifecycle-windows-are-still-unobservable-7.md`:
+the read after a create must report `creating`, the read after a delete `deleting`). A window a
+client's first read must observe costs that client one whole poll interval, so those three
+legs cost 60 s whatever this emulator answers, against a 60 s per-check ceiling. The model
+states no timing, so no budget is a modelled requirement; the modelled statuses are.

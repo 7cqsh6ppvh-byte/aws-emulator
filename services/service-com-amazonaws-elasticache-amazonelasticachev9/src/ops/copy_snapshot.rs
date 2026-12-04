@@ -342,9 +342,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A copy is NOT ready: it answers `creating`, and the clock owes it
-        // `available` once the transition span has passed. The response is read
-        // back out of the store, so it reports the persisted record.
+        // A copy is NOT ready to the call that makes it: it answers `creating`,
+        // and the clock owes it `available` from this same call, because
+        // everything it holds was taken from the stored source record here and
+        // nothing is left outstanding (`SNAPSHOT_CHANGE_DONE_IN_CALL`). The
+        // response is read back out of the store, so it reports the persisted
+        // record.
         Ok(CopySnapshotOutput {
             snapshot: Some(store.insert_snapshot(copy).to_modeled(true)),
         })

@@ -10,6 +10,28 @@ use super::*;
 /// [`STATUS_AVAILABLE`].
 pub const SNAPSHOT_STATUS_RESTORING: &str = "restoring";
 
+/// How long a snapshot change this emulator has ALREADY carried out stays in the
+/// transient status the call that asked for it answered with: that call's own
+/// instant, and nothing past it.
+///
+/// A transient phase is held past the call that started the work
+/// ([`SNAPSHOT_TRANSITION`]) so the refusals ElastiCache serves while that work is
+/// in flight stay reachable, and that is what the span of a snapshot being TAKEN
+/// is for: its source cluster is `snapshotting` for exactly that span, and that
+/// status is what a delete or a modify of the cluster — and a delete of the
+/// replication group the cluster belongs to — is refused in.
+///
+/// A COPY of a stored snapshot and the REMOVAL a `DeleteSnapshot` begins hold no
+/// other resource up: the copy is taken from the stored record inside the call
+/// that asks for it ([`SnapshotRecord::copy_to`]), and a delete "immediately
+/// begins deleting the snapshot". Both are therefore owed their settled state
+/// from the call that answered them — that call still answers with the transient
+/// status it put the record in, and the NEXT call, which is a client's first poll
+/// whatever its cadence, reports the record as it then stands rather than costing
+/// that client a whole polling interval for a change this service has nothing
+/// left to do about.
+pub const SNAPSHOT_CHANGE_DONE_IN_CALL: Duration = Duration::ZERO;
+
 /// What a `DescribeSnapshots` naming BOTH `ReplicationGroupId` and
 /// `CacheClusterId` is refused with.
 ///
@@ -224,13 +246,18 @@ impl SnapshotRecord {
     /// `SnapshotSource` was: copying an automated backup is how the ElastiCache
     /// User Guide has a caller keep it past its retention limit, and a manual
     /// snapshot is the one that "does not expire".
+    ///
+    /// The copy answers `creating` to the call that makes it and is owed
+    /// `available` from that same call ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]): every
+    /// byte it holds was taken from the stored source record here, so there is
+    /// nothing outstanding for a later call to wait on.
     pub fn copy_to(&self, new: SnapshotCopy) -> SnapshotRecord {
         SnapshotRecord {
             arn: snapshot_arn(&new.region, &new.target_snapshot_name),
             snapshot_name: new.target_snapshot_name,
             status: STATUS_CREATING.to_string(),
             pending_status: Some(PendingTransition {
-                due: new.now + SNAPSHOT_TRANSITION,
+                due: new.now + SNAPSHOT_CHANGE_DONE_IN_CALL,
                 status: STATUS_AVAILABLE.to_string(),
             }),
             // The copy is its own resource: whatever the source's deletion
@@ -292,19 +319,22 @@ impl SnapshotRecord {
     }
 
     /// Put this snapshot into [`STATUS_DELETING`] and let the clock owe its
-    /// removal [`SNAPSHOT_TRANSITION`] later.
+    /// removal from the call that asked for it.
     ///
     /// `DeleteSnapshot` documents exactly this: "When you receive a successful
     /// response from this operation, ElastiCache immediately begins deleting the
     /// snapshot; you cannot cancel or revert this operation" — so the record is
-    /// still there, reporting `deleting`, and the removal is what the clock
-    /// materialises ([`ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_snapshots`]).
-    /// Any status change that was still pending is dropped: a snapshot that is
-    /// going away is not owed `available` any more.
+    /// still there for the call that asked, reporting `deleting`, and the removal
+    /// is what the clock materialises
+    /// ([`ComAmazonawsElasticacheAmazonelasticachev9State::purge_deleted_snapshots`]),
+    /// owed from that call ([`SNAPSHOT_CHANGE_DONE_IN_CALL`]) because nothing is
+    /// left for a later one to wait on. Any status change that was still pending
+    /// is dropped: a snapshot that is going away is not owed `available` any
+    /// more.
     pub fn begin_deletion(&mut self, now: SystemTime) {
         self.status = STATUS_DELETING.to_string();
         self.pending_status = None;
-        self.pending_removal = Some(now + SNAPSHOT_TRANSITION);
+        self.pending_removal = Some(now + SNAPSHOT_CHANGE_DONE_IN_CALL);
     }
 
     /// This record as the modelled `Snapshot`.
