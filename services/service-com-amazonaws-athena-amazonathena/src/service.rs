@@ -106,6 +106,12 @@ pub(crate) mod session_connection;
 /// file.
 pub(crate) mod rpc_wire_form;
 
+/// The WIRING of that form onto this service's definition — that the definition the router is
+/// handed is the one serving it. See the module docs of that file: nothing about any handler
+/// says so, and a dropped wrapper is how every operation of this service came to be
+/// unreachable once.
+pub(crate) mod rpc_wire;
+
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
