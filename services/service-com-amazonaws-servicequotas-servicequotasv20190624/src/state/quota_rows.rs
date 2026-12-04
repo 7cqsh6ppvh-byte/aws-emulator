@@ -2883,6 +2883,14 @@ pub(super) fn glacier_quotas() -> Vec<QuotaRow> {
 /// `GetDatabases` and `UpdateDatabase` rates those bindings displaced name no code that
 /// listing states and are left to the default-quota-set gap.
 ///
+/// `L-ACAC12B6` is the same case for the concurrent data quality ruleset RECOMMENDATION
+/// runs of an account: that listing states the code publishes that plane rather than the
+/// `CreateCrawler` rate this catalog had bound to it, so the row carries the plane and the
+/// displaced rate, whose own code the listing does not state, is left to the gap. The
+/// plane's own figure and sentence are not stated, so the row carries the limit and the
+/// wording this service publishes for the CLASS, as its EVALUATION-run sibling
+/// (`L-C3952F6C`) carries them, and is replaced the moment its own figure can be sourced.
+///
 /// The quotas this catalog had served under those codes — the workflow and account-wide
 /// machine-learning-transform planes, the per-job job-concurrency plane, the
 /// schema-version plane, and the `GetTable`, `StartCrawler`, `BatchCreatePartition`,
@@ -3091,7 +3099,24 @@ pub(super) fn glue_quotas() -> Vec<QuotaRow> {
         quota("Max databases per catalog", 10_000.0)
             .code("L-A57B5BCE")
             .describe("The maximum number of databases per catalog."),
-        rate("L-ACAC12B6", "CreateCrawler", 10.0),
+        // The concurrent data quality ruleset RECOMMENDATION runs of an account, under the
+        // code the recorded listing binds that plane to: a counted concurrency plane rather
+        // than the `CreateCrawler` call rate this catalog had served under it, whose own
+        // code that listing does not state, so that rate is left to the default-quota-set
+        // gap. Its limit and its sentence are the ones this service publishes for the CLASS
+        // — the concurrent data-quality-ruleset runs of an account, as the EVALUATION-run
+        // plane published under `L-C3952F6C` carries them — rather than a figure or a
+        // wording chosen here, and the row is replaced the moment its own figure can be
+        // sourced.
+        quota(
+            "Max concurrent data quality ruleset recommendation runs per account",
+            50.0,
+        )
+        .code("L-ACAC12B6")
+        .describe(
+            "The maximum number of concurrent data quality ruleset recommendation runs in your \
+             account.",
+        ),
         rate("L-AD871090", "DeleteDatabase", 10.0).fixed(),
         quota(
             "The maximum number of concurrent materialized view refresh task runs.",

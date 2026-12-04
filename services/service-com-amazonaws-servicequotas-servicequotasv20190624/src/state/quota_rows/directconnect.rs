@@ -44,8 +44,8 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
         // resource planes below are: counted per resource, with the resource type that
         // plane applies to named and metered with the service's `AWS/Usage` resource count
         // over the window those counts are published over. The recorded listing states the
-        // whole metric block and the resource type; the sentence AWS publishes for the
-        // quota is not among the data available here, so the row carries none.
+        // whole metric block, the resource type and the sentence the service publishes for
+        // the quota.
         quota(
             "Public or private virtual interfaces per dedicated connection",
             50.0,
@@ -56,7 +56,11 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
         .counted_per_resource()
         .metric(directconnect_resource_count(
             "PublicOrPrivateVIFsPerDedicatedConnection",
-        )),
+        ))
+        .describe(
+            "The maximum number of private, or public interfaces per AWS Direct Connect \
+             dedicated connection.",
+        ),
         quota(
             "Private or public or transit virtual interfaces per hosted connection",
             1.0,
@@ -90,12 +94,42 @@ pub(in crate::state) fn directconnect_quotas() -> Vec<QuotaRow> {
         // The prefix plane of one transit gateway, which AWS publishes as a hard limit of
         // that gateway: a quota counted per resource, whose records name the EC2 transit
         // gateway type the plane applies to. The recorded listing states no window or
-        // usage metric for it, so the row carries neither.
+        // usage metric for it, so the row carries neither; it does state the sentence the
+        // service publishes for the quota, which names the direction the prefixes are
+        // advertised in.
         quota("Prefixes per transit gateway", 200.0)
             .code("L-A1004C93")
             .fixed()
             .adjustable_at(LEVEL_ALL, "AWS::EC2::TransitGateways")
+            .counted_per_resource()
+            .describe(
+                "The maximum number of prefixes per AWS Transit Gateway from AWS to on-premises \
+                 on a transit virtual interface.",
+            ),
+        // The VIRTUAL-INTERFACE planes of one LAG and of one Direct Connect gateway, under
+        // the codes the recorded listing binds them to and with the value, adjustability
+        // and resource type it reports for each: both are planes AWS publishes as hard
+        // limits OF the resource, so each row names that resource type and publishes the
+        // `RESOURCE` scope every record of it reports. The gateway plane is metered with
+        // the service's `AWS/Usage` resource count, which is what sets the five-minute
+        // window those counts are published over; the series that count is published under
+        // is the one this service's other metered gateway plane carries for the resources
+        // it counts (`L-FDE06981` below), spelled for the resources this one counts. The
+        // sentence AWS publishes for either quota is not among the data available here, so
+        // neither row carries one.
+        quota("Virtual interfaces per LAG", 54.0)
+            .code("L-59AD3548")
+            .fixed()
+            .adjustable_at(LEVEL_ALL, "AWS::DirectConnect::Lags")
             .counted_per_resource(),
+        quota("Virtual interfaces per Direct Connect gateway", 30.0)
+            .code("L-71C3BCCF")
+            .fixed()
+            .adjustable_at(LEVEL_ALL, "AWS::DirectConnect::Gateways")
+            .counted_per_resource()
+            .metric(directconnect_resource_count(
+                "VirtualInterfacesPerDirectConnectGateway",
+            )),
         // The virtual-private-gateway plane of one Direct Connect gateway, published the
         // same way as the LAG member plane above: a quota counted per resource, whose
         // record names the resource type that plane applies to and which is metered with

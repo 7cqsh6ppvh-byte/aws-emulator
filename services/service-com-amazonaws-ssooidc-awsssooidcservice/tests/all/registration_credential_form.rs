@@ -190,15 +190,17 @@ async fn every_client_secret_carries_the_protected_header_of_the_key_it_was_mint
                 "case {case:?}: a clientSecret another registration was already issued"
             );
 
-            // The two members are not one another's shape: the secret carries neither the
-            // id's prefix nor its Region tag, and it is the longer of the two.
-            assert!(
-                !client_secret.starts_with(CLIENT_ID_PREFIX),
-                "case {case:?}: the clientSecret has the clientId's prefix: {client_secret:?}"
-            );
+            // The two members are not one another's shape: the secret is not of the id's
+            // FORM — the prefix TOGETHER WITH the Region-tagged body, which is what makes
+            // an id an id and what `client_id_names_region` reads as a whole — and it is
+            // the longer of the two. The prefix on its own is one character of the
+            // base64url alphabet a secret may legitimately be drawn starting with, so
+            // asserting that character alone would refuse one secret in 64 for a reason
+            // that is not about the form.
             assert!(
                 !client_id_names_region(&client_secret, region),
-                "case {case:?}: the clientSecret carries the clientId's Region tag"
+                "case {case:?}: the clientSecret has the clientId's Region-tagged form: \
+                 {client_secret:?}"
             );
             assert!(
                 client_secret.len() > client_id.len(),

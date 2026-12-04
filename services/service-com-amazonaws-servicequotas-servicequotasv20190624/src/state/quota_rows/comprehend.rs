@@ -54,11 +54,13 @@ fn comprehend_active_jobs(code: &str, api_name: &str, jobs: f64) -> QuotaRow {
 /// SOURCE: AWS's published Service Quotas data for the `comprehend` service code (the
 /// "Amazon Comprehend endpoints and quotas" data of its Developer Guide), and the
 /// recorded default-quota listing of that code for which `QuotaCode` names which quota,
-/// for the value each publishes and for whether an increase can be requested for it: the
+/// for the value each publishes, for whether an increase can be requested for it and for
+/// the `Description` the service publishes under a code that listing states one for: the
 /// service publishes a per-operation throttle ([`comprehend_throttle`]) beside the number
-/// of jobs one operation may have running ([`comprehend_active_jobs`]) and the number of
-/// RESOURCES of a kind an account may have active at once. The rest of that
-/// listing's codes name operations no source available here states, and a code identifies
+/// of jobs one operation may have running ([`comprehend_active_jobs`]), the number of
+/// RESOURCES of a kind an account may have active at once and the concurrent
+/// ITERATIONS of a flywheel. The rest of that listing's codes name operations no source
+/// available here states, and a code identifies
 /// ONE quota, so those rows are left to the default-quota-set gap rather than published
 /// under a guessed binding (see [`crate::state::descriptive_quota_code`]).
 pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
@@ -66,19 +68,42 @@ pub(in crate::state) fn comprehend_quotas() -> Vec<QuotaRow> {
         comprehend_throttle("L-1F3990DA", "DetectDominantLanguage", 50.0),
         comprehend_active_jobs("L-2B8ECCAB", "StartEntitiesDetectionJob", 10.0),
         // The two ACTIVE-RESOURCE counts the recorded listing of this service code states
-        // the published name, value and adjustability of: the endpoints an account may
-        // have active, and the flywheels it may have active. Neither is a throttle, so
-        // neither carries the throttle class's name or sentence — and the sentence AWS
-        // publishes for each is not one any source available here states, so the row
-        // carries none rather than wording authored here.
-        quota("Endpoints max active endpoints", 20.0).code("L-55642075"),
-        // The throttles of this service the recording states as NOT adjustable; the rest
-        // of the class is published as adjustable, which is what the class constructor
-        // builds.
+        // the published name, value, adjustability and sentence of: the endpoints an
+        // account may have active, and the flywheels it may have active concurrently.
+        // Neither is a throttle, so neither carries the throttle class's name or sentence;
+        // each carries the sentence that listing reports under its own code, which counts
+        // the resources of its own plane and, like this service's other published text,
+        // ends without a closing period.
+        quota("Endpoints max active endpoints", 20.0)
+            .code("L-55642075")
+            .describe(
+                "The maximum number of active endpoints allowed per account in the current Region",
+            ),
+        // The throttles of this service the recorded listing states as NOT adjustable — the
+        // stop, delete and tag operations of the service, whose rate AWS does not raise;
+        // the rest of the class is published as adjustable, which is what the class
+        // constructor builds.
         comprehend_throttle("L-9A845B3A", "TagResource", 1.0).fixed(),
-        quota("CreateFlywheel max active flywheels", 20.0).code("L-AE5B911F"),
-        comprehend_throttle("L-C7E12CA2", "StopKeyPhrasesDetectionJob", 1.0),
+        quota("CreateFlywheel max active flywheels", 20.0)
+            .code("L-AE5B911F")
+            .describe(
+                "The maximum number of flywheels that can be active concurrently per account, in \
+                 the current Region",
+            ),
+        // The concurrent ITERATIONS of a flywheel, which the service publishes as a third
+        // class of its catalog: neither a throttle nor an active-job count, so the row
+        // carries neither class's name or sentence — and the sentence AWS publishes for it
+        // is not one any source available here states, so the row carries none rather than
+        // wording authored here.
+        quota(
+            "StartFlywheelIteration max concurrent flywheel iterations",
+            10.0,
+        )
+        .code("L-C5F124CF"),
+        comprehend_throttle("L-C7E12CA2", "StopKeyPhrasesDetectionJob", 1.0).fixed(),
+        comprehend_throttle("L-C83B39C8", "ContainsPiiEntities", 25.0),
         comprehend_throttle("L-CF92EEE2", "StopTrainingEntityRecognizer", 1.0).fixed(),
+        comprehend_throttle("L-D6BBB77F", "DeleteDocumentClassifier", 1.0).fixed(),
         comprehend_throttle("L-E7F70588", "DeleteEntityRecognizer", 1.0).fixed(),
         comprehend_throttle("L-F039F1E3", "DescribeEntityRecognizer", 10.0).fixed(),
     ]

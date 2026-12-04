@@ -203,7 +203,8 @@ const CLASSES: &[Class] = &[
 /// its category rates, Amazon Cognito Federated Identities the identity pools of the
 /// account, the providers and access-control rules of one pool, the page a list call
 /// answers with and the sizes two of its names may reach beside its API rates, and Amazon
-/// Comprehend the resources of a kind an account may have active beside its throttles —
+/// Comprehend the resources of a kind an account may have active, and the iterations one
+/// of its flywheels may have running concurrently, beside its throttles —
 /// each with the sentence the service publishes for that quota, a count's text being the
 /// quota's own rather than a class template's. AWS Private CA publishes the revoked
 /// certificates of one CA with complete
@@ -247,8 +248,22 @@ const COUNT_ROWS: &[(&str, &str, &str)] = &[
         "Identity pool name size",
         "The maximum size of an identity pool name in bytes.",
     ),
-    ("comprehend", "CreateFlywheel max active flywheels", ""),
-    ("comprehend", "Endpoints max active endpoints", ""),
+    (
+        "comprehend",
+        "CreateFlywheel max active flywheels",
+        "The maximum number of flywheels that can be active concurrently per account, in the \
+         current Region",
+    ),
+    (
+        "comprehend",
+        "Endpoints max active endpoints",
+        "The maximum number of active endpoints allowed per account in the current Region",
+    ),
+    (
+        "comprehend",
+        "StartFlywheelIteration max concurrent flywheel iterations",
+        "",
+    ),
     (
         "cognito-idp",
         "Resource servers per user pool",

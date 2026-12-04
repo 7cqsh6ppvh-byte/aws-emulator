@@ -96,6 +96,11 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
             15.0,
             false,
         ),
+        // The USER LIST category, whose rate AWS serves for ONE USER POOL as a fixed 30
+        // requests per second: the plane, value and adjustability the recorded listing
+        // reports under this code, so the row carries the shared-quota sentence of the
+        // class.
+        cognito_user_pool_category_rate("L-259E3368", "UserList", PER_USER_POOL, 30.0, false),
         cognito_user_pool_category_rate(
             "L-574C86AE",
             "UserResourceUpdate",
@@ -120,6 +125,18 @@ pub(in crate::state) fn cognito_idp_quotas() -> Vec<QuotaRow> {
                 "{}.",
                 maximum_number_phrase("user pools that you can create in this account per region")
             )),
+        // The CLIENT AUTHENTICATION category, whose rate AWS serves for the WHOLE ACCOUNT
+        // at 150 requests per second — the plane its own name states and the value the
+        // recorded listing reports under this code. Authentication is one of the categories
+        // whose rate AWS lets an account provision within the quota, which is the
+        // adjustability the class constructor builds and the sentence it carries.
+        cognito_user_pool_category_rate(
+            "L-74D3DD04",
+            "ClientAuthentication",
+            PER_ACCOUNT,
+            150.0,
+            true,
+        ),
         quota("Resource servers per user pool", 25.0)
             .code("L-7CDAF993")
             .describe(&format!(

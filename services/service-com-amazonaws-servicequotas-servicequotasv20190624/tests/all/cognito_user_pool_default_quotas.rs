@@ -85,6 +85,28 @@ const ROWS: &[Row] = &[
             category: "UserPoolClientUpdate",
         },
     },
+    // A category rate AWS serves for ONE USER POOL and publishes as FIXED, beside the
+    // account-plane rate above: the plane is the one the quota's own name states.
+    Row {
+        quota_code: "L-259E3368",
+        quota_name: "Rate of UserList requests",
+        value: 30.0,
+        adjustable: false,
+        kind: Published::CategoryRate {
+            category: "UserList",
+        },
+    },
+    // A category rate AWS serves for the WHOLE ACCOUNT and lets an account provision a
+    // rate limit within, at the highest rate this catalog publishes for a category.
+    Row {
+        quota_code: "L-74D3DD04",
+        quota_name: "Rate of ClientAuthentication requests per account",
+        value: 150.0,
+        adjustable: true,
+        kind: Published::CategoryRate {
+            category: "ClientAuthentication",
+        },
+    },
     // A category rate AWS publishes as FIXED.
     Row {
         quota_code: "L-574C86AE",
@@ -184,7 +206,10 @@ const UNRESOLVED_CODES: &[&str] = &[
 /// The `Description` AWS publishes for a category rate: fixed text whose only variable
 /// part is the category's own name, worded as the provisionable sentence for a rate AWS
 /// lets you request an increase for and as the shared-quota sentence for a fixed one.
-fn category_sentence(category: &str, adjustable: bool) -> String {
+///
+/// `pub(crate)` so the suite that asserts this class over the WHOLE catalog reads the one
+/// copy of the sentence rather than keeping a second one that could drift from it.
+pub(crate) fn category_sentence(category: &str, adjustable: bool) -> String {
     if adjustable {
         format!(
             "The maximum combined call rate (requests per second) you can request for all API \
