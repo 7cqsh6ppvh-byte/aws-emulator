@@ -918,9 +918,12 @@ pub fn resolve_managed_base_image(identifier: &str) -> ImageReference {
 /// The `DEFAULT_CPU_ARCHITECTURE` a MicroVM image is built for when the request names
 /// no `cpuConfigurations`.
 ///
-/// `Architecture` is an enum whose only value is `ARM_64`
-/// (`smithy_query(query="shape",shape="Architecture")`), so the configuration the
-/// service normalizes an unspecified request to is the only one it can name.
+/// `Architecture` names `ARM_64` and `X86_64`
+/// (`smithy_query(query="shape",shape="Architecture")`, mirrored by
+/// `crate::ops::types::ARCHITECTURE_VALUES`) and binds neither to any base image, so the
+/// configuration the service normalizes an unspecified request to is the architecture the
+/// published base-image catalogue is built for ([`MANAGED_BASE_IMAGE_VERSIONS`]) — what an
+/// image built on one of those base images can run on.
 pub const DEFAULT_CPU_ARCHITECTURE: &str = "ARM_64";
 
 /// The `minimumMemoryInMiB` a MicroVM image gets when the request names no
@@ -1380,9 +1383,11 @@ pub struct BuildTarget {
 
 /// The targets this service builds a MicroVM image version for — one build record each.
 ///
-/// `Architecture` enumerates `ARM_64` only and `Chipset` enumerates `GRAVITON` only
-/// (`smithy_query(query="shape",shape="Architecture,Chipset")`), so an `ARM_64` image is
-/// built for `GRAVITON`; a build is per chipset GENERATION, so one scheduled build fans
+/// `Architecture` names `ARM_64` and `X86_64` and `Chipset` names `GRAVITON` and `INTEL`
+/// (`smithy_query(query="shape",shape="Architecture,Chipset")`), and the model binds no
+/// chipset to an architecture: `GRAVITON` is the chipset family that runs the 64-bit ARM
+/// `ARM_64` names, so an `ARM_64` image is built for `GRAVITON`; a build is per chipset
+/// GENERATION, so one scheduled build fans
 /// out across the generations the service builds that chipset for.
 /// `chipsetGeneration` is "The target chipset generation for the build." and is modelled
 /// SEPARATELY from `chipset` ("The target chipset for the build."), so the chipset FAMILY
