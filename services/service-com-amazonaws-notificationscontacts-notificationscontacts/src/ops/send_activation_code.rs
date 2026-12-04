@@ -147,8 +147,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `arn`'s own pattern is modelled, so the centralized walk has already
         // refused a malformed one with a 400 before this body runs.
-        let _ = ctx;
+        // This call changes stored state, so it is ATTRIBUTED to the identity the request
+        // presented, the way every state-changing call of this service is
+        // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
+        // store. The record is written however this handler returns, so the refusals below
+        // are attributable too.
+        let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
             SendActivationCodeErrorModeled::InternalServerException(InternalServerException {
                 message: "the email contact store is unavailable".to_string(),
             })
@@ -209,6 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // member this service reports about the contact changed.
         contact.activation_token = Some(crate::state::ActivationToken::issued(code, issued_at));
 
+        audited.ended(crate::state::audit::OUTCOME_CODE_ISSUED);
         Ok(SendActivationCodeOutput {})
     }
 }

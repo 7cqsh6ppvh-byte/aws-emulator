@@ -26,6 +26,10 @@ use crate::ops::types::{
 /// contact of this service — what a delete of the contact has to drop with it.
 pub mod notification_channels;
 
+/// The one attribution record every state-changing call of this service leaves, so
+/// each of them reaches the same recorder rather than one of them having its own.
+pub mod audit;
+
 /// The secret a paginated read authenticates its continuation tokens under, as the
 /// workspace declares it once for every service.
 ///

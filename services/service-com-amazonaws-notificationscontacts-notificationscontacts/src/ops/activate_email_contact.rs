@@ -159,8 +159,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // with a 400 before this body runs: reaching here means the code is
         // well-formed, and all that is left is whether it is the one this contact is
         // waiting on.
-        let _ = ctx;
+        // This call changes stored state, so it is ATTRIBUTED to the identity the request
+        // presented, the way every state-changing call of this service is
+        // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
+        // store. The record is written however this handler returns, so the refusals below
+        // are attributable too.
+        let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
+
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
             ActivateEmailContactErrorModeled::InternalServerException(InternalServerException {
                 message: "the email contact store is unavailable".to_string(),
             })
@@ -204,6 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // whatever has become of the code since: the bounds below govern whether a
         // code can still ACTIVATE a contact, and this call activates nothing.
         if already_active && code_matches {
+            audited.ended(crate::state::audit::OUTCOME_ALREADY_ACTIVE);
             return Ok(ActivateEmailContactOutput {});
         }
 
@@ -250,6 +258,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        audited.ended(crate::state::audit::OUTCOME_ACTIVATED);
         Ok(ActivateEmailContactOutput {})
     }
 }

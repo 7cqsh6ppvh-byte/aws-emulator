@@ -107,22 +107,6 @@ impl From<DeleteEmailContactErrorModeled> for DeleteEmailContactError {
     }
 }
 
-/// Record this state-changing call for attribution: the access key id the caller
-/// presented (a public identifier, never a secret), how the call ended, and how many
-/// channel associations the deletion removed from the sibling store. No contact ARN and
-/// no email address: a log sink needs neither to attribute the change, and the address
-/// is the contact's own data.
-fn audit(akid: &str, outcome: &str, associations_removed: usize) {
-    ::tracing::info!(
-        target: "emulator::audit",
-        operation = "DeleteEmailContact",
-        akid = %akid,
-        outcome = %outcome,
-        associations_removed = associations_removed,
-        "state-changing operation"
-    );
-}
-
 /// The `DeleteEmailContact` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -162,12 +146,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `arn`'s own pattern is modelled, so the centralized walk has already
         // refused a malformed one with a 400 before this body runs.
         //
-        // The credential scope's access key id is read only to ATTRIBUTE the change
-        // ([`audit`]); nothing about it reaches the answer or the store.
-        let akid = ::emulator_server::extract_akid(&ctx.parts().headers);
+        // This call changes stored state, so it is ATTRIBUTED to the identity the request
+        // presented, the way every state-changing call of this service is
+        // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
+        // store. The record is written however this handler returns, so the refusals below
+        // are attributable too.
+        let mut audited =
+            crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
-            audit(&akid, "unavailable", 0);
+            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
             DeleteEmailContactErrorModeled::InternalServerException(InternalServerException {
                 message: "the email contact store is unavailable".to_string(),
             })
@@ -177,7 +165,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The whole record goes, so the tags and the activation code stored on it go
         // with it: a contact minted later under a fresh ARN starts with neither.
         store.remove_contact(&input.arn).ok_or_else(|| {
-            audit(&akid, "refused", 0);
             DeleteEmailContactErrorModeled::ResourceNotFoundException(
                 crate::state::contact_not_found(&input.arn),
             )
@@ -194,7 +181,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let associations_removed =
             crate::state::notification_channels::drop_channel_associations(&*self.engine, &input.arn);
 
-        audit(&akid, "deleted", associations_removed);
+        audited.removed_associations(associations_removed);
+        audited.ended(crate::state::audit::OUTCOME_DELETED);
         Ok(DeleteEmailContactOutput {})
     }
 }

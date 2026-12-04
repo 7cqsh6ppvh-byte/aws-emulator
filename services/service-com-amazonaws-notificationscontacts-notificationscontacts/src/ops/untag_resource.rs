@@ -172,11 +172,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // as matching every value — so this handler applies it (see
         // `crate::state::satisfies_tag_key_pattern`) before anything else: an input the
         // shape refuses is a 400 whatever resource the request names.
-        let _ = ctx;
+        // This call changes stored state, so it is ATTRIBUTED to the identity the request
+        // presented, the way every state-changing call of this service is
+        // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
+        // store. The record is written however this handler returns, so the refusals below
+        // are attributable too.
+        let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
+
         crate::state::check_tag_key_list("tagKeys", input.tag_keys.iter().map(String::as_str))
             .map_err(UntagResourceErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
             UntagResourceErrorModeled::InternalServerException(InternalServerException {
                 message: "the email contact store is unavailable".to_string(),
             })
@@ -196,6 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             contact.tags.remove(key);
         }
 
+        audited.ended(crate::state::audit::OUTCOME_UNTAGGED);
         Ok(UntagResourceOutput {})
     }
 }

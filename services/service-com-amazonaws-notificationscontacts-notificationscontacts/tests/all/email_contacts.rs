@@ -23,6 +23,15 @@ use service_com_amazonaws_notificationscontacts_notificationscontacts::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
+/// The attribution every state-changing call of this service leaves, asserted over the
+/// harness below. A child module of this suite rather than a suite of its own, so it
+/// drives this one harness under an identity of its own choosing — the identity being
+/// what its rule is about. The `#[path]` is what points it into `tests/all/email_contacts/`:
+/// this file is itself reached through a `#[path]`, so a bare `mod` would resolve to a
+/// sibling of it.
+#[path = "email_contacts/state_change_attribution.rs"]
+mod state_change_attribution;
+
 /// The region every request below signs for. The modelled `EmailContactArn` carries
 /// an EMPTY region field, so no ARN may mention it.
 const REGION: &str = "us-west-2";

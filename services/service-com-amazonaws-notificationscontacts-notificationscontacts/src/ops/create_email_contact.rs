@@ -171,7 +171,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // walk answers a request that breaks several constraints it can apply itself,
         // collecting them into one envelope instead of making the caller discover them
         // one round trip at a time.
-        let _ = ctx;
+        // This call changes stored state, so it is ATTRIBUTED to the identity the request
+        // presented, the way every state-changing call of this service is
+        // ([`crate::state::audit`]); nothing about that identity reaches the answer or the
+        // store. The record is written however this handler returns, so the refusals below
+        // are attributable too.
+        let mut audited = crate::state::audit::AuditedCall::attempt(Self::NAME, ctx.parts());
+
         let mut offences = crate::state::email_contact_name_violations("name", &input.name);
         offences.extend(crate::state::email_contact_address_violations(
             "emailAddress",
@@ -187,6 +193,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateEmailContactErrorModeled::ValidationException)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            audited.ended(crate::state::audit::OUTCOME_UNAVAILABLE);
             CreateEmailContactErrorModeled::InternalServerException(InternalServerException {
                 message: "the email contact store is unavailable".to_string(),
             })
@@ -226,6 +233,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             activation_token: None,
         });
 
+        audited.ended(crate::state::audit::OUTCOME_CREATED);
         Ok(CreateEmailContactOutput { arn })
     }
 }
