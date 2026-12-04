@@ -18,9 +18,12 @@
 //! What resolving a reference comes to belongs to the reference, and each refusal states what
 //! failed: a configured audience model is resolved from the value itself — whether it names a
 //! configured audience model of this service at all — and is stated INVALID when it names no
-//! such resource; a trained model is resolved through the configured model algorithm
-//! association it runs through, which an endpoint either holds or does not, and that
-//! association is stated NOT FOUND when it holds none.
+//! such resource; a configured model algorithm association the REQUEST names is resolved inside
+//! the collaboration the membership in the path belongs to, and is stated NOT FOUND IN THE
+//! COLLABORATION — with its resource type, the ARN the request carried and that collaboration —
+//! when it is not there; and the association a trained model was trained through, which the
+//! request carries no ARN for, is stated through the trained model the request did name when
+//! this endpoint holds neither.
 //!
 //! This suite lives here because the chain the inference job's reference is resolved through
 //! spans two services: a trained model is reached through the configured model algorithm
@@ -482,12 +485,27 @@ fn audience_denial(arn: &str) -> String {
     )
 }
 
-/// The refusal `StartTrainedModelInferenceJob` answers for a reference it resolves to nothing,
-/// spelled out for the same reason.
+/// The refusal `StartTrainedModelInferenceJob` answers for the association it was never given
+/// an ARN for — the one the trained model was trained through, which only the model's own
+/// record names, so the reference is stated through the model the request did name. Spelled
+/// out for the same reason.
 fn inference_denial(arn: &str) -> String {
     format!(
         "Configured Model Algorithm Association not found for Trained Model {arn}. because no \
          resource-based policy allows the cleanrooms-ml:StartTrainedModelInferenceJob action"
+    )
+}
+
+/// The refusal the same operation answers for an association the REQUEST named that is not in
+/// the collaboration the membership in its path belongs to: the resource TYPE that was looked
+/// for, the ARN the request carried for it, the collaboration it was looked for in, and the
+/// remediation. Spelled out for the same reason.
+fn association_denial(arn: &str, collaboration: &str) -> String {
+    format!(
+        "CONFIGURED_MODEL_ALGORITHM_ASSOCIATION: {arn} not found in the collaboration: \
+         {collaboration}. Please ensure the arn is correct and that it exists in the \
+         collaboration. because no resource-based policy allows the \
+         cleanrooms-ml:StartTrainedModelInferenceJob action"
     )
 }
 
@@ -652,10 +670,12 @@ async fn an_audience_generation_job_naming_a_configured_audience_model_is_valida
 }
 
 /// A trained model whose configured model algorithm association this endpoint cannot resolve is
-/// an AUTHORIZATION failure naming the model and the action. The rows span whether the model is
-/// held at all, whether its association is, which region holds them, which association the
-/// request names for the model, and the constraint-violating member standing beside it — the
-/// `instanceCount` past its range among them.
+/// an AUTHORIZATION failure naming the reference that failed and the action: the association
+/// the REQUEST named, with the collaboration it was looked for in, when the request named one,
+/// else the trained model, the only ARN such a call carries for it. The rows span whether the
+/// model is held at all, whether its association is, which region holds them, which association
+/// the request names for the model, and the constraint-violating member standing beside it —
+/// the `instanceCount` past its range among them.
 #[tokio::test]
 async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_denied() {
     let (router, engine) = emulator();
@@ -703,25 +723,29 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
         &association_here,
     );
 
-    // (case, the membership in the path, the reference, the members standing beside it)
-    let rows: Vec<(&str, String, String, Value)> = vec![
+    // (case, the membership in the path, the reference, the members standing beside it, the
+    //  sentence the refusal states)
+    let rows: Vec<(&str, String, String, Value, String)> = vec![
         (
             "a trained model nothing was created under, beside an instanceCount past its range",
             membership.clone(),
             trained_model_arn(&membership, "never-created", REGION),
             json!({}),
+            inference_denial(&trained_model_arn(&membership, "never-created", REGION)),
         ),
         (
             "a trained model whose association nothing created",
             membership.clone(),
             without_association.clone(),
             json!({}),
+            inference_denial(&without_association),
         ),
         (
             "a trained model and association held by another region's endpoint",
             membership_elsewhere.clone(),
             model_elsewhere.clone(),
             json!({}),
+            inference_denial(&model_elsewhere),
         ),
         (
             "a held model the request runs through an association nothing created",
@@ -733,22 +757,34 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
                      /configured-model-algorithm-association/never-created"
                 ),
             }),
+            // The association the REQUEST named is a reference of its own: it is looked for in
+            // the collaboration this membership belongs to, and the refusal states that
+            // association and that collaboration rather than the model, which is held.
+            association_denial(
+                &format!(
+                    "arn:aws:cleanrooms-ml:{REGION}:{ACCOUNT}:membership/{membership_here}\
+                     /configured-model-algorithm-association/never-created"
+                ),
+                &collaboration,
+            ),
         ),
         (
             "an unheld model beside a name past NameString's maximum",
             membership.clone(),
             trained_model_arn(&membership, "never-created", REGION),
             json!({ "name": "n".repeat(MAX_NAME + 1) }),
+            inference_denial(&trained_model_arn(&membership, "never-created", REGION)),
         ),
         (
             "an unheld model beside an absent required member",
             membership.clone(),
             trained_model_arn(&membership, "never-created", REGION),
             json!({ "dataSource": Value::Null }),
+            inference_denial(&trained_model_arn(&membership, "never-created", REGION)),
         ),
     ];
 
-    for (index, (case, path_membership, arn, extra)) in rows.into_iter().enumerate() {
+    for (index, (case, path_membership, arn, extra, expected)) in rows.into_iter().enumerate() {
         let (status, payload) = start_inference_job(
             &router,
             REGION,
@@ -762,7 +798,7 @@ async fn a_trained_model_inference_job_whose_association_is_unresolvable_is_deni
             ),
         )
         .await;
-        assert_access_denied(case, status, &payload, &inference_denial(&arn));
+        assert_access_denied(case, status, &payload, &expected);
     }
 
     // The control: the very model the third row was refused at IS resolved by the endpoint that

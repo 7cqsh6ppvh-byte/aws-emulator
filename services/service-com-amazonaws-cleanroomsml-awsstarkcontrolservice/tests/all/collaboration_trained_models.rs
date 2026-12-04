@@ -94,7 +94,10 @@ fn instant(seconds: u64) -> SystemTime {
 
 /// A `ConfiguredModelAlgorithmAssociationArn` under `membership`, matching that shape's
 /// `…:membership/{uuid}/configured-model-algorithm-association/[-a-zA-Z0-9_/.]+` pattern.
-fn association_arn(membership: &str, id: &str, region: &str) -> String {
+///
+/// `pub(crate)` because the sibling suite that drives the inference-job start names an
+/// association of this shape too, and builds it here rather than copying the form.
+pub(crate) fn association_arn(membership: &str, id: &str, region: &str) -> String {
     format!(
         "arn:aws:cleanrooms-ml:{region}:{ACCOUNT}:membership/{membership}\
          /configured-model-algorithm-association/{id}"
@@ -103,7 +106,15 @@ fn association_arn(membership: &str, id: &str, region: &str) -> String {
 
 /// One trained model to persist: the required members, with the optional ones absent. A
 /// case sets only what it varies.
-fn trained_model(collaboration: &str, membership: &str, region: &str, id: &str) -> TrainedModel {
+///
+/// `pub(crate)` because the sibling suite that drives the inference-job start seeds the
+/// trained model such a start references through this one builder.
+pub(crate) fn trained_model(
+    collaboration: &str,
+    membership: &str,
+    region: &str,
+    id: &str,
+) -> TrainedModel {
     TrainedModel {
         arn: trained_model_arn(membership, id, region),
         region: region.to_string(),
@@ -125,7 +136,10 @@ fn trained_model(collaboration: &str, membership: &str, region: &str, id: &str) 
 }
 
 /// Write `model` into the store the handler reads, and answer the ARN it is keyed by.
-fn seed(engine: &engine::InMemoryEngine, model: TrainedModel) -> String {
+///
+/// `pub(crate)` for the same reason as [`trained_model`]: one writer of a trained model
+/// record, read by every suite that needs one.
+pub(crate) fn seed(engine: &engine::InMemoryEngine, model: TrainedModel) -> String {
     let arn = model.arn.clone();
     engine
         .state::<ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState>()

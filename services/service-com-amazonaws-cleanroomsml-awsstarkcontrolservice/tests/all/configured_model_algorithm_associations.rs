@@ -187,7 +187,15 @@ pub(crate) async fn collaboration_with_membership(
     (collaboration, membership)
 }
 
-async fn create_algorithm(router: &MultiServiceRouter, region: &str, name: &str) -> String {
+/// `CreateConfiguredModelAlgorithm` in `region`, answering the ARN it minted.
+///
+/// `pub(crate)` because an association is created from an algorithm, and the sibling suite
+/// that drives the inference-job start needs a real association in a collaboration.
+pub(crate) async fn create_algorithm(
+    router: &MultiServiceRouter,
+    region: &str,
+    name: &str,
+) -> String {
     let created = signed_call(
         router,
         region,
@@ -208,7 +216,9 @@ async fn create_algorithm(router: &MultiServiceRouter, region: &str, name: &str)
         .to_string()
 }
 
-async fn create_association(
+/// `CreateConfiguredModelAlgorithmAssociation` under `membership`, through `region`'s
+/// endpoint. `pub(crate)` for the same reason as [`create_algorithm`].
+pub(crate) async fn create_association(
     router: &MultiServiceRouter,
     region: &str,
     membership: &str,

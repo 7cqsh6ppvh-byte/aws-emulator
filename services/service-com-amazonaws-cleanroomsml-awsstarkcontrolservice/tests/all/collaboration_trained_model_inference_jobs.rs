@@ -29,6 +29,16 @@
 //! issue, so the records each case reports on are written into the SAME store the
 //! handler reads through `crate::state::service_state`: this crate's state module,
 //! reached from the one shared engine the router was built over.
+//!
+//! The rule under test for the START's REFERENCED RESOURCE (at the end of this file): a start
+//! resolves the configured model algorithm association the REQUEST names inside the
+//! collaboration the membership in its path belongs to, and refuses one that is not there
+//! with the modelled `AccessDeniedException` (403) stating the resource type, the ARN the
+//! request carried and that collaboration; an association the request named none of is the
+//! one the model was trained through, so a refusal about it is stated through the trained
+//! model the request did name. Those cases live beside the list's and the cancel's because
+//! all three turn on the one persisted trained-model-inference chain, and this crate still
+//! declares its suites by hand in `tests/all.rs`, which a fix may not edit.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -38,7 +48,7 @@ use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::ops::types::{
     InferenceOutputConfiguration, InferenceReceiverMember,
 };
 use service_com_amazonaws_cleanroomsml_awsstarkcontrolservice::state::{
-    trained_model_arn, trained_model_inference_job_arn,
+    ml_input_channel_arn, trained_model_arn, trained_model_inference_job_arn,
     ComAmazonawsCleanroomsmlAwsstarkcontrolserviceState, PendingTransition,
     TrainedModelInferenceJob,
 };
@@ -50,12 +60,18 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::training_dataset_audience_model_lifecycle::{
     label, signed_call, timestamp_seconds, Answer,
 };
-// The two-service fixture a membership is created through, both defined once in the suite
-// that owns the membership-scoped cases rather than copied here: a Clean Rooms ML job is
-// addressed under a Clean Rooms membership, so the cancel cases below address jobs under
-// memberships Clean Rooms' own create persisted.
+// The two-service fixture a membership is created through, and the two creates an
+// association is really made by, all defined once in the suite that owns the
+// membership-scoped cases rather than copied here: a Clean Rooms ML job is addressed under a
+// Clean Rooms membership, so the cases below address jobs under memberships Clean Rooms' own
+// create persisted, and name associations that service's own create minted.
 use crate::configured_model_algorithm_associations::{
-    collaboration_with_membership, two_service_emulator,
+    collaboration_with_membership, create_algorithm, create_association, two_service_emulator,
+};
+// The trained model an inference-job start references, built and seeded by the suite that
+// owns the trained model's own cases.
+use crate::collaboration_trained_models::{
+    association_arn, seed as seed_trained_model, trained_model,
 };
 
 /// The region the requests in this suite are signed for, unless a case signs for another.
@@ -1352,5 +1368,335 @@ async fn a_job_is_cancellable_only_under_its_own_address() {
             "case {case:?}: a refused cancel must leave the job running, it reports \
              {status:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// `StartTrainedModelInferenceJob` — the reference the start names
+// ---------------------------------------------------------------------------
+
+/// One value of `InferenceInstanceType`, from
+/// `smithy_query(query="shape", shape="InferenceInstanceType")`: the start's
+/// `resourceConfig.instanceType` is `@required`, so the requests below carry one.
+const INFERENCE_INSTANCE_TYPE: &str = "ml.m5.large";
+
+/// `StartTrainedModelInferenceJob` under `membership`, through `region`'s endpoint.
+async fn start(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    request: Value,
+) -> Answer {
+    signed_call(
+        router,
+        region,
+        "POST",
+        &format!("/memberships/{membership}/trained-model-inference-jobs"),
+        Some(request),
+    )
+    .await
+}
+
+/// The body a start carries: every member `StartTrainedModelInferenceJob` declares
+/// `@required` (`smithy_query(query="operation",
+/// operation="StartTrainedModelInferenceJob")`), naming `model` as the trained model to run
+/// and, when `association` is given, the configured model algorithm association to run it
+/// through. Nothing here is outside its modelled constraints, so an answer below is about
+/// the resource the start referenced and not about the shape of the request.
+fn start_request(
+    membership: &str,
+    region: &str,
+    model: &str,
+    association: Option<&str>,
+) -> Value {
+    let mut request = json!({
+        "name": "inference-reference",
+        "trainedModelArn": model,
+        "resourceConfig": { "instanceType": INFERENCE_INSTANCE_TYPE, "instanceCount": 1 },
+        "outputConfiguration": {
+            "accept": "application/json",
+            "members": [{ "accountId": RECEIVER_ACCOUNT }],
+        },
+        "dataSource": { "mlInputChannelArn": ml_input_channel_arn(membership, "channel-0", region) },
+    });
+    if let Some(association) = association {
+        request["configuredModelAlgorithmAssociationArn"] = json!(association);
+    }
+    request
+}
+
+/// An association this collaboration really holds: `CreateConfiguredModelAlgorithm` then
+/// `CreateConfiguredModelAlgorithmAssociation`, both under `membership` through `region`'s
+/// endpoint, so the association a case names is one the owning operation minted.
+async fn held_association(
+    router: &MultiServiceRouter,
+    region: &str,
+    membership: &str,
+    name: &str,
+) -> String {
+    let algorithm = create_algorithm(router, region, &format!("cma-for-{name}")).await;
+    let created = create_association(
+        router,
+        region,
+        membership,
+        json!({ "name": name, "configuredModelAlgorithmArn": algorithm }),
+    )
+    .await;
+    assert_eq!(
+        created.status, 200,
+        "CreateConfiguredModelAlgorithmAssociation {name:?} failed: {:?}",
+        created.body
+    );
+    created
+        .at("configuredModelAlgorithmAssociationArn")
+        .as_str()
+        .expect("the create answers the ARN it minted")
+        .to_string()
+}
+
+/// A start resolves the configured model algorithm association the REQUEST names inside the
+/// collaboration the membership in its path belongs to — the collaboration read from the
+/// membership Clean Rooms persisted — and an association that is not in that collaboration
+/// is refused the modelled `AccessDeniedException` (403) stating the resource TYPE that was
+/// looked for, the ARN the request carried for it, the collaboration it was looked for in,
+/// the remediation, and the one clause every authorization refusal of this service ends in.
+/// Nothing is started by such a call.
+///
+/// The rows differ along what the rule generalises over: the form of the ARN the request
+/// carried (an id nothing minted, one carrying the punctuation the shape admits, one another
+/// collaboration holds, one another region's endpoint holds), which membership — hence which
+/// collaboration — the call was made under, and whether the trained model the start would run
+/// is held at all, which the association's own resolution does not depend on.
+#[tokio::test]
+async fn a_start_refuses_an_association_outside_the_memberships_collaboration() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration_a, membership_a) =
+        collaboration_with_membership(&router, REGION, "start-reference-a").await;
+    let (collaboration_b, membership_b) =
+        collaboration_with_membership(&router, REGION, "start-reference-b").await;
+    let (_, membership_elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "start-reference-elsewhere").await;
+
+    // One association really held in each of the three scopes.
+    let held_in_a = held_association(&router, REGION, &membership_a, "assoc-in-a").await;
+    let held_in_b = held_association(&router, REGION, &membership_b, "assoc-in-b").await;
+    let held_elsewhere =
+        held_association(&router, OTHER_REGION, &membership_elsewhere, "assoc-elsewhere").await;
+
+    // A trained model in each collaboration, each trained through its own collaboration's
+    // association, so the only reference a case leaves unresolved is the one it names.
+    let mut model = trained_model(&collaboration_a, &membership_a, REGION, "ref-model-a");
+    model.configured_model_algorithm_association_arn = held_in_a.clone();
+    let model_a = seed_trained_model(&engine, model);
+    let mut model = trained_model(&collaboration_b, &membership_b, REGION, "ref-model-b");
+    model.configured_model_algorithm_association_arn = held_in_b.clone();
+    let model_b = seed_trained_model(&engine, model);
+
+    // Two well-formed `ConfiguredModelAlgorithmAssociationArn` values no create ever minted.
+    let never_minted = association_arn(
+        &membership_a,
+        "00000000000000000000000000000000",
+        REGION,
+    );
+    let punctuated = association_arn(&membership_a, "team_a/assoc.v2-final", REGION);
+    // A `TrainedModelArn` under this collaboration's membership that no create ever minted:
+    // the association the request names is resolved on its own terms, so a start naming it is
+    // refused about the ASSOCIATION even when nothing is known about the model.
+    let model_never_trained = trained_model_arn(&membership_a, "ref-never-trained", REGION);
+
+    // (case, the membership in the path, the collaboration it belongs to, the trained model
+    //  the start names, the association the start names)
+    let cases: &[(&str, &String, &String, &String, &String)] = &[
+        (
+            "an association id nothing minted",
+            &membership_a,
+            &collaboration_a,
+            &model_a,
+            &never_minted,
+        ),
+        (
+            "an id carrying the punctuation the shape admits",
+            &membership_a,
+            &collaboration_a,
+            &model_a,
+            &punctuated,
+        ),
+        (
+            "an association another collaboration of this endpoint holds",
+            &membership_a,
+            &collaboration_a,
+            &model_a,
+            &held_in_b,
+        ),
+        (
+            "an association another region's endpoint holds",
+            &membership_a,
+            &collaboration_a,
+            &model_a,
+            &held_elsewhere,
+        ),
+        (
+            "the first collaboration's association, under the second's membership",
+            &membership_b,
+            &collaboration_b,
+            &model_b,
+            &held_in_a,
+        ),
+        (
+            "an absent association, with a trained model this endpoint holds none of",
+            &membership_a,
+            &collaboration_a,
+            &model_never_trained,
+            &never_minted,
+        ),
+    ];
+
+    for (case, membership, collaboration, model, association) in cases {
+        let answer = start(
+            &router,
+            REGION,
+            membership,
+            start_request(membership, REGION, model, Some(association)),
+        )
+        .await;
+        assert_eq!(
+            answer.status, 403,
+            "case {case:?}: expected HTTP 403, got {} with {:?}",
+            answer.status, answer.body
+        );
+        assert_eq!(
+            answer.error_code(),
+            "AccessDeniedException",
+            "case {case:?}: expected AccessDeniedException, got {:?}",
+            answer.body
+        );
+        // The sentence is spelled out here rather than built from the crate's formatter, so
+        // a changed template fails this case.
+        let expected = format!(
+            "CONFIGURED_MODEL_ALGORITHM_ASSOCIATION: {association} not found in the \
+             collaboration: {collaboration}. Please ensure the arn is correct and that it \
+             exists in the collaboration. because no resource-based policy allows the \
+             cleanrooms-ml:StartTrainedModelInferenceJob action"
+        );
+        let message = answer.at("message").as_str().unwrap_or_default().to_string();
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+        );
+    }
+
+    // Nothing was started: the collaboration-scoped read reports no job for either
+    // collaboration the refused calls were made under.
+    for collaboration in [&collaboration_a, &collaboration_b] {
+        let listed = list(&router, REGION, collaboration, "").await;
+        assert_eq!(
+            listed_arns(&listed),
+            Vec::<String>::new(),
+            "a refused start persisted a job in {collaboration}: {:?}",
+            listed.body
+        );
+    }
+}
+
+/// The other half of the same rule. The gate refuses only a reference it resolved to
+/// nothing: an association the request names that IS in the membership's collaboration
+/// leaves the call to the operation. And a refusal about an association the request named
+/// NONE of — the one the model was trained through, which only the model's own record names
+/// — is stated through the trained model the request did name, the only ARN such a call
+/// carried for it.
+///
+/// The rows differ along which reference is in play: the association named and held, no
+/// association named with the model's own held, no association named with the model's own
+/// gone, and a trained model this endpoint holds none of.
+#[tokio::test]
+async fn a_start_states_an_association_it_was_never_given_through_the_trained_model() {
+    let (router, engine) = emulator_with_memberships();
+    let (collaboration, membership) =
+        collaboration_with_membership(&router, REGION, "start-model-reference").await;
+    let held = held_association(&router, REGION, &membership, "assoc-for-model").await;
+
+    // A model trained through an association this collaboration holds, and one trained
+    // through an association nothing minted.
+    let mut record = trained_model(&collaboration, &membership, REGION, "held-assoc");
+    record.configured_model_algorithm_association_arn = held.clone();
+    let model_with_association = seed_trained_model(&engine, record);
+    let model_without_association = seed_trained_model(
+        &engine,
+        trained_model(&collaboration, &membership, REGION, "absent-assoc"),
+    );
+    let model_never_trained = trained_model_arn(&membership, "never-trained", REGION);
+
+    // (case, the trained model the start names, the association it names, the sentence the
+    //  refusal states — or `None` when the reference resolves and the gate must not refuse)
+    let cases: &[(&str, &String, Option<&String>, Option<String>)] = &[
+        (
+            "the association the request names is held in this collaboration",
+            &model_with_association,
+            Some(&held),
+            None,
+        ),
+        (
+            "no association named, the model's own is held",
+            &model_with_association,
+            None,
+            None,
+        ),
+        (
+            "no association named, the model's own is gone",
+            &model_without_association,
+            None,
+            Some(format!(
+                "Configured Model Algorithm Association not found for Trained Model \
+                 {model_without_association}. because no resource-based policy allows the \
+                 cleanrooms-ml:StartTrainedModelInferenceJob action"
+            )),
+        ),
+        (
+            "a trained model this endpoint holds none of",
+            &model_never_trained,
+            Some(&held),
+            Some(format!(
+                "Configured Model Algorithm Association not found for Trained Model \
+                 {model_never_trained}. because no resource-based policy allows the \
+                 cleanrooms-ml:StartTrainedModelInferenceJob action"
+            )),
+        ),
+    ];
+
+    for (case, model, association, refusal) in cases {
+        let answer = start(
+            &router,
+            REGION,
+            &membership,
+            start_request(&membership, REGION, model, association.map(String::as_str)),
+        )
+        .await;
+        match refusal {
+            Some(expected) => {
+                assert_eq!(
+                    answer.status, 403,
+                    "case {case:?}: expected HTTP 403, got {} with {:?}",
+                    answer.status, answer.body
+                );
+                let message = answer.at("message").as_str().unwrap_or_default().to_string();
+                assert_eq!(
+                    &message, expected,
+                    "case {case:?}: expected the refusal to say {expected:?}, got {message:?}"
+                );
+            }
+            None => {
+                assert_ne!(
+                    answer.status, 403,
+                    "case {case:?}: a reference that resolves must not be refused, got {:?}",
+                    answer.body
+                );
+                assert_ne!(
+                    answer.error_code(),
+                    "AccessDeniedException",
+                    "case {case:?}: a reference that resolves must not be refused, got {:?}",
+                    answer.body
+                );
+            }
+        }
     }
 }
