@@ -323,6 +323,7 @@ service-com-amazonaws-organizations-awsorganizationsv20161128 = { workspace = tr
 service-com-amazonaws-osis-amazonopensearchingestionservice = { workspace = true }
 service-com-amazonaws-outposts-outpostsolafservice = { workspace = true }
 service-com-amazonaws-partnercentralaccount-partnercentralaccount = { workspace = true }
+service-com-amazonaws-partnercentralanalytics-partnercentralanalytics = { workspace = true }
 service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice = { workspace = true }
 service-com-amazonaws-partnercentralchannel-partnercentralchannel = { workspace = true }
 service-com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator = { workspace = true }

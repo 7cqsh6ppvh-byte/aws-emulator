@@ -312,6 +312,7 @@ members = [
     "services/service-com-amazonaws-osis-amazonopensearchingestionservice",
     "services/service-com-amazonaws-outposts-outpostsolafservice",
     "services/service-com-amazonaws-partnercentralaccount-partnercentralaccount",
+    "services/service-com-amazonaws-partnercentralanalytics-partnercentralanalytics",
     "services/service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice",
     "services/service-com-amazonaws-partnercentralchannel-partnercentralchannel",
     "services/service-com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator",
@@ -802,6 +803,7 @@ service-com-amazonaws-organizations-awsorganizationsv20161128 = { path = "servic
 service-com-amazonaws-osis-amazonopensearchingestionservice = { path = "services/service-com-amazonaws-osis-amazonopensearchingestionservice" }
 service-com-amazonaws-outposts-outpostsolafservice = { path = "services/service-com-amazonaws-outposts-outpostsolafservice" }
 service-com-amazonaws-partnercentralaccount-partnercentralaccount = { path = "services/service-com-amazonaws-partnercentralaccount-partnercentralaccount" }
+service-com-amazonaws-partnercentralanalytics-partnercentralanalytics = { path = "services/service-com-amazonaws-partnercentralanalytics-partnercentralanalytics" }
 service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice = { path = "services/service-com-amazonaws-partnercentralbenefits-partnercentralbenefitsservice" }
 service-com-amazonaws-partnercentralchannel-partnercentralchannel = { path = "services/service-com-amazonaws-partnercentralchannel-partnercentralchannel" }
 service-com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator = { path = "services/service-com-amazonaws-partnercentralmarketing-awspartnerdemandgenerator" }
