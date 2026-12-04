@@ -2,10 +2,11 @@
 
 //! @op ListExports
 //! Enumerates the persisted export records, newest page last, filtered by
-//! `domainName` when the request names one — a `domainName` the account's domain
-//! registry does not hold is the modelled `NoSuchDomainException`, not an empty page.
-//! `exportSummaries` is built from the stored records; `nextToken` appears only while
-//! records remain.
+//! `domainName` when the request names one — a filter that is not a SimpleDB domain name
+//! is the modelled `InvalidParameterValueException`, and a well-formed one the account's
+//! domain registry does not hold is the modelled `NoSuchDomainException`, not an empty
+//! page. `exportSummaries` is built from the stored records; `nextToken` appears only
+//! while records remain.
 //!
 //! ## Shape of an operation
 //!
@@ -173,6 +174,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `domainName` filters the enumeration; absent, every domain's exports are
         // listed.
         let domain_filter = input.domain_name.as_deref();
+
+        // A filter that names a domain is subject to the same SYNTAX rule Amazon
+        // SimpleDB states for a domain name, which the model leaves unconstrained beyond
+        // its minimum length. It is a rule about the VALUE, so it is answered before the
+        // name is resolved: a name SimpleDB could never hold is faulted on the parameter
+        // rather than reported as a domain the account does not hold.
+        if let Some(why) = domain_filter.and_then(crate::state::domain_name_rejection) {
+            access(ctx, "refused-invalid-parameter-value", 0);
+            return Err(ListExportsErrorModeled::InvalidParameterValueException(
+                InvalidParameterValueException { message: why },
+            )
+            .into());
+        }
 
         // A filter names a domain, so it is RESOLVED against the account's domain
         // registry before anything is enumerated: a name no domain of this account

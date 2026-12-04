@@ -19,6 +19,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::MAX_DOMAIN_NAME_LEN;
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
     ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN, MAX_EXPORTS,
     MAX_EXPORT_ARN_LEN, MAX_PAGE_SIZE, MIN_EXPORT_ARN_LEN, STATUS_PENDING, SUCCEEDED_SPAN,
@@ -348,7 +349,11 @@ fn start_cases() -> Vec<StartCase> {
             .sse("KMS")
             .kms_key("alias/simpledb-exports")
             .bucket_owner("210987654321"),
-        StartCase::new("a one-character domain name", "d", "tiny-bucket"),
+        StartCase::new(
+            "a domain name at the documented minimum length",
+            "dom",
+            "tiny-bucket",
+        ),
         StartCase::new(
             "a long key prefix at the modelled 850 bound",
             "bulk",
@@ -1138,36 +1143,39 @@ async fn export_status_advances_on_the_clock() {
     );
 }
 
-/// `domainName` lands inside the minted `exportArn`, whose `:`-separated fields and
-/// `/`-separated resource path identify the export, so a name the ARN cannot carry is
+/// `domainName` has to be a SimpleDB domain name before anything is minted for it: it
+/// lands inside the minted `exportArn`, whose `:`-separated fields and `/`-separated
+/// resource path identify the export, so a name the documented syntax does not admit is
 /// refused rather than answered with a value the model does not admit.
 #[tokio::test]
 async fn a_domain_name_the_export_arn_cannot_carry_is_refused() {
-    // The fixed part of the ARN (`arn:aws:sdb:<region>:<account>:domain//export/<uuid>`)
-    // is well under 150 characters, so these two length rows sit either side of the
-    // bound.
-    let just_inside = "d".repeat(MAX_EXPORT_ARN_LEN - 150);
-    let past_the_bound = "d".repeat(MAX_EXPORT_ARN_LEN + 1);
+    // The longest name the documented syntax admits, which is also the longest one that
+    // can land inside an `exportArn`: the fixed part of the ARN
+    // (`arn:aws:sdb:<region>:<account>:domain//export/<uuid>`) is well under 150
+    // characters, so this name leaves the minted ARN far inside the modelled bound.
+    let longest_admitted = "d".repeat(MAX_DOMAIN_NAME_LEN);
+    let past_the_bound = "d".repeat(MAX_DOMAIN_NAME_LEN + 1);
     // Only the accepted row's domain is one the account holds: every refused row is
     // refused on the value it supplies, before any domain is resolved.
-    let router = emulator_with_domains(&[just_inside.as_str()]);
+    let router = emulator_with_domains(&[longest_admitted.as_str()]);
 
     let accepted = ok_call(
         &router,
         "StartDomainExport",
-        &json!({ "domainName": just_inside, "s3Bucket": "overflow-bucket" }),
+        &json!({ "domainName": longest_admitted, "s3Bucket": "overflow-bucket" }),
     )
     .await;
     let arn = member(&accepted, "exportArn").expect("the start minted an ARN");
     assert!(
         arn.len() <= MAX_EXPORT_ARN_LEN,
-        "case a domainName just inside the bound: the minted ARN is {} characters, past the \
-         {MAX_EXPORT_ARN_LEN} an exportArn may carry",
+        "case a domainName at the longest admitted length: the minted ARN is {} characters, \
+         past the {MAX_EXPORT_ARN_LEN} an exportArn may carry",
         arn.len()
     );
 
     let refused = [
-        ("a name past the ARN's length bound", past_the_bound.as_str()),
+        ("a name past the documented length bound", past_the_bound.as_str()),
+        ("a name under the documented length bound", "ab"),
         ("a path separator", "two/segments"),
         ("an ARN field separator", "two:fields"),
         ("a carriage return", "cr\rinjected"),
@@ -1197,7 +1205,7 @@ async fn a_domain_name_the_export_arn_cannot_carry_is_refused() {
     assert_eq!(
         summary_arns(&listed),
         vec![arn],
-        "case after six refusals: only the accepted start may have stored a record, got \
+        "case after seven refusals: only the accepted start may have stored a record, got \
          {listed:?}"
     );
 }

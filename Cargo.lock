@@ -23160,6 +23160,7 @@ dependencies = [
  "hmac 0.12.1",
  "http",
  "percent-encoding",
+ "proptest",
  "roxmltree",
  "serde_json",
  "service-common",

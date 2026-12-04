@@ -12,7 +12,9 @@
 //! registry from the operator's declaration ([`EXISTING_DOMAINS_ENV`]), from a stored
 //! export, and from a `CreateDomain` on the Amazon SimpleDB 2009-04-15 query API this
 //! endpoint serves ([`crate::service::sdb_query_api`]); a name the registry does not
-//! hold is the modelled `NoSuchDomainException`.
+//! hold is the modelled `NoSuchDomainException`. A value that is not a SimpleDB domain
+//! name at all never reaches that lookup: its FORM is judged first
+//! ([`domain_name_rejection`]), which is also the screen the declaration goes through.
 
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -56,14 +58,15 @@ pub const EXISTING_DOMAINS_ENV: &str = "SIMPLEDB_EXISTING_DOMAINS";
 
 /// The domain names `setting` declares: comma-separated, surrounding space trimmed.
 ///
-/// An entry this service could not export anyway — an empty one, or one
+/// An entry SimpleDB would not admit as a domain name — an empty one, or any other
 /// [`domain_name_rejection`] refuses — is SKIPPED rather than guessed at, so a typo
-/// declares no domain instead of declaring an unintended one.
+/// declares no domain instead of declaring an unintended one, and the registry never
+/// holds a name no wire of this endpoint could create.
 pub fn parse_existing_domains(setting: &str) -> Vec<String> {
     setting
         .split(',')
         .map(str::trim)
-        .filter(|name| !name.is_empty() && domain_name_rejection(DEFAULT_REGION, name).is_none())
+        .filter(|name| domain_name_rejection(name).is_none())
         .map(str::to_string)
         .collect()
 }
@@ -658,42 +661,41 @@ pub fn is_export_arn(candidate: &str) -> bool {
     keyword == EXPORT_ARN_RESOURCE_KEYWORD && !id.is_empty()
 }
 
-/// Why a `domainName` cannot be exported — the `message` of the refusal it earns — or
-/// `None` when it can.
+/// Why a `domainName` is not a SimpleDB domain name — the `message` of the refusal it
+/// earns — or `None` when it is one.
 ///
 /// `DomainName` carries only `@length(min: 1)`, so the centralized walk admits any
-/// text; the rule enforced here is the one the minted ARN imposes. An `exportArn` is
-/// a required output whose `:`-separated fields and `/`-separated resource path are
-/// what identifies the export, so a domain name carrying `/`, `:` or an ASCII control
-/// character — which would make the minted ARN name a different resource, or none —
-/// cannot be exported, and nor can one long enough to push the ARN past
-/// [`MAX_EXPORT_ARN_LEN`].
+/// text; the rule enforced here is Amazon SimpleDB's own domain-name SYNTAX, stated
+/// once in [`simpledb_domains::domain_name_violation`] and shared with the 2009-04-15
+/// query API and the operator's declaration. It is a rule about the VALUE, so every
+/// caller applies it BEFORE resolving the name against the registry: a name SimpleDB
+/// could never hold is faulted on the parameter, never reported as a domain the account
+/// does not hold.
 ///
-/// Both refusals are stated as the service states an invalid parameter
-/// ([`refusal_message::invalid_parameter_value`]), which names the parameter and its
-/// requirement and echoes nothing the caller sent — not even the offending character.
-pub fn domain_name_rejection(region: &str, domain_name: &str) -> Option<String> {
-    if domain_name
-        .chars()
-        .any(|c| c == '/' || c == ':' || c.is_control())
-    {
-        return Some(refusal_message::invalid_parameter_value(
-            DOMAIN_NAME_MEMBER,
-            DOMAIN_NAME_CHARACTER_REQUIREMENT,
-        ));
-    }
-    // The id segment is a hyphenated UUID, whose length is fixed, so the ARN's length
-    // is known before one is minted.
-    let arn_len = export_arn(region, domain_name, &"0".repeat(UUID_LEN)).len();
-    (arn_len > MAX_EXPORT_ARN_LEN).then(|| {
-        refusal_message::invalid_parameter_value(
-            DOMAIN_NAME_MEMBER,
-            &format!(
-                "be short enough for the export ARN naming it to stay within the \
-                 {MAX_EXPORT_ARN_LEN} characters an exportArn may carry"
-            ),
-        )
-    })
+/// It also keeps every minted `exportArn` naming this export and nothing else, which is
+/// why this is the only `domainName` rule the export operations need: the admitted
+/// alphabet carries neither the ARN's `:` field separator nor its `/` path separator nor
+/// any ASCII control character, and a name at the documented maximum length leaves the
+/// minted ARN well inside [`MAX_EXPORT_ARN_LEN`].
+///
+/// The refusal states the requirement the value missed, as the service states an invalid
+/// parameter ([`refusal_message::invalid_parameter_value`]): it names the parameter and
+/// echoes nothing the caller sent — not even the offending character.
+pub fn domain_name_rejection(domain_name: &str) -> Option<String> {
+    let requirement = match simpledb_domains::domain_name_violation(domain_name)? {
+        simpledb_domains::DomainNameViolation::Length => format!(
+            "be between {min} and {max} characters long",
+            min = simpledb_domains::MIN_DOMAIN_NAME_LEN,
+            max = simpledb_domains::MAX_DOMAIN_NAME_LEN,
+        ),
+        simpledb_domains::DomainNameViolation::Character => {
+            DOMAIN_NAME_CHARACTER_REQUIREMENT.to_string()
+        }
+    };
+    Some(refusal_message::invalid_parameter_value(
+        DOMAIN_NAME_MEMBER,
+        &requirement,
+    ))
 }
 
 /// The modelled member a [`domain_name_rejection`] faults, as the model names it.
@@ -743,12 +745,13 @@ const S3_KEY_PREFIX_REQUIREMENT: &str =
      key cannot carry, and of a leading '/' or a '.' or '..' path element, each of which \
      would compose a key outside the prefix the export was asked for";
 
-/// The requirement a `domainName` has to meet for the minted `exportArn` to name the
-/// export and nothing else. Stated as the characters it may not carry rather than as
-/// the one the request carried.
+/// The requirement a `domainName`'s characters have to meet: the alphabet Amazon
+/// SimpleDB documents for a domain name — "domain names ... can contain the following
+/// characters: a-z, A-Z, 0-9, '_', '-', and '.'" — stated in the words the service's own
+/// refusal uses for those classes. Stated as the characters a name may carry rather than
+/// as the one the request carried.
 const DOMAIN_NAME_CHARACTER_REQUIREMENT: &str =
-    "be free of '/', ':' and ASCII control characters, each of which would make the \
-     exportArn this service mints name a different export resource";
+    "only contain letters, numbers, underscores, periods, and hyphens";
 
 /// Characters in the hyphenated RFC 4122 rendering of an identifier, which is what
 /// an export id and a generated client token are.

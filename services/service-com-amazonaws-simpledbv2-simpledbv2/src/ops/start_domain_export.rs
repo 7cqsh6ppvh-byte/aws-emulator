@@ -4,9 +4,10 @@
 //! Implements the start of the domain-export lifecycle: it MINTS one export record,
 //! persists it, WRITES the exported domain's items into the bucket the request named
 //! (`crate::state::domain_export_run`), and answers from that record. `GetExport` and
-//! `ListExports` read the same store. A `domainName` the account's domain registry does
-//! not hold is refused with the modelled `NoSuchDomainException` before anything is
-//! minted.
+//! `ListExports` read the same store. A `domainName` that is not a SimpleDB domain name
+//! is refused with the modelled `InvalidParameterValueException` stating the requirement
+//! it missed, and a well-formed name the account's domain registry does not hold with the
+//! modelled `NoSuchDomainException` — both before anything is minted.
 //!
 //! ## Shape of an operation
 //!
@@ -227,11 +228,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
 
-        // The rule the minted `exportArn` imposes on `domainName`, which the model
-        // leaves unconstrained beyond its minimum length. Checked BEFORE any id is
-        // minted or anything is stored, so a name the ARN cannot carry never reaches
-        // the store or the audit record.
-        if let Some(why) = crate::state::domain_name_rejection(&region, &input.domain_name) {
+        // The SYNTAX rule Amazon SimpleDB states for a domain name, which the model
+        // leaves unconstrained beyond its minimum length. It is a rule about the VALUE,
+        // so it is answered BEFORE the name is resolved against the registry below: a
+        // name SimpleDB could never hold is faulted on the parameter rather than
+        // reported as a domain the account does not hold. Nothing is minted or stored
+        // until it passes.
+        if let Some(why) = crate::state::domain_name_rejection(&input.domain_name) {
             audit(ctx, "refused-invalid-parameter-value", None);
             return Err(StartDomainExportErrorModeled::InvalidParameterValueException(
                 InvalidParameterValueException { message: why },
@@ -327,11 +330,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
 
             let export_id = store.fresh_id();
-            debug_assert_eq!(
-                export_id.len(),
-                crate::state::UUID_LEN,
-                "domain_name_rejection sizes the ARN from this id length"
-            );
             let record = crate::state::StoredExport {
                 export_arn: crate::state::export_arn(&region, &input.domain_name, &export_id),
                 export_id,
@@ -355,6 +353,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .checked_add(crate::state::SUCCEEDED_SPAN)
                     .unwrap_or(now),
             };
+
+            // Every minted ARN is inside the modelled `ExportArn` bound, because the
+            // `domainName` syntax rule above caps the only variable-length part of it.
+            debug_assert!(
+                (crate::state::MIN_EXPORT_ARN_LEN..=crate::state::MAX_EXPORT_ARN_LEN)
+                    .contains(&record.export_arn.len()),
+                "the domain-name syntax rule keeps every minted ARN inside the modelled bound"
+            );
 
             // The response is read off the very record about to be stored, so the three
             // members this operation returns can only ever be what `GetExport` will report.
@@ -441,9 +447,8 @@ const S3_SSE_ALGORITHM_IN_PROSE: &str = "S3-SSE Algorithm";
 /// Emitted at INFO so it survives the emulator's default log filtering. Only wire
 /// metadata and server-minted identifiers go in — never the request's own bucket, key
 /// prefix or `clientToken`, and never the emulator's own credentials. The `exportArn`
-/// carries the caller's `domainName`, which `crate::state::domain_name_rejection` has
-/// already refused every control character from, so no caller can split or forge a
-/// line of this record.
+/// carries the caller's `domainName`, which `crate::state::domain_name_rejection` admits
+/// no control character into, so no caller can split or forge a line of this record.
 fn audit(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     outcome: &str,

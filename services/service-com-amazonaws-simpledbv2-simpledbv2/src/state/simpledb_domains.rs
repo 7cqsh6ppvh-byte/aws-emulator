@@ -36,6 +36,46 @@ pub const MIN_DOMAIN_NAME_LEN: usize = 3;
 /// The most characters a domain name may carry. See [`MIN_DOMAIN_NAME_LEN`].
 pub const MAX_DOMAIN_NAME_LEN: usize = 255;
 
+/// Which clause of Amazon SimpleDB's domain-name syntax a name misses.
+///
+/// A refusal states the requirement the submitted value missed rather than the whole
+/// rule, so the clause is what the wire layers word their sentence from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DomainNameViolation {
+    /// The name is outside the published [`MIN_DOMAIN_NAME_LEN`]..=[`MAX_DOMAIN_NAME_LEN`]
+    /// character bound.
+    Length,
+    /// The name carries a character outside the published alphabet
+    /// ([`admits_domain_name_character`]).
+    Character,
+}
+
+/// Why Amazon SimpleDB does not admit `name` as a domain name, or `None` when it does.
+///
+/// Amazon SimpleDB documents one rule for a domain name, whichever surface names one: it
+/// is between [`MIN_DOMAIN_NAME_LEN`] and [`MAX_DOMAIN_NAME_LEN`] characters long and
+/// carries only `a-z`, `A-Z`, `0-9`, `_`, `-` and `.`. This is the ONE place that rule
+/// is stated — the 2009-04-15 query API, the v2 export operations and the operator's
+/// declaration all judge a name through it, so no two of them admit different names.
+///
+/// The length clause is answered first, so a name that misses both clauses is faulted on
+/// its size, which is the bound a caller hits first.
+#[must_use]
+pub fn domain_name_violation(name: &str) -> Option<DomainNameViolation> {
+    let length = name.chars().count();
+    if !(MIN_DOMAIN_NAME_LEN..=MAX_DOMAIN_NAME_LEN).contains(&length) {
+        return Some(DomainNameViolation::Length);
+    }
+    (!name.chars().all(admits_domain_name_character)).then_some(DomainNameViolation::Character)
+}
+
+/// Whether `character` is one the documented domain-name alphabet admits: `a-z`, `A-Z`,
+/// `0-9`, `_`, `-` and `.`.
+#[must_use]
+pub fn admits_domain_name_character(character: char) -> bool {
+    character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.')
+}
+
 /// The most attribute name-value pairs ONE item holds: Amazon SimpleDB documents 256
 /// name-value pairs per item, which is what its `NumberItemAttributesExceeded` reports.
 pub const MAX_ITEM_ATTRIBUTES: usize = 256;

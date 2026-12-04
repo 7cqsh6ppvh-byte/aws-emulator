@@ -32,9 +32,12 @@ use std::time::SystemTime;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_simpledbv2_simpledbv2::state::refusal_message::api_parameter;
+use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::{
+    MAX_DOMAIN_NAME_LEN, MIN_DOMAIN_NAME_LEN,
+};
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
     ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN, MAX_EXPORTS,
-    MAX_EXPORT_ARN_LEN, STATUS_PENDING, SUCCEEDED_SPAN,
+    STATUS_PENDING, SUCCEEDED_SPAN,
 };
 
 use crate::domain_export_lifecycle::{
@@ -57,10 +60,11 @@ fn invalid_parameter_sentence(parameter: &str, requirement: &str) -> String {
     format!("Found invalid value for parameter {parameter}. {parameter} must {requirement}.")
 }
 
-/// The requirement the minted `exportArn` imposes on the characters of a `domainName`.
+/// The requirement Amazon SimpleDB's documented domain-name alphabet puts on the
+/// characters of a `domainName`, in the words the service's own refusal states those
+/// classes in: letters, digits, `_`, `.` and `-`.
 const DOMAIN_CHARACTER_REQUIREMENT: &str =
-    "be free of '/', ':' and ASCII control characters, each of which would make the \
-     exportArn this service mints name a different export resource";
+    "only contain letters, numbers, underscores, periods, and hyphens";
 
 /// The requirement an `exportArn` has to meet, as the recording words it.
 const EXPORT_ARN_REQUIREMENT: &str = "be a valid AWS SimpleDB Domain Export ARN";
@@ -99,8 +103,8 @@ async fn refusal_message(
 ///
 /// The rows span both members a handler of this service faults — `GetExport`'s
 /// `exportArn` (seven forms of value, from "no ARN at all" to an ARN whose export id is
-/// empty) and `StartDomainExport`'s `domainName` (each character class the minted ARN
-/// cannot carry, and a name one past the ARN's length bound).
+/// empty) and `StartDomainExport`'s `domainName` (each side of the documented 3..255
+/// length bound, and each character class the documented alphabet does not admit).
 #[tokio::test]
 async fn a_parameter_value_refusal_names_the_parameter_and_withholds_the_value() {
     // Only this domain is held, so a row refused below is refused on its own value,
@@ -141,12 +145,23 @@ async fn a_parameter_value_refusal_names_the_parameter_and_withholds_the_value()
         ),
     ];
 
-    let long_name = "d".repeat(MAX_EXPORT_ARN_LEN + 1);
-    let length_requirement = format!(
-        "be short enough for the export ARN naming it to stay within the \
-         {MAX_EXPORT_ARN_LEN} characters an exportArn may carry"
-    );
+    // The recorded refusal of this form states the LENGTH clause of the rule: "Found
+    // invalid value for parameter DomainName. DomainName must be between 3 and 255
+    // characters long."
+    let length_requirement =
+        format!("be between {MIN_DOMAIN_NAME_LEN} and {MAX_DOMAIN_NAME_LEN} characters long");
+    let one_past_the_maximum = "d".repeat(MAX_DOMAIN_NAME_LEN + 1);
     let domain_rows: Vec<(&str, String, &str)> = vec![
+        (
+            "the recorded name, one short of the documented minimum",
+            "ab".to_string(),
+            length_requirement.as_str(),
+        ),
+        (
+            "a name one past the documented maximum",
+            one_past_the_maximum.clone(),
+            length_requirement.as_str(),
+        ),
         (
             "a name carrying the ARN's path separator",
             "two/segments".to_string(),
@@ -168,9 +183,14 @@ async fn a_parameter_value_refusal_names_the_parameter_and_withholds_the_value()
             DOMAIN_CHARACTER_REQUIREMENT,
         ),
         (
-            "a name one past the exportArn's length bound",
-            long_name.clone(),
-            length_requirement.as_str(),
+            "a name carrying a space",
+            "quarterly reports".to_string(),
+            DOMAIN_CHARACTER_REQUIREMENT,
+        ),
+        (
+            "a name outside the documented alphabet's script",
+            "日本語ドメイン".to_string(),
+            DOMAIN_CHARACTER_REQUIREMENT,
         ),
     ];
 

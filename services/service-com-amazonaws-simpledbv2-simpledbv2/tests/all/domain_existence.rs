@@ -29,9 +29,12 @@ use serde_json::{json, Value};
 use service_com_amazonaws_simpledbv2_simpledbv2::state::refusal_message::{
     no_such_resource, DOMAIN_RESOURCE,
 };
+use service_com_amazonaws_simpledbv2_simpledbv2::state::simpledb_domains::{
+    MAX_DOMAIN_NAME_LEN, MIN_DOMAIN_NAME_LEN,
+};
 use service_com_amazonaws_simpledbv2_simpledbv2::state::{
     parse_existing_domains, ComAmazonawsSimpledbv2Simpledbv2State, StoredExport, IN_PROGRESS_SPAN,
-    MAX_EXPORT_ARN_LEN, STATUS_PENDING, SUCCEEDED_SPAN,
+    STATUS_PENDING, SUCCEEDED_SPAN,
 };
 
 use crate::domain_export_lifecycle::{
@@ -48,25 +51,26 @@ const BUCKET: &str = "domain-existence-bucket";
 /// `DomainName` carries only `@length(min: 1)` and is documented as "the domain name
 /// that uniquely identifies a SimpleDB domain within your account" (source:
 /// `smithy_query(query="shape",shape="DomainName")`), so the rows differ along size,
-/// case, punctuation and script rather than along a published alphabet. Each is a name
-/// the minted `exportArn` can carry, so what decides every case below is the domain
-/// precondition and nothing else.
+/// case and punctuation within the syntax Amazon SimpleDB documents for a domain name
+/// (3 to 255 characters of `a-z`, `A-Z`, `0-9`, `_`, `-` and `.`). Each row is a name
+/// that syntax admits, so what decides every case below is the domain precondition and
+/// nothing else; the names it does NOT admit are the subject of
+/// [`crate::domain_name_syntax`].
 fn domain_rows() -> Vec<(&'static str, String)> {
     vec![
         (
-            "a one-character name, the modelled minimum length",
-            "d".to_string(),
+            "a three-character name, the documented minimum length",
+            "d".repeat(MIN_DOMAIN_NAME_LEN),
         ),
         ("a plain lower-case name", "orders".to_string()),
         (
             "mixed case with the punctuation a name may carry",
             "Mixed-Case.Domain_1".to_string(),
         ),
-        ("a name with a space in it", "quarterly reports".to_string()),
-        ("a non-ASCII name", "日本語ドメイン".to_string()),
+        ("a digits-only name", "2026".to_string()),
         (
-            "a long name well inside the exportArn's length bound",
-            "l".repeat(MAX_EXPORT_ARN_LEN - 150),
+            "a name at the documented maximum length",
+            "l".repeat(MAX_DOMAIN_NAME_LEN),
         ),
     ]
 }
@@ -199,8 +203,8 @@ async fn only_the_declared_name_itself_resolves() {
         ("the held name with a suffix", "orders2"),
         ("the held name capitalised", "Orders"),
         ("the held name upper-cased", "ORDERS"),
-        ("the held name with leading space", " orders"),
-        ("the held name with trailing space", "orders "),
+        ("the held name with a leading separator", "-orders"),
+        ("the held name with a trailing separator", "orders-"),
         ("a different name entirely", "customers"),
     ];
     for (case, domain) in near_misses {
@@ -355,9 +359,9 @@ async fn a_stored_export_is_evidence_of_its_domain() {
 /// skips anything else rather than guessing at it.
 #[tokio::test]
 async fn the_operator_declaration_admits_only_exportable_names() {
-    // A name whose export ARN would be longer than the modelled `ExportArn` bound
-    // (`@length(20, 2048)`), which is one past what `domain_name_rejection` admits.
-    let past_the_arn_bound = "x".repeat(MAX_EXPORT_ARN_LEN + 1);
+    // A name outside the syntax Amazon SimpleDB documents for a domain name, which is
+    // what `domain_name_rejection` admits.
+    let past_the_length_bound = "x".repeat(MAX_DOMAIN_NAME_LEN + 1);
     let rows: Vec<(&str, String, Vec<&str>)> = vec![
         (
             "two names",
@@ -391,13 +395,18 @@ async fn the_operator_declaration_admits_only_exportable_names() {
             vec![],
         ),
         (
-            "a name past the exportArn's length bound",
-            past_the_arn_bound.clone(),
+            "a name under the documented length bound",
+            "ab".to_string(),
             vec![],
         ),
         (
-            "one good name beside one that is not exportable",
-            format!("orders,{past_the_arn_bound}"),
+            "a name past the documented length bound",
+            past_the_length_bound.clone(),
+            vec![],
+        ),
+        (
+            "one good name beside one that is not a SimpleDB domain name",
+            format!("orders,{past_the_length_bound}"),
             vec!["orders"],
         ),
     ];

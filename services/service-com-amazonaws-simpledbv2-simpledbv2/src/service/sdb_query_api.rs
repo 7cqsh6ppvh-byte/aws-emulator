@@ -298,19 +298,12 @@ pub fn required_domain_name(parameters: &QueryParameters) -> Result<&str, QueryA
 
 /// Why this API does not admit `value` as a domain name, or `None` when it does.
 ///
-/// Amazon SimpleDB documents the rule: a domain name is 3 to 255 characters long and
-/// carries only `a-z`, `A-Z`, `0-9`, `_`, `-` and `.`. The whole rule is stated in the
-/// refusal, because what the caller has to fix is the rule rather than the one way this
-/// value missed it.
+/// The rule is Amazon SimpleDB's documented domain-name syntax, stated once in
+/// [`crate::state::simpledb_domains::domain_name_violation`] and shared with the v2
+/// export operations. The whole rule is stated in the refusal, because what the caller
+/// has to fix is the rule rather than the one way this value missed it.
 fn domain_name_refusal(value: &str) -> Option<QueryApiError> {
-    let length = value.chars().count();
-    let within_bounds = (crate::state::simpledb_domains::MIN_DOMAIN_NAME_LEN
-        ..=crate::state::simpledb_domains::MAX_DOMAIN_NAME_LEN)
-        .contains(&length);
-    let admitted = value
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.'));
-    (!within_bounds || !admitted).then(|| {
+    crate::state::simpledb_domains::domain_name_violation(value).map(|_| {
         envelope::invalid_parameter_value(
             DOMAIN_NAME_PARAMETER,
             value,

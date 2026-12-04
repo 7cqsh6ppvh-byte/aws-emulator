@@ -65,7 +65,11 @@ fn rows() -> Vec<Row> {
             Some(LONGEST_KEY_PREFIX),
             "bulk",
         ),
-        ("a one-character domain name", Some("exports/"), "d"),
+        (
+            "a domain name at the documented minimum length",
+            Some("exports/"),
+            "dom",
+        ),
         (
             "a domain name carrying dots, hyphens and underscores",
             Some("exports/"),
