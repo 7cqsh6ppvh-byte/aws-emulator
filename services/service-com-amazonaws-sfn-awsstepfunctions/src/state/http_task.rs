@@ -85,7 +85,7 @@
 //! credentials the request carries are retrieved from that connection resource, which is
 //! a call the role has to be allowed to make, so a role the account's documents withhold
 //! it from retrieves nothing and the request is not made at all
-//! ([`super::task_authorization::connection_credentials_denial`], decided over the
+//! ([`super::task_authorization::connection_credentials_withheld`], decided over the
 //! connection's own ARN). The ENDPOINT the request goes to is judged by nothing here,
 //! exactly as an integration no entry names the target of is.
 //!
@@ -194,6 +194,29 @@ const INVALID_CONNECTION_STATE_ERROR: &str =
 /// connection resource — the credentials could not be obtained, so no request carrying
 /// them was made.
 const CONNECTION_ACCESS_DENIED_ERROR: &str = "Events.ConnectionResource.AccessDenied";
+
+/// The CAUSE that failure carries, which Step Functions words itself.
+///
+/// A cause the service authors for one of its own failure classes is FIXED text: this
+/// sentence is what a task whose execution role may not retrieve the connection's
+/// credentials reports, whichever role, connection, session or account the retrieval was
+/// refused for, so a `Catch` branch, a log reader or a runbook keyed on it matches every
+/// occurrence. Nothing of the refused request is interpolated into it — not the identity
+/// the call was made as, not the action and not the connection — and the IAM decision
+/// behind it is therefore taken as a decision alone
+/// ([`super::task_authorization::connection_credentials_withheld`]).
+const CONNECTION_ACCESS_DENIED_CAUSE: &str =
+    "No permissions to call RetrieveConnectionCredentials on the connection resource.";
+
+/// The cause a task whose connection's body parameters cannot be merged into its own
+/// `RequestBody` reports, beside the interpreter's own error name
+/// ([`super::asl::RUNTIME_ERROR`]).
+///
+/// Fixed text for the reason [`CONNECTION_ACCESS_DENIED_CAUSE`] is: it is Step Functions'
+/// own account of a request it could not assemble ([`with_body_parameters`]), the same
+/// sentence whatever the body was and whatever parameters the connection carries.
+const BODY_MERGE_REFUSED_CAUSE: &str =
+    "Cannot merge connection body authorization parameters with request body.";
 
 /// The media type a body sent as the JSON document the state built travels under, which
 /// is the encoding a task that asks for none sends.
@@ -378,11 +401,7 @@ fn with_body_parameters(
         return Ok(document.clone());
     }
     let Some(members) = document.as_object() else {
-        return Err(unsent(format!(
-            "the connection this task authenticates with sends body parameters with every \
-             invocation through it, and this task's '{REQUEST_BODY_MEMBER}' is not an object, \
-             so it has no members for them to be added to and no request was made for it"
-        )));
+        return Err(unsent(BODY_MERGE_REFUSED_CAUSE.to_string()));
     };
     let mut merged = members.clone();
     for (key, value) in parameters {
@@ -805,7 +824,7 @@ pub struct Connection {
     /// Why the execution role may NOT retrieve this connection's credentials, where the
     /// account's documents withhold that from it; `None` where they allow it and wherever
     /// nothing of the kind can be shown
-    /// ([`super::task_authorization::connection_credentials_denial`]).
+    /// ([`super::task_authorization::connection_credentials_withheld`]).
     retrieval_refused: Option<Failed>,
 }
 
@@ -860,7 +879,7 @@ pub type Connections =
 /// session it is assumed under: RETRIEVING a connection's credentials is a call on the
 /// connection resource that role has to be allowed to make, so the same read answers
 /// whether the account's documents withhold it
-/// ([`super::task_authorization::connection_credentials_denial`]). The decision is taken
+/// ([`super::task_authorization::connection_credentials_withheld`]). The decision is taken
 /// per read, with no store of this service or of EventBridge locked, so a statement
 /// withdrawn between two states of one execution stops granting from the next request.
 ///
@@ -927,15 +946,17 @@ pub fn connections<Eng: Send + Sync + 'static>(
                 retrieval_refused: None,
             }
         };
-        connection.retrieval_refused = super::task_authorization::connection_credentials_denial(
+        // The REFUSAL is the service's own fixed sentence rather than anything built out
+        // of the decision, so the decision is all that is asked for.
+        connection.retrieval_refused = super::task_authorization::connection_credentials_withheld(
             &*engine,
             &role_arn,
             &session_name,
             &connection.arn,
         )
-        .map(|cause| Failed {
+        .then(|| Failed {
             error: CONNECTION_ACCESS_DENIED_ERROR.to_string(),
-            cause,
+            cause: CONNECTION_ACCESS_DENIED_CAUSE.to_string(),
         });
         Some(connection)
     }))

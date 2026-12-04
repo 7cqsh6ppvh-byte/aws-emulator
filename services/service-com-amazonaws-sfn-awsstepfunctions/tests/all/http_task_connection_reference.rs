@@ -56,7 +56,11 @@ use crate::lambda_task_control_flow::{package, parsed};
 use crate::state_machine_lifecycle::{error_code, string, Emulator, REGION, ROLE_ARN};
 
 /// The `Resource` that names Step Functions' own HTTP Task.
-const HTTP_INVOKE: &str = "arn:aws:states:::http:invoke";
+///
+/// `pub(crate)`, not private: `tests/all/main.rs` is this binary's crate root, so a
+/// sibling suite about the same `Resource` names it through
+/// `crate::http_task_connection_reference` rather than spelling a second copy of it.
+pub(crate) const HTTP_INVOKE: &str = "arn:aws:states:::http:invoke";
 
 /// The state every definition below declares its one task under.
 const STATE: &str = "Call";
@@ -108,6 +112,23 @@ const FROM_THE_TASK: &str = "from-the-task";
 const CONNECTION_BODY_PARAMETER: &str = "origin";
 /// See [`CONNECTION_BODY_PARAMETER`].
 const CONNECTION_BODY_VALUE: &str = "the-connection";
+
+/// The CAUSE Step Functions words a failure of its own HTTP Task with, for the two
+/// classes this suite reaches: a retrieval of the connection's credentials the account's
+/// documents withhold, and a `RequestBody` the connection's body parameters cannot be
+/// merged into.
+///
+/// Each is FIXED text the service states the same way for every role, connection, body
+/// and account, so each is written here as the whole cause rather than as a fragment of
+/// one.
+///
+/// `pub(crate)` for the reason [`HTTP_INVOKE`] is: the sibling suite that drives these
+/// two classes over a set of roles, connections and bodies asserts the same sentences.
+pub(crate) const CONNECTION_ACCESS_DENIED_CAUSE: &str =
+    "No permissions to call RetrieveConnectionCredentials on the connection resource.";
+/// See [`CONNECTION_ACCESS_DENIED_CAUSE`].
+pub(crate) const BODY_MERGE_REFUSED_CAUSE: &str =
+    "Cannot merge connection body authorization parameters with request body.";
 
 /// The handler every request below reaches: it ECHOES the request it was given — the
 /// method, the path, the raw query, the headers and the body — so every assertion is about
@@ -429,12 +450,16 @@ async fn a_validation_reports_the_connection_reference_rule_as_one_diagnostic() 
 /// makes is served by the function URL this suite created, the connection it is authorized
 /// through is the one EventBridge stored, and the role it is judged against is the one IAM
 /// holds.
-struct Chain {
+///
+/// `pub(crate)`, not private, for the reason [`HTTP_INVOKE`] is: a sibling suite that
+/// needs the same four services over one engine drives this harness rather than carrying
+/// a second copy of it.
+pub(crate) struct Chain {
     router: MultiServiceRouter,
 }
 
 impl Chain {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
         let mut router = MultiServiceRouter::new();
         router.set_request_authentication(false);
@@ -499,7 +524,7 @@ impl Chain {
     }
 
     /// One Step Functions call, requiring a 200.
-    async fn sfn(&self, case: &str, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn sfn(&self, case: &str, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
             .rpc("states", "AWSStepFunctions", "1.0", operation, body)
             .await;
@@ -511,7 +536,7 @@ impl Chain {
     }
 
     /// One EventBridge call, requiring a 200.
-    async fn events(&self, operation: &str, body: &Value) -> Value {
+    pub(crate) async fn events(&self, operation: &str, body: &Value) -> Value {
         let (status, parsed) = self
             .rpc("events", "AWSEvents", "1.1", operation, body)
             .await;
@@ -572,7 +597,7 @@ impl Chain {
 
     /// An IAM role this service can assume, carrying `policy` as its inline policy; its
     /// own ARN.
-    async fn given_role(&self, name: &str, policy: &Value) -> String {
+    pub(crate) async fn given_role(&self, name: &str, policy: &Value) -> String {
         let created = self
             .iam(
                 "CreateRole",
@@ -637,7 +662,7 @@ impl Chain {
     /// actually invoking the backend" (`IntegrationType`) — so what the stage answers is
     /// computed from the api's own records: the request template names the result and the
     /// integration response's template renders what the call carried.
-    async fn given_api_stage(&self, name: &str) -> String {
+    pub(crate) async fn given_api_stage(&self, name: &str) -> String {
         let created = self
             .api_gateway("POST", "/restapis", Some(json!({ "name": name })))
             .await;
@@ -770,7 +795,45 @@ impl Chain {
 
     /// An API-KEY connection carrying the query-string and body parameters every
     /// invocation through it sends, waited out to the state it settles on; its ARN.
-    async fn given_connection(&self, name: &str) -> String {
+    pub(crate) async fn given_connection(&self, name: &str) -> String {
+        self.given_connection_with(
+            name,
+            Some(json!([
+                {
+                    "Key": SHARED_PARAMETER,
+                    "Value": FROM_THE_CONNECTION,
+                    "IsValueSecret": false,
+                },
+                {
+                    "Key": CONNECTION_BODY_PARAMETER,
+                    "Value": CONNECTION_BODY_VALUE,
+                    "IsValueSecret": false,
+                },
+            ])),
+        )
+        .await
+    }
+
+    /// The same connection, carrying `body_parameters` as the `BodyParameters` of its
+    /// `InvocationHttpParameters`: `None` is a connection that sends NONE at all, which
+    /// has nothing to merge into the body of a request it authorizes.
+    ///
+    /// `pub(crate)` for the reason [`HTTP_INVOKE`] is.
+    pub(crate) async fn given_connection_with(
+        &self,
+        name: &str,
+        body_parameters: Option<Value>,
+    ) -> String {
+        let mut parameters = json!({
+            "QueryStringParameters": [{
+                "Key": SHARED_PARAMETER,
+                "Value": FROM_THE_CONNECTION,
+                "IsValueSecret": false,
+            }],
+        });
+        if let Some(body_parameters) = body_parameters {
+            parameters["BodyParameters"] = body_parameters;
+        }
         let created = self
             .events(
                 "CreateConnection",
@@ -782,25 +845,7 @@ impl Chain {
                             "ApiKeyName": API_KEY_HEADER,
                             "ApiKeyValue": API_KEY_VALUE,
                         },
-                        "InvocationHttpParameters": {
-                            "QueryStringParameters": [{
-                                "Key": SHARED_PARAMETER,
-                                "Value": FROM_THE_CONNECTION,
-                                "IsValueSecret": false,
-                            }],
-                            "BodyParameters": [
-                                {
-                                    "Key": SHARED_PARAMETER,
-                                    "Value": FROM_THE_CONNECTION,
-                                    "IsValueSecret": false,
-                                },
-                                {
-                                    "Key": CONNECTION_BODY_PARAMETER,
-                                    "Value": CONNECTION_BODY_VALUE,
-                                    "IsValueSecret": false,
-                                },
-                            ],
-                        },
+                        "InvocationHttpParameters": parameters,
                     },
                 }),
             )
@@ -1019,9 +1064,10 @@ async fn a_connection_named_either_way_supplies_the_credentials_and_its_paramete
                 .get("cause")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            assert!(
-                cause.contains("RequestBody"),
-                "case {case:?}: the cause must name the body, got {cause:?}"
+            assert_eq!(
+                cause, BODY_MERGE_REFUSED_CAUSE,
+                "case {case:?}: expected the service's own fixed cause for a body the \
+                 connection's parameters cannot be merged into, got {cause:?}"
             );
             continue;
         };
@@ -1250,15 +1296,10 @@ async fn a_role_that_may_not_retrieve_the_connections_credentials_makes_no_reque
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string();
-        for fragment in [
-            "is not authorized to perform",
-            "events:RetrieveConnectionCredentials",
-            connection.as_str(),
-        ] {
-            assert!(
-                cause.contains(fragment),
-                "case {case:?}: the cause must name {fragment:?}, got {cause:?}"
-            );
-        }
+        assert_eq!(
+            cause, CONNECTION_ACCESS_DENIED_CAUSE,
+            "case {case:?}: expected the service's own fixed cause for a retrieval the \
+             documents withhold, got {cause:?}"
+        );
     }
 }
