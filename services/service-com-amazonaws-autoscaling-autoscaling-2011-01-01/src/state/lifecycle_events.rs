@@ -1298,6 +1298,12 @@ pub fn drive_lifecycle_clock<Eng: Send + Sync + 'static>(
     let Some(state) = super::service_state(&**engine) else {
         return;
     };
+    // The instances a capacity change LAUNCHED come up on Amazon EC2's own clock, and the guest
+    // of each runs the launch template's user data when it does. That is work no later call of
+    // either service is needed for, and this service's pass is what launched them, so the clock
+    // that brings those guests up is (re)started here beside this one — through the seam the
+    // service that OWNS instances publishes for it, with no store guard held.
+    ::service_com_amazonaws_ec2_amazonec2::state::drive_guest_boots(&**engine);
     let Ok(runtime) = ::tokio::runtime::Handle::try_current() else {
         return;
     };
@@ -1330,6 +1336,9 @@ pub fn drive_lifecycle_clock<Eng: Send + Sync + 'static>(
                 .clamp(MIN_CLOCK_WAIT, MAX_CLOCK_WAIT);
             ::tokio::time::sleep(wait).await;
             state.lock().materialize_due(&*engine, SystemTime::now());
+            // The instances this wake-up launched have guests of their own to bring up, for the
+            // reason the start above gives: this pass is what launched them.
+            ::service_com_amazonaws_ec2_amazonec2::state::drive_guest_boots(&*engine);
             // The instances this wake-up moved are registered with the load balancers their
             // group is attached to: one brought into service is registered and one the clock
             // retired has left the group, with no further call from anybody. A wake-up can

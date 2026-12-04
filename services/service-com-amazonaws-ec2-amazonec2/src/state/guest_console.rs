@@ -510,6 +510,10 @@ pub struct GuestStart<'a> {
     /// recorded ([`super::guest_aws_cli::GuestTagWrites`]), applied by the boot once the
     /// program is over, for the same reason.
     pub tag_writes: &'a super::guest_aws_cli::GuestTagWrites,
+    /// What the boot's own program can reach of the account's OBJECT store, and who its calls
+    /// are made by ([`super::guest_aws_cli::objects::GuestObjectAccess`]) — `None` for a store
+    /// that has none attached, whose guest then has no such command at all.
+    pub objects: Option<&'a super::guest_aws_cli::objects::GuestObjectAccess>,
     /// Whether the machine holds a credential a program inside it can sign a call with
     /// ([`ComAmazonawsEc2Amazonec2State::instance_guest_holds_credential`]).
     pub holds_credential: bool,
@@ -556,6 +560,7 @@ pub fn boot_console(
             disks: start.disks,
             network: start.network,
             tag_writes: start.tag_writes,
+            objects: start.objects,
             holds_credential: start.holds_credential,
         },
     );
@@ -907,6 +912,9 @@ struct Performing<'a> {
     /// Where the calls its own program makes are recorded
     /// ([`super::guest_aws_cli::GuestTagWrites`]).
     tag_writes: &'a super::guest_aws_cli::GuestTagWrites,
+    /// What its own program can reach of the account's object store
+    /// ([`super::guest_aws_cli::objects::GuestObjectAccess`]).
+    objects: Option<&'a super::guest_aws_cli::objects::GuestObjectAccess>,
     /// Whether it holds a credential a program inside it can sign a call with.
     holds_credential: bool,
 }
@@ -934,6 +942,7 @@ fn run_guest_program(
         disks,
         network,
         tag_writes,
+        objects,
         holds_credential,
     } = against;
     // The files the document's own `write_files` module names are part of the storage the
@@ -1018,8 +1027,15 @@ fn run_guest_program(
         ::service_common::posix_shell_session::layered(
             super::guest_network_paths::network_programs(network),
             // ... and the AWS CLI, which this machine's own program records what it computed
-            // with ([`super::guest_aws_cli`]), asked last for the same reason.
-            super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+            // with ([`super::guest_aws_cli`]) and moves objects with
+            // ([`super::guest_aws_cli::objects`]), asked last for the same reason.
+            match objects {
+                Some(access) => ::service_common::posix_shell_session::layered(
+                    super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+                    super::guest_aws_cli::objects::object_programs(access),
+                ),
+                None => super::guest_aws_cli::cli_programs(holds_credential, tag_writes),
+            },
         ),
     ));
     // The instant the boot happened is the console's, and it is also what the kernel counts
@@ -1310,6 +1326,7 @@ mod tests {
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
                 network: &crate::state::GuestNetworkView::default(),
                 tag_writes: &crate::state::GuestTagWrites::new(),
+                objects: None,
                 holds_credential: false,
             },
         );
@@ -1386,6 +1403,7 @@ mod tests {
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
                 network: &crate::state::GuestNetworkView::default(),
                 tag_writes: &crate::state::GuestTagWrites::new(),
+                objects: None,
                 holds_credential: false,
             },
         );
@@ -1415,6 +1433,7 @@ mod tests {
                 disks: &super::super::guest_disk_io::GuestDisks::none(),
                 network: &crate::state::GuestNetworkView::default(),
                 tag_writes: &crate::state::GuestTagWrites::new(),
+                objects: None,
                 holds_credential: false,
             },
         );

@@ -187,7 +187,9 @@ zune-jpeg = "0.4"
 service-com-amazonaws-acm-certificatemanager = { workspace = true }
 # The flow-log delivery suite mounts the service that OWNS a destination bucket beside this one
 # on a single engine — exactly as the assembled emulator does — because a create for an S3
-# destination amends that bucket's policy by calling it in process.
+# destination amends that bucket's policy by calling it in process. The guest-boot suite mounts it
+# for the same reason: an instance's user-data program writes its object into that service's own
+# store, through the register it records itself in when it is mounted.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 # The destination-existence suite mounts the OTHER two services that own a flow-log destination
 # beside this one on a single engine, for the same reason: a create resolves the delivery stream

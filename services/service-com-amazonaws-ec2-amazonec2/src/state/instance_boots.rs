@@ -24,6 +24,13 @@
 //! system rather than the instance — which is precisely what makes the new boot's identity
 //! the only observable difference.
 
+/// The one bounded in-process clock that MATERIALISES those boots, so a client that launches an
+/// instance and waits for what its user-data program does does not wait for ever. A submodule
+/// because it is a concern of its own — the task, its claim and its bounds — beside the boot
+/// record this module holds; `pub use` keeps every name reachable as `crate::state::<name>`.
+pub mod clock;
+pub use clock::*;
+
 use std::time::SystemTime;
 
 use super::guest_console::boot_console;
@@ -103,6 +110,12 @@ impl ComAmazonawsEc2Amazonec2State {
         // program runs with this store's guard held, so it cannot take that guard to write.
         let tag_writes = crate::state::guest_aws_cli::GuestTagWrites::new();
         let holds_credential = self.instance_guest_holds_credential(instance_id);
+        // What the program can reach of the account's OBJECT store, and who its calls are made
+        // by ([`crate::state::guest_aws_cli::objects`]): those calls are performed as the
+        // program makes them, so a boot program that writes an object has written it by the time
+        // the boot is over. Read here, before the instance is borrowed mutably, like everything
+        // else the program is handed.
+        let objects = self.guest_object_access(instance_id);
         // Minted after that read, since the mint draws on the store's own counter; the id is
         // already known to resolve, so no counter is spent for an instance that is not
         // there.
@@ -131,6 +144,7 @@ impl ComAmazonawsEc2Amazonec2State {
                 disks: &disks,
                 network: &network,
                 tag_writes: &tag_writes,
+                objects: objects.as_ref(),
                 holds_credential,
             },
         );

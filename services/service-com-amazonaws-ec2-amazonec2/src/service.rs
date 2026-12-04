@@ -968,6 +968,12 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for FinishedEnvelope<Eng> {
             // lock held, and the clock that keeps sampling them is (re)started.
             crate::state::publish_instance_metrics(&*self.engine);
             crate::state::drive_instance_metric_clock(&self.engine);
+            // The GUEST leg, in the same place and for the same reason: an instance this call
+            // launched, started or rebooted has a guest boot owed on the clock, and that boot
+            // RUNS the instance's user data — work no later call of this service is needed for —
+            // so the one bounded clock that materialises it is (re)started here, with no store
+            // lock held ([`crate::state::drive_guest_boots`]).
+            crate::state::drive_guest_boots(&*self.engine);
             response
         })
     }

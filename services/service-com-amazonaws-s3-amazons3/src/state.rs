@@ -4720,6 +4720,9 @@ mod sessions;
 // The address the request being served was made from, and the condition key a clause about
 // the requester's network is decided against.
 pub mod source_address;
+// The account's object store as a GUEST's own program reaches it, which is the register this
+// service records itself in when it is mounted.
+pub mod guest_object_calls;
 // The bucket map itself, and the operations the store performs on it.
 mod store;
 // The customer-provided key an SSE-C write supplies, and what a read of such an object must
@@ -4737,6 +4740,7 @@ mod uploads;
 mod website;
 
 pub use account_public_access_block::*;
+pub use guest_object_calls::*;
 pub use analytics_document::*;
 pub use bucket::*;
 pub use document_schema::*;

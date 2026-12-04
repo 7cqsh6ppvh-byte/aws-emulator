@@ -63,10 +63,30 @@ pub async fn call_decision(
         &[],
     )
     .await;
+    weighed_decision(from_role, from_bucket)
+}
+
+/// What the two sides TOGETHER say about the call — `None` when NOTHING about it was established.
+///
+/// The composite rule, stated ONCE for every caller of this module: within one account IAM weighs
+/// the identity-based and the resource-based documents together, so an explicit `Deny` from either
+/// side refuses, an `Allow` from either grants
+/// ([`crate::iam_authorization::is_allowed`]) and a call neither allows falls to the implicit
+/// deny. `from_role` is what the role's own documents SAID, and `None` is nothing established
+/// about the role at all — an emulator with no IAM mounted, a value naming no role of this
+/// account, a role that account's IAM holds nothing under — which leaves the bucket's own policy
+/// as the only thing in force: what it SAYS decides, and a bucket that says nothing establishes
+/// nothing.
+///
+/// Synchronous, so a caller that reads the role's documents off the store that HOLDS them rather
+/// than over the in-process hop ([`call_decision`]) weighs them by the same rule.
+#[must_use]
+pub fn weighed_decision(
+    from_role: Option<crate::iam_authorization::Decision>,
+    from_bucket: crate::iam_authorization::Decision,
+) -> Option<crate::iam_authorization::Decision> {
     let said = match from_role {
         Some(said) => said,
-        // With nothing established about the role, the bucket's own policy is the only thing
-        // in force: what it SAYS decides, and a bucket that says nothing establishes nothing.
         None if from_bucket == crate::iam_authorization::Decision::NotStated => return None,
         None => return Some(from_bucket),
     };
@@ -80,6 +100,24 @@ pub async fn call_decision(
         } else {
             crate::iam_authorization::Decision::NotStated
         },
+    )
+}
+
+/// Whether the permissions in force WITHHOLD the call, from what each side said.
+///
+/// The one reading of [`weighed_decision`]'s answer as a refusal: a call the two sides together
+/// do not ALLOW is withheld, and a call nothing was established about is not — a refusal is
+/// grounded in what was established and never in a non-answer, which is the same deliberate
+/// non-refusal [`crate::iam_role::role_withholds_action`] takes of an unanswerable question.
+#[must_use]
+pub fn withholds(
+    from_role: Option<crate::iam_authorization::Decision>,
+    from_bucket: crate::iam_authorization::Decision,
+) -> bool {
+    matches!(
+        weighed_decision(from_role, from_bucket),
+        Some(crate::iam_authorization::Decision::Denied)
+            | Some(crate::iam_authorization::Decision::NotStated)
     )
 }
 
@@ -223,6 +261,95 @@ mod tests {
             assert_eq!(
                 said, expected,
                 "case {case:?}: expected {expected:?}, got {said:?}"
+            );
+        }
+    }
+
+    /// RULE: the two sides are weighed TOGETHER — an explicit `Deny` from either refuses, an
+    /// `Allow` from either grants, a call neither allows falls to the implicit deny — and a
+    /// question nothing was established about leaves the bucket's own policy as the only thing
+    /// in force, so only an explicit deny there withholds the call.
+    #[test]
+    fn the_two_sides_are_weighed_together_and_a_non_answer_refuses_nothing() {
+        /// One row: what each side said, the composite answer, and whether the call is withheld.
+        struct Weighed {
+            case: &'static str,
+            from_role: Option<Decision>,
+            from_bucket: Decision,
+            weighed: Option<Decision>,
+            withheld: bool,
+        }
+        let rows: &[Weighed] = &[
+            Weighed {
+                case: "the role allows it and the bucket says nothing",
+                from_role: Some(Decision::Allowed),
+                from_bucket: Decision::NotStated,
+                weighed: Some(Decision::Allowed),
+                withheld: false,
+            },
+            Weighed {
+                case: "the bucket allows it and the role says nothing",
+                from_role: Some(Decision::NotStated),
+                from_bucket: Decision::Allowed,
+                weighed: Some(Decision::Allowed),
+                withheld: false,
+            },
+            Weighed {
+                case: "neither side says anything about it",
+                from_role: Some(Decision::NotStated),
+                from_bucket: Decision::NotStated,
+                weighed: Some(Decision::NotStated),
+                withheld: true,
+            },
+            Weighed {
+                case: "the role denies it however the bucket reads",
+                from_role: Some(Decision::Denied),
+                from_bucket: Decision::Allowed,
+                weighed: Some(Decision::Denied),
+                withheld: true,
+            },
+            Weighed {
+                case: "the bucket denies it however the role reads",
+                from_role: Some(Decision::Allowed),
+                from_bucket: Decision::Denied,
+                weighed: Some(Decision::Denied),
+                withheld: true,
+            },
+            Weighed {
+                case: "nothing established about the role, and a bucket that says nothing",
+                from_role: None,
+                from_bucket: Decision::NotStated,
+                weighed: None,
+                withheld: false,
+            },
+            Weighed {
+                case: "nothing established about the role, and a bucket that allows it",
+                from_role: None,
+                from_bucket: Decision::Allowed,
+                weighed: Some(Decision::Allowed),
+                withheld: false,
+            },
+            Weighed {
+                case: "nothing established about the role, and a bucket that denies it",
+                from_role: None,
+                from_bucket: Decision::Denied,
+                weighed: Some(Decision::Denied),
+                withheld: true,
+            },
+        ];
+        for row in rows {
+            let case = row.case;
+            let weighed = weighed_decision(row.from_role, row.from_bucket);
+            assert_eq!(
+                weighed, row.weighed,
+                "case {case:?}: expected the composite {:?}, got {weighed:?}",
+                row.weighed
+            );
+            let refused = withholds(row.from_role, row.from_bucket);
+            assert_eq!(
+                refused, row.withheld,
+                "case {case:?}: expected withheld {}, got {refused}",
+                row.withheld
             );
         }
     }

@@ -833,6 +833,11 @@ pub mod s3_client;
 /// for, and the ONE performance of the transfers they name over that hop, for every service
 /// that runs such a line.
 pub mod aws_s3_cli;
+/// The account's OBJECT STORE as a component that cannot reach that service's crate asks for one
+/// object: the register the service that owns objects records itself in, which is how a GUEST's
+/// own program — performed when the clock brings its machine up, with no request of its own —
+/// reads and writes an object of the account.
+pub mod guest_object_store;
 /// The ONE reading of the AWS CLI's `aws sns publish` a caller-supplied command line asks for,
 /// and the ONE performance of the call it names over that hop, for every service that runs
 /// such a line.

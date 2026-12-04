@@ -42,6 +42,14 @@
 //! ([`ComAmazonawsEc2Amazonec2State::apply_guest_tag_writes`]), which is also what keeps one
 //! program's writes bounded: at most [`MAX_GUEST_TAG_WRITES`] calls of one boot are kept.
 
+/// The OBJECT commands of that same CLI — the `aws s3` transfers and the `aws s3api` object
+/// calls a boot program asks for, performed against the account's own object store as the role
+/// the instance runs as. A submodule because it is a command GROUP of its own, with its own
+/// stores and its own authorization, beside the tag command above; `pub use` keeps every name
+/// reachable as `crate::state::<name>`.
+pub mod objects;
+pub use objects::*;
+
 use ::std::sync::{Arc, Mutex, PoisonError};
 
 use ::service_common::aws_ec2_cli::{requested_tags, RequestedTags};

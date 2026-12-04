@@ -2309,6 +2309,24 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// through. The records themselves are never held here — they live in the CloudWatch Logs
     /// group the flow log names, which is their one home.
     pub flow_log_delivery: FlowLogDeliveryPublisher,
+    /// The claim on the one in-process clock that brings this account's launched guests UP, and
+    /// the task holding it ([`crate::state::GuestBootClock`]).
+    ///
+    /// Beside the instances rather than on a record, for the reason
+    /// [`Self::flow_log_delivery`] sits beside the flow logs: it is the state of a TASK of this
+    /// process, not of any instance, and exactly one of it runs per store.
+    pub guest_boot_clock: crate::state::instance_boots::clock::GuestBootClock,
+    /// The account's other components a guest's own programs CALL — the object store an
+    /// instance's user-data program writes through, as the service that owns objects registered
+    /// it, and the IAM records that say what its role may do
+    /// ([`crate::state::GuestObjectEnvironment`]).
+    ///
+    /// `None` until a path that makes a boot owed attaches them
+    /// ([`Self::attach_guest_object_stores`]): a boot is materialised under this store's own
+    /// guard, by a pass holding no engine, so what its program can reach is attached by the
+    /// paths that hold one. Not state a caller can read or write: no operation reports it and
+    /// nothing of an instance depends on it.
+    pub guest_object_stores: Option<crate::state::GuestObjectEnvironment>,
     /// A `CreateFlowLogs` `ClientToken` and the flow log ids that request minted, so a
     /// repeat of the same request answers with those flow logs instead of turning on a
     /// second set: "Unique, case-sensitive identifier that you provide to ensure the
@@ -4317,6 +4335,10 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // A fresh account monitors nothing, so it holds no flow log.
             flow_logs: BTreeMap::new(),
             flow_log_delivery: FlowLogDeliveryPublisher::default(),
+            // No clock drives this store's guest boots until a path that makes one owed starts
+            // it, and no store a guest's programs call is attached until then either.
+            guest_boot_clock: crate::state::instance_boots::clock::GuestBootClock::default(),
+            guest_object_stores: None,
             flow_log_client_tokens: HashMap::new(),
             verified_access_trust_providers: BTreeMap::new(),
             verified_access_trust_provider_client_tokens: HashMap::new(),

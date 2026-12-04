@@ -3296,12 +3296,21 @@ pub fn bucket_region(location_constraint: Option<&str>) -> String {
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.
 ///
 /// Answer `None` with a modelled server error, never with a fresh engine.
+///
+/// It is also where this service RECORDS ITSELF as the object store a guest's own program
+/// reaches ([`super::guest_object_calls::record_as_the_guest_object_store`]): such a program is
+/// performed by the service that owns the machine, when the clock brings that machine up, with
+/// no request of its own to call this service through — so the register has to be planted by
+/// something this service's own calls pass through, and every call that reaches this store is
+/// one. The record is planted once per engine and left alone afterwards.
 pub fn service_state<Eng: Send + Sync + 'static>(
     engine: &Eng,
 ) -> Option<::engine::ServiceState<ComAmazonawsS3Amazons3State>> {
-    (engine as &dyn ::std::any::Any)
+    let state = (engine as &dyn ::std::any::Any)
         .downcast_ref::<::engine::InMemoryEngine>()
-        .map(::engine::InMemoryEngine::state::<ComAmazonawsS3Amazons3State>)
+        .map(::engine::InMemoryEngine::state::<ComAmazonawsS3Amazons3State>)?;
+    super::guest_object_calls::record_as_the_guest_object_store(engine);
+    Some(state)
 }
 
 #[cfg(test)]
