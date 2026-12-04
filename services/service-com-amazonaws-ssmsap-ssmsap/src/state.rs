@@ -8,11 +8,13 @@
 //! `StartApplicationRefresh`, `UpdateApplicationSettings`, `DeregisterApplication`)
 //! resolves the SAME
 //! [`StoredApplication`] out of
-//! [`RegionState::applications`], and every call that changes one files a
-//! [`StoredOperation`] in [`RegionState::operations`] that `GetOperation` reads back and
-//! `ListOperations` reports per application ([`RegionState::operations_for`]).
+//! [`RegionState::applications`], and every call that changes one and REPORTS the work it
+//! started files a [`StoredOperation`] in [`RegionState::operations`] that `GetOperation`
+//! reads back and `ListOperations` reports per application
+//! ([`RegionState::operations_for`]).
 //! So a register is observable by every later read, a deregister by every later call,
-//! and an `OperationId` handed to a caller always names a record that exists.
+//! an `OperationId` handed to a caller always names a record that exists, and every record
+//! a partition holds is one some response handed an id out for.
 //!
 //! Those calls are ASYNCHRONOUS, so what they start is a change the CLOCK owes the
 //! application ([`PendingTransition`]): the next status it takes, or the settings an
@@ -25,7 +27,10 @@
 //! is accepted, so the application — and everything held for it — stops resolving before
 //! the response is written ([`RegionState::deregister_application`]) and every later call
 //! naming that id answers the condition that the account has no such registered
-//! application ([`no_registered_application`], [`application_not_found_message`]).
+//! application ([`no_registered_application`], [`application_not_found_message`]). It is
+//! also the one changing call that files NO operation record: its modelled output carries
+//! no `OperationId` and the registration a listing reports records under ends with it, so
+//! a record of it is one neither reader of this store could ever reach.
 //!
 //! WHICH change a registration owes is the outcome of the DISCOVERY it runs on the Amazon
 //! EC2 instances it named ([`discovery::run_document`]): a discovery that can be carried
@@ -267,9 +272,6 @@ pub const OPERATION_TYPE_START_APPLICATION: &str = "START_APPLICATION";
 
 /// `Operation$Type` for the operation `StopApplication` files.
 pub const OPERATION_TYPE_STOP_APPLICATION: &str = "STOP_APPLICATION";
-
-/// `Operation$Type` for the operation `DeregisterApplication` files.
-pub const OPERATION_TYPE_DEREGISTER_APPLICATION: &str = "DEREGISTER_APPLICATION";
 
 /// `Operation$Type` for the operation `StartApplicationRefresh` files, spelled by the
 /// same rule as the records above: the name of the API call that produced it.
@@ -2216,10 +2218,13 @@ impl RegionState {
     /// it.
     ///
     /// Its `Operation` records STAY: they are the history of calls already made, which
-    /// `GetOperation` resolves by id and [`MAX_RETAINED_OPERATIONS`] bounds — and they stay
-    /// the records of the registration they were filed against, which has ended, so no
-    /// later registration made under the same id reports them as its own
-    /// ([`Self::operations_for`]).
+    /// `GetOperation` resolves by the ids those calls handed out and
+    /// [`MAX_RETAINED_OPERATIONS`] bounds — and they stay the records of the registration
+    /// they were filed against, which has ended, so no later registration made under the
+    /// same id reports them as its own ([`Self::operations_for`]). The deregistration
+    /// itself files none: with the registration gone there is no listing that could report
+    /// such a record, and the call hands out no id to resolve it by, so one would be
+    /// history no caller could ever read.
     pub fn deregister_application(&mut self, application_id: &str) -> Option<StoredApplication> {
         let application = self.applications.remove(application_id)?;
         let destroyed = application.resource_arns(arn_region(&application.arn));

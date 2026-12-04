@@ -6,8 +6,10 @@
 //! owns), so the restJson1 routing, the boundary constraint walk, the handler and the
 //! response serialization all run exactly as they do in the emulator binary. Nothing
 //! reaches into `crate::state` to assert a behaviour: the ONE read of the store here is
-//! the id of the record the deregistration files, which no response hands back, and every
-//! assertion about that record is then made over the wire through `GetOperation`.
+//! the set of operation record ids the Region retains, which is how the suite states that
+//! a deregistration leaves behind no record — the records it holds are exactly the ones
+//! responses handed an id out for, and every assertion about one of them is made over the
+//! wire through `GetOperation`.
 //!
 //! RULE under test: a `DeregisterApplication` that is accepted ends the registration at
 //! that instant — the application resolves for no later call, and what was held FOR it
@@ -17,7 +19,9 @@
 //! (HTTP 400 `ValidationException` where no not-found error is modelled, HTTP 404
 //! `ResourceNotFoundException` where one is), and the id is free to register again. The
 //! operation RECORDS of calls already made survive, since they are the history
-//! `GetOperation` resolves by id.
+//! `GetOperation` resolves by the ids those calls handed out; the deregistration adds none
+//! of its own, since its modelled output hands out no id and the registration a listing
+//! would report such a record under is what it ends.
 //!
 //! No assertion here waits for the clock: there is no instant between the deregistration
 //! being accepted and the application being gone, which is exactly what the rows pin.
@@ -27,11 +31,10 @@
 //! state the application is in when it is deregistered — still registering (a change
 //! owed), activated, started, and stopped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_ssmsap_ssmsap::state::OPERATION_TYPE_DEREGISTER_APPLICATION;
 
 use crate::application_lifecycle::{tag_pairs, valid_registration, Emulator, Reply, REGION};
 use crate::configuration_checks::{started, string_field};
@@ -291,23 +294,16 @@ impl Emulator {
         operation_id(label, &reply)
     }
 
-    /// The ids of the `DEREGISTER_APPLICATION` records filed against `application_id` in
-    /// [`REGION`].
+    /// Every `OperationId` the Region's partition holds a record under.
     ///
-    /// `DeregisterApplicationOutput` carries no `OperationId`
-    /// (`smithy_query(query="shape", shape="DeregisterApplicationOutput")`: no members),
-    /// so this is the one record of this slice whose id no response hands out — hence the
-    /// store read. Everything asserted about the record itself goes over the wire.
-    fn deregister_record_ids(&self, application_id: &str) -> Vec<String> {
-        let mut ids = Vec::new();
+    /// The one read of the store this suite makes: a record nothing hands an id out for
+    /// and no listing reports is state no API caller could ever reach, so the suite states
+    /// what the partition retains and requires it to be exactly the ids the responses
+    /// handed out. Everything asserted about a record itself goes over the wire.
+    fn retained_record_ids(&self) -> BTreeSet<String> {
+        let mut ids = BTreeSet::new();
         self.with_state(|state| {
-            for (id, record) in &state.region(REGION).operations {
-                if record.op_type == OPERATION_TYPE_DEREGISTER_APPLICATION
-                    && record.resource_id == application_id
-                {
-                    ids.push(id.clone());
-                }
-            }
+            ids.extend(state.region(REGION).operations.keys().cloned());
         });
         ids
     }
@@ -377,7 +373,7 @@ async fn a_deregistration_takes_the_application_out_of_every_path_at_once() {
         // the application the call names.
         let survivor = format!("{}-keep", case.id);
         let mut earlier_operations = vec![emulator.register_case(case).await];
-        emulator
+        let survivor_registration = emulator
             .register_application(label, &survivor, case.app_type, &[])
             .await;
 
@@ -524,34 +520,19 @@ async fn a_deregistration_takes_the_application_out_of_every_path_at_once() {
             "case {label:?}: the application nobody deregistered still resolves, got {other:?}"
         );
 
-        // The record of the deregistration is filed like every other operation's, and the
-        // records of the calls made before it are history the removal does not destroy.
-        let records = emulator.deregister_record_ids(case.id);
+        // The records of the calls made before the deregistration are history the removal
+        // does not destroy, and the deregistration itself leaves no record behind: what
+        // the partition holds is exactly what the responses handed an id out for.
+        let handed_out: BTreeSet<String> = earlier_operations
+            .iter()
+            .cloned()
+            .chain(std::iter::once(survivor_registration.clone()))
+            .collect();
         assert_eq!(
-            records.len(),
-            1,
-            "case {label:?}: the deregistration files exactly one record, got {records:?}"
-        );
-        let record = emulator
-            .send("/get-operation", json!({"OperationId": records[0]}))
-            .await;
-        assert_eq!(
-            record.status, 200,
-            "case {label:?}: the deregistration's own record resolves, got {record:?}"
-        );
-        assert_eq!(
-            (
-                record.op_str("Type"),
-                record.op_str("ResourceId"),
-                record.op_str("ResourceArn"),
-            ),
-            (
-                OPERATION_TYPE_DEREGISTER_APPLICATION,
-                case.id,
-                expected_arn(case.id).as_str(),
-            ),
-            "case {label:?}: the record must describe the deregistration it was filed for, \
-             got {record:?}"
+            emulator.retained_record_ids(),
+            handed_out.clone(),
+            "case {label:?}: the Region must retain exactly the records whose ids were \
+             handed out ({handed_out:?})"
         );
         for earlier in &earlier_operations {
             let reply = emulator

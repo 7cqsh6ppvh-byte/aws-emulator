@@ -8,7 +8,10 @@
 //! permissions granted on it and the configuration check runs that inspected it all stop
 //! resolving before the response is written, so every later read or mutation of that id is
 //! refused as naming no registered application. The operation records of calls already
-//! made survive, since they are the history `GetOperation` resolves by id.
+//! made survive, since they are the history `GetOperation` resolves by id — and this call
+//! files no record of its own: its modelled output carries no `OperationId` and the
+//! registration a listing would report such a record under ends here, so nothing could
+//! ever report it.
 //!
 //! ## Shape of an operation
 //!
@@ -148,12 +151,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         state.settle(now);
 
-        let Some(application) = state
+        if !state
             .region(&region)
             .applications
-            .get(&input.application_id)
-            .cloned()
-        else {
+            .contains_key(&input.application_id)
+        {
             // This operation models no `ResourceNotFoundException`, so an id naming no
             // application registered in this account and Region is refused as a
             // validation failure — the same construction `GetApplication` answers that
@@ -164,33 +166,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::no_registered_application(&input.application_id),
             )
             .into());
-        };
+        }
 
-        // The application was just found in this Region, so reaching for the partition
-        // to write mints nothing.
-        let region_state = state.region_entry(&region);
-        // Every call that changes an application files an operation record for the work
-        // it started, so the deregistration is recorded like the registration, start and
-        // stop before it. `DeregisterApplicationOutput` carries no `OperationId`, so the
-        // id is not handed back to the caller — the record is what `ListOperations`
-        // reports and what `GetOperation` resolves. Filed BEFORE the removal, so it
-        // records the registration it was filed against
-        // ([`crate::state::StoredOperation::registration`]).
-        region_state.record_operation(
-            crate::state::OPERATION_TYPE_DEREGISTER_APPLICATION,
-            &application,
-            // `DeregisterApplication` carries no parameter beyond the application it
-            // names, which the record already reports as `ResourceId`/`ResourceArn`.
-            ::std::collections::HashMap::new(),
-            now,
-        );
-
+        // NO operation record is filed for this call. A record of this service is reported
+        // through exactly two paths — by the `OperationId` the call that filed it handed
+        // its caller (`GetOperation`, `ListOperationEvents`), and over the records of the
+        // registration an `ApplicationId` currently names (`ListOperations`,
+        // [`crate::state::RegionState::operations_for`]) — and a deregistration reaches
+        // neither: `DeregisterApplicationOutput` models no member, so no response ever
+        // hands its id out, and the registration a listing would report it under stops
+        // existing in this very call. Every other call that files a record returns the id
+        // of the record it filed (`RegisterApplication`, `StartApplication`,
+        // `StopApplication`, `StartApplicationRefresh`, `UpdateApplicationSettings`), so
+        // what this Region retains is exactly the history a caller can still read back.
+        // The records of calls already MADE survive the removal: they are that history,
+        // which `GetOperation` resolves by the ids those calls handed out.
+        //
         // The deregistration takes effect NOW rather than at a later instant the clock
         // owes: the registration this call ends resolves for nobody from here on, so a
         // caller reading or mutating the id straight afterwards is told the account has no
         // such registered application, and no caller ever observes a registration this
         // call has already accepted the end of.
-        region_state.deregister_application(&input.application_id);
+        //
+        // The application was just found in this Region, so reaching for the partition
+        // to write mints nothing.
+        state
+            .region_entry(&region)
+            .deregister_application(&input.application_id);
 
         Ok(DeregisterApplicationOutput {})
     }

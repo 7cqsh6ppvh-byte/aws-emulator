@@ -22,10 +22,10 @@
 //! stopped; an `OperationId` this account and Region holds no record for is refused, and
 //! the call changes nothing a later caller sees.
 //!
-//! The rows span what the rule generalises over: every kind of operation an API of this
-//! service files (register, start, stop and deregister), both sides of the clock
-//! (running and settled), each `OperationEventStatus` a record can reach, every filter
-//! name this listing documents and every `FilterOperator` the model declares,
+//! The rows span what the rule generalises over: the kinds of operation an API of this
+//! service files and hands the id of back (register, start and stop), both sides of the
+//! clock (running and settled), each `OperationEventStatus` a record can reach, every
+//! filter name this listing documents and every `FilterOperator` the model declares,
 //! single- and multi-valued filter values and several filters at once, page sizes from
 //! one milestone per page to past the whole set including each published `MaxResults`
 //! bound and one past it, and the refusals: an unknown id, an id of another Region, a
@@ -43,8 +43,8 @@ use service_com_amazonaws_ssmsap_ssmsap::state::{
     OPERATION_EVENT_FILTER_NAMES, OPERATION_EVENT_RESOURCE_TYPE_APPLICATION,
     OPERATION_EVENT_STATUS_COMPLETED, OPERATION_EVENT_STATUS_FAILED,
     OPERATION_EVENT_STATUS_IN_PROGRESS, OPERATION_STATUS_ERROR,
-    OPERATION_TYPE_DEREGISTER_APPLICATION, OPERATION_TYPE_REGISTER_APPLICATION,
-    OPERATION_TYPE_START_APPLICATION, OPERATION_TYPE_STOP_APPLICATION, TRANSITION_SPAN,
+    OPERATION_TYPE_REGISTER_APPLICATION, OPERATION_TYPE_START_APPLICATION,
+    OPERATION_TYPE_STOP_APPLICATION, TRANSITION_SPAN,
 };
 
 use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply, REGION};
@@ -164,12 +164,6 @@ struct OperationCase {
     /// Whether the application has to be registered before the row's call is made: the
     /// registration row's own call is what creates it.
     needs_application: bool,
-    /// Whether the call's own output hands the `OperationId` back: all of them do except
-    /// `DeregisterApplication`, whose modelled output carries no such member
-    /// (`smithy_query(query="operation", operation="DeregisterApplication")`), so that
-    /// row resolves the record's id through [`filed_operation_id`] and asserts everything
-    /// else over the wire.
-    reports_id: bool,
     /// The request body, beyond the `ApplicationId` every one of these calls carries.
     extra: fn() -> Value,
 }
@@ -185,7 +179,8 @@ fn stop_switches() -> Value {
     json!({"StopConnectedEntity": "DBMS", "IncludeEc2InstanceShutdown": true})
 }
 
-/// Every kind of operation an API of this service files. Each row uses its OWN
+/// Every kind of operation an API of this service files a record for and hands the id of
+/// back. Each row uses its OWN
 /// application, so one row's asynchronous call cannot be the change another row's call is
 /// refused for.
 fn operation_cases() -> Vec<OperationCase> {
@@ -195,7 +190,6 @@ fn operation_cases() -> Vec<OperationCase> {
             application: "HDB-EVENTS-REGISTER",
             path: "/register-application",
             needs_application: false,
-            reports_id: true,
             extra: no_extra,
         },
         OperationCase {
@@ -203,7 +197,6 @@ fn operation_cases() -> Vec<OperationCase> {
             application: "HDB-EVENTS-START",
             path: "/start-application",
             needs_application: true,
-            reports_id: true,
             extra: no_extra,
         },
         OperationCase {
@@ -211,16 +204,7 @@ fn operation_cases() -> Vec<OperationCase> {
             application: "HDB-EVENTS-STOP",
             path: "/stop-application",
             needs_application: true,
-            reports_id: true,
             extra: stop_switches,
-        },
-        OperationCase {
-            op_type: OPERATION_TYPE_DEREGISTER_APPLICATION,
-            application: "HDB-EVENTS-DEREGISTER",
-            path: "/deregister-application",
-            needs_application: true,
-            reports_id: false,
-            extra: no_extra,
         },
     ]
 }
@@ -251,11 +235,7 @@ impl OperationCase {
             "case {:?}: expected 200 from the call that files the operation, got {reply:?}",
             self.op_type
         );
-        let id = if self.reports_id {
-            operation_id(&reply)
-        } else {
-            filed_operation_id(emulator, self.op_type, self.application)
-        };
+        let id = operation_id(&reply);
         assert!(
             !id.is_empty(),
             "case {:?}: the call must file an operation, got {reply:?}",
@@ -263,26 +243,6 @@ impl OperationCase {
         );
         id
     }
-}
-
-/// The id of the operation of `op_type` filed against `application`, read out of the
-/// store.
-///
-/// For the ONE call of this service whose output carries no `OperationId`
-/// (`DeregisterApplication`): the record is filed like every other, but no implemented
-/// API of this service hands its id back, so the row reads the id here and asserts
-/// everything about its milestones over the wire.
-fn filed_operation_id(emulator: &Emulator, op_type: &str, application: &str) -> String {
-    let mut found = None;
-    emulator.with_state(|state| {
-        found = state
-            .region_entry(REGION)
-            .operations
-            .values()
-            .find(|record| record.op_type == op_type && record.resource_id == application)
-            .map(|record| record.id.clone());
-    });
-    found.expect("the operation the call just filed")
 }
 
 /// Assert one listed event against the record `GetOperation` reports, which is the only

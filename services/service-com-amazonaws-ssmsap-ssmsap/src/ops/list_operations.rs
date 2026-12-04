@@ -3,8 +3,8 @@
 //! @op ListOperations
 //!
 //! Reports the operation records `RegisterApplication` / `StartApplication` /
-//! `StartApplicationRefresh` / `StopApplication` / `DeregisterApplication` filed against
-//! ONE registered application, read out of persisted state: the same records
+//! `StartApplicationRefresh` / `StopApplication` / `UpdateApplicationSettings` filed
+//! against ONE registered application, read out of persisted state: the same records
 //! `GetOperation` resolves by id, narrowed by every `Filter` the request carries and
 //! handed out in pages. The records are the ones filed against the registration the
 //! `ApplicationId` currently names, so a registration made under an id a completed

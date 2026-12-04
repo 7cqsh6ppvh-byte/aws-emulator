@@ -27,9 +27,7 @@
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
-use service_com_amazonaws_ssmsap_ssmsap::state::{
-    OPERATION_TYPE_DEREGISTER_APPLICATION, OPERATION_TYPE_REGISTER_APPLICATION,
-};
+use service_com_amazonaws_ssmsap_ssmsap::state::OPERATION_TYPE_REGISTER_APPLICATION;
 
 use crate::app_registry_arn::reported;
 use crate::application_lifecycle::{settle, valid_registration, Emulator, Reply};
@@ -49,6 +47,14 @@ const STOP_APPLICATION: &str = "/stop-application";
 
 /// A `Filter$Operator` value, as the model's `FilterOperator` enum spells it.
 const EQUALS: &str = "Equals";
+
+/// The `Operation$Type` a record would carry if a deregistration filed one. No call of
+/// this service files such a record — a deregistration hands its caller no `OperationId`
+/// and ends the registration a listing reports records under — so no history a listing
+/// reports may ever say an application was deregistered, which is what the row below
+/// states. Spelled out here because the crate names no constant for a record it never
+/// files.
+const DEREGISTERED_TYPE: &str = "DEREGISTER_APPLICATION";
 
 /// One `ApplicationId`, registered — and deregistered — a row's number of times.
 struct Case {
@@ -250,7 +256,7 @@ async fn a_registration_reports_the_records_of_its_own_calls_alone() {
                  part of this one's history, got {inherited:?}"
             );
             assert!(
-                !listed_types(&listing).contains(OPERATION_TYPE_DEREGISTER_APPLICATION),
+                !listed_types(&listing).contains(DEREGISTERED_TYPE),
                 "case {label:?}: registration {index}: this application has not been \
                  deregistered, so no record of its history may say it was, got {listing:?}"
             );
