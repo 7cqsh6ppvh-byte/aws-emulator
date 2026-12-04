@@ -15,10 +15,9 @@
 //! sentence. Both are fixed text: neither carries the upload id, the store id, a part
 //! number or a part source.
 //!
-//! The operations the rule covers are the ones whose input declares `uploadId`:
-//! `CompleteMultipartReadSetUpload`, `UploadReadSetPart` and `ListReadSetUploadParts`
-//! (`AbortMultipartReadSetUpload` declares it too and is still a scaffold, so it is left
-//! to its own issue).
+//! The operations the rule covers are every one whose input declares `uploadId`:
+//! `CompleteMultipartReadSetUpload`, `UploadReadSetPart`, `ListReadSetUploadParts` and
+//! `AbortMultipartReadSetUpload`.
 //! Source: `smithy_query(query="operation",operation="CompleteMultipartReadSetUpload,
 //! UploadReadSetPart,ListReadSetUploadParts,AbortMultipartReadSetUpload")`.
 
@@ -28,6 +27,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use crate::multipart_read_set_uploads::{
     create_store, create_upload, created_upload_id, emulator_holding_its_engine,
 };
+use crate::abort_multipart_read_set_upload::abort_upload;
 use crate::private_workflow_runs::error_code;
 use crate::read_set_upload_parts::{complete_upload, list_parts, parts_list, upload_all, upload_part};
 
@@ -60,17 +60,24 @@ enum UploadOperation {
     Complete,
     UploadPart,
     ListParts,
+    Abort,
 }
 
 impl UploadOperation {
     /// Every operation the rule covers, so each row is asserted against all of them.
-    const ALL: [Self; 3] = [Self::Complete, Self::UploadPart, Self::ListParts];
+    const ALL: [Self; 4] = [
+        Self::Complete,
+        Self::UploadPart,
+        Self::ListParts,
+        Self::Abort,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Self::Complete => "CompleteMultipartReadSetUpload",
             Self::UploadPart => "UploadReadSetPart",
             Self::ListParts => "ListReadSetUploadParts",
+            Self::Abort => "AbortMultipartReadSetUpload",
         }
     }
 
@@ -106,6 +113,7 @@ impl UploadOperation {
                 )
                 .await
             }
+            Self::Abort => abort_upload(router, sequence_store_id, upload_id).await,
         }
     }
 }

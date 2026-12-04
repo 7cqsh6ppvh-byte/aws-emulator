@@ -2753,6 +2753,9 @@ pub enum AuditOutcome {
     /// A multipart read set upload was completed: its parts were formed into a read set
     /// held by the sequence store, and the upload itself is spent.
     ReadSetCreated,
+    /// A multipart read set upload was stopped: the record and the parts it had collected
+    /// are gone, and the upload is spent without a read set having been formed.
+    MultipartReadSetUploadAborted,
     /// A stored read set was deleted: it is in the terminal `DELETED` status and its
     /// store no longer holds its files.
     ReadSetDeleted,
@@ -2809,6 +2812,7 @@ impl AuditOutcome {
             Self::MultipartReadSetUploadCreated => "multipart-read-set-upload-created",
             Self::ReadSetUploadPartStored => "read-set-upload-part-stored",
             Self::ReadSetCreated => "read-set-created",
+            Self::MultipartReadSetUploadAborted => "multipart-read-set-upload-aborted",
             Self::ReadSetDeleted => "read-set-deleted",
             Self::RunCacheCreated => "run-cache-created",
             Self::RunGroupCreated => "run-group-created",

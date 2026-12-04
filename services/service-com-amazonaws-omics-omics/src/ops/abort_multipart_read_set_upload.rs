@@ -1,15 +1,12 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AbortMultipartReadSetUpload
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AbortMultipartReadSetUpload`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AbortMultipartReadSetUpload::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Stops a multipart read set upload against a sequence store by SPENDING the upload in
+//! [`crate::state`]: the record the create stored, with every part a caller had put into
+//! it, is removed, so the upload stops being something a later call can add to, list,
+//! finish or abort again, and it leaves the in-progress listing the service documents as
+//! the way to confirm the abort. The response carries no members: the removal is the
+//! answer.
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +152,84 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AbortMultipartReadSetUpload` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AbortMultipartReadSetUploadErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AbortMultipartReadSetUpload"))
+        // Both ids on this input are `@httpLabel` members carrying a modelled length and
+        // pattern, which the centralized walk has already refused anything outside of, so
+        // what is left to this handler is only what the model does not express: that the
+        // store and the upload the request names are ones this emulator holds. Every
+        // branch records the call through `crate::state::audit` — an abort leaves no trace
+        // in the store, so the log is the only place its effect is attributable afterwards.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::StoreUnavailable,
+                None,
+            );
+            AbortMultipartReadSetUploadErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the omics sequence store registry is unavailable".to_string(),
+                },
+            )
+        })?;
+
+        let now_ms = crate::state::now_epoch_millis();
+        let mut registry = state.lock();
+        // Settle first, so the record this call spends is the one every other reader would
+        // report at this instant.
+        registry.settle(now_ms);
+
+        // An upload is held INSIDE the sequence store it was initiated against, so there
+        // is nothing to abort until that store is one this emulator holds — the same
+        // resolution order every other upload operation of this crate follows.
+        if registry.sequence_store(&input.sequence_store_id).is_none() {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.sequence_store_id),
+            );
+            return Err(
+                AbortMultipartReadSetUploadErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::SEQUENCE_STORE_NOT_FOUND_MESSAGE.to_string(),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Aborting the upload spends it: the parts it collected are discarded with it, and
+        // nothing can be added to, listed in, completed from or aborted out of it again.
+        // The refusal for an id that reaches no such upload is worded after the resource
+        // class it names, under the state module's own rule.
+        let Some(upload) =
+            registry.remove_multipart_read_set_upload(&input.sequence_store_id, &input.upload_id)
+        else {
+            crate::state::audit(
+                Self::NAME,
+                ctx,
+                crate::state::AuditOutcome::NotFound,
+                Some(&input.upload_id),
+            );
+            return Err(
+                AbortMultipartReadSetUploadErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: registry
+                            .multipart_read_set_upload_not_found_message(&input.upload_id)
+                            .to_string(),
+                    },
+                )
+                .into(),
+            );
+        };
+        crate::state::audit(
+            Self::NAME,
+            ctx,
+            crate::state::AuditOutcome::MultipartReadSetUploadAborted,
+            Some(&upload.upload_id),
+        );
+
+        // The modelled response carries no members: stopping the upload is the answer.
+        Ok(AbortMultipartReadSetUploadOutput {})
     }
 }
