@@ -15,8 +15,12 @@
 //! * `GetInstanceOnboardingJobStatus` only REPORTS: polling it never starts or moves
 //!   a job, repeated reads at the same point of the job agree, and an instance with
 //!   no record is HTTP 404 `ResourceNotFoundException`;
-//! * repeating the start call does not restart the job (the operation is
-//!   `@idempotent`) and takes the request's encryption config;
+//! * the record a start call leaves is that ONE call's: repeating the call with the
+//!   config the instance is already on changes nothing (the operation is
+//!   `@idempotent`), while a call that asks for a different config starts the job that
+//!   puts the instance on it, so the record carries that call's config and that job's
+//!   outcome together (what a changed KEY's outcome is, is `onboarding_job_failure`'s
+//!   rule);
 //! * a `keyArn` is required when encryption is `enabled`, and the only encryption
 //!   type is the one `EncryptionType`'s catalog declares; a config that breaks
 //!   either rule is HTTP 400 `ValidationException` and persists nothing.
@@ -76,11 +80,38 @@ fn job_status(response: &Value) -> &str {
         .unwrap_or("<no status>")
 }
 
-/// Block until the started job is past its due instant. Nothing in the emulator
-/// sleeps for the transition: the record stores the instant, so a case only has to
-/// let the clock reach it.
-fn wait_past_the_due_instant() {
-    std::thread::sleep(ONBOARDING_JOB_DURATION + std::time::Duration::from_millis(150));
+/// How long past the job's own due instant a case keeps looking for the settled status
+/// before it gives up. Generous: nothing these cases assert depends on how fast the
+/// host runs, only on the job having reached the instant its record carries.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a case waits between two polls of the job's status.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Look again until `instance_id`'s job has left `IN_PROGRESS`, and answer the settled
+/// read.
+///
+/// The wait is on the CONDITION the record's own due instant produces rather than on a
+/// span of the clock: nothing in the emulator sleeps for the transition, and reporting
+/// the status is a pure read, so polling it cannot move the job.
+async fn settled_status(router: &Harness, instance_id: &str, case: &str) -> Value {
+    let deadline = std::time::Instant::now() + ONBOARDING_JOB_DURATION + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = get_status(router, instance_id).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from GetInstanceOnboardingJobStatus, \
+             got {status} {body}"
+        );
+        if job_status(&body) != ONBOARDING_STATUS_IN_PROGRESS {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: the job never left {ONBOARDING_STATUS_IN_PROGRESS}, last read {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// `enabled: false` — the service encrypts with its own key, so no `keyArn`.
@@ -190,7 +221,12 @@ async fn a_started_job_is_in_progress_and_the_clock_moves_it_to_succeeded() {
             "case {case:?}: polling must not finish the job, got {body}"
         );
 
-        wait_past_the_due_instant();
+        let settled = settled_status(&router, &instance_id, case).await;
+        assert_eq!(
+            job_status(&settled),
+            ONBOARDING_STATUS_SUCCEEDED,
+            "case {case:?}: expected the job to have finished, got {settled}"
+        );
 
         // Past the due instant the job has finished, and it stays finished: a read
         // is stable, so a second read of the same record agrees with the first.
@@ -236,66 +272,188 @@ async fn an_instance_with_no_onboarding_job_is_not_found() {
     }
 }
 
+/// `GetConnectInstanceConfig` for `instance_id` — the read only a finished onboarding
+/// job publishes.
+async fn get_config(router: &MultiServiceRouter, instance_id: &str) -> (u16, Value) {
+    call(
+        router,
+        REGION,
+        "GET",
+        &format!("/v2/connect-instance/{instance_id}/config"),
+        &Value::Null,
+    )
+    .await
+}
+
+/// The record a `StartInstanceOnboardingJob` call leaves is that ONE call's: a repeat
+/// asking for the config the instance is already on changes nothing, while a call asking
+/// for a different config starts the job that puts the instance on it, so the config the
+/// record publishes and the job it reports are always the same call's.
+///
+/// The rows differ along what the rule generalises over: whether the second call asks for
+/// the config the record already holds or a different one, and — for a different one —
+/// which member of `EncryptionConfig` differs (`encryptionType`, `keyArn`, the key's
+/// value), since the record publishes the config verbatim. Every row stays on the
+/// service's OWN key (`enabled: false`), which needs no key of the caller's and so
+/// resolves for every row alike: which outcome a job on a CUSTOMER key settles on is
+/// decided by KMS's own store, and that half of the rule is `onboarding_job_failure`'s.
 #[tokio::test]
-async fn repeating_the_start_call_keeps_the_job_and_takes_the_new_config() {
-    let (router, engine) = router_with_engine();
-    let instance_id = "idempotent-instance";
+async fn a_repeat_start_changes_nothing_and_a_different_config_starts_the_job_again() {
     let key_arn = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+    let other_key = "arn:aws:kms:us-east-1:000000000000:key/22222222-3333-4444-5555-666666666666";
+    // (case, the config the instance is onboarded on, the config the second call asks
+    // for, whether that second call asks for something else than the record holds)
+    let cases: Vec<(&str, Value, Value, bool)> = vec![
+        (
+            "the same config twice",
+            service_key_config(),
+            service_key_config(),
+            false,
+        ),
+        (
+            "the same config twice, every member named",
+            json!({"enabled": false, "encryptionType": "KMS", "keyArn": key_arn}),
+            json!({"enabled": false, "encryptionType": "KMS", "keyArn": key_arn}),
+            false,
+        ),
+        (
+            "the encryption type now named",
+            service_key_config(),
+            json!({"enabled": false, "encryptionType": "KMS"}),
+            true,
+        ),
+        (
+            "a key now named",
+            service_key_config(),
+            json!({"enabled": false, "keyArn": key_arn}),
+            true,
+        ),
+        (
+            "another key",
+            json!({"enabled": false, "keyArn": key_arn}),
+            json!({"enabled": false, "keyArn": other_key}),
+            true,
+        ),
+        (
+            "the same key with the encryption type now named",
+            json!({"enabled": false, "keyArn": key_arn}),
+            json!({"enabled": false, "encryptionType": "KMS", "keyArn": key_arn}),
+            true,
+        ),
+        (
+            "the key no longer named",
+            json!({"enabled": false, "encryptionType": "KMS", "keyArn": key_arn}),
+            json!({"enabled": false, "encryptionType": "KMS"}),
+            true,
+        ),
+    ];
 
-    let (status, body) = start(&router, instance_id, &service_key_config()).await;
-    assert_eq!(
-        status, 200,
-        "case \"first start\": expected HTTP 200, got {status} {body}"
-    );
-    wait_past_the_due_instant();
+    for (case, first, second, differs) in cases {
+        let (router, engine) = router_with_engine();
+        let instance_id = "repeated-start-instance";
 
-    // The second call reports the job the first one started rather than a fresh one:
-    // an instance already onboarded is not pushed back into IN_PROGRESS.
-    let config = json!({"enabled": true, "encryptionType": "KMS", "keyArn": key_arn});
-    let (status, body) = start(&router, instance_id, &config).await;
-    assert_eq!(
-        status, 200,
-        "case \"repeated start\": expected HTTP 200, got {status} {body}"
-    );
-    assert_eq!(
-        job_status(&body),
-        ONBOARDING_STATUS_SUCCEEDED,
-        "case \"repeated start\": repeating the call must not restart the job, got {body}"
-    );
+        let (status, body) = start(&router, instance_id, &first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the first start, got {status} {body}"
+        );
+        let settled = settled_status(&router, instance_id, case).await;
+        assert_eq!(
+            job_status(&settled),
+            ONBOARDING_STATUS_SUCCEEDED,
+            "case {case:?}: expected the first job to have finished, got {settled}"
+        );
 
-    // What it does take is the config it carried: the call is the instance's config.
-    {
+        let (status, repeated) = start(&router, instance_id, &second).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 from the second start, got {status} {repeated}"
+        );
+        // A call that asks for a different config starts the job that applies it, and
+        // the span is never zero — so the caller sees the transient status, and the
+        // instance publishes no configuration while that job is unfinished. A call that
+        // asks for the config the record already holds started nothing, so the finished
+        // job stays finished and its configuration stays published.
+        let expected = if differs {
+            ONBOARDING_STATUS_IN_PROGRESS
+        } else {
+            ONBOARDING_STATUS_SUCCEEDED
+        };
+        assert_eq!(
+            job_status(&repeated),
+            expected,
+            "case {case:?}: expected the second call to report {expected}, got {repeated}"
+        );
+        let (status, body) = get_status(&router, instance_id).await;
+        assert_eq!(
+            (status, job_status(&body)),
+            (200, expected),
+            "case {case:?}: expected the status read to agree with the call, got {status} {body}"
+        );
+        let (status, body) = get_config(&router, instance_id).await;
+        if differs {
+            assert_eq!(
+                (status, error_code(&body)),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: an instance whose job is running again publishes no \
+                 configuration, got {status} {body}"
+            );
+        } else {
+            assert_eq!(
+                (status, body.pointer("/connectInstanceConfig/encryptionConfig")),
+                (200, Some(&second)),
+                "case {case:?}: a repeat publishes the configuration it already had, \
+                 got {status} {body}"
+            );
+        }
+
+        // Either way the record is the second call's: its config, and the outcome of the
+        // job that was last put on that config.
+        let settled = settled_status(&router, instance_id, case).await;
+        assert_eq!(
+            (
+                job_status(&settled),
+                settled.pointer("/connectInstanceOnboardingJobStatus/failureCode")
+            ),
+            (ONBOARDING_STATUS_SUCCEEDED, None),
+            "case {case:?}: expected the job on the second config to have succeeded, \
+             got {settled}"
+        );
+        let (status, body) = get_config(&router, instance_id).await;
+        assert_eq!(
+            (status, body.pointer("/connectInstanceConfig/encryptionConfig")),
+            (200, Some(&second)),
+            "case {case:?}: expected the published configuration to be the second call's, \
+             got {status} {body}"
+        );
         let state =
             engine.state::<ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State>();
         let store = state.lock();
         let stored = store
             .instance_onboarding(REGION, instance_id)
-            .expect("case \"repeated start\": the record is still stored");
-        assert!(
-            stored.encryption_config.enabled,
-            "case \"repeated start\": expected the stored config to be the second one, got {:?}",
-            stored.encryption_config
-        );
+            .unwrap_or_else(|| panic!("case {case:?}: the record is still stored"));
+        let held = json!({
+            "enabled": stored.encryption_config.enabled,
+            "encryptionType": stored.encryption_config.encryption_type,
+            "keyArn": stored.encryption_config.key_arn,
+        });
+        let asked = json!({
+            "enabled": second.get("enabled").and_then(Value::as_bool).unwrap_or(false),
+            "encryptionType": second.get("encryptionType"),
+            "keyArn": second.get("keyArn"),
+        });
         assert_eq!(
-            stored.encryption_config.key_arn.as_deref(),
-            Some(key_arn),
-            "case \"repeated start\": expected the stored keyArn to be the second one, got {:?}",
-            stored.encryption_config
+            held, asked,
+            "case {case:?}: expected the stored config to be the second call's {asked}, \
+             got {held}"
+        );
+        assert!(
+            stored.failure_code.is_none(),
+            "case {case:?}: expected the record to carry the outcome resolved for its own \
+             config, got {:?}",
+            stored.failure_code
         );
     }
-
-    // And the job is still reported as finished afterwards.
-    let (status, body) = get_status(&router, instance_id).await;
-    assert_eq!(
-        status, 200,
-        "case \"status after the repeated start\": expected HTTP 200, got {status} {body}"
-    );
-    assert_eq!(
-        job_status(&body),
-        ONBOARDING_STATUS_SUCCEEDED,
-        "case \"status after the repeated start\": expected the job to still be finished, \
-         got {body}"
-    );
 }
 
 #[tokio::test]

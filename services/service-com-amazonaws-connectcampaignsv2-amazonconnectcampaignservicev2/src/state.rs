@@ -2295,7 +2295,8 @@ pub const ONBOARDING_JOB_DURATION: std::time::Duration = std::time::Duration::fr
 pub struct StoredInstanceOnboarding {
     pub connect_instance_id: String,
     /// What the instance's campaign data is encrypted with, exactly as the call
-    /// that started the job supplied it.
+    /// that started the job supplied it — the job this record's [`Self::settles_at`]
+    /// and [`Self::failure_code`] are those of (see [`Self::start_job`]).
     pub encryption_config: EncryptionConfig,
     /// The instant this job settles: the start instant plus
     /// [`ONBOARDING_JOB_DURATION`]. Before it the job reports `IN_PROGRESS`.
@@ -2310,7 +2311,9 @@ pub struct StoredInstanceOnboarding {
     /// when the service resolves the dependencies the onboarding needs (see
     /// [`onboarding_encryption_failure`]) — so the outcome a reader reports is the
     /// outcome of the job that ran and not of whatever those dependencies look like
-    /// when somebody happens to poll.
+    /// when somebody happens to poll. It is written with the config the job was put on
+    /// and with nothing else ([`Self::start_job`]), so it is always the verdict on
+    /// THIS record's [`Self::encryption_config`].
     pub failure_code: Option<String>,
     /// The instance-wide communication limits `PutInstanceCommunicationLimits`
     /// persisted for this instance, exactly as that call supplied them, and `None`
@@ -2325,19 +2328,61 @@ impl StoredInstanceOnboarding {
     /// [`ONBOARDING_JOB_DURATION`] later on `failure_code`: `None` for a job whose
     /// dependencies all held, so it settles `SUCCEEDED`, and otherwise the
     /// `InstanceOnboardingJobFailureCode` the one that did not held it up.
+    ///
+    /// The job itself is started by [`Self::start_job`], the one place a record's
+    /// config, outcome and due instant are written, so an instance's first job and a
+    /// later one are the same job in every respect but the record they land in.
     pub fn starting(
         connect_instance_id: String,
         encryption_config: EncryptionConfig,
         failure_code: Option<String>,
         now: std::time::SystemTime,
     ) -> Self {
-        Self {
+        let mut record = Self {
             connect_instance_id,
-            encryption_config,
-            settles_at: now + ONBOARDING_JOB_DURATION,
-            failure_code,
+            encryption_config: EncryptionConfig::default(),
+            settles_at: now,
+            failure_code: None,
             communication_limits: None,
-        }
+        };
+        record.start_job(encryption_config, failure_code, now);
+        record
+    }
+
+    /// Start a job at `now` that puts this instance's campaign data on
+    /// `encryption_config` and settles on `failure_code` one
+    /// [`ONBOARDING_JOB_DURATION`] later.
+    ///
+    /// The ONE place a record's [`Self::encryption_config`], [`Self::failure_code`] and
+    /// [`Self::settles_at`] are written, and it writes all three TOGETHER: the outcome a
+    /// record carries is the outcome of the job that put the instance on the config the
+    /// record carries, so a reader of the status and a reader of the configuration can
+    /// never be answered about two different calls. Everything else the record holds —
+    /// the instance it belongs to and the instance-wide limits set on it — is the
+    /// instance's and not the job's, so a job started on this record leaves it where it
+    /// is.
+    pub fn start_job(
+        &mut self,
+        encryption_config: EncryptionConfig,
+        failure_code: Option<String>,
+        now: std::time::SystemTime,
+    ) {
+        self.encryption_config = encryption_config;
+        self.failure_code = failure_code;
+        self.settles_at = now + ONBOARDING_JOB_DURATION;
+    }
+
+    /// Whether the job this record carries was started on `encryption_config` — every
+    /// member of the shape weighed, since each is part of what the onboarding puts the
+    /// instance's campaign data on.
+    ///
+    /// What tells a REPEAT of the start call from a call that asks for a different
+    /// configuration: the first changes nothing, the second starts the job that applies
+    /// what it asks for (see [`Self::start_job`]).
+    pub fn is_on_config(&self, encryption_config: &EncryptionConfig) -> bool {
+        self.encryption_config.enabled == encryption_config.enabled
+            && self.encryption_config.encryption_type == encryption_config.encryption_type
+            && self.encryption_config.key_arn == encryption_config.key_arn
     }
 
     /// The job's status at `now`: `IN_PROGRESS` until the clock has passed the instant
@@ -3626,11 +3671,20 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
     ///
     /// An instance with no record in that region gets a job that starts at `now` —
     /// including one already onboarded in another region, whose record is another
-    /// region's resource. An instance that already has one there keeps that job —
-    /// repeating the call does not re-onboard an instance, which is what makes the
-    /// operation idempotent, and so does not re-run the job's dependency check either —
-    /// and takes the request's encryption config, since the call carries the instance's
-    /// config.
+    /// region's resource.
+    ///
+    /// An instance that already has a record there is answered by what the call asks
+    /// for, since the call carries the instance's encryption config:
+    ///
+    /// * the config it asks for is the one the record already holds — a REPEAT of the
+    ///   call, which re-onboards nothing and so leaves the record exactly as it is,
+    ///   job and all. That is what makes the operation idempotent: a caller that sends
+    ///   the same request twice is answered the same way twice.
+    /// * the config it asks for differs in any member — the instance's campaign data
+    ///   has to be put on what it names, so the job that does that starts here at
+    ///   `now` ([`StoredInstanceOnboarding::start_job`]) and the record takes this
+    ///   call's config, this call's `failure_code` and the due instant of this job
+    ///   together.
     ///
     /// `None` means the region already holds [`MAX_ONBOARDED_INSTANCES`] instances
     /// and nothing was written.
@@ -3646,7 +3700,9 @@ impl ComAmazonawsConnectcampaignsv2Amazonconnectcampaignservicev2State {
         // record, which the caller answers exactly as it answers a full store.
         let store = self.region_mut(region)?;
         if let Some(existing) = store.instance_onboarding.get_mut(connect_instance_id) {
-            existing.encryption_config = encryption_config;
+            if !existing.is_on_config(&encryption_config) {
+                existing.start_job(encryption_config, failure_code, now);
+            }
             return Some(existing.clone());
         }
         if store.instance_onboarding.len() >= MAX_ONBOARDED_INSTANCES {

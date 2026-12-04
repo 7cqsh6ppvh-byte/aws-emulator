@@ -17,6 +17,14 @@
 //! one the service cannot use (`crate::state::onboarding_encryption_failure` resolves it
 //! in the KMS store), which is the only status `DeleteInstanceOnboardingJob` clears.
 //!
+//! The dependency is resolved for the config THIS call carries, and the record takes
+//! that config together with the outcome resolved for it: a call that asks for the
+//! config the instance is already on re-onboards nothing and reports the job already in
+//! the record, while one that asks for a different config has the instance's campaign
+//! data put on it, so the job runs again and the record carries this call's config, this
+//! call's outcome and this job's due instant
+//! (`crate::state::StoredInstanceOnboarding::start_job`).
+//!
 //! That record is what the rest of the service reads: `GetInstanceOnboardingJobStatus`
 //! reports its job, `GetConnectInstanceConfig` projects its config, and
 //! `CreateCampaign` mints a campaign only for an instance whose job has finished.

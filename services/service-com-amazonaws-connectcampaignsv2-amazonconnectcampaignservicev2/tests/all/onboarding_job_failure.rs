@@ -18,7 +18,10 @@
 //! * a `FAILED` job publishes no instance configuration and makes the instance no
 //!   campaign target, and it is the one status `DeleteInstanceOnboardingJob` clears:
 //!   the delete answers an empty HTTP 200, the record is gone, and the instance can be
-//!   onboarded afresh.
+//!   onboarded afresh;
+//! * the outcome a record reports is the outcome of the job put on the config THAT
+//!   record carries, so a second start naming a different key starts the job which
+//!   applies it and is answered by the verdict on that key.
 //!
 //! The keys the rows are put on are minted through KMS's OWN `CreateKey` (and moved by
 //! its own `DisableKey` / `ScheduleKeyDeletion`), so every outcome here is decided by
@@ -110,11 +113,32 @@ fn failure_code(response: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// Let the clock reach the instant the started job settles at. Nothing in the emulator
-/// sleeps for it — the record carries the instant, so only a caller that wants the
-/// settled status waits.
-async fn settle() {
-    tokio::time::sleep(ONBOARDING_JOB_DURATION + std::time::Duration::from_millis(150)).await;
+/// How long past the job's own due instant a case keeps looking for the settled status
+/// before it gives up. Generous: nothing here asserts how fast the job settles, only
+/// that it settles on the outcome its dependencies decided.
+const SETTLE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a case waits between two polls of the job's status.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Look again until `instance`'s job has left `IN_PROGRESS`. Nothing in the emulator
+/// sleeps for the transition — the record carries the instant — and reporting the status
+/// is a pure read, so a case waits on the CONDITION the record's own instant produces
+/// rather than on a span of the clock.
+async fn settle(router: &Harness, instance: &str) {
+    let deadline = std::time::Instant::now() + ONBOARDING_JOB_DURATION + SETTLE_DEADLINE;
+    loop {
+        let (status, body) = get_status(router, instance).await;
+        if status != 200 || job_status(&body) != ONBOARDING_STATUS_IN_PROGRESS {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "instance {instance:?}: the job never left {ONBOARDING_STATUS_IN_PROGRESS}, \
+             last read {body}"
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// One KMS key minted through KMS's own `CreateKey` in `region`, with `request` as the
@@ -345,7 +369,7 @@ async fn a_job_whose_key_the_service_cannot_use_settles_failed_with_that_codes_r
             "case {case:?}: a job still in progress is no failed job, got {status} {body}"
         );
 
-        settle().await;
+        settle(&router, instance).await;
 
         // The settled job reports the failure and the code it earned, and it keeps
         // reporting them: a read is stable.
@@ -432,7 +456,9 @@ async fn a_job_on_a_key_the_service_can_use_settles_succeeded() {
         );
     }
 
-    settle().await;
+    for (_, instance, _) in &cases {
+        settle(&router, instance).await;
+    }
 
     for (case, instance, config) in &cases {
         let (status, body) = get_status(&router, instance).await;
@@ -483,7 +509,7 @@ async fn a_failed_job_is_no_campaign_target_until_it_is_cleared_and_redone() {
         status, 200,
         "case \"the failing job\": expected the start to be taken, got {status} {body}"
     );
-    settle().await;
+    settle(&router, instance).await;
     let (status, body) = get_status(&router, instance).await;
     assert_eq!(
         (status, job_status(&body), failure_code(&body)),
@@ -528,7 +554,7 @@ async fn a_failed_job_is_no_campaign_target_until_it_is_cleared_and_redone() {
         (200, ONBOARDING_STATUS_IN_PROGRESS),
         "case \"the second job\": expected a fresh job, got {status} {body}"
     );
-    settle().await;
+    settle(&router, instance).await;
     let (status, body) = get_status(&router, instance).await;
     assert_eq!(
         (status, job_status(&body), failure_code(&body)),
@@ -542,4 +568,128 @@ async fn a_failed_job_is_no_campaign_target_until_it_is_cleared_and_redone() {
         "case \"a campaign after re-onboarding\": expected the instance to be a campaign \
          target, got {status} {body}"
     );
+}
+
+/// One row of [`a_second_start_pairs_the_config_it_carries_with_the_outcome_resolved_for_it`]:
+/// an instance, the `encryptionConfig` it is onboarded on, the one a SECOND start names,
+/// and the outcome the record settles on once that second call's job is due.
+struct SecondStart {
+    case: &'static str,
+    instance: &'static str,
+    first: Value,
+    second: Value,
+    settles: &'static str,
+    failure_code: Option<&'static str>,
+}
+
+/// The outcome a record reports is the outcome of the job put on the config that record
+/// carries: a second `StartInstanceOnboardingJob` call naming a different
+/// `encryptionConfig` starts the job that applies it, so the status, the failure code and
+/// the published configuration a reader then sees are all that call's — never one call's
+/// key beside another call's verdict.
+///
+/// The rows differ along what the rule generalises over: which way the verdict moves (a
+/// job that succeeded put on a key KMS holds no key under, and a failed one put on a key
+/// KMS really holds), whether the key the second call names resolves at all, and what
+/// about a resolvable key stops the job — a disabled key, whose code is the other one the
+/// catalog declares about a KMS key. The last row is the control: a second call naming the
+/// config the record already holds starts nothing, so the record keeps the job it had.
+/// Every key is minted and moved through KMS's own API, so each verdict is decided by what
+/// the service that owns those keys really holds.
+#[tokio::test]
+async fn a_second_start_pairs_the_config_it_carries_with_the_outcome_resolved_for_it() {
+    let router = router_with_kms();
+    let (_, good) = usable_key(&router).await;
+    let (_, disabled) = usable_key(&router).await;
+    kms_on_key(&router, "DisableKey", &json!({"KeyId": disabled})).await;
+    let missing =
+        format!("arn:aws:kms:{REGION}:000000000000:key/11111111-2222-3333-4444-555555555555");
+
+    let cases = vec![
+        SecondStart {
+            case: "a succeeded job put on a key KMS holds no key under",
+            instance: "succeeded-then-missing-key",
+            first: on_key(&good),
+            second: on_key(&missing),
+            settles: ONBOARDING_STATUS_FAILED,
+            failure_code: Some(ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND),
+        },
+        SecondStart {
+            case: "a failed job put on a key KMS really holds",
+            instance: "failed-then-usable-key",
+            first: on_key(&missing),
+            second: on_key(&good),
+            settles: ONBOARDING_STATUS_SUCCEEDED,
+            failure_code: None,
+        },
+        SecondStart {
+            case: "the service's own key given a key the service cannot encrypt with",
+            instance: "service-key-then-disabled-key",
+            first: json!({"enabled": false}),
+            second: on_key(&disabled),
+            settles: ONBOARDING_STATUS_FAILED,
+            failure_code: Some(ONBOARDING_FAILURE_KMS_ACCESS_DENIED),
+        },
+        SecondStart {
+            case: "a failed job put on the service's own key",
+            instance: "failed-then-service-key",
+            first: on_key(&disabled),
+            second: json!({"enabled": false}),
+            settles: ONBOARDING_STATUS_SUCCEEDED,
+            failure_code: None,
+        },
+        SecondStart {
+            case: "the same failing key again",
+            instance: "failed-then-the-same-key",
+            first: on_key(&missing),
+            second: on_key(&missing),
+            settles: ONBOARDING_STATUS_FAILED,
+            failure_code: Some(ONBOARDING_FAILURE_KMS_KEY_NOT_FOUND),
+        },
+    ];
+
+    for row in &cases {
+        let case = row.case;
+        let instance = row.instance;
+        let (status, started) = start(&router, instance, &row.first).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the first start to be taken, got {status} {started}"
+        );
+        settle(&router, instance).await;
+
+        let (status, repeated) = start(&router, instance, &row.second).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the second start to be taken, got {status} {repeated}"
+        );
+        settle(&router, instance).await;
+
+        let (status, body) = get_status(&router, instance).await;
+        assert_eq!(
+            (status, job_status(&body), failure_code(&body)),
+            (200, row.settles, row.failure_code),
+            "case {case:?}: expected the outcome resolved for the config the record now \
+             carries, got {status} {body}"
+        );
+
+        // The configuration a reader sees and the outcome a reader sees are the same
+        // call's: a job that failed publishes no configuration at all, and one that
+        // succeeded publishes the config its own call named.
+        let (status, body) = get_config(&router, instance).await;
+        if row.settles == ONBOARDING_STATUS_FAILED {
+            assert_eq!(
+                (status, error_code(&body)),
+                (404, "ResourceNotFoundException"),
+                "case {case:?}: a failed job publishes no configuration, got {status} {body}"
+            );
+        } else {
+            assert_eq!(
+                (status, body.pointer("/connectInstanceConfig/encryptionConfig")),
+                (200, Some(&row.second)),
+                "case {case:?}: expected the published configuration to be the one the \
+                 settled job ran on, got {status} {body}"
+            );
+        }
+    }
 }
