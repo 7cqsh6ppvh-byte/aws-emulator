@@ -8,7 +8,7 @@
 //! has them ([`crate::service`] owns that seam). The envelope over those clauses, each clause
 //! itself, the `@pattern` rendering and the grouping of a constraint a list's ELEMENTS broke
 //! are the SHARED ones ([`service_common::validation_message`]), so this service cannot word
-//! one constraint differently from the next; what lives here is only the four choices that
+//! one constraint differently from the next; what lives here is only the five choices that
 //! are this service's own, and the first three are made by handing the violations through
 //! before that shared rendering runs:
 //!
@@ -43,7 +43,11 @@
 //!   on the input; the `@pattern` inside that set is quoted as the MODEL writes it, which is
 //!   the rendering a nested set states — a clause stated at a member of its own quotes the
 //!   expression this service PUBLISHES for that member's shape ([`PUBLISHED_AS_DECLARED`]),
-//!   which for most of them is the unanchored rendering of the same expression.
+//!   which for most of them is the unanchored rendering of the same expression;
+//! * a rule broken on the KMS key reference a request carries is not a rule this service
+//!   checks at all: the reference is handed to KMS, so the refusal is the one that path
+//!   answered — the standard report under [`KMS_VALIDATION_PREFIX`], quoting the reference as
+//!   the request sent it ([`through_the_kms_path`]).
 //!
 //! One reading sits beside those: WHICH members a clause states no value for, which is the
 //! model's answer rather than a choice ([`WITHHELD_MEMBERS`]).
@@ -95,12 +99,15 @@ const REQUEST_CODE: &str = "InvalidRequestException";
 /// anchors included, keyed by the expression because what a service publishes belongs to the
 /// SHAPE and so holds for every member targeting it.
 ///
-/// One shape of this model is published that way: `RotationTokenType`
-/// (`smithy_query(query="shape",shape="RotationTokenType")`), whose recorded refusal quotes
-/// the whole-value form. Every other expression of this model is published without the pair
-/// the model writes around it, which is the rendering the shared reading drops
-/// ([`unanchored_unless_published_as_declared`], which owns both rules).
-const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9\-]+$"];
+/// Two shapes of this model are published that way, each because its own recorded refusal
+/// quotes the whole-value form: `RotationTokenType` and `RegionType` — the Region code of a
+/// replica (`smithy_query(query="shape",shape="RotationTokenType")`,
+/// `smithy_query(query="shape",shape="ReplicaRegionType")`). Every other expression of this
+/// model is published without the pair the model writes around it, which is the rendering the
+/// shared reading drops ([`unanchored_unless_published_as_declared`], which owns both rules);
+/// the rotation window's expression is the one this model's own recordings show in that
+/// rendering.
+const PUBLISHED_AS_DECLARED: &[&str] = &[r"^[a-zA-Z0-9\-]+$", r"^([a-z]+-)+\d+$"];
 
 /// How a clause of this service quotes a `@pattern` back: the expression this service
 /// publishes for the member's shape ([`PUBLISHED_AS_DECLARED`]). The CHECK always used the
@@ -115,6 +122,40 @@ const MAX_ECHOED_VALUE: usize = 64;
 
 /// What stands in for the bytes an elided echo leaves out.
 const ELISION: &str = " ...";
+
+/// What a refusal this service reached through its KMS path states before the report
+/// itself.
+///
+/// Secrets Manager does not check the KMS key reference a request carries against the rules
+/// that shape declares itself: it hands the reference to KMS and states the answer that path
+/// came back with, introduced by this fixed text. So a client branching on it can tell a key
+/// reference it cannot use from a secret parameter it cannot use, which is the whole point of
+/// the prefix.
+const KMS_VALIDATION_PREFIX: &str = "KMS validation failed - ";
+
+/// The parameter a report KMS's own validation answered states its clause at.
+///
+/// A key reference is handed to KMS as the key id of the call this service makes about it, so
+/// the member that report names is THAT call's parameter rather than the member of this model
+/// the reference arrived in (`DescribeKeyRequest$KeyId` -> `KeyIdType`, the KMS model). The
+/// requirement is the same number whichever side counted: KMS bounds its key id at 2048 bytes
+/// exactly as this model bounds the member carrying one.
+const KMS_KEY_ID_PARAMETER: &str = "keyId";
+
+/// The member a KMS key reference of this model is carried in, as the framework spells a
+/// member (lowerCamel).
+///
+/// Every member of this model that targets the KMS key-id shape is named that
+/// (`smithy_query(query="shape",shape="KmsKeyIdType")`, reached from `CreateSecret`,
+/// `UpdateSecret` and a replica region's own structure), so the rule below is the SHAPE's
+/// and holds wherever a request carries one.
+const KMS_KEY_MEMBER: &str = "kmsKeyId";
+
+/// Whether `path` names a KMS key reference: the member itself, at whatever depth and
+/// position a request carried it — a replica region's key sits inside a list of structures.
+fn names_a_kms_key(path: &str) -> bool {
+    path.rsplit('.').next() == Some(KMS_KEY_MEMBER)
+}
 
 /// The member path `CreateSecret`'s `Name` is reported at, as the framework spells a
 /// top-level member (lowerCamel). It is the only member of this service's model at that
@@ -538,6 +579,11 @@ pub(super) fn reword_quoting(
             message: crate::state::INVALID_SECRET_NAME_MESSAGE.to_string(),
         });
     }
+    // A rule broken on the KMS key reference a request carries is the answer this service's
+    // KMS path came back with, under that path's own prefix ([`through_the_kms_path`]).
+    if let Some(stated) = through_the_kms_path(violations) {
+        return Some(stated);
+    }
     let stated: Vec<Violation> = violations.iter().map(as_stated).collect();
     // Read only for a violation one of a list's elements earned: a refusal with none never
     // walks the request a second time.
@@ -549,27 +595,74 @@ pub(super) fn reword_quoting(
     } else {
         HashMap::new()
     };
-    // A `@sensitive` member's value is withheld, which the runtime schemas cannot say: the
-    // model does ([`WITHHELD_MEMBERS`]), and the walk records on the violation what it
-    // withheld itself. The shared rendering takes that decision by member path, so both
-    // readings are stated over paths.
+    // The collection a grouped clause quotes is held to what a clause of this service
+    // echoes ([`echoed`]), exactly as the value half of every other clause is: a collection
+    // the caller sent is no shorter than the element that broke the rule.
+    stated_clauses(&stated, |collection| {
+        lists.get(collection).map(|list| echoed(list))
+    })
+}
+
+/// The report `stated` states, as this service renders one: the envelope, the member paths,
+/// the `@pattern` rendering, the grouping over a list's elements and every requirement's
+/// wording are the SHARED ones, and `quoted_collection` answers the one value the violations
+/// cannot carry — the collection a grouped clause quotes.
+///
+/// The one rendering call of this service, so the two refusals worded here — the report every
+/// broken rule earns, and the one the KMS path came back with — cannot word a clause two
+/// ways.
+///
+/// A `@sensitive` member's value is withheld, which the runtime schemas cannot say: the model
+/// does ([`WITHHELD_MEMBERS`]), and the walk records on the violation what it withheld
+/// itself. The shared rendering takes that decision by member path, so both readings are
+/// stated over paths.
+fn stated_clauses(
+    stated: &[Violation],
+    quoted_collection: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
     let withheld: HashSet<String> = stated
         .iter()
         .filter(|violation| violation.sensitive)
         .map(|violation| violation.path.clone())
         .collect();
-    // The envelope, the member paths, the `@pattern` rendering, the grouping over a list's
-    // elements and every requirement's wording are the shared ones. The collection a
-    // grouped clause quotes is held to what a clause of this service echoes
-    // ([`echoed`]), exactly as the value half of every other clause is: a collection the
-    // caller sent is no shorter than the element that broke the rule.
     service_common::validation_message::aws_validation_refusal_over_elements_stating_quoting_withholding(
-        &Refusal::Invalid(stated),
+        &Refusal::Invalid(stated.to_vec()),
         quoted_pattern,
-        |collection| lists.get(collection).map(|list| echoed(list)),
+        quoted_collection,
         |path| withheld.contains(path) || WITHHELD_MEMBERS.withholds_value(path),
         element_set,
     )
+}
+
+/// How this service states a rule broken on the KMS key reference a request carries
+/// ([`names_a_kms_key`]), or `None` when `violations` are not about one alone — which leaves
+/// the report every broken rule earns to answer.
+///
+/// Secrets Manager hands that reference to KMS instead of checking it against the rules its
+/// shape declares, so the refusal is the one that path answered: the standard report, stated
+/// at the KMS call's own parameter and quoting the reference as the request sent it
+/// ([`as_answered_by_kms`]), introduced by [`KMS_VALIDATION_PREFIX`].
+///
+/// Only when EVERY violation is about such a reference: a request that broke a rule on
+/// another member is refused by the rules this service checks for itself, which run before
+/// any key reference is handed over, so that refusal is the plain report and never reaches
+/// the KMS path at all.
+fn through_the_kms_path(violations: &[Violation]) -> Option<Refused> {
+    if violations.is_empty()
+        || !violations
+            .iter()
+            .all(|violation| names_a_kms_key(&violation.path))
+    {
+        return None;
+    }
+    let stated: Vec<Violation> = violations.iter().map(as_answered_by_kms).collect();
+    // No list to quote: a KMS key reference is a string, so no clause about one is stated at
+    // a collection member.
+    let refused = stated_clauses(&stated, |_| None)?;
+    Some(Refused {
+        message: format!("{KMS_VALIDATION_PREFIX}{}", refused.message),
+        code: refused.code,
+    })
 }
 
 /// What every element of the list member `collection` has to satisfy, as the clause stated at
@@ -663,6 +756,34 @@ fn as_stated(violation: &Violation) -> Violation {
 /// `value` as a clause of this service may echo it ([`MAX_ECHOED_VALUE`], [`ELISION`]).
 fn echoed(value: &str) -> String {
     service_common::validation::echo_elided_with(value, MAX_ECHOED_VALUE, ELISION).into_owned()
+}
+
+/// `violation` as the report KMS's own validation answered states it: at the parameter that
+/// report names ([`KMS_KEY_ID_PARAMETER`]) rather than at the member of this model the
+/// reference arrived in, and quoting the value as the REQUEST sent it rather than held to the
+/// bound a clause of this service's own echoes under ([`echoed`]) — the report is relayed as
+/// it came back rather than re-rendered, and it is this service's own renderer that holds an
+/// echo to that bound.
+///
+/// The value is still bounded — it reaches this module under the ceiling the collecting walk
+/// restores an echo up to (`service_common::validation::MAX_RESTORED_ECHO`), a constant of
+/// that walk rather than of the request — and a value that reached it ALREADY elided by the
+/// framework (the seam that is handed the violations without the request they were found in,
+/// whose echo carries the framework's own byte-count marker) is held to this service's bound
+/// instead, so no message states that marker.
+fn as_answered_by_kms(violation: &Violation) -> Violation {
+    let value = violation.value.as_deref().map(|value| {
+        if service_common::validation::named_byte_count(value).is_some() {
+            echoed(value)
+        } else {
+            value.to_string()
+        }
+    });
+    Violation {
+        path: KMS_KEY_ID_PARAMETER.to_string(),
+        value,
+        ..violation.clone()
+    }
 }
 
 /// The error shapes a refusal this service words ITSELF can name: the modelled classes the
@@ -893,9 +1014,10 @@ mod tests {
     /// ([`PUBLISHED_AS_DECLARED`]), and the unanchored rendering of the model's text for
     /// every other.
     ///
-    /// The rows run over both renderings, over the two shapes this model declares a
-    /// `@pattern` on, and over a `@sensitive` member (whose clause states the expression and
-    /// no value) beside one that is not.
+    /// The rows run over both renderings, over the shapes this model declares a `@pattern`
+    /// on, over the depth the member sits at (a top-level member, one inside a structure and
+    /// one inside a list's element) and over a `@sensitive` member (whose clause states the
+    /// expression and no value) beside one that is not.
     #[test]
     fn a_pattern_is_stated_as_the_service_publishes_that_shapes_expression() {
         let rows: Vec<(&str, &str, &str, Option<&str>, String)> = vec![
@@ -908,6 +1030,18 @@ mod tests {
                     "1 validation error detected: Value at 'rotationToken' failed to satisfy \
                      constraint: Member must satisfy regular expression pattern: {}",
                     r"^[a-zA-Z0-9\-]+$"
+                ),
+            ),
+            (
+                "a replica Region's code, published as declared",
+                "addReplicaRegions.1.member.region",
+                r"^([a-z]+-)+\d+$",
+                Some("us-east-1a"),
+                format!(
+                    "1 validation error detected: Value 'us-east-1a' at \
+                     'addReplicaRegions.1.member.region' failed to satisfy constraint: Member \
+                     must satisfy regular expression pattern: {}",
+                    r"^([a-z]+-)+\d+$"
                 ),
             ),
             (
