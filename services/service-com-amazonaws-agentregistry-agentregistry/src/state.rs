@@ -42,6 +42,7 @@ use crate::ops::types::{
     SignatureAgentCardDescriptor, ValidationException, ValidationExceptionField,
 };
 use ::aws_smithy_types::{DateTime, Document};
+use ::smithy_server_runtime::{Violation, ViolationKind};
 
 /// The region every ARN this service mints is scoped to.
 ///
@@ -301,50 +302,49 @@ pub fn page_size(
         Ok(page) if (min..=max).contains(&page) => Ok(page),
         Ok(page) if page > max => Err(constraint_violation(
             MAX_RESULTS_MEMBER,
-            &at_most_constraint(max),
+            ViolationKind::MaxValue(max.to_string()),
         )),
         _ => Err(constraint_violation(
             MAX_RESULTS_MEMBER,
-            &at_least_constraint(min),
+            ViolationKind::MinValue(min.to_string()),
         )),
     }
 }
 
-/// The modelled `ValidationException` for an input member whose value the request's
-/// own constraint on it does not admit, worded the way AWS words a constraint
-/// violation.
+/// The modelled `ValidationException` for an input member whose value a constraint on
+/// it does not admit, in the SAME words a constraint the framework itself checked is
+/// refused in (the refusal seam in `crate::service`).
 ///
-/// The fixed text is `"<n> validation error detected: Value at '<member>' failed to
-/// satisfy constraint: <constraint>"`; the variable parts are the number of
-/// violations the request was refused for, the member's name as the model spells it,
-/// and the clause stating the constraint it failed. The rejected value is NOT part of
-/// the sentence for this violation class: the refusal names the member and the bound,
-/// so a caller reads the limit it must respect rather than its own value back.
+/// None of that wording is spelled here: the requirement clause is the one the broken
+/// constraint class states, the member half is that clause with its value half dropped,
+/// and the error-count prefix is the framework's own envelope — so a bound this service
+/// narrows past the model's cannot read differently from a bound the model declares. The
+/// value the request carried is NOT part of the sentence for this class: the refusal
+/// names the member and the bound, so a caller reads the limit it must respect rather
+/// than its own value back.
 ///
-/// `field_list` carries the same member and the same constraint clause, so the
+/// `field_list` carries the same member and the same requirement clause, so the
 /// structured member list and the sentence cannot disagree.
-pub fn constraint_violation(member: &str, constraint: &str) -> ValidationException {
+pub fn constraint_violation(member: &str, broken: ViolationKind) -> ValidationException {
+    let violation = Violation {
+        path: member.to_string(),
+        kind: broken,
+        // No value half at all, which is what a clause of this class states.
+        value: None,
+        sensitive: false,
+    };
+    let constraint = ::service_common::validation_message::requirement(violation.kind.clone());
+    let clause = ::service_common::validation_message::valueless_clause(&violation)
+        .unwrap_or_else(|| violation.message());
     ValidationException {
-        message: format!(
-            "1 validation error detected: Value at '{member}' failed to satisfy \
-             constraint: {constraint}"
-        ),
+        message: ::service_common::validation_message::envelope_over(std::slice::from_ref(&clause))
+            .unwrap_or(clause),
         reason: REASON_FIELD_VALIDATION_FAILED.to_string(),
         field_list: Some(vec![ValidationExceptionField {
             name: member.to_string(),
-            message: constraint.to_string(),
+            message: constraint,
         }]),
     }
-}
-
-/// The constraint clause for a value above an inclusive upper bound, as AWS states it.
-pub fn at_most_constraint(max: usize) -> String {
-    format!("Member must have value less than or equal to {max}")
-}
-
-/// The constraint clause for a value below an inclusive lower bound, as AWS states it.
-pub fn at_least_constraint(min: usize) -> String {
-    format!("Member must have value greater than or equal to {min}")
 }
 
 /// The modelled `ValidationException` whose sentence the service words itself,

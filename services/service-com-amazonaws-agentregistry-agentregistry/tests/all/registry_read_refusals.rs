@@ -25,7 +25,12 @@
 //!    resolved and before any record is read — over both members of
 //!    `RegistryRecordFilterName`, every value count the modelled list admits, every
 //!    position in the filter list and whatever else the request carries;
-//! 5. resolving the registry a request names fails in exactly two ways — the store holds
+//! 5. a page size past the upper bound in force for the request — the modelled `@range`
+//!    maximum, or the narrower maximum the request's own ranking method documents — is
+//!    refused `400 ValidationException` in that same constraint-violation envelope,
+//!    naming the member and the bound in force and quoting no value, while a page size at
+//!    that bound is served;
+//! 6. resolving the registry a request names fails in exactly two ways — the store holds
 //!    no such registry, and this engine carries no such store — and each of them is
 //!    answered by ONE modelled error at ONE status with ONE sentence, whichever of the
 //!    three reads asked, over both failures, every identifier form and two engine types
@@ -50,8 +55,8 @@ use service_com_amazonaws_agentregistrycontrol_agentregistrycontrol::state as ow
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::discovery_read_path::{
-    encode_label, list_path, post, post_response, record_ids, seeded_router, EMPTY_REGISTRY,
-    REGION, REGISTRY,
+    encode_label, list_path, post, post_response, record_ids, seeded_router, BULK_REGISTRY,
+    EMPTY_REGISTRY, REGION, REGISTRY,
 };
 
 /// The fixed text every discovery read states for a registry it does not hold; the
@@ -1139,5 +1144,258 @@ async fn a_registry_that_resolves_is_served_by_every_read() {
                 "case {case:?}: expected 200, got {status} ({code:?}: {message:?})"
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The page-size bound in force, and the refusal of a value past it
+// ---------------------------------------------------------------------------
+
+/// The upper bounds `maxResults` carries on the two paginated reads, from the model:
+/// `@range{min:1,max:100}` on `ListDiscoverableRegistryRecords` and
+/// `@range{min:1,max:50}` with `@default: 10` on `SearchDiscoverableRegistryRecords`,
+/// whose own member doc narrows the search's range per ranking method — "Valid values
+/// are 1 through 50 when `searchType` is `KEYWORD`, and 1 through 20 when it is `HYBRID`
+/// or `SEMANTIC`" (`smithy_query(query="operation",
+/// operation="ListDiscoverableRegistryRecords,SearchDiscoverableRegistryRecords")`).
+const LIST_MAX_RESULTS_MAX: usize = 100;
+const SEARCH_KEYWORD_MAX_RESULTS_MAX: usize = 50;
+const SEARCH_SIMILARITY_MAX_RESULTS_MAX: usize = 20;
+
+/// The requirement clause a value above an inclusive upper bound broke, as a constraint
+/// violation states it.
+fn at_most(bound: usize) -> String {
+    format!("Member must have value less than or equal to {bound}")
+}
+
+/// The whole sentence a refusal of `member` for that bound carries: the clause inside
+/// the error-count envelope, with no value half.
+fn past_the_bound(member: &str, bound: usize) -> String {
+    one_error(&format!(
+        "Value at '{member}' failed to satisfy constraint: {}",
+        at_most(bound)
+    ))
+}
+
+/// A search over `registry` for a page of `max_results`, ranked by `search_type` when the
+/// case names one — so a request that names none really carries none on the wire. The
+/// query has no term, so every discoverable record of the registry is a result and what
+/// bounds the answer is the page size alone.
+fn search_page_of(registry: &str, search_type: Option<&str>, max_results: i64) -> Value {
+    let mut body = json!({
+        "searchQuery": "",
+        "registryIds": [registry],
+        "maxResults": max_results,
+    });
+    if let Some(named) = search_type {
+        body["searchType"] = json!(named);
+    }
+    body
+}
+
+/// RULE: a page size past the upper bound IN FORCE for the request — the `@range` maximum
+/// the model declares, or the narrower maximum the request's own ranking method documents
+/// — is refused `400 ValidationException` in the one constraint-violation envelope this
+/// endpoint states: the error count, `Value at '<member>' failed to satisfy constraint:`
+/// and the requirement naming that bound. Which bound was in force is the only thing that
+/// varies with the request; the value it carried is quoted nowhere, so a caller reads the
+/// limit it must respect rather than its own value back.
+///
+/// The rows span what the rule generalises over: which read was asked, which ranking
+/// method the search names (including none), whether the bound in force is the modelled
+/// one or the narrower documented one, and how far past it the value sits.
+#[tokio::test]
+async fn a_page_size_past_the_bound_in_force_states_that_bound_and_quotes_no_value() {
+    let router = seeded_router();
+    let search = "/discoverable-records-search";
+    let list = list_path(REGISTRY);
+    // (case, path, body, the bound in force, the value the request carried)
+    let cases: [(&str, &str, Value, usize, i64); 7] = [
+        (
+            "search naming no ranking method, one past the bound its default documents",
+            search,
+            search_page_of(REGISTRY, None, 21),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+            21,
+        ),
+        (
+            "search HYBRID, well past its documented bound",
+            search,
+            search_page_of(REGISTRY, Some("HYBRID"), 35),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+            35,
+        ),
+        (
+            "search SEMANTIC at the modelled maximum, which its own bound refuses",
+            search,
+            search_page_of(REGISTRY, Some("SEMANTIC"), 50),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+            50,
+        ),
+        (
+            "search KEYWORD one past the maximum its own bound admits",
+            search,
+            search_page_of(REGISTRY, Some("KEYWORD"), 51),
+            SEARCH_KEYWORD_MAX_RESULTS_MAX,
+            51,
+        ),
+        (
+            "search KEYWORD far past that maximum",
+            search,
+            search_page_of(REGISTRY, Some("KEYWORD"), 9_999),
+            SEARCH_KEYWORD_MAX_RESULTS_MAX,
+            9_999,
+        ),
+        (
+            "list one past its modelled maximum",
+            &list,
+            json!({ "maxResults": 101 }),
+            LIST_MAX_RESULTS_MAX,
+            101,
+        ),
+        (
+            "list far past its modelled maximum",
+            &list,
+            json!({ "maxResults": 4_096 }),
+            LIST_MAX_RESULTS_MAX,
+            4_096,
+        ),
+    ];
+
+    for (case, path, body, bound, carried) in cases {
+        let (status, response) = post(&router, path, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status}: {response}"
+        );
+        let code = error_code(&response);
+        assert!(
+            code.contains("ValidationException"),
+            "case {case:?}: expected a ValidationException, got {code:?}: {response}"
+        );
+        let expected = past_the_bound("maxResults", bound);
+        let actual = stated(&response);
+        assert_eq!(
+            actual, expected,
+            "case {case:?}: expected {expected:?}, got {actual:?}"
+        );
+        assert!(
+            !actual.contains(&carried.to_string()),
+            "case {case:?}: the refusal may not carry the rejected value {carried}, \
+             got {actual:?}"
+        );
+        if let Some(reason) = response["reason"].as_str() {
+            assert_eq!(
+                reason, REASON_FIELD_VALIDATION_FAILED,
+                "case {case:?}: expected reason {REASON_FIELD_VALIDATION_FAILED:?}, \
+                 got {reason:?}"
+            );
+        }
+        // The structured member list, where the refusal carries one, states the same
+        // member and the same requirement as the sentence.
+        if let Some(fields) = response["fieldList"].as_array() {
+            let reported: Vec<(String, String)> = fields
+                .iter()
+                .map(|field| {
+                    (
+                        field["name"].as_str().unwrap_or_default().to_string(),
+                        field["message"].as_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                reported,
+                vec![("maxResults".to_string(), at_most(bound))],
+                "case {case:?}: expected the member list to name maxResults and its bound, \
+                 got {reported:?}"
+            );
+        }
+    }
+}
+
+/// The other direction, so the refusals above are about the bound in force and not about
+/// the member: a page size AT the bound each ranking method admits is served, and the page
+/// carries every discoverable record up to that many.
+#[tokio::test]
+async fn a_page_size_at_the_bound_in_force_is_served_by_every_ranking_method() {
+    let router = seeded_router();
+    let search = "/discoverable-records-search";
+    let bulk = list_path(BULK_REGISTRY);
+    // The registry's whole discoverable set, read at the list's published maximum: the
+    // count a page bounded above it carries, taken from the store rather than restated.
+    let (status, response) = post(
+        &router,
+        &bulk,
+        &json!({ "maxResults": LIST_MAX_RESULTS_MAX }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the whole discoverable set must be served, got {status}: {response}"
+    );
+    let discoverable = record_ids("the whole discoverable set", &response).len();
+    assert!(
+        discoverable > 1,
+        "the bulk registry must hold more than one discoverable record, got {discoverable}"
+    );
+
+    // (case, path, body, the page size asked for)
+    let cases: [(&str, &str, Value, usize); 7] = [
+        (
+            "search SEMANTIC at the maximum its doc admits",
+            search,
+            search_page_of(BULK_REGISTRY, Some("SEMANTIC"), 20),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+        ),
+        (
+            "search HYBRID at the maximum its doc admits",
+            search,
+            search_page_of(BULK_REGISTRY, Some("HYBRID"), 20),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+        ),
+        (
+            "search naming no ranking method, at that same maximum",
+            search,
+            search_page_of(BULK_REGISTRY, None, 20),
+            SEARCH_SIMILARITY_MAX_RESULTS_MAX,
+        ),
+        (
+            "search KEYWORD at the modelled maximum",
+            search,
+            search_page_of(BULK_REGISTRY, Some("KEYWORD"), 50),
+            SEARCH_KEYWORD_MAX_RESULTS_MAX,
+        ),
+        (
+            "search HYBRID below its bound",
+            search,
+            search_page_of(BULK_REGISTRY, Some("HYBRID"), 2),
+            2,
+        ),
+        (
+            "list at its modelled maximum",
+            &bulk,
+            json!({ "maxResults": LIST_MAX_RESULTS_MAX }),
+            LIST_MAX_RESULTS_MAX,
+        ),
+        (
+            "list below its modelled maximum",
+            &bulk,
+            json!({ "maxResults": 3 }),
+            3,
+        ),
+    ];
+
+    for (case, path, body, requested) in cases {
+        let (status, response) = post(&router, path, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected 200, got {status}: {response}"
+        );
+        let served = record_ids(case, &response).len();
+        let expected = requested.min(discoverable);
+        assert_eq!(
+            served, expected,
+            "case {case:?}: expected {expected} records, got {served}"
+        );
     }
 }
