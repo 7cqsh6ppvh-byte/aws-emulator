@@ -16,13 +16,13 @@
 //! Asserted over the MATRIX of this service's paginated reads: each read's own
 //! page, and the token every OTHER read mints, so no pair of them can come to
 //! agree about a boundary. The rows differ in the collection's key class (a
-//! minted `PolicyId`, a minted `ListId`, an `AWSAccountId`, a composite attack
-//! key), in whether a request member selects the page, in the type of that
-//! member (a string identifier, a boolean), in whether `MaxResults` is required
-//! and in the modelled error each read refuses with. Two of the rows —
-//! `ListComplianceStatus` and `GetProtectionStatus` — page DIFFERENT collections
-//! narrowed by the SAME policy, so the policy alone cannot tell their boundaries
-//! apart.
+//! minted `PolicyId`, a minted `ListId`, a minted `Base62Id`, an `AWSAccountId`,
+//! a composite attack key), in whether a request member selects the page, in the
+//! type of that member (a string identifier, a boolean), in whether `MaxResults`
+//! is required and in the modelled error each read refuses with. Two of the rows
+//! — `ListComplianceStatus` and `GetProtectionStatus` — page DIFFERENT
+//! collections narrowed by the SAME policy, so the policy alone cannot tell
+//! their boundaries apart.
 //!
 //! Beside the minted tokens, each read is offered the BARE key of every row's
 //! page — the unstamped form, which names no collection — including keys of its
@@ -69,6 +69,11 @@ const PROTOCOLS_LIST_IDS: &[&str] = &[
     "aaaaaaaa-aaaa-4a26-9d0e-6b4f8d2a7c31",
     "yyyyyyyy-yyyy-4a26-9d0e-6b4f8d2a7c31",
 ];
+
+/// The names of the resource sets created for the `ListResourceSets` row. Three,
+/// so that page has boundaries of its own; their `Id`s are the `Base62Id`s
+/// `PutResourceSet` mints, a key class no other row here is keyed by.
+const RESOURCE_SET_NAMES: &[&str] = &["scoped-set-a", "scoped-set-b", "scoped-set-c"];
 
 /// The attacks seeded against the Shield Advanced policy the
 /// `GetProtectionStatus` row pages, so that page has boundaries of its own. They
@@ -171,6 +176,27 @@ async fn fixture() -> (MultiServiceRouter, Vec<Paged>) {
         }
     });
 
+    // The resource sets the `ListResourceSets` row pages, created the way a
+    // client creates them so their ids come from this service's own mint.
+    for name in RESOURCE_SET_NAMES {
+        let (status, body) = call(
+            &router,
+            "PutResourceSet",
+            &json!({
+                "ResourceSet": {
+                    "Name": name,
+                    "ResourceTypeList": ["AWS::EC2::Instance"],
+                },
+                "TagList": [],
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {name}: expected PutResourceSet to answer 200, got {status} with {body}"
+        );
+    }
+
     let rows = vec![
         Paged {
             operation: "ListPolicies",
@@ -222,6 +248,16 @@ async fn fixture() -> (MultiServiceRouter, Vec<Paged>) {
                 key: Some("MemberAccount"),
             },
             refusal: "ValidationException",
+            max_results_required: false,
+        },
+        Paged {
+            operation: "ListResourceSets",
+            selection: json!({}),
+            items: Items::Member {
+                list: "ResourceSets",
+                key: Some("Id"),
+            },
+            refusal: "InvalidInputException",
             max_results_required: false,
         },
         Paged {

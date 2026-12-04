@@ -23,7 +23,10 @@
 //!    resource sets remain after the page, and round-trips into the next page.
 //! 3. It is a REPORTING operation: listing changes nothing a later caller sees.
 //! 4. It is administrator-gated, and a `NextToken` this service did not mint for
-//!    a resource-set page is refused rather than served as some other page.
+//!    a resource-set page is refused rather than served as some other page —
+//!    which takes both the stamp of the collection the boundary belongs to and
+//!    that collection's own `Base62Id` key form, so a BARE key carrying no
+//!    collection at all is refused however well its shape fits.
 //! 5. The listing follows the store: a resource set `DeleteResourceSet` removed
 //!    is on no page afterwards.
 //!
@@ -41,7 +44,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use service_com_amazonaws_fms_awsfms_20180101::state;
 
 use crate::administrator_gated_operations::{associate_admin, with_store};
-use crate::policy_lifecycle::{call, emulator_with_engine, error_code};
+use crate::policy_lifecycle::{call, emulator_with_engine, error_code, ACCOUNT, REGION};
 
 /// One row of the resource-set table.
 struct Case {
@@ -541,6 +544,190 @@ async fn a_deleted_resource_set_is_no_longer_listed() {
         (status, body["ResourceSets"].clone()),
         (200, json!([])),
         "with every resource set deleted the listing must be empty, got {status} with {body}"
+    );
+}
+
+/// The `Id`s a `ListResourceSets` response carries, in the order it served them.
+fn listed_ids(body: &Value) -> Vec<String> {
+    body["ResourceSets"]
+        .as_array()
+        .map(|sets| {
+            sets.iter()
+                .map(|summary| {
+                    summary["Id"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("a listed summary must carry its Id, got {summary}")
+                        })
+                        .to_string()
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The `Id`s of the WHOLE page, asserting it is complete (served, and carrying
+/// no `NextToken`): the page every refusal below must leave exactly as it was.
+async fn whole_page_ids(router: &MultiServiceRouter) -> Vec<String> {
+    let (status, body) = call(router, "ListResourceSets", &json!({})).await;
+    assert_eq!(
+        status, 200,
+        "the whole page must be served, got {status} with {body}"
+    );
+    assert!(
+        body["NextToken"].is_null(),
+        "this page must be whole, got {body}"
+    );
+    listed_ids(&body)
+}
+
+/// Rule 4's token refusal over the CLASS of boundaries that name no resource-set
+/// page: a `NextToken` resumes this read only when it carries the resource-set
+/// collection's own stamp beside a `Base62Id`, so a BARE key — one carrying no
+/// collection at all, however well its shape fits this page's key class — and a
+/// boundary stamped with another collection are refused as bad requests rather
+/// than resumed from, which would silently drop every resource set sorting below
+/// the foreign boundary and report the remainder, or nothing at all, as a
+/// complete page.
+///
+/// The rows differ in what makes the boundary foreign (not a token at all, a
+/// bare key of this page, a bare key this service never minted, a stamp of
+/// another collection of this service, this page's own stamp over a key that is
+/// no `Base62Id`) and, among the bare keys, in where the key sorts relative to
+/// the stored ids (below every one, inside the span, above every one) and in the
+/// character class it is drawn from — the model's `com.amazonaws.fms#Base62Id`
+/// (`smithy_query(query="shape", shape="Base62Id")`: 22 characters matching
+/// `^[a-z0-9A-Z]{22}$`).
+#[tokio::test]
+async fn a_boundary_naming_no_resource_set_page_is_refused_rather_than_resumed_from() {
+    let (router, _engine) = emulator_with_engine();
+    associate_admin(&router).await;
+    for case in cases() {
+        create(&router, &case).await;
+    }
+
+    let page = whole_page_ids(&router).await;
+    assert!(
+        page.len() >= 2,
+        "this test needs a page of at least two resource sets, got {page:?}"
+    );
+    let first = page.first().expect("a page of at least two ids").clone();
+    let last = page.last().expect("a page of at least two ids").clone();
+
+    let foreign: Vec<(String, String)> = vec![
+        (
+            "a value that is no token of this service".to_string(),
+            "not-a-token-this-service-minted".to_string(),
+        ),
+        (
+            format!("the bare Id of the first stored resource set ({first})"),
+            state::encode_key_token(&first),
+        ),
+        (
+            format!("the bare Id of the last stored resource set ({last})"),
+            state::encode_key_token(&last),
+        ),
+        (
+            "a bare Base62Id sorting below every stored id".to_string(),
+            state::encode_key_token(&"0".repeat(22)),
+        ),
+        (
+            "a bare Base62Id sorting above every stored id".to_string(),
+            state::encode_key_token(&"z".repeat(22)),
+        ),
+        (
+            "a bare Base62Id drawn from the whole modelled character class".to_string(),
+            state::encode_key_token("aZ09aZ09aZ09aZ09aZ09aZ"),
+        ),
+        (
+            "a boundary stamped with the policies page".to_string(),
+            state::encode_policy_page_token(&first),
+        ),
+        (
+            "a boundary stamped with the member-accounts page".to_string(),
+            state::encode_account_page_token(state::MEMBER_ACCOUNTS_PAGE, ACCOUNT),
+        ),
+        (
+            "a boundary stamped with one resource set's membership page".to_string(),
+            state::encode_scoped_page_token(
+                &first,
+                &format!("arn:aws:ec2:{REGION}:{ACCOUNT}:instance/i-0123456789abcdef0"),
+            ),
+        ),
+        (
+            "this page's own stamp over a key shorter than a Base62Id".to_string(),
+            state::encode_resource_set_page_token("tooshort"),
+        ),
+        (
+            "this page's own stamp over a 23-character key".to_string(),
+            state::encode_resource_set_page_token(&"z".repeat(23)),
+        ),
+    ];
+
+    for (case, token) in &foreign {
+        let (status, body) = call(
+            &router,
+            "ListResourceSets",
+            &json!({ "NextToken": token }),
+        )
+        .await;
+        assert_eq!(
+            (status, error_code(&body).as_str()),
+            (400, "InvalidInputException"),
+            "case {case}: a boundary naming no resource-set page must be refused, got {status} \
+             with {body}"
+        );
+        assert!(
+            body["ResourceSets"].is_null() && body["NextToken"].is_null(),
+            "case {case}: a refused call must report nothing, got {body}"
+        );
+        let after = whole_page_ids(&router).await;
+        assert_eq!(
+            after, page,
+            "case {case}: a refused token must leave the page as it was, got {after:?}"
+        );
+    }
+
+    // The token this read DOES mint resumes its own page exactly after the
+    // summary it was minted for — so the refusals above are not refusing every
+    // token — and names no boundary of the membership page of the resource set
+    // whose id it carries.
+    let (status, body) = call(&router, "ListResourceSets", &json!({ "MaxResults": 1 })).await;
+    assert_eq!(
+        status, 200,
+        "the first page must be served, got {status} with {body}"
+    );
+    let minted = body["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a bounded first page must mint a NextToken, got {body}"))
+        .to_string();
+    let (status, body) = call(
+        &router,
+        "ListResourceSets",
+        &json!({ "NextToken": minted }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {minted:?}: this read's own token must resume its page, got {status} with {body}"
+    );
+    assert_eq!(
+        listed_ids(&body),
+        page[1..].to_vec(),
+        "case {minted:?}: expected the resource sets after the first, got {body}"
+    );
+
+    let (status, body) = call(
+        &router,
+        "ListResourceSetResources",
+        &json!({ "Identifier": first, "NextToken": minted }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&body).as_str()),
+        (400, "InvalidInputException"),
+        "case {minted:?}: a resource-set page boundary names no boundary of one set's membership \
+         page, got {status} with {body}"
     );
 }
 

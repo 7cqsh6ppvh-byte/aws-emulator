@@ -3834,21 +3834,49 @@ pub fn is_minted_identifier(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Decode a `Base62Id`-keyed `PaginationToken` produced by
-/// [`encode_key_token`], for the paginated operations whose store key is a
-/// resource set's `Id`. `None` when the token was not produced by this service
-/// for such a page.
+/// The collection `ListResourceSets` pages, which
+/// [`encode_resource_set_page_token`] stamps its boundaries with: the resource
+/// sets this service stores
+/// ([`ComAmazonawsFmsAwsfms20180101State::resource_sets`]).
+pub const RESOURCE_SETS_PAGE: &str = "ListResourceSets";
+
+/// Encode a page boundary of `ListResourceSets` (the resource set `Id` the next
+/// page starts at) as an opaque `PaginationToken`.
 ///
-/// The decoded value must still be a `Base62Id` (the model's
-/// `com.amazonaws.fms#Base62Id`: exactly 22 characters matching
-/// `^[a-z0-9A-Z]{22}$`), so a token minted for a policy or account page — or any
-/// foreign token that happens to be valid hex — is refused rather than resumed
-/// from as an arbitrary key.
-pub fn decode_base62_page_token(token: &str) -> Option<String> {
-    let decoded = decode_key_token(token)?;
-    let is_base62_id = decoded.chars().count() == 22
-        && decoded.chars().all(|c| c.is_ascii_alphanumeric());
-    is_base62_id.then_some(decoded)
+/// The stamp is what lets [`decode_resource_set_page_token`] tell a boundary of
+/// the resource sets ([`ComAmazonawsFmsAwsfms20180101State::resource_sets`])
+/// from a BARE `Base62Id`, which names no collection at all: every 22-character
+/// alphanumeric string fits that key class, so shape alone cannot say a boundary
+/// came from this page. The encoding is [`encode_scoped_page_token`]'s, so these
+/// tokens stay inside the modelled `PaginationToken` pattern and length and stay
+/// opaque to a caller.
+pub fn encode_resource_set_page_token(id: &str) -> String {
+    encode_scoped_page_token(RESOURCE_SETS_PAGE, id)
+}
+
+/// Decode a `PaginationToken` produced by [`encode_resource_set_page_token`],
+/// yielding the resource set `Id` the next page of the resource sets starts at.
+///
+/// `None` when the token was not produced by this service, or was produced for
+/// ANOTHER collection, or carries no collection at all: the token-to-key step is
+/// [`decode_scoped_page_token`]'s, which answers only for a boundary stamped
+/// [`RESOURCE_SETS_PAGE`], so a bare key names no page here however well its
+/// shape fits. Resuming from such a boundary would silently drop every resource
+/// set sorting below it and report the remainder — or nothing at all — as a
+/// complete page.
+///
+/// The decoded boundary must still be a `Base62Id` ([`is_base62_id`]), the shape
+/// check this page class adds on top of the shared token-to-key step.
+pub fn decode_resource_set_page_token(token: &str) -> Option<String> {
+    let decoded = decode_scoped_page_token(RESOURCE_SETS_PAGE, token)?;
+    is_base62_id(&decoded).then_some(decoded)
+}
+
+/// Whether `value` has the form of a resource set identifier this service mints
+/// ([`mint_base62_id`]): exactly 22 characters matching `^[a-z0-9A-Z]{22}$`,
+/// which is the form the model gives `com.amazonaws.fms#Base62Id`.
+pub fn is_base62_id(value: &str) -> bool {
+    value.chars().count() == 22 && value.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// The page scope a boundary of the discoverable inventory is stamped with: the

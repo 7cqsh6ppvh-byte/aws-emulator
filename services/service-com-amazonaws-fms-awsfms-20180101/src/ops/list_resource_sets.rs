@@ -15,8 +15,11 @@
 //! Paging follows the model's `@paginated(inputToken: NextToken, outputToken:
 //! NextToken, items: ResourceSets, pageSize: MaxResults)`: at most `MaxResults`
 //! summaries per page, and a `NextToken` ONLY when resource sets remain after
-//! the page. The token is opaque and carries the id the next page starts at, so
-//! it round-trips into the next page without a server-side cursor.
+//! the page. The token is opaque and carries the collection it bounds beside the
+//! id the next page starts at ([`crate::state::encode_resource_set_page_token`]),
+//! so it round-trips into the next page without a server-side cursor while a
+//! boundary naming no resource-set page — a bare id carrying no collection
+//! included — is refused rather than resumed from.
 //!
 //! ## Shape of an operation
 //!
@@ -188,11 +191,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )?;
 
         // A token this service did not mint for a resource-set page names no page
-        // boundary. The refusal is a bad request, not an invented page: the
-        // modelled `InvalidInputException` is exactly "the parameters of the
-        // request were invalid".
+        // boundary, whatever its shape: the decoder answers only for a boundary
+        // stamped with THIS collection. The refusal is a bad request, not an
+        // invented page: the modelled `InvalidInputException` is exactly "the
+        // parameters of the request were invalid".
         let start = match input.next_token.as_deref() {
-            Some(token) => match crate::state::decode_base62_page_token(token) {
+            Some(token) => match crate::state::decode_resource_set_page_token(token) {
                 Some(start) => Some(start),
                 None => {
                     return Err(ListResourceSetsErrorModeled::InvalidInputException(
@@ -230,7 +234,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // page carries none.
         let next_token = remaining
             .next()
-            .map(|(id, _)| crate::state::encode_key_token(id));
+            .map(|(id, _)| crate::state::encode_resource_set_page_token(id));
 
         Ok(ListResourceSetsOutput {
             resource_sets: Some(resource_sets),
