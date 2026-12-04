@@ -38,6 +38,10 @@ emulator-core-build-support = { workspace = true }
 # Declares one module per `tests/all/<name>.rs` from `tests/all/main.rs`, so a
 # new suite is a new file and no declaration.
 automod = { workspace = true }
+# Compiles the `@pattern` expression read out of this crate's models, so a suite
+# can check that the set the front door admits is the set that expression
+# describes instead of restating the expression by hand.
+regex = "1.13"
 
 [lints]
 workspace = true
