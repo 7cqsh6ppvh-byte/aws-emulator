@@ -174,6 +174,136 @@ impl ComAmazonawsMgnApplicationmigrationserviceState {
         self.waves.insert(wave.wave_id.clone(), wave);
         true
     }
+
+    /// Record every application the request names as belonging to the wave, answering how
+    /// many memberships that CHANGED.
+    ///
+    /// Membership is the application record's one wave (see [`Application::wave_id`]), so
+    /// an application already in another wave moves into this one and an application
+    /// already in this one is left exactly as it is — which is what makes a repeat of the
+    /// same request change nothing. `at` is the instant a membership that did change
+    /// records as the application's `lastModifiedDateTime`.
+    pub fn associate_applications_with_wave(
+        &mut self,
+        account_id: &str,
+        wave_id: &str,
+        application_ids: &[String],
+        at: &str,
+    ) -> Result<usize, WaveMembershipRefusal> {
+        let targets = self.membership_targets(account_id, wave_id, application_ids)?;
+        Ok(self.set_wave_membership(&targets, Some(wave_id), at))
+    }
+
+    /// Take every application the request names out of the wave, answering how many
+    /// memberships that CHANGED.
+    ///
+    /// Only an application this wave actually holds leaves it: one in ANOTHER wave keeps
+    /// that wave, and one in no wave stays in none, so a repeat of the same request — and
+    /// a request naming an application that was never in the wave — changes nothing.
+    pub fn disassociate_applications_from_wave(
+        &mut self,
+        account_id: &str,
+        wave_id: &str,
+        application_ids: &[String],
+        at: &str,
+    ) -> Result<usize, WaveMembershipRefusal> {
+        let targets = self.membership_targets(account_id, wave_id, application_ids)?;
+        let held: Vec<String> = targets
+            .into_iter()
+            .filter(|application_id| {
+                self.applications
+                    .get(application_id)
+                    .is_some_and(|application| {
+                        application.wave_id.as_deref() == Some(wave_id)
+                    })
+            })
+            .collect();
+        Ok(self.set_wave_membership(&held, None, at))
+    }
+
+    /// The applications a membership change may touch: every one the request named,
+    /// resolved in `account_id` and deduplicated, with the wave resolved first.
+    ///
+    /// Nothing is written from here, so a request naming one id the account holds no
+    /// record of is refused with NOTHING changed rather than half applied. A resource
+    /// this account does not hold is missing, and an ARCHIVED wave or application
+    /// conflicts with the request: an archived record is not modifiable, the same rule
+    /// `UpdateApplication` refuses an edit to an archived application by.
+    fn membership_targets(
+        &self,
+        account_id: &str,
+        wave_id: &str,
+        application_ids: &[String],
+    ) -> Result<Vec<String>, WaveMembershipRefusal> {
+        let wave = self
+            .wave_of(account_id, wave_id)
+            .ok_or_else(|| WaveMembershipRefusal::NotFound(wave_not_found(wave_id)))?;
+        if wave.is_archived {
+            return Err(WaveMembershipRefusal::Conflict(wave_archived(wave_id)));
+        }
+        let mut targets: Vec<String> = Vec::with_capacity(application_ids.len());
+        for application_id in application_ids {
+            let application = self
+                .application_of(account_id, application_id)
+                .ok_or_else(|| {
+                    WaveMembershipRefusal::NotFound(application_not_found(application_id))
+                })?;
+            if application.is_archived {
+                return Err(WaveMembershipRefusal::Conflict(application_archived(
+                    application_id,
+                )));
+            }
+            // The same id twice in one list names one application, so it is placed once.
+            if !targets.iter().any(|known| known == application_id) {
+                targets.push(application_id.clone());
+            }
+        }
+        Ok(targets)
+    }
+
+    /// Put every application in `application_ids` in `wave_id` (or, with `None`, in no
+    /// wave), answering how many of them that changed. Each changed application records
+    /// `at` as its `lastModifiedDateTime`; an application already where this puts it is
+    /// not touched at all, so neither its membership nor its timestamp moves.
+    ///
+    /// The ids come from [`Self::membership_targets`], which resolved each of them in the
+    /// account the request acts on, so this looks them up by id alone.
+    fn set_wave_membership(
+        &mut self,
+        application_ids: &[String],
+        wave_id: Option<&str>,
+        at: &str,
+    ) -> usize {
+        let mut changed = 0usize;
+        for application_id in application_ids {
+            let Some(application) = self.applications.get_mut(application_id) else {
+                continue;
+            };
+            if application.wave_id.as_deref() == wave_id {
+                continue;
+            }
+            application.wave_id = wave_id.map(str::to_string);
+            application.last_modified_date_time = at.to_string();
+            changed += 1;
+        }
+        changed
+    }
+}
+
+/// Why a change to a wave's membership was refused: the modelled failure the operation
+/// that asked for it answers, already worded.
+///
+/// The two membership operations model DIFFERENT error sets, so each lifts this into its
+/// own error channel; what the refusal IS — which resource was missing, which one the
+/// request conflicted with — is decided once, here, for both.
+#[derive(Debug)]
+pub enum WaveMembershipRefusal {
+    /// The wave, or one of the applications, is not a record this account holds:
+    /// `ResourceNotFoundException` (HTTP 404).
+    NotFound(ResourceNotFoundException),
+    /// The request conflicts with the current state of a resource it named:
+    /// `ConflictException` (HTTP 409).
+    Conflict(ConflictException),
 }
 
 /// The ARN of a wave: `arn:aws:mgn:<region>:<account>:wave/<waveID>`.
@@ -188,6 +318,25 @@ pub fn wave_arn(region: &str, wave_id: &str) -> String {
 pub fn wave_name_in_use(name: &str, wave_id: &str) -> ConflictException {
     ConflictException {
         message: Some(format!("Wave {wave_id} already uses the name {name}.")),
+        code: None,
+        resource_id: Some(wave_id.to_string()),
+        resource_type: Some(WAVE_RESOURCE_TYPE.to_string()),
+        errors: None,
+    }
+}
+
+/// The modelled refusal for a `waveID` the account holds no record of.
+pub fn wave_not_found(wave_id: &str) -> ResourceNotFoundException {
+    resource_not_found(WAVE_RESOURCE_TYPE, wave_id)
+}
+
+/// The modelled refusal for a change to an archived wave: the request conflicts with the
+/// resource's current state, exactly as it does for an archived application.
+pub fn wave_archived(wave_id: &str) -> ConflictException {
+    ConflictException {
+        message: Some(format!(
+            "Wave {wave_id} is archived and cannot be modified."
+        )),
         code: None,
         resource_id: Some(wave_id.to_string()),
         resource_type: Some(WAVE_RESOURCE_TYPE.to_string()),

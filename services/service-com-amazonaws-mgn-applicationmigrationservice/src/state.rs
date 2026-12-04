@@ -1169,7 +1169,8 @@ pub struct Application {
     pub creation_date_time: String,
     pub last_modified_date_time: String,
     pub tags: BTreeMap<String, String>,
-    /// The wave this application belongs to, once `AssociateApplications` exists.
+    /// The wave this application belongs to, which `AssociateApplications` records and
+    /// `DisassociateApplications` clears; `None` while it is in no wave.
     pub wave_id: Option<String>,
     /// The account the application lives in (the request's `accountID`, or the
     /// emulator's own account when the request names none).

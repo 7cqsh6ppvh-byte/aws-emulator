@@ -274,9 +274,9 @@ async fn a_fresh_emulator_serves_its_own_account_and_the_record_is_what_decides(
 /// the account is initialized: the two creates, their listings, an update and a delete, each
 /// read back through this service's own operations.
 ///
-/// The plan's remaining steps (`AssociateApplications`, `ArchiveWave`, `UnarchiveWave`,
-/// `DeleteWave`) are still scaffold stubs of this crate, each with its own issue, so they are
-/// left out rather than asserted about here.
+/// The plan's remaining steps (`ArchiveWave`, `UnarchiveWave`, `DeleteWave`) are still
+/// scaffold stubs of this crate, each with its own issue, so they are left out rather than
+/// asserted about here; its membership steps are `wave_application_membership.rs`.
 #[tokio::test]
 async fn the_wave_and_application_plan_runs_on_an_initialized_account() {
     let mgn = Mgn::new();
