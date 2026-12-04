@@ -1,0 +1,82 @@
+Issue-Severity: HIGH
+Issue-Corpus: simparity-behavioral-aws-v1
+Issue-Corpus-Kind: behavioral
+Issue-Trace-Ids: ssm.automation-step-past-its-timeout-ends-the-execution-timed-out ssm.rate-control-automation-with-a-timed-out-child-ends-failed ssm.automation-loop-iteration-failure-continues-and-execution-succeeds ssm.automation-loop-left-by-an-inner-branch-reports-exited ssm.rate-control-target-parameter-the-runbook-lacks-rejected ssm.patch-baseline-amazon-linux-2023-echo-and-invalid-filter-key-rejected ssm.modify-document-permission-validation-rejected
+Issue-Shape-Id: com.amazonaws.ssm#AmazonSSM
+Issue-Key: ssm.automation-step-past-its-timeout-ends-the-execution-timed-out|_settle#11|AssertionError|raise AssertionError(
+Issue-Key: ssm.rate-control-automation-with-a-timed-out-child-ends-failed|_settle#8|AssertionError|raise AssertionError(f"parent execution not terminal at the deadline: {rows!r}")
+Issue-Key: ssm.automation-loop-iteration-failure-continues-and-execution-succeeds|run#14|AssertionError|assert [(i[1], i[2], i[3]) for i in inner] == [
+Issue-Key: ssm.automation-loop-left-by-an-inner-branch-reports-exited|run#14|AssertionError|assert status == "Success", f"the loop with no early jump must reach Success; got {status!r}"
+Issue-Key: ssm.rate-control-target-parameter-the-runbook-lacks-rejected|run#6|AssertionError|assert (code, message) == (
+Issue-Key: ssm.patch-baseline-amazon-linux-2023-echo-and-invalid-filter-key-rejected|run#13|AssertionError|assert got == expected, f"GetPatchBaseline returned {got!r}, expected {expected!r}"
+Issue-Key: ssm.modify-document-permission-validation-rejected|run#8|AssertionError|assert got == _MALFORMED_ACCOUNT_ID, f"expected {_MALFORMED_ACCOUNT_ID!r}, got {got!r}"
+Issue-Commit: d99c63fe47a520e623792b370694ea9b8c7689f9
+
+# ssm: 6 causes — an Automation step with timeoutSeconds never starts (execution stays Pending), aws:loop iterations always Fail, and the rate-control / ModifyDocumentPermission / GetPatchBaseline responses diverge
+
+> _Note: this issue was identified against the code base at commit `d99c63fe47a520e623792b370694ea9b8c7689f9`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
+
+## Operation
+StartAutomationExecution
+
+## Description
+Six net-new root causes in SSM Automation execution, patch-baseline reads and document-permission validation. None of these checks is marked ALREADY FILED or OWNED in the replay report. The open issues 20261127T125407Z-ssm-7-causes-stopautomationexecution-refuses-a-running-execution.md (control signals), 20261129T214534Z-ssm-3-causes-a-maintenance-window-execution-is.md (maintenance-window executions) and 20261202T163758Z-ssm-seeded-reference-catalogs-diverge-from-aws-across.md (seeded patch catalogs) are adjacent but cover other operations and do not carry any of the keys below.
+
+Cause 1 of 6: a runbook step that carries `timeoutSeconds` never starts — the execution stays Pending forever.
+AWS: per the Automation step-timeout contract (https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-handling-timeouts.html), a step declaring `timeoutSeconds` runs normally; a step that finishes inside its timeout ends Success and the execution ends Success, while a step that outlives it ends TimedOut under the default Abort behaviour and the whole execution (and DescribeAutomationExecutions' metadata) reports AutomationExecutionStatus TimedOut. Smithy: StartAutomationExecution returns a 36-character AutomationExecutionId; GetAutomationExecution.AutomationExecution.AutomationExecutionStatus and AutomationExecutionMetadata.AutomationExecutionStatus carry that status.
+Emulator: StartAutomationExecution accepts the run and returns an id, but the execution never leaves 'Pending' — neither the fast run (a 1 s aws:sleep under a 10 s timeoutSeconds, which must end Success) nor the slow one (a 90 s sleep, which must end TimedOut) ever reaches a terminal status; the same happens for the rate-control parent of a runbook whose single step carries timeoutSeconds (parent listed with AutomationExecutionStatus 'Pending', TargetParameterName 'Pause', MaxConcurrency '2', MaxErrors '1' at the deadline). Runbooks WITHOUT timeoutSeconds do progress in this emulator, so the attribute itself is what stalls the engine. Hypothesis: the step scheduler refuses to dispatch a step whose `timeoutSeconds` it cannot handle instead of running it under a deadline.
+Why: a client waiting on GetAutomationExecution for any runbook that bounds a step hangs until its own deadline; no timeout is ever enforced and no terminal status, step status or metadata row is ever produced.
+Fix: the Automation engine's step dispatch/timeout handling (the aws:sleep action and the per-step deadline), plus the rate-control parent scheduler that drives child executions.
+Traces: ssm.automation-step-past-its-timeout-ends-the-execution-timed-out, ssm.rate-control-automation-with-a-timed-out-child-ends-failed.
+
+Cause 2 of 6: every iteration of an aws:loop step ends Failed, whatever the iterator value.
+AWS: per the aws:loop action (https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-action-loop.html), the inner Steps run once per entry of Iterators; each iteration's step execution is reported with ParentStepDetails (Iteration, IteratorValue, StepName of the loop step) and its own StepStatus. An inner aws:executeScript that returns normally is Success for that iteration; one that raises is Failed for that iteration ONLY, carries the script's own exception text in FailureMessage, and with onFailure Continue the loop step and the execution still end Success.
+Emulator: for Iterators [alpha, beta, gamma] where only the 'beta' script raises, all three iterations are reported Failed — (1,'alpha','handle','Failed'), (2,'beta','handle','Failed'), (3,'gamma','handle','Failed') — instead of Success/Failed/Success, while the loop step and the run are reported Success. The Failed filter on DescribeAutomationStepExecutions therefore lists three iterations where AWS lists one.
+Why: a loop that works per-item is unusable — a client cannot tell which item failed, retry only that item, or trust a per-iteration status; and the aggregate hides a 3/3 failure behind a Success run.
+Fix: the aws:loop iteration runner in the Automation engine (the inner aws:executeScript invocation and the per-iteration StepStatus/FailureMessage recording).
+Traces: ssm.automation-loop-iteration-failure-continues-and-execution-succeeds.
+
+Cause 3 of 6: an aws:loop over aws:executeAwsApi + aws:branch ends the whole execution Failed, and a loop left by an inner jump never reports Exited.
+AWS: a loop that visits every iterator value without an early jump ends the loop step Success, the following step then runs, and each iteration's aws:executeAwsApi side effect is applied (here one PutParameter per iterator value). When an inner aws:branch jumps to a step OUTSIDE the loop, that is not a failure: the loop step is reported 'Exited', the jump target runs, the run ends Success, and the items after the jump are never processed.
+Emulator: the run with no early jump ends 'Failed' (expected Success), so neither the Exited reporting nor the per-iteration PutParameter side effects can be observed.
+Why: any runbook that iterates and branches is reported as a failure, and the Exited status a client uses to distinguish an early exit from a real failure is never produced.
+Fix: the aws:loop/aws:branch interaction in the Automation engine (inner-step dispatch and the loop step's terminal status, including 'Exited').
+Traces: ssm.automation-loop-left-by-an-inner-branch-reports-exited.
+
+Cause 4 of 6: the rate-control refusal for a TargetParameterName the runbook does not declare carries an emulator-authored message.
+AWS: Smithy StartAutomationExecution declares TargetParameterName (AutomationParameterKey, length 1-50) and the error InvalidAutomationExecutionParametersException (client, HTTP 400). A rate-control start naming a parameter the runbook does not declare is refused with the message `Undefined execution inputs: [<name>].` — fixed text 'Undefined execution inputs: [' / '].' with the undeclared parameter name from the request between them.
+Emulator: the code is right but the message is `Document <document name> doesn't support a parameter named <name>` (recorded: "Document sim2real-ratectl-param-b369b0c80f42 doesn't support a parameter named Interval"); the document name is state, the parameter name is the request's value, and the surrounding sentence is not AWS's wording for this class.
+Why: a client that matches on the refusal text to distinguish an undeclared target parameter from other parameter faults never matches.
+Fix: the TargetParameterName validation message in the StartAutomationExecution handler's rate-control path.
+Traces: ssm.rate-control-target-parameter-the-runbook-lacks-rejected.
+
+Cause 5 of 6: GetPatchBaseline invents AvailableSecurityUpdatesComplianceStatus for a baseline created without it.
+AWS: Smithy GetPatchBaselineResult.AvailableSecurityUpdatesComplianceStatus targets the PatchComplianceStatus enum and is an optional member; a baseline created by CreatePatchBaseline without that input has no such value, so the read echoes exactly the members the create carried (BaselineId, Name, OperatingSystem, Description, GlobalFilters, ApprovalRules, ApprovedPatches, ApprovedPatchesComplianceLevel, ApprovedPatchesEnableNonSecurity, RejectedPatches, RejectedPatchesAction, PatchGroups, Sources) and omits the member.
+Emulator: GetPatchBaseline on an AMAZON_LINUX_2023 baseline created without the member returns `'AvailableSecurityUpdatesComplianceStatus': 'NON_COMPLIANT'`, a value the request never supplied.
+Why: a client that round-trips a baseline (read, then write back) silently acquires a compliance status it never configured, and an equality check against the created definition fails.
+Fix: the GetPatchBaseline serializer / the patch-baseline state record — the member must be serialized only when the stored baseline carries one, with no default.
+Traces: ssm.patch-baseline-amazon-linux-2023-echo-and-invalid-filter-key-rejected.
+
+Cause 6 of 6: the ModifyDocumentPermission ValidationException message drops the rejected value.
+AWS: Smithy ModifyDocumentPermission takes AccountIdsToAdd / AccountIdsToRemove (AccountIdList, 0-20 entries) whose members must match `(?i)all|[0-9]{12}`. A malformed entry is refused ValidationException (HTTP 400) with the standard constraint message, which quotes the offending value: `1 validation error detected: Value '[123]' at 'accountIdsToAdd' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 12, Member must have length greater than or equal to 0, Member must satisfy regular expression pattern: (?i)all|[0-9]{12}]`. Fixed text: '1 validation error detected: Value ', " at '", "' failed to satisfy constraint: Member must satisfy constraint: [...]" including the three constraint clauses; variable parts: the rejected list value as supplied in the request and the member name accountIdsToAdd.
+Emulator: the same code and the same constraint clauses but with the value omitted — `1 validation error detected: Value at 'accountIdsToAdd' failed to satisfy constraint: ...` — so the refusal does not say WHICH entry was rejected.
+Why: a client that reports or repairs the offending account id by parsing the refusal has nothing to read, and the message does not match AWS's validation-message shape that tooling greps for.
+Fix: the constraint-violation message builder used by the ModifyDocumentPermission handler's input validation (it must render the offending value after 'Value ').
+Traces: ssm.modify-document-permission-validation-rejected.
+
+## Evidence
+Cause 1: AssertionError: execution still 'Pending' at the deadline (240 s poll of GetAutomationExecution for the 1 s-pause run of a one-step runbook whose step sets timeoutSeconds=10; the 90 s run must end TimedOut). Rate control: AssertionError: parent execution not terminal at the deadline: [{'AutomationExecutionId': '43cfe184-…', 'AutomationExecutionStatus': 'Pending', 'Mode': 'Auto', 'TargetParameterName': 'Pause', 'Targets': [{'Key': 'ParameterValues', 'Values': ['PT1S','PT60S']}], 'MaxConcurrency': '2', 'MaxErrors': '1', 'AutomationType': 'Local'}].
+Cause 2: AssertionError: loop iterations were [(1, 'alpha', 'handle', 'Failed'), (2, 'beta', 'handle', 'Failed'), (3, 'gamma', 'handle', 'Failed')]; expected [('alpha','handle','Success'), ('beta','handle','Failed'), ('gamma','handle','Success')] with the script's text 'item beta is refused' in the beta iteration's FailureMessage. The loop step and the run were reported Success.
+Cause 3: AssertionError: the loop with no early jump must reach Success; got 'Failed' (loop over [alpha,beta,gamma] whose inner steps are aws:executeAwsApi ssm:PutParameter + aws:branch + aws:sleep; expected top-level {'visit': 'Success', 'wrapup': 'Success'} for the full run and {'visit': 'Exited', 'wrapup': 'Success'} for the early-jump run).
+Cause 4: refused with InvalidAutomationExecutionParametersException: "Document sim2real-ratectl-param-b369b0c80f42 doesn't support a parameter named Interval"; AWS: "Undefined execution inputs: [Interval]."
+Cause 5: GetPatchBaseline returned {... 'Sources': [], 'AvailableSecurityUpdatesComplianceStatus': 'NON_COMPLIANT'} where the created baseline echo expected the same members WITHOUT AvailableSecurityUpdatesComplianceStatus.
+Cause 6: expected ('ValidationException', "1 validation error detected: Value '[123]' at 'accountIdsToAdd' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 12, Member must have length greater than or equal to 0, Member must satisfy regular expression pattern: (?i)all|[0-9]{12}]"), got ('ValidationException', "1 validation error detected: Value at 'accountIdsToAdd' failed to satisfy constraint: Member must satisfy constraint: [Member must have length less than or equal to 12, Member must have length greater than or equal to 0, Member must satisfy regular expression pattern: (?i)all|[0-9]{12}]").
+
+## Steps to Reproduce
+1. Cause 1: CreateDocument (Automation, schemaVersion 0.3) with one step {name: HoldOn, action: aws:sleep, timeoutSeconds: 10, inputs: {Duration: '{{ Pause }}'}}; StartAutomationExecution with Parameters {Pause: ['PT1S']} and again with ['PT90S']; poll GetAutomationExecution — both stay Pending (expected Success and TimedOut, with the step TimedOut and DescribeAutomationExecutions reporting TimedOut).
+2. Cause 1 (rate control): same runbook, StartAutomationExecution with TargetParameterName='Pause', Targets=[{Key: ParameterValues, Values: ['PT1S','PT60S']}], MaxConcurrency='2', MaxErrors='1'; poll DescribeAutomationExecutions for the parent — it stays Pending.
+3. Cause 2: CreateDocument with mainSteps [{name: each, action: aws:loop, inputs: {Iterators: [alpha,beta,gamma], Steps: [{name: handle, action: aws:executeScript, onFailure: Continue, inputs: {Runtime: python3.11, Handler: entry, Script: <raises only for beta>, InputPayload: {item: '{{ each.CurrentIteratorValue }}'}}}]}}, {name: after, action: aws:sleep}]; start it and read DescribeAutomationStepExecutions — compare each iteration's StepStatus and FailureMessage.
+4. Cause 3: CreateDocument with an aws:loop whose inner steps are aws:executeAwsApi (ssm PutParameter of the iterator value), aws:branch (jump to a step after the loop when the iterator equals LeaveAfter) and aws:sleep; start it once with LeaveAfter='none-of-them' (expect run Success, visit Success, wrapup Success, all parameters written) and once with LeaveAfter='beta' (expect run Success, visit Exited, wrapup Success, gamma never written).
+5. Cause 4: CreateDocument declaring only a 'Pause' parameter, then StartAutomationExecution with TargetParameterName='Interval', Targets=[{Key: ParameterValues, Values: ['PT1S']}], MaxConcurrency='1', MaxErrors='0'; read the error code and message.
+6. Cause 5: CreatePatchBaseline for OperatingSystem AMAZON_LINUX_2023 without AvailableSecurityUpdatesComplianceStatus, then GetPatchBaseline on the returned BaselineId and compare the response members with the create request.
+7. Cause 6: CreateDocument, then ModifyDocumentPermission(Name=<doc>, PermissionType='Share', AccountIdsToAdd=['123']) and compare the ValidationException message with AWS's.
