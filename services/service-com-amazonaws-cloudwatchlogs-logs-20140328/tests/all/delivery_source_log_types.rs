@@ -237,8 +237,9 @@ async fn every_log_type_the_sending_service_sends_is_stored() {
                 .ok_in_region(sender.region, GET, &json!({"name": name}))
                 .await;
             let read_reported = reported(GET, &body, &read);
+            let expected_read = crate::harness::delivery_source_as_read(&put_reported);
             assert_eq!(
-                read_reported, put_reported,
+                read_reported, expected_read,
                 "case {case:?}: the read-back reports the stored source, got {read_reported}"
             );
         }
@@ -349,7 +350,7 @@ async fn a_sender_with_no_published_list_keeps_the_log_type_it_was_given() {
         let read = logs.ok(GET, &json!({"name": name})).await;
         assert_eq!(
             reported(GET, &body, &read),
-            put_reported,
+            crate::harness::delivery_source_as_read(&put_reported),
             "case {case:?}: the read-back reports the stored source, got {read}"
         );
     }

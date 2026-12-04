@@ -626,35 +626,53 @@ const INSIGHTS_QUERY_FIELDS: &[TemplateField] = &[
     ("executionDurationMillis", false),
 ];
 
-/// The record schema of an S3 bucket's server access logs: one request against the bucket,
-/// the bucket owner, the bucket and the instant mandatory.
+/// The record schema of an S3 bucket's server access logs, as the sender publishes it FOR A
+/// VENDED-LOG DELIVERY: one request against the bucket, written in the snake-case vocabulary
+/// S3 vends those records in — which is not the column vocabulary of the log FILES the same
+/// service writes into a bucket itself, so a consumer that reads a delivered record by name,
+/// or restates the delivery's fields in a configuration update, names these.
+///
+/// The record opens with the schema the line is written to and the bucket it belongs to — its
+/// ARN, its name, the instant of the request and the account owning the bucket — then carries
+/// the request itself: who made it, what it asked for, how it was answered, how much it moved
+/// and how long it took, and the connection it arrived over. The bucket's owner, the bucket and
+/// the instant are MANDATORY, because a record that drops any of them does not say which
+/// bucket was read when. The record's own ingestion timestamp opens the allowed fields and is
+/// allowed without being delivered by default, as it is for every sender that publishes one
+/// ([`FIELDS_NOT_DELIVERED_BY_DEFAULT`]).
+///
+/// The names and their order are the catalogue's own published data (recorded AWS behaviour:
+/// the model enumerates no template's contents), like every other row's field family here.
 const S3_SERVER_ACCESS_FIELDS: &[TemplateField] = &[
-    ("bucketowner", true),
-    ("bucket", true),
-    ("requestdatetime", true),
-    ("remoteip", false),
+    ("timestamp", false),
+    ("schema_version_id", false),
+    ("bucket_arn", false),
+    ("bucket_name", true),
+    ("request_time", true),
+    ("bucket_owner_id", true),
+    ("remote_ip", false),
     ("requester", false),
-    ("requestid", false),
+    ("request_id", false),
     ("operation", false),
-    ("key", false),
+    ("key_name", false),
     ("request_uri", false),
-    ("httpstatus", false),
-    ("errorcode", false),
-    ("bytessent", false),
-    ("objectsize", false),
-    ("totaltime", false),
-    ("turnaroundtime", false),
-    ("referrer", false),
-    ("useragent", false),
-    ("versionid", false),
-    ("hostid", false),
-    ("sigv", false),
-    ("ciphersuite", false),
-    ("authtype", false),
-    ("endpoint", false),
-    ("tlsversion", false),
-    ("accesspointarn", false),
-    ("aclrequired", false),
+    ("http_status", false),
+    ("error_code", false),
+    ("bytes_sent_size", false),
+    ("object_size", false),
+    ("total_duration", false),
+    ("turn_around_duration", false),
+    ("referer", false),
+    ("user_agent", false),
+    ("version_id", false),
+    ("host_id", false),
+    ("signature_version", false),
+    ("cipher_suite", false),
+    ("authentication_type", false),
+    ("host_header", false),
+    ("tls_version", false),
+    ("access_point_arn", false),
+    ("acl_required", false),
 ];
 
 /// The record schema of a Security Hub finding log: ONE mandatory field carrying the finding
@@ -1126,18 +1144,16 @@ const fn log_type_with_s3_tables(
     }
 }
 
-/// The suffix path an S3 delivery of a sender that publishes no identifier of its own kind
-/// defaults to: the Region, the sending resource and the time partition.
-const RESOURCE_ID_SUFFIX_PATH: &str = "{region}/{resource_id}/{yyyy}/{MM}/{dd}/{HH}/";
-
 /// The suffix path an S3 delivery DEFAULTS to for a sender that partitions its delivered
 /// objects by TIME ALONE: the Region the delivery is made in, then the hour the object covers.
 ///
-/// A sender publishes a variable naming the sending resource among the variables a caller MAY
-/// write into a suffix path of its own ([`ACCOUNT_SUFFIX_PATH_FIELDS`] and the per-row lists
-/// below), which is not the same as the DEFAULT it publishes; a sender whose default partitions
-/// by the sending resource, by the day, or not at all states that default on its row
-/// ([`RESOURCE_ID_SUFFIX_PATH`], [`DAILY_SUFFIX_PATH`], [`NO_SUFFIX_PATH`]).
+/// A sender publishes the GENERIC variable naming the sending resource among the variables a
+/// caller MAY write into a suffix path of its own ([`RESOURCE_ID_SUFFIX_PATH_FIELDS`] and the
+/// per-row lists below), which is not the same as the DEFAULT it publishes: a variable offered
+/// for a caller to partition by is not one the published default partitions by. A sender whose
+/// default names its OWN kind of resource states that default on its row (the distribution, the
+/// app, the stage), and so does one that partitions by the day or not at all
+/// ([`DAILY_SUFFIX_PATH`], [`NO_SUFFIX_PATH`]).
 const DEFAULT_DELIVERY_SUFFIX_PATH: &str = "{region}/{yyyy}/{MM}/{dd}/{HH}/";
 
 /// The suffix path of a sender that publishes NO prefix of its own: delivered objects are
@@ -1188,7 +1204,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         service: "aidevops",
         resource_type: "agent-space",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("APPLICATION_LOGS", VENDED_LOG_APPLICATION_FIELDS)],
     },
     ConfigurationTemplateSource {
@@ -1237,7 +1253,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         service: "bedrock",
         resource_type: "knowledge-base",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", BEDROCK_EVENT_FIELDS),
             log_type(TRACE_LOG_TYPE, BEDROCK_EVENT_FIELDS),
@@ -1390,13 +1406,13 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
     // member's own catalogue names the one type it sends ("For Amazon VPC Route Server, the
     // valid value is EVENT_LOGS",
     // `smithy_query(query="doc",shape="PutDeliverySourceRequest",member="logType")`). The peer is
-    // named with the generic resource variable, because this sender publishes no identifier of
+    // offered the generic resource variable, because this sender publishes no identifier of
     // its own kind ([`RESOURCE_ID_SUFFIX_PATH_FIELDS`]).
     ConfigurationTemplateSource {
         service: "ec2",
         resource_type: "route-server-peer",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("EVENT_LOGS", ROUTE_SERVER_EVENT_FIELDS)],
     },
     ConfigurationTemplateSource {
@@ -1530,14 +1546,14 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         service: "logs",
         resource_type: "log-group",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("INSIGHTS_QUERY_LOGS", INSIGHTS_QUERY_FIELDS)],
     },
     ConfigurationTemplateSource {
         service: "mediatailor",
         resource_type: "playbackConfiguration",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("AD_DECISION_SERVER_LOGS", MEDIATAILOR_FIELDS),
             log_type("MANIFEST_SERVICE_LOGS", MEDIATAILOR_FIELDS),
@@ -1562,7 +1578,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         service: "s3",
         resource_type: "bucket",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[log_type("S3_SERVER_ACCESS_LOGS", S3_SERVER_ACCESS_FIELDS)],
     },
     // Security Hub sends its findings from EITHER of its two hub resources, which the
@@ -1606,7 +1622,7 @@ pub const CONFIGURATION_TEMPLATE_SOURCES: &[ConfigurationTemplateSource] = &[
         service: "ses",
         resource_type: "mailmanager",
         suffix_path_fields: RESOURCE_ID_SUFFIX_PATH_FIELDS,
-        s3_suffix_path: RESOURCE_ID_SUFFIX_PATH,
+        s3_suffix_path: DEFAULT_DELIVERY_SUFFIX_PATH,
         log_types: &[
             log_type("APPLICATION_LOGS", SES_APPLICATION_FIELDS),
             log_type(

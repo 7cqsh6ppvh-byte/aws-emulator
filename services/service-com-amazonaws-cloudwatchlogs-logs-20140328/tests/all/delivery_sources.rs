@@ -166,8 +166,12 @@ impl Case {
         body
     }
 
-    /// The `DeliverySource` the service must report for this case, through the put and
-    /// through every later read.
+    /// The `DeliverySource` the PUT must report for this case: the record it just stored.
+    ///
+    /// `deliverySourceConfiguration` is reported for every source — the modelled map carries no
+    /// minimum length, so a source configured with nothing reports the empty map rather than no
+    /// member — while `tags` is `@length(min: 1)`, so a source holding none reports no member at
+    /// all.
     fn expected(&self) -> Value {
         let mut expected = json!({
             "name": self.name,
@@ -175,20 +179,24 @@ impl Case {
             "resourceArns": [self.resource_arn],
             "service": self.expected_service,
             "logType": self.log_type,
-        });
-        if !self.configuration.is_empty() {
-            expected["deliverySourceConfiguration"] = map_value(
+            "deliverySourceConfiguration": map_value(
                 &self
                     .configuration
                     .iter()
                     .map(|(key, value)| (key.as_str(), value.as_str()))
                     .collect::<Vec<_>>(),
-            );
-        }
+            ),
+        });
         if !self.tags.is_empty() {
             expected["tags"] = map_value(&self.tags);
         }
         expected
+    }
+
+    /// The `DeliverySource` a READ of this case must report: the stored record, plus the
+    /// `status` the service decides for a source it holds.
+    fn expected_read(&self) -> Value {
+        crate::harness::delivery_source_as_read(&self.expected())
     }
 }
 
@@ -320,10 +328,11 @@ async fn a_put_delivery_source_is_reported_and_read_back() {
             case.label
         );
 
+        let read_expected = case.expected_read();
         let read = get_in_region(&logs, case.region, &case.name).await;
         assert_eq!(
-            read, expected,
-            "case {:?}: expected the read-back to report {expected}, got {read}",
+            read, read_expected,
+            "case {:?}: expected the read-back to report {read_expected}, got {read}",
             case.label
         );
 
@@ -340,7 +349,7 @@ async fn a_put_delivery_source_is_reported_and_read_back() {
     // another name's record.
     for case in &cases {
         let read = get_in_region(&logs, case.region, &case.name).await;
-        let expected = case.expected();
+        let expected = case.expected_read();
         assert_eq!(
             read, expected,
             "case {:?}: after every other put, expected {expected}, got {read}",
@@ -486,10 +495,11 @@ async fn a_put_under_a_held_name_overwrites_the_source_parameters() {
         put_reported, expected,
         "case overwritten: expected the put to report {expected}, got {put_reported}"
     );
+    let read_expected = overwritten.expected_read();
     let read = get(&logs, name).await;
     assert_eq!(
-        read, expected,
-        "case overwritten: expected the read-back to report {expected}, got {read}"
+        read, read_expected,
+        "case overwritten: expected the read-back to report {read_expected}, got {read}"
     );
 
     // A third put naming tags assigns exactly those, and a configuration again.
@@ -498,7 +508,7 @@ async fn a_put_under_a_held_name_overwrites_the_source_parameters() {
         .with_tags(&[("env", "staging"), ("owner", "obs")]);
     logs.ok(PUT, &retagged.body()).await;
     let read = get(&logs, name).await;
-    let expected = retagged.expected();
+    let expected = retagged.expected_read();
     assert_eq!(
         read, expected,
         "case retagged: expected the read-back to report {expected}, got {read}"
@@ -532,6 +542,7 @@ async fn a_put_under_a_held_name_naming_another_resource_is_a_conflict() {
         .with_tags(&[("env", "prod")]);
     logs.ok(PUT, &held.body()).await;
     let expected = held.expected();
+    let read_expected = held.expected_read();
 
     // (case, the other resource the put names, the logType it names)
     let conflicting: [(&str, &str, &str); 4] = [
@@ -551,9 +562,9 @@ async fn a_put_under_a_held_name_naming_another_resource_is_a_conflict() {
 
         let read = get(&logs, name).await;
         assert_eq!(
-            read, expected,
-            "case {case:?}: a refused put must leave the source as it was, expected {expected}, \
-             got {read}"
+            read, read_expected,
+            "case {case:?}: a refused put must leave the source as it was, expected \
+             {read_expected}, got {read}"
         );
     }
 
@@ -599,10 +610,11 @@ async fn concurrent_puts_of_one_pairing_all_succeed_and_leave_one_source() {
         );
     }
 
+    let read_expected = case.expected_read();
     let read = get(&logs, name).await;
     assert_eq!(
-        read, expected,
-        "case raced: expected the read-back to report {expected}, got {read}"
+        read, read_expected,
+        "case raced: expected the read-back to report {read_expected}, got {read}"
     );
 
     let state = logs
@@ -772,9 +784,10 @@ async fn a_global_resource_source_lives_only_in_its_partitions_global_region() {
         let response = logs.ok_in_region(home_region, PUT, &body).await;
         let put_reported = reported(PUT, &body, &response);
         let read = get_in_region(&logs, home_region, &name).await;
+        let read_expected = crate::harness::delivery_source_as_read(&put_reported);
         assert_eq!(
-            read, put_reported,
-            "case {case:?}: expected the read-back to report {put_reported}, got {read}"
+            read, read_expected,
+            "case {case:?}: expected the read-back to report {read_expected}, got {read}"
         );
         let expected_arn = delivery_source_arn(home_region, &name);
         assert_eq!(
@@ -848,10 +861,11 @@ async fn a_resource_that_pins_no_region_is_accepted_from_every_region() {
                 "case {case:?} put in {region}: expected {expected_arn}, got {put_reported}"
             );
             let read = get_in_region(&logs, region, &name).await;
+            let read_expected = crate::harness::delivery_source_as_read(&put_reported);
             assert_eq!(
-                read, put_reported,
+                read, read_expected,
                 "case {case:?} put in {region}: expected the read-back to report \
-                 {put_reported}, got {read}"
+                 {read_expected}, got {read}"
             );
         }
     }
@@ -880,9 +894,10 @@ async fn the_published_name_bounds_are_accepted_and_one_past_each_is_refused() {
             "case {name:?}: expected the put to report that name, got {put_reported}"
         );
         let read = get(&logs, name).await;
+        let read_expected = crate::harness::delivery_source_as_read(&put_reported);
         assert_eq!(
-            read, put_reported,
-            "case {name:?}: expected the read-back to report {put_reported}, got {read}"
+            read, read_expected,
+            "case {name:?}: expected the read-back to report {read_expected}, got {read}"
         );
     }
 
@@ -942,9 +957,9 @@ async fn reading_a_source_the_account_does_not_hold_is_refused() {
     let read = get(&logs, "held-source").await;
     assert_eq!(
         read,
-        held.expected(),
+        held.expected_read(),
         "case held: expected {}, got {read}",
-        held.expected()
+        held.expected_read()
     );
 }
 
@@ -1017,7 +1032,7 @@ async fn describe_reports_every_stored_source_and_filters_by_resource_arn() {
         let mut expected: Vec<(String, Value)> = cases
             .iter()
             .filter(|case| case.region == region)
-            .map(|case| (case.name.clone(), case.expected()))
+            .map(|case| (case.name.clone(), case.expected_read()))
             .collect();
         expected.sort_by(|left, right| left.0.cmp(&right.0));
         let expected_all: Vec<Value> = expected.iter().map(|(_, value)| value.clone()).collect();
@@ -1039,7 +1054,7 @@ async fn describe_reports_every_stored_source_and_filters_by_resource_arn() {
                 .filter(|candidate| {
                     candidate.region == region && arns.contains(&candidate.resource_arn)
                 })
-                .map(|candidate| (candidate.name.clone(), candidate.expected()))
+                .map(|candidate| (candidate.name.clone(), candidate.expected_read()))
                 .collect::<std::collections::BTreeMap<String, Value>>()
                 .into_values()
                 .collect();

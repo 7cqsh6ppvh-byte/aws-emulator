@@ -147,6 +147,13 @@ async fn get_in_region(logs: &Logs, region: &str, name: &str) -> Value {
     reported(GET, &request, &response)
 }
 
+/// What a READ of a source reports, given what the put that stored it echoed: the record plus
+/// the status the service decides for a source it holds
+/// ([`crate::harness::delivery_source_as_read`]).
+fn as_read(put_reported: &Value) -> Value {
+    crate::harness::delivery_source_as_read(put_reported)
+}
+
 /// The names of the sources `region`'s endpoint reports, in the order it enumerates them.
 async fn source_names(logs: &Logs, region: &str) -> Vec<String> {
     let page = logs
@@ -203,9 +210,11 @@ async fn a_pairing_already_represented_is_refused_under_another_name() {
 
         // The holder is untouched by the refusal.
         let read = get_in_region(&logs, REGION, &holder).await;
+        let held_as_read = as_read(&held);
         assert_eq!(
-            read, held,
-            "case {case:?}: a refused put leaves the holder as it was, expected {held}, got {read}"
+            read, held_as_read,
+            "case {case:?}: a refused put leaves the holder as it was, expected {held_as_read}, \
+             got {read}"
         );
 
         // Re-stating the pairing under its OWN name is the documented update, not a conflict.
@@ -233,7 +242,7 @@ async fn a_pairing_already_represented_is_refused_under_another_name() {
             );
             assert_eq!(
                 get_in_region(&logs, REGION, &name).await,
-                put_reported,
+                as_read(&put_reported),
                 "case {case:?}: the read-back reports the stored source"
             );
         }
@@ -300,9 +309,11 @@ async fn re_using_a_name_for_another_resource_is_refused() {
 
         // The refusal changed nothing: the source still represents its own resource.
         let read = get_in_region(&logs, REGION, &name).await;
+        let held_as_read = as_read(&held);
         assert_eq!(
-            read, held,
-            "case {case:?}: a refused put leaves the source as it was, expected {held}, got {read}"
+            read, held_as_read,
+            "case {case:?}: a refused put leaves the source as it was, expected {held_as_read}, \
+             got {read}"
         );
         assert_eq!(
             read.get("resourceArns").and_then(Value::as_array),
@@ -346,7 +357,7 @@ async fn deleting_the_holder_frees_the_pairing() {
         );
         assert_eq!(
             get_in_region(&logs, REGION, &successor).await,
-            put_reported,
+            as_read(&put_reported),
             "case {case:?}: the read-back reports the successor"
         );
     }

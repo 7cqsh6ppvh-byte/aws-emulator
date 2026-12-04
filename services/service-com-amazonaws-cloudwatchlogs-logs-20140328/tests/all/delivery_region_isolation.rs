@@ -274,6 +274,9 @@ async fn a_delivery_source_is_held_only_by_the_region_that_created_it() {
     for (case, home, away, pair) in directions() {
         let name = format!("source-{home}-{away}");
         let created = put_source(&logs, home, &name, pair.resource_arn, pair.log_type).await;
+        // What a READ of that source reports: the record the put echoed, plus the status the
+        // service decides for a source it holds.
+        let created_as_read = crate::harness::delivery_source_as_read(&created);
         let home_arn = member(&case, &created, "arn");
         assert!(
             home_arn.contains(home),
@@ -314,8 +317,8 @@ async fn a_delivery_source_is_held_only_by_the_region_that_created_it() {
             &logs.ok_in_region(home, GET_SOURCE, &by_name).await,
         );
         assert_eq!(
-            read, created,
-            "case {case:?}: expected {home} to still report {created}, got {read}"
+            read, created_as_read,
+            "case {case:?}: expected {home} to still report {created_as_read}, got {read}"
         );
 
         // The same name in the away Region is a second, independent source: it is accepted
@@ -344,9 +347,9 @@ async fn a_delivery_source_is_held_only_by_the_region_that_created_it() {
             &logs.ok_in_region(home, GET_SOURCE, &by_name).await,
         );
         assert_eq!(
-            read, created,
-            "case {case:?}: a put in {away} must not disturb {home}, expected {created}, got \
-             {read}"
+            read, created_as_read,
+            "case {case:?}: a put in {away} must not disturb {home}, expected \
+             {created_as_read}, got {read}"
         );
     }
 }
@@ -639,8 +642,9 @@ async fn a_source_of_a_global_sender_is_read_only_in_the_region_that_holds_it() 
     }
 
     let read = source_of("home", &logs.ok_in_region(home, GET_SOURCE, &by_name).await);
+    let created_as_read = crate::harness::delivery_source_as_read(&created);
     assert_eq!(
-        read, created,
-        "case the home Region: expected {created}, got {read}"
+        read, created_as_read,
+        "case the home Region: expected {created_as_read}, got {read}"
     );
 }

@@ -519,6 +519,25 @@ pub async fn metered_bytes(logs: &Logs, identifier: &str) -> i64 {
         .unwrap_or_else(|| panic!("case {identifier}: a log group carries storedBytes, got {group}"))
 }
 
+/// The `DeliverySourceStatus` a READ reports for a delivery source the account holds, as the
+/// model's `DeliverySourceStatus` enum spells it (`ACTIVE` | `INACTIVE`) — written out here
+/// rather than read from the crate, so a projection that reports some other value fails the
+/// suites that assert a read.
+pub const DELIVERY_SOURCE_READ_STATUS: &str = "ACTIVE";
+
+/// The `deliverySource` a READ of a source reports, given what the PUT that stored it echoed:
+/// the stored record, plus the `status` the service decides for a source it holds.
+///
+/// `PutDeliverySource` reports the record it just wrote, while `GetDeliverySource` and
+/// `DescribeDeliverySources` report that record with its status — "a delivery source can have
+/// the status `ACTIVE` or `INACTIVE`" — so the two projections differ by exactly this member,
+/// and every suite that compares a read against a put echo says so through this one helper.
+pub fn delivery_source_as_read(put_reported: &Value) -> Value {
+    let mut read = put_reported.clone();
+    read["status"] = serde_json::json!(DELIVERY_SOURCE_READ_STATUS);
+    read
+}
+
 /// A log group plus one stream, both created, with a retention in days when one is
 /// given. The whole of this target's core loop starts from this pair, so it lives here
 /// rather than once per suite.

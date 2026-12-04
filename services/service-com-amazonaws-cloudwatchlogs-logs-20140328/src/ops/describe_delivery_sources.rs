@@ -268,8 +268,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(DescribeDeliverySourcesOutput {
             delivery_sources: Some(
+                // Each source is rendered as a READ of it renders one — the stored record plus
+                // the status the service decides for it
+                // ([`crate::state::DeliverySourceRecord::read`]) — so one source reads the same
+                // through this enumeration as through `GetDeliverySource`.
                 page.iter()
-                    .map(|source| source.reported())
+                    .map(|source| source.read())
                     .collect::<Vec<DeliverySource>>(),
             ),
             next_token,
