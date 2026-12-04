@@ -703,6 +703,7 @@ fn seed_preference(engine: &Arc<engine::InMemoryEngine>, arn: &str, portal: &str
             procurement_portal_name: portal.to_string(),
             buyer_domain: "NetworkID".to_string(),
             buyer_identifier: "AN01234567890".to_string(),
+            einvoice_delivery_email: None,
             supplier_domain: "NetworkID".to_string(),
             supplier_identifier: "AN09876543210".to_string(),
             selector: None,

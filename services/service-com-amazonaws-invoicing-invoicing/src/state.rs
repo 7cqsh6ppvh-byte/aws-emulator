@@ -887,6 +887,7 @@ pub fn push_test_env_preference_digest(
                 parts,
                 test_env.procurement_portal_instance_endpoint.as_deref(),
             );
+            push_optional_digest(parts, test_env.einvoice_delivery_email.as_deref());
         }
         None => parts.push(DIGEST_UNSET.to_string()),
     }

@@ -31,6 +31,7 @@ pub struct ProcurementPortalPreference {
     pub procurement_portal_name: String,
     pub buyer_domain: String,
     pub buyer_identifier: String,
+    pub einvoice_delivery_email: Option<String>,
     pub supplier_domain: String,
     pub supplier_identifier: String,
     pub selector: Option<ProcurementPortalPreferenceSelector>,
@@ -63,5 +64,6 @@ pub struct TestEnvPreference {
     pub procurement_portal_shared_secret: Option<String>,
     pub procurement_portal_instance_endpoint: Option<String>,
     pub purchase_order_retrieval_endpoint: Option<String>,
+    pub einvoice_delivery_email: Option<String>,
 }
 

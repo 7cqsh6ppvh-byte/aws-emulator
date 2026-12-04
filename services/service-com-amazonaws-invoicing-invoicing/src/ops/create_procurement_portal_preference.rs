@@ -72,6 +72,9 @@
 //!   request.
 //! * `Contacts` (Contacts, len 1..1) **required** — List of contact information for portal
 //!   administrators and technical contacts responsible for the e-invoice integration.
+//! * `EinvoiceDeliveryEmail` (EmailString, len 1..1024, pattern
+//!   ^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$, @sensitive) — The production email
+//!   address that receives customer invoices for Zip.
 //! * `EinvoiceDeliveryEnabled` (Boolean) **required** — Indicates whether e-invoice delivery
 //!   is enabled for this procurement portal preference. Set to true to enable e-invoice
 //!   delivery, false to disable.
@@ -84,8 +87,8 @@
 //! * `ProcurementPortalInstanceEndpoint` (BasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The endpoint URL where e-invoices will be delivered to the procurement portal.
 //!   Must be a valid HTTPS URL.
-//! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | SAP_BUSINESS_NETWORK)
-//!   **required** — The name of the procurement portal.
+//! * `ProcurementPortalName` (ProcurementPortalName, one of: COUPA | JAGGAER |
+//!   SAP_BUSINESS_NETWORK | ZIP) **required** — The name of the procurement portal.
 //! * `ProcurementPortalSharedSecret` (SensitiveBasicStringWithoutSpace, len 0..1024, pattern
 //!   ^\S+$) — The shared secret or authentication credential used to establish secure
 //!   communication with the procurement portal. This value must be encrypted at rest.
@@ -101,8 +104,9 @@
 //! * `SupplierIdentifier` (BasicStringWithoutSpace, len 0..1024, pattern ^\S+$) **required**
 //!   — The unique identifier for the supplier in the procurement portal.
 //! * `TestEnvPreference` (TestEnvPreferenceInput) — Configuration settings for the test
-//!   environment of the procurement portal. Includes test credentials and endpoints that are
-//!   used for validation before production deployment.
+//!   environment of the procurement portal. Includes test credentials, endpoints and the
+//!   test-environment delivery email that are used for validation before production
+//!   deployment.
 //!
 //! ## Output
 //!
@@ -205,12 +209,17 @@ impl<Eng> CreateProcurementPortalPreference<Eng> {
 impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_runtime::Operation
     for CreateProcurementPortalPreference<Eng>
 {
-    type Input = CreateProcurementPortalPreferenceInput;
+    type Input = crate::service::types_local::BoundaryCreateProcurementPortalPreferenceInput;
     type Output = CreateProcurementPortalPreferenceOutput;
     type Error = CreateProcurementPortalPreferenceError;
 
     const NAME: &'static str = "CreateProcurementPortalPreference";
-    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
+    /// This request as the boundary reads it: the modelled shape with the whole
+    /// `ProcurementPortalName` value set on its portal member, which the model SNAPSHOT
+    /// declares narrower than the service serves. See
+    /// `crate::service::types_local::procurement_portal_value_set`.
+    const INPUT_SCHEMA: &'static ::aws_smithy_schema::Schema =
+        crate::service::types_local::BOUNDARY_CREATE_PROCUREMENT_PORTAL_PREFERENCE_INPUT_SCHEMA;
     const OUTPUT_SCHEMA: &'static ::aws_smithy_schema::Schema = super::types::CREATE_PROCUREMENT_PORTAL_PREFERENCE_OUTPUT_SCHEMA;
     const SUCCESS_STATUS: u16 = 200u16;
 
@@ -220,6 +229,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let _ = ctx;
+        // The modelled input every other layer of this crate speaks.
+        let input = input.into_modelled();
 
         // The delivery endpoint this create states has to be a valid HTTPS URL, the one
         // rule `crate::state::check_secure_endpoint_url` holds for every write of a member
@@ -279,6 +290,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &mut parts,
                 input.procurement_portal_instance_endpoint.as_deref(),
             );
+            crate::state::push_optional_digest(&mut parts, input.einvoice_delivery_email.as_deref());
             crate::state::push_test_env_preference_digest(
                 &mut parts,
                 input.test_env_preference.as_ref(),
@@ -388,6 +400,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             procurement_portal_name: input.procurement_portal_name,
             buyer_domain: input.buyer_domain,
             buyer_identifier: input.buyer_identifier,
+            // The production delivery email is one of this create's own members, so the
+            // preference reports what the request stated and nothing when it stated none.
+            einvoice_delivery_email: input.einvoice_delivery_email,
             supplier_domain: input.supplier_domain,
             supplier_identifier: input.supplier_identifier,
             selector: input.selector,
@@ -407,6 +422,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 procurement_portal_instance_endpoint: test.procurement_portal_instance_endpoint,
                 // Not carried by `TestEnvPreferenceInput` either.
                 purchase_order_retrieval_endpoint: None,
+                einvoice_delivery_email: test.einvoice_delivery_email,
             }),
             einvoice_delivery_enabled: input.einvoice_delivery_enabled,
             einvoice_delivery_preference: input.einvoice_delivery_preference,

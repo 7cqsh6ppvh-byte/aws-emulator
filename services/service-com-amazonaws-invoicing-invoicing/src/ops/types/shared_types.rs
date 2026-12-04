@@ -84,6 +84,7 @@ pub struct TestEnvPreferenceInput {
     pub supplier_identifier: String,
     pub procurement_portal_shared_secret: Option<String>,
     pub procurement_portal_instance_endpoint: Option<String>,
+    pub einvoice_delivery_email: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.invoicing#EinvoiceDeliveryPreference")]
@@ -164,7 +165,7 @@ pub const INVOICE_FREQUENCY_VALUES: &[&str] = &["ONE_TIME", "RECURRING"];
 
 
 /// The values `InvoiceType` accepts on the wire.
-pub const INVOICE_TYPE_VALUES: &[&str] = &["CREDIT_MEMO", "INVOICE", "PAYMENT_RECEIPT"];
+pub const INVOICE_TYPE_VALUES: &[&str] = &["CREDIT_MEMO", "INVOICE", "PAYMENT_RECEIPT", "SETTLEMENT_STATEMENT", "SETTLEMENT_STATEMENT_CREDIT"];
 
 
 /// The values `ListInvoiceSummariesResourceType` accepts on the wire.
@@ -176,13 +177,7 @@ pub const PROCUREMENT_PORTAL_ENV_VALUES: &[&str] = &["PROD", "TEST"];
 
 
 /// The values `ProcurementPortalName` accepts on the wire.
-///
-/// From this crate's overlay model (`smithy-model/local-additions.json`, see
-/// `smithy-model/LOCAL-ADDITIONS.md`): the wire admits two portals the published snapshot
-/// does not declare, so the set is the overlay's, listed here as the generated constants
-/// are — alphabetically, which is not the order a refusal states them in.
-pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] =
-    &["COUPA", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
+pub const PROCUREMENT_PORTAL_NAME_VALUES: &[&str] = &["COUPA", "JAGGAER", "SAP_BUSINESS_NETWORK", "ZIP"];
 
 
 /// The values `ProcurementPortalPreferenceStatus` accepts on the wire.
@@ -190,7 +185,7 @@ pub const PROCUREMENT_PORTAL_PREFERENCE_STATUS_VALUES: &[&str] = &["ACTIVE", "PE
 
 
 /// The values `Protocol` accepts on the wire.
-pub const PROTOCOL_VALUES: &[&str] = &["CXML"];
+pub const PROTOCOL_VALUES: &[&str] = &["CXML", "UBL"];
 
 
 /// The values `PurchaseOrderDataSourceType` accepts on the wire.

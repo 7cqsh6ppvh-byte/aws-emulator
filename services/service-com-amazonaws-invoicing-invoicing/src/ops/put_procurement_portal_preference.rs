@@ -417,6 +417,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     procurement_portal_shared_secret: test.procurement_portal_shared_secret,
                     procurement_portal_instance_endpoint: test.procurement_portal_instance_endpoint,
                     purchase_order_retrieval_endpoint,
+                    einvoice_delivery_email: test.einvoice_delivery_email,
                 });
             }
 

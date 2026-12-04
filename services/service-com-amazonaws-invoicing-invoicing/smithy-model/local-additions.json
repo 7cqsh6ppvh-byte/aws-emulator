@@ -16,6 +16,9 @@
           "target": "com.amazonaws.invoicing#BasicStringWithoutSpace",
           "traits": { "smithy.api#required": {} }
         },
+        "EinvoiceDeliveryEmail": {
+          "target": "com.amazonaws.invoicing#EmailString"
+        },
         "SupplierDomain": {
           "target": "com.amazonaws.invoicing#SupplierDomain",
           "traits": { "smithy.api#required": {} }
@@ -174,6 +177,9 @@
         },
         "ProcurementPortalInstanceEndpoint": {
           "target": "com.amazonaws.invoicing#BasicStringWithoutSpace"
+        },
+        "EinvoiceDeliveryEmail": {
+          "target": "com.amazonaws.invoicing#EmailString"
         }
       }
     },
@@ -327,7 +333,8 @@
       "type": "string",
       "traits": {
         "smithy.api#length": { "min": 1, "max": 1024 },
-        "smithy.api#pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"
+        "smithy.api#pattern": "^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$",
+        "smithy.api#sensitive": {}
       }
     },
     "com.amazonaws.invoicing#ResourceTagList": {

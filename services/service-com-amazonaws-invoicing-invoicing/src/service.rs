@@ -76,6 +76,14 @@ pub(crate) mod error_body_members;
 pub(crate) mod invoice_document;
 pub(crate) mod validation;
 
+/// The type modules this crate writes by hand rather than rendering from the model.
+///
+/// Declared here because `src/ops/types/mod.rs` carries `@generated` and a model update
+/// rewrites it with only the modules the generator rendered, dropping a hand-written
+/// module's `mod` line. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use smithy_server_runtime::{
     http, BoxFuture, DeserializableStruct, ErasedOperation, Operation, Refusal, Refused,
     ServerHttpProtocol, Service, Violation,
