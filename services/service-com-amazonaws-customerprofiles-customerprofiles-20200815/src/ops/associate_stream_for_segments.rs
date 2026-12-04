@@ -148,8 +148,46 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx);
         let state = crate::state::service_state(&*self.engine).ok_or_else(unavailable)?;
 
+        // The domain the URI addresses is resolved first: nothing is asked about a
+        // destination for a domain that does not exist. The lock is released before the
+        // authorization below, which is a call to another service.
+        {
+            let store = state.lock();
+            if !store.holds_domain(&region, &input.domain_name) {
+                return Err(not_found(crate::state::segment_stream_domain_not_found(
+                    &input.domain_name,
+                )));
+            }
+        }
+
+        // The events are delivered BY the role the request names — `DestinationRoleArn` is
+        // "the IAM role that allows Customer Profiles service principal to assume the role
+        // for conducting AWS Key Management Service (KMS) and Amazon Kinesis operations",
+        // and that role "must grant the following Amazon Kinesis permissions to deliver
+        // segment membership events to the stream: kinesis:PutRecord kinesis:PutRecords
+        // kinesis:DescribeStream" — so an association whose role may not make those calls on
+        // the destination it names could never deliver anything, and is refused with the
+        // modelled `AccessDeniedException` (HTTP 403) instead of stored. Asked before the
+        // store is written, so a refused association leaves the domain exactly as streamless
+        // (or as associated) as it was.
+        if crate::state::role_withholds_delivery(
+            ctx.callback(),
+            &region,
+            &input.destination_role_arn,
+            &input.destination_arn,
+        )
+        .await
+        {
+            return Err(access_denied(crate::state::role_cannot_access_stream(
+                &input.destination_role_arn,
+                &input.destination_arn,
+            )));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
+        // Resolved again under the lock this write is made under: the authorization happened
+        // between, so nothing read before it still holds.
         let domain = store
             .domain_mut(&region, &input.domain_name)
             .ok_or_else(|| {
@@ -196,6 +234,16 @@ fn not_found(message: String) -> AssociateStreamForSegmentsError {
 /// a client branches on.
 fn bad_request(message: String) -> AssociateStreamForSegmentsError {
     AssociateStreamForSegmentsErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The role the request names does not let this service reach the stream it names — HTTP
+/// 403, the modelled authorization refusal ("You do not have sufficient access to perform
+/// this action").
+fn access_denied(message: String) -> AssociateStreamForSegmentsError {
+    AssociateStreamForSegmentsErrorModeled::AccessDeniedException(AccessDeniedException {
         message: Some(message),
     })
     .into()

@@ -20,6 +20,11 @@
 //! Nothing of this surface publishes an event or observes a delivery failure, so a stored
 //! association reports the running half until it is disassociated and the stopped half
 //! afterwards, and reports no reason for a failure that never happened.
+//!
+//! An association is only stored where the destination role may actually deliver to the
+//! destination stream ([`role_withholds_delivery`]): the service publishes the events AS that
+//! role, so what the role's own permissions allow decides whether the association can do
+//! anything at all, and one that could never deliver is refused rather than stored.
 
 use std::time::SystemTime;
 
@@ -99,6 +104,67 @@ impl StoredSegmentStream {
     pub fn disassociate(&mut self, now: SystemTime) {
         self.disassociated_at.get_or_insert(now);
     }
+}
+
+/// The Amazon Kinesis permissions the destination role has to grant for segment membership
+/// events to reach the destination stream, as `DestinationRoleArn` documents them: the role
+/// "must grant the following Amazon Kinesis permissions to deliver segment membership events
+/// to the stream: kinesis:PutRecord kinesis:PutRecords kinesis:DescribeStream"
+/// (`smithy_query(query="doc", shape="AssociateStreamForSegmentsRequest",
+/// member="DestinationRoleArn")`). The list is the model's own, so a role that withholds any
+/// one of them is a role no delivery can be made under.
+pub const DELIVERY_ACTIONS: [&str; 3] = [
+    "kinesis:PutRecord",
+    "kinesis:PutRecords",
+    "kinesis:DescribeStream",
+];
+
+/// The `AccessDeniedException` message an association is refused with when the role it names
+/// does not let this service reach the stream it names, as the service words that refusal:
+/// fixed text whose two variable parts are the `DestinationRoleArn` and the `DestinationArn`
+/// the request carried, verbatim.
+pub fn role_cannot_access_stream(role_arn: &str, destination_arn: &str) -> String {
+    format!(
+        "The provided role {role_arn} does not have permission to access the Kinesis Data \
+         Stream {destination_arn}."
+    )
+}
+
+/// Whether IAM ANSWERED that the permissions in force on the role `role_arn` names do not
+/// let this service deliver segment membership events to the stream `destination_arn` names.
+///
+/// The delivery is the ROLE's to make — the service assumes it and puts records into the
+/// destination under it — so an association is only worth storing where that role may make
+/// every call the delivery consists of ([`DELIVERY_ACTIONS`]), each asked of the destination
+/// the request named. The question is put to IAM itself, through the tree's one reading of
+/// what a caller-supplied role may do
+/// ([`::service_common::iam_role::role_withholds_action_through`]), so the documents in force
+/// are collected and decided by the service that holds them.
+///
+/// `false` — withhold nothing — for everything that is not such an answer, exactly as that
+/// reading answers it: a value naming no role of this account, a role this account's IAM
+/// holds nothing under, an answer this emulator could not read, and an emulator with no IAM
+/// mounted to ask. A refusal has to be grounded in what IAM said.
+pub async fn role_withholds_delivery(
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    role_arn: &str,
+    destination_arn: &str,
+) -> bool {
+    for action in DELIVERY_ACTIONS {
+        if ::service_common::iam_role::role_withholds_action_through(
+            callback,
+            region,
+            role_arn,
+            action,
+            destination_arn,
+        )
+        .await
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// The `ResourceNotFoundException` message for a domain that has no segment event stream

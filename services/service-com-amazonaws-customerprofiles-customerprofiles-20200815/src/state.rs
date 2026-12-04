@@ -101,9 +101,9 @@ pub use event_streams::{
 pub mod segment_streams;
 
 pub use segment_streams::{
-    segment_stream_already_active, segment_stream_disassociated, segment_stream_domain_not_found,
-    segment_stream_not_found, StoredSegmentStream, SEGMENT_STREAM_STATE_RUNNING,
-    SEGMENT_STREAM_STATE_STOPPED,
+    role_cannot_access_stream, role_withholds_delivery, segment_stream_already_active,
+    segment_stream_disassociated, segment_stream_domain_not_found, segment_stream_not_found,
+    StoredSegmentStream, SEGMENT_STREAM_STATE_RUNNING, SEGMENT_STREAM_STATE_STOPPED,
 };
 
 pub use segment_definitions::{
