@@ -773,13 +773,15 @@ pub const ARN_TRAILING_SEPARATOR_MESSAGE: &str = "Invalid identifier: ARN ends w
 ///
 /// Every `task` member documents two forms — "the task ID or full ARN of the task" — and
 /// both of them END in the id, so the id is what carries the shape. The ARN form is an ARN of
-/// THIS service ([`names_this_service`]): a value in another service's namespace names no
-/// task ARN at all, so it is read as the other form the member takes, the id itself
-/// ([`task_id_from_reference`] reads the id out of a task ARN).
+/// THIS service ([`names_this_service`]), so a value in another service's namespace is
+/// neither form and names no task at all.
 ///
 /// * a value that ends in the `/` separator its segments are divided by names no id at all,
 ///   which is reported as the malformed identifier it is
 ///   ([`ARN_TRAILING_SEPARATOR_MESSAGE`]);
+/// * a value spelled as an ARN of another service's namespace is reported as the ARN it is
+///   ([`arn_service_violation`]), rather than measured against the rule the OTHER form
+///   carries;
 /// * an id of neither length a task id has ([`TASK_ID_LENGTHS`]) names no task of any
 ///   account ([`task_id_length_message`]).
 ///
@@ -790,34 +792,45 @@ pub fn task_reference_shape_violation(reference: &str) -> Option<String> {
     if reference.ends_with('/') {
         return Some(ARN_TRAILING_SEPARATOR_MESSAGE.to_string());
     }
-    let id = if names_this_service(reference) {
-        task_id_from_reference(reference)
-    } else {
-        reference
-    };
+    if let Some(message) = arn_service_violation(reference) {
+        return Some(message.to_string());
+    }
+    let id = task_id_from_reference(reference);
     (!TASK_ID_LENGTHS.contains(&id.chars().count())).then(task_id_length_message)
 }
 
 /// How long the `reason` a stop carries may be.
 ///
 /// `StopTask$reason` is "an optional message specified when a task is stopped" which "appears
-/// in subsequent DescribeTasks API operations on this task" — it becomes
-/// `Task$stoppedReason`, the same "short (255 max characters) human-readable string" the
-/// agent plane's own `reason` is bounded at ([`MAX_CONTAINER_REASON_LENGTH`]), so one bound
-/// holds for the member whichever call carries it.
-pub const MAX_STOP_TASK_REASON_LENGTH: usize = MAX_CONTAINER_REASON_LENGTH;
+/// in subsequent DescribeTasks API operations on this task", and Amazon ECS bounds that member
+/// at 1024 characters — the bound its own refusal names
+/// ([`stop_reason_length_violation`]). It is a bound of the STOP's member, not of the
+/// `Task$stoppedReason` it becomes, and so a different one from the bound the AGENT plane's own
+/// `reason` carries ([`MAX_CONTAINER_REASON_LENGTH`], "A short (255 max characters)
+/// human-readable string"): each member is judged against the bound published for it.
+pub const MAX_STOP_TASK_REASON_LENGTH: usize = 1024;
 
 /// The refusal a stop's `reason` earns when it is longer than [`MAX_STOP_TASK_REASON_LENGTH`],
 /// or `None` for a reason at the bound or shorter (and for a stop carrying none).
 ///
 /// Counted in CHARACTERS, as every other caller-supplied text of this service is, and stated
-/// in the one sentence this API bounds a text member with ([`at_most_characters_message`]):
-/// the member and its bound, and nothing of the value the request carried.
+/// in the sentence this operation bounds its text member with ([`longer_than_message`]): the
+/// member and its bound, and nothing of the value the request carried.
 pub fn stop_reason_length_violation(reason: Option<&str>) -> Option<String> {
     let reason = reason?;
-    (reason.chars().count() > MAX_STOP_TASK_REASON_LENGTH).then(|| {
-        at_most_characters_message(STOP_TASK_REASON_MEMBER, MAX_STOP_TASK_REASON_LENGTH)
-    })
+    (reason.chars().count() > MAX_STOP_TASK_REASON_LENGTH)
+        .then(|| longer_than_message(STOP_TASK_REASON_MEMBER, MAX_STOP_TASK_REASON_LENGTH))
+}
+
+/// `InvalidParameterException$message` for a caller-supplied STRING longer than the bound its
+/// member carries, as `StopTask` states that condition: the member and the bound it was
+/// weighed against, and nothing of the value — which a caller reads off the request it sent.
+///
+/// The sibling of [`at_most_characters_message`], which is how the AGENT plane states the same
+/// condition about its own members: one operation's wording is not the other's, so each is
+/// spelled where it belongs.
+pub fn longer_than_message(member: &str, max: usize) -> String {
+    format!("{member} longer than {max}.")
 }
 
 /// The member a stop names its reason, as the sentence above spells it.
@@ -1212,22 +1225,29 @@ pub fn is_container_instance_id_length(instance_id: &str) -> bool {
     CONTAINER_INSTANCE_ID_LENGTHS.contains(&instance_id.chars().count())
 }
 
-/// The refusal a list of container-instance identifiers earns when one of its entries
-/// carries an id of neither length a container-instance id has, or `None` when every
-/// entry does.
+/// The refusal the SHAPE of a list of container-instance references earns, or `None` when
+/// every entry is shaped like a container-instance identifier.
 ///
-/// Each entry is reduced to the id it names first ([`container_instance_id_from_reference`]),
-/// since "The container instance ID or full ARN" are both forms a member accepts and the
-/// length belongs to the id either way.
-pub fn container_instance_id_length_violation<'a>(
+/// The container-instance counterpart of [`task_reference_shape_violation`], and judged the
+/// same way: "The container instance ID or full ARN" are the two forms a member accepts, the
+/// ARN form is an ARN of THIS service's namespace, and the id carries the length either way
+/// ([`container_instance_id_from_reference`]) — so an entry in another service's namespace is
+/// reported as the ARN it is ([`arn_service_violation`]) and one whose id is of neither length
+/// a container-instance id has is reported against that rule
+/// ([`container_instance_id_length_message`]).
+///
+/// Judged ENTRY BY ENTRY in the order the request spelled them, so the first entry at fault
+/// is the one reported.
+pub fn container_instance_reference_shape_violation<'a>(
     references: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
-    references
-        .into_iter()
-        .any(|reference| {
-            !is_container_instance_id_length(container_instance_id_from_reference(reference))
-        })
-        .then(container_instance_id_length_message)
+    references.into_iter().find_map(|reference| {
+        if let Some(message) = arn_service_violation(reference) {
+            return Some(message.to_string());
+        }
+        (!is_container_instance_id_length(container_instance_id_from_reference(reference)))
+            .then(container_instance_id_length_message)
+    })
 }
 
 /// Whether `principal_arn` is a principal an account setting may be written for, and a

@@ -271,8 +271,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "A list of up to 10 container instance IDs or full ARN entries" — the length is
-        // bounded above, so this per-entry check is over a clamped list.
-        if let Some(message) = crate::state::container_instance_id_length_violation(
+        // bounded above, so this per-entry SHAPE check is over a clamped list.
+        if let Some(message) = crate::state::container_instance_reference_shape_violation(
             input.container_instances.iter().map(String::as_str),
         ) {
             return Err(

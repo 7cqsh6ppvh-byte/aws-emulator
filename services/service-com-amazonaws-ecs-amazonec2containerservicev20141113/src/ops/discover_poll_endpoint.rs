@@ -191,19 +191,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster_name = crate::state::cluster_name_from_reference(input.cluster.as_deref());
 
         // "The container instance ID or full ARN of the container instance": the agent
-        // polling for updates names the instance it runs on. The LENGTH of that id is checked
-        // first — before any cluster or instance is resolved — because an id Amazon ECS mints
-        // is a UUID in one of its two spellings
-        // ([`crate::state::CONTAINER_INSTANCE_ID_LENGTHS`]), so a value of any other length
-        // names no instance of any account and the refusal states those lengths rather than
-        // the value it was given. The same reading, and the same sentence, every member of
-        // this service that resolves a container-instance identifier answers that condition
-        // with ([`crate::state::container_instance_id_length_violation`]).
+        // polling for updates names the instance it runs on. The SHAPE of that identifier is
+        // checked first — before any cluster or instance is resolved — because an id Amazon
+        // ECS mints is a UUID in one of its two spellings
+        // ([`crate::state::CONTAINER_INSTANCE_ID_LENGTHS`]) and the ARN form is an ARN of this
+        // service, so a value that is neither names no instance of any account and the refusal
+        // states what is wrong with the value rather than echoing it. The same reading, and
+        // the same sentences, every member of this service that resolves a container-instance
+        // identifier answers that condition with
+        // ([`crate::state::container_instance_reference_shape_violation`]).
         let named_instance = input
             .container_instance
             .as_deref()
             .filter(|reference| !reference.trim().is_empty());
-        if let Some(message) = crate::state::container_instance_id_length_violation(named_instance)
+        if let Some(message) =
+            crate::state::container_instance_reference_shape_violation(named_instance)
         {
             return Err(
                 DiscoverPollEndpointErrorModeled::ClientException(ClientException {

@@ -8,13 +8,16 @@
 //! Amazon ECS creates and attaches for a task in the `awsvpc` network mode included. That
 //! interface is a step of the task's own LAUNCH ("If the network mode is `awsvpc`, the task is
 //! allocated an elastic network interface", and the task is `PROVISIONING` until it is in
-//! place), and its teardown is a step of the task's own STOP, so each documented status of
-//! `Attachment$status` ("Valid values are `PRECREATED`, `CREATED`, `ATTACHING`, `ATTACHED`,
-//! `DETACHING`, `DETACHED`, `DELETED`, and `FAILED`") falls one span after the one before it,
-//! on the way up exactly as on the way down. The whole lifecycle of one task is therefore a
-//! handful of spans — which is what lets a client run SEVERAL tasks one after another, each
-//! waiting out the one before it (the shape of a scenario that hands data from one task to the
-//! next over a shared volume), and get its answer inside an ordinary poll budget.
+//! place), so each documented status of `Attachment$status` ("Valid values are `PRECREATED`,
+//! `CREATED`, `ATTACHING`, `ATTACHED`, `DETACHING`, `DETACHED`, `DELETED`, and `FAILED`") the
+//! attach passes through falls one span after the one before it. Its teardown is part of the
+//! task's own STOP, and the interface is ONE resource that stop waits for rather than one wait
+//! per status it reports on the way out, so the whole release — every documented status of it —
+//! is owed inside the one span the stop itself takes. The whole lifecycle of one task is
+//! therefore a handful of spans — which is what lets a client run SEVERAL tasks one after
+//! another, each waiting out the one before it (the shape of a scenario that hands data from
+//! one task to the next over a shared volume), and get its answer inside an ordinary poll
+//! budget.
 //!
 //! The rows differ along what the rule generalises over: whether the task is allocated an
 //! interface at all (`awsvpc` against `bridge`, so the launch has the extra steps or has none)
@@ -347,15 +350,14 @@ impl Row {
         }
     }
 
-    /// How many steps the clock owes before the interface is GONE: one per status of
-    /// `state::INTERFACE_DETACH_LIFECYCLE` after the one it is released from. A task that
-    /// holds no interface waits on nothing but its own stop, which is one span.
+    /// How many spans the clock owes before the task is STOPPED: ONE, whether or not the task
+    /// holds an interface. Releasing the interface is part of the stop, and the interface is
+    /// one resource that stop waits for — every documented status of
+    /// `state::INTERFACE_DETACH_LIFECYCLE` is owed inside that one span
+    /// (`state::INTERFACE_RELEASE_STEP_SPAN`) — so a task of its own interface is stopped no
+    /// later than one that holds none.
     fn stop_steps(&self) -> u32 {
-        if self.holds_interface() {
-            ecs_state::INTERFACE_DETACH_LIFECYCLE.len() as u32 - 1
-        } else {
-            1
-        }
+        1
     }
 }
 
@@ -614,9 +616,10 @@ async fn every_clock_owed_step_of_a_tasks_lifecycle_is_one_transition_span() {
             );
         }
 
-        // THE STOP. Amazon ECS detaches and deletes the interface before the task is
-        // stopped, one span per documented step of the release; a task that holds none is
-        // stopped one span after it began stopping.
+        // THE STOP, which is one span from the instant the task began stopping. Amazon ECS
+        // detaches and deletes the interface before the task is stopped, and that release is
+        // owed INSIDE that span — one share of it per documented step — so a task of its own
+        // interface is stopped on the same schedule as one that holds none.
         assert_spans(
             case,
             "the stop, which waits for the release of the task's own interface",

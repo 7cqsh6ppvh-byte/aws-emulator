@@ -255,13 +255,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             // The elastic network interface Amazon ECS created for the task is torn down WITH
             // the task, and Amazon ECS takes those steps BEFORE the task is stopped: the
             // release is a progression of the attachment's own
-            // ([`INTERFACE_DETACH_LIFECYCLE`]), one step per span, each owed from the instant
-            // the task began stopping whether or not anybody called to look
-            // ([`AttachmentRecord::begin_release`]) — so a client watching a task stop
-            // sees each step, and one reading a task that HAS stopped finds the interface it
-            // held already gone. Driven off what the task holds rather than off the call that
-            // stopped it, so every stop reaches it: the one the clock materialises below, the
-            // one a call asked for and the one an agent reported
+            // ([`INTERFACE_DETACH_LIFECYCLE`]), one share of the stop's own span per step,
+            // each owed from the instant the task began stopping whether or not anybody
+            // called to look ([`AttachmentRecord::begin_release`]) — so a client watching a
+            // task stop sees each step, and one reading a task that HAS stopped finds the
+            // interface it held already gone. Driven off what the task holds rather than off
+            // the call that stopped it, so every stop reaches it: the one the clock
+            // materialises below, the one a call asked for and the one an agent reported
             // (`SubmitTaskStateChange`) alike.
             if task.desired_status == STATUS_STOPPED || task.last_status == STATUS_STOPPED {
                 let began_at = task
@@ -283,18 +283,20 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 for attachment in &mut task.attachments {
                     released |= attachment.begin_release(began_at);
                 }
-                // And the stop itself waits for that release, the way a task's `PENDING`
-                // waits for the attach ([`TaskRecord::interfaces_attached`]): the task is
-                // `STOPPED` at the instant the last of its interfaces is gone, when that
-                // falls later than the stop the clock already owed. Read off the schedule
-                // before any step of it is materialised, so a pass that arrives late stops
-                // the task at the instant the release finished rather than at the earlier one
-                // the stop was owed at.
-                if task.last_status != STATUS_STOPPED {
-                    if let (Some(due), Some(released_at)) =
-                        (task.stopped_due_at, task.interfaces_release_due_at())
-                    {
-                        task.stopped_due_at = Some(due.max(released_at));
+                // And the stop itself IS that release, the way a task's `PENDING` waits for
+                // the attach ([`TaskRecord::interfaces_attached`]): a task holding an
+                // interface is `STOPPED` at the instant the last of its interfaces is gone —
+                // exactly that instant, neither before it (a client that waits for the
+                // release before tearing its own network down would otherwise find an
+                // interface reported gone while the task is still stopping) nor after it (the
+                // release is scheduled to take the one transition the stop takes,
+                // [`super::INTERFACE_RELEASE_STEP_SPAN`], so a task that has finished it has
+                // nothing left to wait out). Read off the schedule before any step of it is
+                // materialised, so the pass that materialises the last step of the release is
+                // the pass that stops the task, whenever that pass arrives.
+                if task.last_status != STATUS_STOPPED && task.stopped_due_at.is_some() {
+                    if let Some(released_at) = task.interfaces_release_due_at() {
+                        task.stopped_due_at = Some(released_at);
                     }
                 }
                 for attachment in &mut task.attachments {

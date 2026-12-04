@@ -80,12 +80,21 @@ pub const INTERFACE_DETACH_LIFECYCLE: [&str; 4] = [
 
 /// How long Amazon ECS takes over ONE step of [`INTERFACE_DETACH_LIFECYCLE`].
 ///
-/// EMULATOR-CHOSEN, as [`INTERFACE_STEP_SPAN`] is, and one task transition
+/// EMULATOR-CHOSEN, as [`INTERFACE_STEP_SPAN`] is, and a SHARE of one task transition
 /// ([`TRANSITION_SPAN`]): releasing the interface is part of the task's own STOP — Amazon ECS
 /// takes these steps before the task is stopped, which is what a task on its way out is
-/// waiting for — so a step of the release is a step of that stop and the stop as a whole is
-/// the sum of them.
-pub const INTERFACE_RELEASE_STEP_SPAN: Duration = TRANSITION_SPAN;
+/// waiting for — so the release as a WHOLE is that one transition and each documented step of
+/// it takes an equal share, which is what leaves the stop of a task holding an interface the
+/// same one transition every other stop of a task takes
+/// ([`TaskRecord::interfaces_release_due_at`], `crate::ops::stop_task`). The interface is one
+/// resource the stop waits for, not one wait per status it reports on the way.
+///
+/// Non-zero either way, and long enough to observe: a caller reading straight after the stop
+/// finds the attachment still [`ATTACHMENT_STATUS_ATTACHED`], and each status in between
+/// stands for a share of the span rather than for an instant.
+pub const INTERFACE_RELEASE_STEP_SPAN: Duration = Duration::from_nanos(
+    (TRANSITION_SPAN.as_nanos() / (INTERFACE_DETACH_LIFECYCLE.len() as u128 - 1)) as u64,
+);
 
 /// How long Amazon ECS takes over ONE step of [`INTERFACE_ATTACH_LIFECYCLE`].
 ///

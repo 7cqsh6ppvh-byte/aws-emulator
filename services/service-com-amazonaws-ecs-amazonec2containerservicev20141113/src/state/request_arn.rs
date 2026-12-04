@@ -209,6 +209,30 @@ pub fn names_this_service(reference: &str) -> bool {
     RequestArn::parse(reference).is_some_and(|arn| arn.service == ARN_NAMESPACE)
 }
 
+/// `InvalidParameterException$message` for an identifier spelled as an ARN whose SERVICE
+/// field is not this service's namespace.
+///
+/// Fixed text, carrying nothing of the value the request sent: what is wrong with such a
+/// value is the namespace it names, which the caller can see in the identifier it spelled.
+pub const INVALID_SERVICE_IN_ARN_MESSAGE: &str = "Invalid service in ARN";
+
+/// The refusal the SHAPE of a reference earns when the value is spelled as an ARN of
+/// ANOTHER service's namespace, and `None` for a value that is not an ARN at all or is one
+/// of this namespace ([`names_this_service`]).
+///
+/// A member documented as taking "the <resource> ID or full Amazon Resource Name (ARN)" of
+/// one of THIS service's resources takes two forms, and an ARN form belongs to this
+/// service's namespace: a value in another service's namespace is neither form, so it names
+/// no resource here. It is reported as the ARN it is rather than measured against the rule
+/// the OTHER form carries — an id's length — which would tell a caller that passed a
+/// 60-character ARN to look at id truncation. Decided from the request alone, so it is
+/// answered before the identifier is resolved against anything this store holds.
+pub fn arn_service_violation(reference: &str) -> Option<&'static str> {
+    RequestArn::parse(reference)
+        .is_some_and(|arn| arn.service != ARN_NAMESPACE)
+        .then_some(INVALID_SERVICE_IN_ARN_MESSAGE)
+}
+
 /// Whether `reference` is the full ARN of a CLUSTER of this service —
 /// `arn:<partition>:ecs:<region>:<account>:cluster/<name>` with a name of the character
 /// set a cluster name is spelled in — rather than a bare cluster name or an ARN of some

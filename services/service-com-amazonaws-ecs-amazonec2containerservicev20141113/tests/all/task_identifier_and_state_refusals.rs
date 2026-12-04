@@ -11,7 +11,8 @@
 //! > ID or full ARN of the task") end in the id, an id is of one of the two lengths a UUID is
 //! > written in, and an identifier ending in the `/` separator names no id at all. Each is
 //! > refused HTTP 400 `InvalidParameterException` with its own fixed sentence — `taskId length
-//! > should be one of [32,36]`, `Invalid identifier: ARN ends with a separator` — which is
+//! > should be one of [32,36]`, `Invalid identifier: ARN ends with a separator`, `Invalid
+//! > service in ARN` for a value spelled as an ARN of another service's namespace — which is
 //! > what lets a client tell "you sent a malformed identifier", never worth retrying, from
 //! > "that task is gone", which is benign. The message a stop carries is bounded the same
 //! > way, before the stop is made.
@@ -68,6 +69,11 @@ const TASK_ID_LENGTH: &str = "taskId length should be one of [32,36]";
 /// refused with.
 const TRAILING_SEPARATOR: &str = "Invalid identifier: ARN ends with a separator";
 
+/// The sentence a value spelled as an ARN of ANOTHER service's namespace is refused with: the
+/// ARN form of a `task` member is an ARN of Amazon ECS, so such a value is neither form the
+/// member documents.
+const INVALID_SERVICE_IN_ARN: &str = "Invalid service in ARN";
+
 /// The sentence a well-formed identifier that names no task of the cluster is refused with —
 /// the answer a malformed one must NOT reach.
 const TASK_NOT_FOUND: &str = "The referenced task was not found";
@@ -75,11 +81,11 @@ const TASK_NOT_FOUND: &str = "The referenced task was not found";
 /// The sentence a tagging call on a STOPPED task's ARN is refused with.
 const TASK_STOPPED: &str = "The specified task is stopped. Specify a running task and try again.";
 
-/// The published bound on the message a stop carries, and the sentence a longer one earns.
-/// `StopTask$reason` becomes `Task$stoppedReason`, the "short (255 max characters)
-/// human-readable string" the agent plane's own `reason` is bounded at.
-const MAX_REASON: usize = 255;
-const REASON_TOO_LONG: &str = "reason can have at most 255 characters.";
+/// The published bound on the message a stop carries, and the sentence a longer one earns —
+/// the bound Amazon ECS names in that sentence, which is the stop member's own and not the
+/// agent plane's.
+const MAX_REASON: usize = 1024;
+const REASON_TOO_LONG: &str = "reason longer than 1024.";
 
 /// What the agent plane answers a signal it has taken with.
 const ACK: &str = "ACK";
@@ -196,9 +202,9 @@ async fn a_malformed_task_identifier_is_refused_as_one_rather_than_as_a_missing_
         "the ids this service mints are the 32-character form, got {id:?}"
     );
 
-    // Each way an identifier can be the wrong SHAPE, in both forms the member takes. The
-    // sentence is `None` where AWS's own wording for that form is not recorded: there the row
-    // pins the CLASS the rule requires — a malformed identifier, never a missing task.
+    // Each way an identifier can be the wrong SHAPE, in both forms the member takes, with the
+    // sentence that form is refused with — and never the one that reports the task as absent,
+    // which a row carrying no sentence of its own would still pin.
     let rows: [(&str, String, Option<&str>); 10] = [
         (
             "the first 31 characters of a real task id",
@@ -245,17 +251,17 @@ async fn a_malformed_task_identifier_is_refused_as_one_rather_than_as_a_missing_
         ),
         (
             // Only an ARN of THIS service is the ARN form of the member, so a value in
-            // another service's namespace is no task identifier — which is what these two
-            // rows pin. Which SENTENCE Amazon ECS words that form with is not recorded, so
-            // neither row fixes one.
+            // another service's namespace is no task identifier at all: it is reported as the
+            // ARN it is rather than measured against the rule the other form carries, however
+            // the id segment it happens to end in is spelled.
             "an ARN of another service",
             format!("arn:aws:ec2:{SIGNED_REGION}:{ACCOUNT}:task/{CLUSTER}/{id}"),
-            None,
+            Some(INVALID_SERVICE_IN_ARN),
         ),
         (
             "an ARN of another service naming nothing of this one",
             format!("arn:aws:sqs:{SIGNED_REGION}:{ACCOUNT}:a-queue-name"),
-            None,
+            Some(INVALID_SERVICE_IN_ARN),
         ),
     ];
     for (case, reference, sentence) in rows {

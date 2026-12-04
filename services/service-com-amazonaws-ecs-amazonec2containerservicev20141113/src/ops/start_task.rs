@@ -389,11 +389,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster_arn = cluster.arn.clone();
 
         // An entry names an instance by "The container instance ID or full ARN", and the id
-        // either form carries is a UUID, so an id of any other length names no container
-        // instance any account could hold — the entry is refused for its shape, ahead of
-        // being resolved against the cluster the call reached. The WHOLE call is refused:
-        // nothing is placed on the instances the other entries name either.
-        if let Some(message) = crate::state::container_instance_id_length_violation(
+        // either form carries is a UUID while the ARN form is an ARN of this service, so a
+        // value that is neither names no container instance any account could hold — the
+        // entry is refused for its shape, ahead of being resolved against the cluster the
+        // call reached. The WHOLE call is refused: nothing is placed on the instances the
+        // other entries name either.
+        if let Some(message) = crate::state::container_instance_reference_shape_violation(
             input.container_instances.iter().map(String::as_str),
         ) {
             return Err(StartTaskErrorModeled::InvalidParameterException(
