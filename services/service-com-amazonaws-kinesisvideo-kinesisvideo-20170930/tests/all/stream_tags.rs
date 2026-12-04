@@ -19,6 +19,11 @@
 //! Every case drives the real request walk (route -> deserialize -> validate ->
 //! handle -> serialize) through [`MultiServiceRouter::dispatch`], so a response here
 //! is the same bytes a client on the socket would see, headers included.
+//!
+//! The suites at the end of this file state how the two tagging surfaces this service
+//! models relate: a resource carries ONE tag map, the trio keyed on the open
+//! `ResourceARN` addresses whichever resource kind that ARN's resource segment names,
+//! and the trio keyed on `StreamName`/`StreamARN` resolves streams only.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -892,5 +897,372 @@ async fn one_tag_stream_call_past_the_modeled_tags_maximum_is_refused() {
         max,
         "case \"51 tags in one call\": the refusal must not write, expected {max} tags, got {}",
         observed.len()
+    );
+}
+
+/// The one-entry tag map a cross-surface case expects to read back.
+fn one_tag(key: &str, value: &str) -> BTreeMap<String, String> {
+    [(key.to_string(), value.to_string())].into_iter().collect()
+}
+
+/// The text of a refusal, from the `Message` member every error shape of this model
+/// declares.
+fn message(body: &serde_json::Value) -> String {
+    body.get("Message")
+        .or_else(|| body.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Which of this service's two tagging surfaces a call arrives on.
+///
+/// `ResourceArn` is the trio keyed on the bare `ResourceARN`, whose modelled
+/// `@pattern` (`…:[a-z]+/[a-zA-Z0-9_.-]+/[0-9]+`) leaves the resource TYPE open —
+/// `TagResource`, `UntagResource`, `ListTagsForResource`. `Stream` is the trio keyed
+/// on the `StreamName`/`StreamARN` pair — `TagStream`, `UntagStream`,
+/// `ListTagsForStream`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    ResourceArn,
+    Stream,
+}
+
+/// Set one tag on the resource `arn` names, over `surface`.
+async fn write_one_tag(
+    router: &MultiServiceRouter,
+    surface: Surface,
+    case: &str,
+    arn: &str,
+    key: &str,
+    value: &str,
+) {
+    let (path, body) = match surface {
+        Surface::ResourceArn => (
+            "/TagResource",
+            serde_json::json!({
+                "ResourceARN": arn,
+                "Tags": [{ "Key": key, "Value": value }]
+            }),
+        ),
+        Surface::Stream => (
+            "/tagStream",
+            serde_json::json!({ "StreamARN": arn, "Tags": tag_map(&[(key, value)]) }),
+        ),
+    };
+    let reply = call(router, path, body).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: {path} expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+}
+
+/// Remove one tag key from the resource `arn` names, over `surface`.
+async fn remove_one_tag(
+    router: &MultiServiceRouter,
+    surface: Surface,
+    case: &str,
+    arn: &str,
+    key: &str,
+) {
+    let (path, body) = match surface {
+        Surface::ResourceArn => (
+            "/UntagResource",
+            serde_json::json!({ "ResourceARN": arn, "TagKeyList": [key] }),
+        ),
+        Surface::Stream => (
+            "/untagStream",
+            serde_json::json!({ "StreamARN": arn, "TagKeyList": [key] }),
+        ),
+    };
+    let reply = call(router, path, body).await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: {path} expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+}
+
+/// The tags `ListTagsForResource` reports for `arn`, as a sorted map — the
+/// `ResourceARN`-keyed companion of [`read_tags`].
+async fn read_resource_tags(
+    router: &MultiServiceRouter,
+    case: &str,
+    arn: &str,
+) -> BTreeMap<String, String> {
+    let reply = call(
+        router,
+        "/ListTagsForResource",
+        serde_json::json!({ "ResourceARN": arn }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "case {case:?}: ListTagsForResource expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+    // The whole tag map of a resource fits in one page, so no resume token is minted —
+    // and the member still reaches the wire, as JSON `null`.
+    assert_eq!(
+        reply.body.get("NextToken"),
+        Some(&serde_json::Value::Null),
+        "case {case:?}: expected NextToken present and null, got {:?}",
+        reply.body
+    );
+    let tags = reply
+        .body
+        .get("Tags")
+        .and_then(serde_json::Value::as_object)
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: ListTagsForResource returned no Tags map: {:?}",
+                reply.body
+            )
+        });
+    tags.iter()
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                value
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!("case {case:?}: tag {key:?} is not a string: {value:?}")
+                    })
+                    .to_string(),
+            )
+        })
+        .collect()
+}
+
+/// The tags `surface` reports for the resource `arn` names.
+async fn read_tags_of(
+    router: &MultiServiceRouter,
+    surface: Surface,
+    case: &str,
+    arn: &str,
+) -> BTreeMap<String, String> {
+    match surface {
+        Surface::ResourceArn => read_resource_tags(router, case, arn).await,
+        Surface::Stream => read_tags(router, case, serde_json::json!({ "StreamARN": arn })).await,
+    }
+}
+
+/// RULE: a resource carries ONE tag map, so whichever of this service's two tagging
+/// surfaces writes a tag, every surface that addresses that same resource reports it —
+/// the `ResourceARN`-keyed trio addresses whichever resource kind the ARN's resource
+/// segment names (`channel` or `stream`, the two this service mints), so for a stream
+/// both trios reach the one stored map.
+///
+/// The rows span the four (writing surface, reading surface) pairs, so the rule is
+/// proved in both cross-surface directions as well as within each surface.
+#[tokio::test]
+async fn both_tagging_surfaces_of_a_stream_reach_the_one_stored_tag_map() {
+    let router = harness();
+
+    for (index, writer) in [Surface::ResourceArn, Surface::Stream]
+        .into_iter()
+        .enumerate()
+    {
+        for (offset, reader) in [Surface::ResourceArn, Surface::Stream]
+            .into_iter()
+            .enumerate()
+        {
+            let case = format!("written over {writer:?}, read over {reader:?}");
+            let stream = format!("cross-surface-{index}-{offset}");
+            let arn = create_stream(&router, &stream).await;
+
+            write_one_tag(&router, writer, &case, &arn, "owner", "team").await;
+            let observed = read_tags_of(&router, reader, &case, &arn).await;
+            let expected = one_tag("owner", "team");
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: a tag written on one surface must be reported by the other, \
+                 expected {expected:?}, got {observed:?}"
+            );
+
+            // The value a second write sets under the same key replaces the first, on
+            // the one map, whichever surface carries it.
+            write_one_tag(&router, writer, &case, &arn, "owner", "other-team").await;
+            let observed = read_tags_of(&router, reader, &case, &arn).await;
+            let expected = one_tag("owner", "other-team");
+            assert_eq!(
+                observed, expected,
+                "case {case:?}: a repeated key takes the new value, expected {expected:?}, \
+                 got {observed:?}"
+            );
+
+            remove_one_tag(&router, writer, &case, &arn, "owner").await;
+            let observed = read_tags_of(&router, reader, &case, &arn).await;
+            assert!(
+                observed.is_empty(),
+                "case {case:?}: a removal on one surface must be reported by the other, \
+                 expected an empty map, got {observed:?}"
+            );
+        }
+    }
+}
+
+/// RULE: the `ResourceARN` a tagging request carries selects the stored record by its
+/// resource KIND and name together, so a stream and a signaling channel registered
+/// under the one name keep their own tag maps.
+#[tokio::test]
+async fn the_resource_arn_surface_keeps_the_two_resource_kinds_of_one_name_apart() {
+    let router = harness();
+
+    let shared = "one-name-two-kinds";
+    let stream_arn = create_stream(&router, shared).await;
+    let reply = call(
+        &router,
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": shared }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "CreateSignalingChannel expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+    let channel_arn = reply
+        .body
+        .get("ChannelARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "CreateSignalingChannel returned no ChannelARN: {:?}",
+                reply.body
+            )
+        })
+        .to_string();
+
+    // (case, the ARN addressed, the value its own map must carry)
+    let rows: Vec<(&str, &str, &str)> = vec![
+        ("the stream of that name", stream_arn.as_str(), "stream"),
+        ("the channel of that name", channel_arn.as_str(), "channel"),
+    ];
+    for (case, arn, value) in &rows {
+        write_one_tag(&router, Surface::ResourceArn, case, arn, "kind", value).await;
+    }
+    for (case, arn, value) in &rows {
+        let observed = read_resource_tags(&router, case, arn).await;
+        let expected = one_tag("kind", value);
+        assert_eq!(
+            observed, expected,
+            "case {case:?}: each kind keeps its own tag map, expected {expected:?}, \
+             got {observed:?}"
+        );
+    }
+
+    // Untagging one of them leaves the other's map alone.
+    remove_one_tag(
+        &router,
+        Surface::ResourceArn,
+        "the stream of that name",
+        &stream_arn,
+        "kind",
+    )
+    .await;
+    let observed = read_resource_tags(&router, "the stream of that name", &stream_arn).await;
+    assert!(
+        observed.is_empty(),
+        "case \"the stream of that name\": its own key must be gone, got {observed:?}"
+    );
+    let observed = read_resource_tags(&router, "the channel of that name", &channel_arn).await;
+    let expected = one_tag("kind", "channel");
+    assert_eq!(
+        observed, expected,
+        "case \"the channel of that name\": a removal on the stream must leave the channel's \
+         map as it was, expected {expected:?}, got {observed:?}"
+    );
+}
+
+/// RULE: an operation keyed on a `StreamARN` resolves STREAMS only, so an ARN naming a
+/// resource of another kind this service mints resolves to no stream and is the
+/// modelled `ResourceNotFoundException` (HTTP 404) worded for a stream — while the
+/// trio keyed on the open `ResourceARN` addresses that same ARN's own kind and serves
+/// it.
+#[tokio::test]
+async fn the_stream_keyed_surface_refuses_an_arn_of_another_resource_kind() {
+    let router = harness();
+
+    let reply = call(
+        &router,
+        "/createSignalingChannel",
+        serde_json::json!({ "ChannelName": "kind-scoped" }),
+    )
+    .await;
+    assert_eq!(
+        reply.status, 200,
+        "CreateSignalingChannel expected HTTP 200, got {} with {:?}",
+        reply.status, reply.body
+    );
+    let channel_arn = reply
+        .body
+        .get("ChannelARN")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_else(|| {
+            panic!(
+                "CreateSignalingChannel returned no ChannelARN: {:?}",
+                reply.body
+            )
+        })
+        .to_string();
+
+    // (case, path, the rest of the request) — the three operations of the stream-keyed
+    // trio, each handed the channel's ARN in its `StreamARN`.
+    let rows: Vec<(&str, &str, serde_json::Value)> = vec![
+        (
+            "ListTagsForStream handed a channel ARN",
+            "/listTagsForStream",
+            serde_json::json!({}),
+        ),
+        (
+            "TagStream handed a channel ARN",
+            "/tagStream",
+            serde_json::json!({ "Tags": { "owner": "team" } }),
+        ),
+        (
+            "UntagStream handed a channel ARN",
+            "/untagStream",
+            serde_json::json!({ "TagKeyList": ["owner"] }),
+        ),
+    ];
+    for (case, path, extra) in rows {
+        let reply = call(
+            &router,
+            path,
+            with(
+                serde_json::json!({ "StreamARN": channel_arn.clone() }),
+                extra,
+            ),
+        )
+        .await;
+        assert_modeled_failure(case, &reply, 404, "ResourceNotFoundException");
+        let actual = message(&reply.body);
+        assert_eq!(
+            actual,
+            kvs::state::STREAM_NOT_FOUND_MESSAGE,
+            "case {case:?}: expected the stream not-found sentence {:?}, got {actual:?}",
+            kvs::state::STREAM_NOT_FOUND_MESSAGE
+        );
+    }
+
+    // The same ARN, on the surface whose key leaves the resource type open, names the
+    // channel it was minted for and is served.
+    write_one_tag(
+        &router,
+        Surface::ResourceArn,
+        "the channel's own surface",
+        &channel_arn,
+        "owner",
+        "team",
+    )
+    .await;
+    let observed = read_resource_tags(&router, "the channel's own surface", &channel_arn).await;
+    let expected = one_tag("owner", "team");
+    assert_eq!(
+        observed, expected,
+        "case \"the channel's own surface\": the ResourceARN-keyed trio must serve the kind \
+         the ARN names, expected {expected:?}, got {observed:?}"
     );
 }
