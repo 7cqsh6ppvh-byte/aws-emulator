@@ -101,7 +101,12 @@ pub struct ScanRecord {
     pub output_format: OutputFormat,
     pub component_count: usize,
     pub sbom_serial_number: Option<String>,
-    /// The vulnerability ids reported, in the order the response lists them.
+    /// The vulnerability ids reported, in the order the response lists them:
+    /// one entry per vulnerability NODE the report for `output_format` carries,
+    /// naming the advisory that node reports. A format whose report lists one
+    /// node per match therefore records one id per match, and one that collapses
+    /// the matches of one advisory into a single node records that advisory
+    /// once.
     pub finding_ids: Vec<String>,
     /// Hex sha-256 of the canonical form of the submitted document. Two
     /// requests carrying the same SBOM share a digest, which is how a repeat of

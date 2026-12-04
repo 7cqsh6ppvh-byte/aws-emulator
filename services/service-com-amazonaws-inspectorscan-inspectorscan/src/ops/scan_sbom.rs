@@ -2128,6 +2128,86 @@ enum InspectorForm {
     PerAdvisory,
 }
 
+impl InspectorForm {
+    /// How the report for `output_format` lists its vulnerability nodes.
+    ///
+    /// The grouping belongs to the FORMAT, not to the Inspector-native
+    /// envelope: the CycloneDX document lists one `vulnerabilities[]` node per
+    /// MATCH exactly as the `INSPECTOR` form does ([`cyclonedx_report`]), so
+    /// both read as [`Self::PerMatch`], and only `INSPECTOR_ALT` collapses the
+    /// matches of one advisory into one node. One mapping, so what the audit
+    /// record says a scan reported ([`reported_finding_ids`]) is read off the
+    /// same grouping the report the caller was answered is rendered from.
+    fn of(output_format: OutputFormat) -> Self {
+        match output_format {
+            OutputFormat::CycloneDx15 | OutputFormat::Inspector => Self::PerMatch,
+            OutputFormat::InspectorAlt => Self::PerAdvisory,
+        }
+    }
+}
+
+/// The vulnerability NODES a report rendered under `form` lists, each as the
+/// matches that one node carries, in the order the report lists them.
+///
+/// This is the one place a report's node list is decided, for every
+/// `outputFormat`: a form that reports one node per match yields one
+/// single-match group per finding, in the findings' own report order, and the
+/// per-advisory form yields one group per matched advisory.
+///
+/// The per-advisory groups are keyed by the matched ADVISORY — a vulnerability
+/// as it applies to one package, which is what one stored record is — so every
+/// match in a group shares the package the node names, and a vulnerability
+/// affecting two packages reports one node per package rather than one node
+/// naming whichever came first. The package is the advisory's whole coordinate,
+/// distribution included, so one vulnerability published for two distributions'
+/// builds of one name reports a node per distribution. The key also orders the
+/// nodes (by id, then by the package), so a repeat of this `@idempotent` scan
+/// answers the identical list.
+fn report_nodes(findings: &[Finding], form: InspectorForm) -> Vec<Vec<&Finding>> {
+    match form {
+        InspectorForm::PerMatch => findings.iter().map(|finding| vec![finding]).collect(),
+        InspectorForm::PerAdvisory => {
+            let mut by_advisory: BTreeMap<(&str, &str, &str, &str), Vec<&Finding>> =
+                BTreeMap::new();
+            for finding in findings {
+                let advisory = &finding.advisory;
+                by_advisory
+                    .entry((
+                        advisory.cve_id.as_str(),
+                        advisory.package_type.as_str(),
+                        advisory.distribution.as_deref().unwrap_or_default(),
+                        advisory.package_name.as_str(),
+                    ))
+                    .or_default()
+                    .push(finding);
+            }
+            by_advisory.into_values().collect()
+        }
+    }
+}
+
+/// The vulnerability ids the report for `output_format` LISTS, in the order it
+/// lists them — what [`crate::state::ScanRecord::finding_ids`] states.
+///
+/// Read off the same node grouping the report is rendered from
+/// ([`report_nodes`]), so the record describes the list the caller was actually
+/// answered for every modeled format rather than the match set behind it: one
+/// entry per reported node, naming the advisory that node reports. A form that
+/// reports one node per match therefore records one id per match, and the
+/// per-advisory form records one id per node — so the matches of one advisory,
+/// which share a node, are recorded once, and the node order the response
+/// enumerates is the order the record is in.
+fn reported_finding_ids(findings: &[Finding], output_format: OutputFormat) -> Vec<String> {
+    report_nodes(findings, InspectorForm::of(output_format))
+        .iter()
+        .filter_map(|matches| {
+            matches
+                .first()
+                .map(|finding| finding.advisory.cve_id.clone())
+        })
+        .collect()
+}
+
 /// The `vulnerablePackages[]` entry for one matched component.
 fn inspector_vulnerable_package(finding: &Finding) -> Value {
     let component = &finding.component;
@@ -2295,38 +2375,19 @@ fn inspector_report(
     summary: &ScanSummary,
     form: InspectorForm,
 ) -> Value {
+    // The node list is decided once, by the form, in [`report_nodes`] — the
+    // same grouping the recorded scan reads the ids it reports off — and this
+    // renders a node from each group.
+    let nodes = report_nodes(findings, form);
     let vulnerabilities: Vec<Value> = match form {
-        InspectorForm::PerMatch => findings.iter().map(inspector_finding).collect(),
-        InspectorForm::PerAdvisory => {
-            // Grouped by the matched ADVISORY — a vulnerability as it applies to
-            // one package, which is what one stored record is — so every match
-            // on a node shares the package the node names, and a vulnerability
-            // affecting two packages reports one node per package rather than
-            // one node naming whichever came first. The package is the
-            // advisory's whole coordinate, distribution included, so one
-            // vulnerability published for two distributions' builds of one name
-            // reports a node per distribution. The key also orders the nodes (by
-            // id, then by the package), so a repeat of this `@idempotent` scan
-            // answers the identical list.
-            let mut by_advisory: BTreeMap<(&str, &str, &str, &str), Vec<&Finding>> =
-                BTreeMap::new();
-            for finding in findings {
-                let advisory = &finding.advisory;
-                by_advisory
-                    .entry((
-                        advisory.cve_id.as_str(),
-                        advisory.package_type.as_str(),
-                        advisory.distribution.as_deref().unwrap_or_default(),
-                        advisory.package_name.as_str(),
-                    ))
-                    .or_default()
-                    .push(finding);
-            }
-            by_advisory
-                .values()
-                .filter_map(|matches| inspector_alt_vulnerability(matches))
-                .collect()
-        }
+        InspectorForm::PerMatch => nodes
+            .iter()
+            .filter_map(|matches| matches.first().map(|finding| inspector_finding(finding)))
+            .collect(),
+        InspectorForm::PerAdvisory => nodes
+            .iter()
+            .filter_map(|matches| inspector_alt_vulnerability(matches))
+            .collect(),
     };
 
     json!({
@@ -2518,10 +2579,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 output_format,
                 component_count: parsed.components.len(),
                 sbom_serial_number: serial_number,
-                finding_ids: findings
-                    .iter()
-                    .map(|f| f.advisory.cve_id.clone())
-                    .collect(),
+                // What the RESPONSE lists, which is what this member states:
+                // read off the node grouping the requested format's report is
+                // rendered from, so the record can never describe a different
+                // list from the one the caller was answered.
+                finding_ids: reported_finding_ids(&findings, output_format),
                 sbom_digest: digest.clone(),
             });
             (
@@ -2575,23 +2637,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     scanner_version: &scanner_version,
                 },
             )?,
-            OutputFormat::Inspector => inspector_report(
+            OutputFormat::Inspector | OutputFormat::InspectorAlt => inspector_report(
                 &scan_id,
                 &timestamp,
                 component_count,
                 &findings,
                 messages,
                 &summary,
-                InspectorForm::PerMatch,
-            ),
-            OutputFormat::InspectorAlt => inspector_report(
-                &scan_id,
-                &timestamp,
-                component_count,
-                &findings,
-                messages,
-                &summary,
-                InspectorForm::PerAdvisory,
+                InspectorForm::of(output_format),
             ),
         };
 
