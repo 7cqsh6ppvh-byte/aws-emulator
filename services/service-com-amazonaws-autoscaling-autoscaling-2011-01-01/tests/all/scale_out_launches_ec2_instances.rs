@@ -607,6 +607,14 @@ struct CapacityUnitRow {
     override_instance_type: Option<&'static str>,
     /// The `InstanceRequirements$VCpuCount` the override states instead, as `(min, max)`.
     required_vcpus: Option<(i32, i32)>,
+    /// The `InstanceRequirements$MemoryMiB` minimum stated beside that count, in MiB — the
+    /// floor a selected type's memory has to clear, which a memory BUDGET has to leave room
+    /// under for more than one instance to be needed. Unused by a row that names its type.
+    required_memory_mib: i32,
+    /// The `InstanceRequirements$BurstablePerformance` the override states, when it states
+    /// one: that member's own default is "excluded", so a row whose requirements are to admit
+    /// a burstable family says so (`included`).
+    burstable_performance: Option<&'static str>,
     /// The `InstanceRequirements$AllowedInstanceTypes` patterns, which may carry wild
     /// cards.
     allowed_instance_types: &'static [&'static str],
@@ -619,6 +627,11 @@ struct CapacityUnitRow {
 /// instances as that budget needs — and with `InstanceRequirements` instead of an
 /// `InstanceType`, the type it launches is one the requirements admit.
 ///
+/// "Amazon EC2 Auto Scaling supports `DesiredCapacityType` for attribute-based instance type
+/// selection only" (`CreateAutoScalingGroupType$DesiredCapacityType`), so every row that
+/// counts an instance ATTRIBUTE selects its type by attributes: a group counting in one of
+/// those units without `InstanceRequirements` is refused where it is configured.
+///
 /// Every expectation here is DERIVED from Amazon EC2's own published facts for the type the
 /// group actually launched ([`ec2::instance_type_record`], the service that owns instance
 /// types), so no row asserts a vCPU count or a memory size written out by hand.
@@ -630,6 +643,8 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             desired_capacity_type: None,
             override_instance_type: Some("m5.large"),
             required_vcpus: None,
+            required_memory_mib: 1_024,
+            burstable_performance: None,
             allowed_instance_types: &[],
             capacity: 2,
         },
@@ -638,9 +653,11 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             desired_capacity_type: Some(
                 autoscaling::state::instance_requirements::CAPACITY_TYPE_VCPU,
             ),
-            override_instance_type: Some("m5.large"),
-            required_vcpus: None,
-            allowed_instance_types: &[],
+            override_instance_type: None,
+            required_vcpus: Some((2, 2)),
+            required_memory_mib: 1_024,
+            burstable_performance: None,
+            allowed_instance_types: &["m5.*"],
             capacity: 4,
         },
         CapacityUnitRow {
@@ -648,9 +665,11 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             desired_capacity_type: Some(
                 autoscaling::state::instance_requirements::CAPACITY_TYPE_VCPU,
             ),
-            override_instance_type: Some("m5.large"),
-            required_vcpus: None,
-            allowed_instance_types: &[],
+            override_instance_type: None,
+            required_vcpus: Some((2, 2)),
+            required_memory_mib: 1_024,
+            burstable_performance: None,
+            allowed_instance_types: &["m5.*"],
             capacity: 5,
         },
         CapacityUnitRow {
@@ -660,6 +679,8 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             ),
             override_instance_type: None,
             required_vcpus: Some((2, 2)),
+            required_memory_mib: 1_024,
+            burstable_performance: None,
             allowed_instance_types: &["c5.*", "m5.*"],
             capacity: 4,
         },
@@ -670,6 +691,8 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             ),
             override_instance_type: None,
             required_vcpus: Some((4, 4)),
+            required_memory_mib: 1_024,
+            burstable_performance: None,
             allowed_instance_types: &["c5.*"],
             capacity: 8,
         },
@@ -678,9 +701,13 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             desired_capacity_type: Some(
                 autoscaling::state::instance_requirements::CAPACITY_TYPE_MEMORY_MIB,
             ),
-            override_instance_type: Some("t3.nano"),
-            required_vcpus: None,
-            allowed_instance_types: &[],
+            override_instance_type: None,
+            // The smallest burstable size of the family, whose memory a budget of a thousand
+            // MiB needs more than one of.
+            required_vcpus: Some((2, 2)),
+            required_memory_mib: 512,
+            // That family is burstable, and the member's own default excludes those.
+            burstable_performance: Some("included"),            allowed_instance_types: &["t3.*"],
             capacity: 1_000,
         },
     ];
@@ -735,7 +762,13 @@ async fn a_groups_capacity_is_counted_in_the_unit_its_desired_capacity_type_name
             ));
             params.push(p(
                 "MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceRequirements.MemoryMiB.Min",
-                "1024",
+                row.required_memory_mib.to_string(),
+            ));
+        }
+        if let Some(burstable) = row.burstable_performance {
+            params.push(p(
+                "MixedInstancesPolicy.LaunchTemplate.Overrides.member.1.InstanceRequirements.BurstablePerformance",
+                burstable,
             ));
         }
         for (position, pattern) in row.allowed_instance_types.iter().enumerate() {

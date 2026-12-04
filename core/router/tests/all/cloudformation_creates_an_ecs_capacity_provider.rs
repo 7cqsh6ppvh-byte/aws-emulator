@@ -252,7 +252,7 @@ const TEMPLATE: &str = concat!(
     "    Type: AWS::EC2::LaunchTemplate\n",
     "    Properties:\n",
     "      LaunchTemplateData:\n",
-    "        ImageId: ami-00000000000000079\n",
+    "        ImageId: ami-00000000000000001\n",
     "        InstanceType: t3.micro\n",
     "  Asg:\n",
     "    Type: AWS::AutoScaling::AutoScalingGroup\n",

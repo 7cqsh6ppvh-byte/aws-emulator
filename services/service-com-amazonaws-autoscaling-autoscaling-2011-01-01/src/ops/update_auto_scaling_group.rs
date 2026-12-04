@@ -347,6 +347,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  request",
             ));
         }
+        // WHICH launch source this update designates for the group, decided from the request's
+        // MEMBERS before any of their values is resolved against the account's own state,
+        // exactly as the create decides it
+        // ([`crate::state::group_configuration::launch_source_error`]): a group launches from
+        // one source, so an update designating several is told to remove one rather than told
+        // that a launch configuration it also named does not exist. An update designating NONE
+        // leaves the group launching from the source it already has, which is why this
+        // operation's rule is about designating several
+        // ([`crate::state::group_configuration::LaunchSource::Changed`]).
+        if let Some(refusal) = crate::state::group_configuration::launch_source_error(
+            crate::state::group_configuration::LaunchSource::Changed,
+            None,
+            input.launch_configuration_name.as_deref(),
+            input.launch_template.as_ref(),
+            input.mixed_instances_policy.as_ref(),
+        ) {
+            return Err(refusal);
+        }
         // The zones an update MOVES the group to are resolved against Amazon EC2's own
         // catalog for the signed Region exactly as the create resolves the ones it is given:
         // a zone the Region does not have is a placement no instance could be launched into.
@@ -631,6 +649,45 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(refusal);
             }
+        }
+        // And the AMI the version it launches from names has to be one that type can run,
+        // exactly as it must when the group is created: an update pointing the group at a
+        // pairing of another architecture would leave it unable to launch anything
+        // ([`crate::state::group_configuration::launch_template_architecture_error`]). Asked of
+        // the configuration the update LEAVES the group with, for the reason the rule above is,
+        // and before anything is written, so a refused update leaves the group exactly as it
+        // was.
+        if input.launch_template.is_some() || input.mixed_instances_policy.is_some() {
+            if let Some(refusal) =
+                crate::state::group_configuration::launch_template_architecture_error(
+                    &*self.engine,
+                    input.launch_template.as_ref().or(held_template.as_ref()),
+                    input
+                        .mixed_instances_policy
+                        .as_ref()
+                        .or(held_policy.as_ref()),
+                )
+            {
+                return Err(refusal);
+            }
+        }
+        // And the unit the group's capacity is counted in has to be one its launch source can
+        // be counted in, exactly as it must when the group is created: a unit naming an
+        // instance ATTRIBUTE is counted from the attributes the service selects the group's
+        // types by ([`crate::state::group_configuration::attribute_based_capacity_type_error`]).
+        // Asked of the configuration the update leaves the group with, so an update that states
+        // the unit for a group whose mixed instances policy already carries the requirements is
+        // served.
+        if let Some(refusal) =
+            crate::state::group_configuration::attribute_based_capacity_type_error(
+                input.desired_capacity_type.as_deref(),
+                input
+                    .mixed_instances_policy
+                    .as_ref()
+                    .or(held_policy.as_ref()),
+            )
+        {
+            return Err(refusal);
         }
         // The group's subnets and the security groups its launch template names must sit in
         // ONE VPC, exactly as they must when the group is created: an instance of the group

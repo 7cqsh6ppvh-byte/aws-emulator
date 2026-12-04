@@ -198,7 +198,7 @@
 use super::types::*;
 use crate::state::{
     self, NodegroupRecord, CUSTOM_AMI_TYPE, DEFAULT_AMI_TYPE, DEFAULT_CAPACITY_TYPE,
-    DEFAULT_INSTANCE_TYPE, DEFAULT_MAX_UNAVAILABLE, DEFAULT_SCALING_DESIRED_SIZE,
+    DEFAULT_MAX_UNAVAILABLE, DEFAULT_SCALING_DESIRED_SIZE,
     DEFAULT_SCALING_MAX_SIZE, DEFAULT_SCALING_MIN_SIZE, MAX_INSTANCE_TYPES,
     MAX_NODEGROUPS_PER_CLUSTER, MAX_STORED_NODEGROUPS, MAX_TAINTS_PER_NODEGROUP,
     MIN_DISK_SIZE_GIB, NODEGROUP_ACTIVATION_DELAY, STATUS_CREATING,
@@ -815,8 +815,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let instance_types = match input.instance_types.clone() {
             Some(types) if !types.is_empty() => Some(types),
             // "If you don't specify an instance type in a launch template or for
-            // instanceTypes, then t3.medium is used, by default."
-            _ if !deployed_with_launch_template => Some(vec![DEFAULT_INSTANCE_TYPE.to_string()]),
+            // instanceTypes, then t3.medium is used, by default" — taken for the
+            // ARCHITECTURE the node group's AMI type runs, because a node boots that
+            // AMI on that type ([`state::default_instance_type`]).
+            _ if !deployed_with_launch_template => {
+                Some(vec![state::default_instance_type(&ami_type).to_string()])
+            }
             _ => None,
         };
 

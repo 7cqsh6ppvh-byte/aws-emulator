@@ -2342,7 +2342,10 @@ async fn members_outside_their_documented_value_sets_are_refused() {
     let router = router_with(engine.clone());
 
     // (case, the member, the value, accepted) — the accepted rows are drawn from
-    // the model's own value lists, including entries the issue never cited.
+    // the model's own value lists, including entries the issue never cited. The units
+    // `DesiredCapacityType` lists for attribute-based selection carry a rule of their own —
+    // they need a mixed instances policy stating `InstanceRequirements` — so they are held to
+    // in the suite that drives that rule, and only the value-set row stays here.
     let cases = [
         ("a health check type the model lists", "HealthCheckType", "EBS", true),
         ("another one the model lists", "HealthCheckType", "VPC_LATTICE", true),
@@ -2371,8 +2374,6 @@ async fn members_outside_their_documented_value_sets_are_refused() {
             "Oldest",
             false,
         ),
-        ("a capacity unit the model lists", "DesiredCapacityType", "vcpu", true),
-        ("another unit the model lists", "DesiredCapacityType", "memory-mib", true),
         ("a capacity unit nothing lists", "DesiredCapacityType", "gigabytes", false),
     ];
 

@@ -30,8 +30,10 @@ use service_com_amazonaws_ec2_amazonec2 as ec2_service;
 
 use crate::support::{borrowed, ec2_query, p, query, tag_value, xml_unescape};
 
-/// The image and instance type every launch template in this suite carries.
-const IMAGE_ID: &str = "ami-00000000000000051";
+/// The image and instance type every launch template in this suite carries: one of the
+/// account's own published AMIs and a type built for the architecture that AMI is — a group is
+/// configured only against a launch source whose AMI and instance type agree.
+const IMAGE_ID: &str = "ami-00000000000000031";
 const INSTANCE_TYPE: &str = "t3.micro";
 
 /// A security group name both VPCs of this suite hold a group under, and one only the other

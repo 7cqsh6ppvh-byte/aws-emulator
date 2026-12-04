@@ -908,16 +908,25 @@ fn resolvable_ssm_parameter(engine: &Arc<engine::InMemoryEngine>) -> String {
         .expect("the account's image catalogue publishes at least one parameter")
 }
 
-/// An AMI of the account's own Amazon EC2 catalogue, for the control template.
+/// An AMI of the account's own Amazon EC2 catalogue, for the control template: one built for
+/// the architecture the type those templates name RUNS, because a group is configured only
+/// against a launch source whose AMI and instance type agree.
 fn catalogued_image_id(engine: &Arc<engine::InMemoryEngine>) -> String {
+    let architecture = ec2::architecture_for(crate::support::SEEDED_INSTANCE_TYPE);
     let state = ec2::service_state(&**engine).expect("the EC2 store is mounted on this engine");
     let store = state.lock();
     store
         .public_ssm_parameter_image_ids(engine::emulator_account_id())
         .values()
-        .next()
+        .find(|image_id| {
+            store
+                .images
+                .get(*image_id)
+                .and_then(|image| image.architecture.as_deref())
+                == Some(architecture.as_str())
+        })
         .cloned()
-        .expect("the account's image catalogue publishes at least one image")
+        .expect("the account's image catalogue publishes an image of that architecture")
 }
 
 /// Create one Amazon EC2 launch template over the wire, with the image id given.

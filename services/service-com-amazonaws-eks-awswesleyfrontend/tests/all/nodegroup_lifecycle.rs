@@ -13,11 +13,12 @@
 //! one in `tests/all/wire.rs` — reused rather than written again.
 
 use service_com_amazonaws_eks_awswesleyfrontend::state::{
-    service_state, DEFAULT_AMI_TYPE, DEFAULT_CAPACITY_TYPE, DEFAULT_DISK_SIZE_GIB,
-    DEFAULT_INSTANCE_TYPE, DEFAULT_MAX_UNAVAILABLE, DEFAULT_SCALING_DESIRED_SIZE,
-    DEFAULT_SCALING_MAX_SIZE, DEFAULT_SCALING_MIN_SIZE, DEFAULT_WINDOWS_DISK_SIZE_GIB,
-    DESIRED_SIZE_ABOVE_MAX_SIZE_MESSAGE, DISK_SIZE_MUST_BE_POSITIVE_MESSAGE, MAX_INSTANCE_TYPES,
-    MAX_NODEGROUPS_PER_CLUSTER, MIN_DISK_SIZE_GIB, MIN_SIZE_ABOVE_DESIRED_SIZE_MESSAGE,
+    service_state, DEFAULT_AMI_TYPE, DEFAULT_ARM_INSTANCE_TYPE, DEFAULT_CAPACITY_TYPE,
+    DEFAULT_DISK_SIZE_GIB, DEFAULT_INSTANCE_TYPE, DEFAULT_MAX_UNAVAILABLE,
+    DEFAULT_SCALING_DESIRED_SIZE, DEFAULT_SCALING_MAX_SIZE, DEFAULT_SCALING_MIN_SIZE,
+    DEFAULT_WINDOWS_DISK_SIZE_GIB, DESIRED_SIZE_ABOVE_MAX_SIZE_MESSAGE,
+    DISK_SIZE_MUST_BE_POSITIVE_MESSAGE, MAX_INSTANCE_TYPES, MAX_NODEGROUPS_PER_CLUSTER,
+    MIN_DISK_SIZE_GIB, MIN_SIZE_ABOVE_DESIRED_SIZE_MESSAGE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -380,7 +381,10 @@ async fn unspecified_members_take_their_documented_defaults() {
             }),
             "BOTTLEROCKET_ARM_64",
             serde_json::json!(DEFAULT_DISK_SIZE_GIB),
-            serde_json::json!([DEFAULT_INSTANCE_TYPE]),
+            // An AMI type that runs 64-bit Arm nodes defaults to the Arm member of the
+            // burstable family the documented default names: a node boots its AMI on the
+            // type the group launches as, so the two agree.
+            serde_json::json!([DEFAULT_ARM_INSTANCE_TYPE]),
         ),
         (
             "a Windows AMI family, which takes the Windows disk default",

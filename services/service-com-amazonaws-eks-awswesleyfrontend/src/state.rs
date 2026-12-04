@@ -789,6 +789,32 @@ pub const NODEGROUP_DELETION_DELAY: Duration = CLUSTER_DELETION_DELAY;
 /// (`CreateNodegroupRequest$instanceTypes`).
 pub const DEFAULT_INSTANCE_TYPE: &str = "t3.medium";
 
+/// The same default for a node group whose AMI type runs 64-bit Arm nodes: the
+/// member of that family and size built for that architecture.
+///
+/// A node of the group boots the image its `amiType` names and runs it on the
+/// instance type the group launches as, so the two have to be built for ONE
+/// processor architecture — an Auto Scaling group is configured only against a
+/// launch source whose AMI and instance type agree. The documented default names
+/// an x86 type, so the default for an Arm AMI type is the Arm member of the same
+/// burstable family.
+pub const DEFAULT_ARM_INSTANCE_TYPE: &str = "t4g.medium";
+
+/// The instance type a node group with `ami_type` gets when nothing names one.
+///
+/// Every published AMI type carries its architecture in its own name
+/// (`smithy_query(query="shape",shape="AMITypes")`): one naming `ARM` runs 64-bit
+/// Arm nodes, so it defaults to [`DEFAULT_ARM_INSTANCE_TYPE`]; every other one
+/// runs 64-bit x86 and defaults to [`DEFAULT_INSTANCE_TYPE`].
+#[must_use]
+pub fn default_instance_type(ami_type: &str) -> &'static str {
+    if ami_type.contains("ARM") {
+        DEFAULT_ARM_INSTANCE_TYPE
+    } else {
+        DEFAULT_INSTANCE_TYPE
+    }
+}
+
 /// The number of `instanceTypes` one node group may name: "you can specify 0-20
 /// instance types for `instanceTypes`" (`CreateNodegroupRequest$instanceTypes`).
 pub const MAX_INSTANCE_TYPES: usize = 20;

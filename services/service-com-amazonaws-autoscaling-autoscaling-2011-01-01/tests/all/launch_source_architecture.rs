@@ -9,6 +9,12 @@
 //! instance at all, and the `DesiredCapacity` that was asked for stands unmet. A pair whose
 //! architectures agree launches the instance and the activity is `Successful`.
 //!
+//! The mismatch each row tests arrives as a LATER VERSION of the launch template the group
+//! floats on: a request that CONFIGURES a group against a pair whose architectures disagree is
+//! refused outright, so the only way a group comes to launch from such a pair is the version
+//! `$Latest` names changing under it — which is what a launch resolves at the instant it is
+//! made.
+//!
 //! The rows span what the rule generalises over: which side is 64-bit Arm and which is 64-bit
 //! x86, and the 32-bit AMIs that only some instance types still run — the same AMI
 //! architecture is launchable on one type and refused on another, so no row is keyed to one
@@ -114,6 +120,47 @@ async fn register_image(
     image_id
 }
 
+/// An instance type that RUNS an AMI of `architecture`, for the version a group is created
+/// against: a group is configured against a launch source whose pair agrees, so the mismatch a
+/// row tests arrives as a later version of the same template.
+///
+/// SOURCE: the model's own `ArchitectureValues` and the types the EC2 User Guide lists per
+/// architecture — the previous-generation burstable sizes are the ones that still run a 32-bit
+/// AMI.
+fn agreeing_instance_type(architecture: &str) -> &'static str {
+    match architecture {
+        "arm64" => "t4g.micro",
+        "i386" => "t2.micro",
+        _ => "t3.micro",
+    }
+}
+
+/// Add one version to a launch template, naming `image_id` and `instance_type`, over Amazon
+/// EC2's own wire — the version the group's `$Latest` then names.
+async fn create_template_version(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    image_id: &str,
+    instance_type: &str,
+) {
+    let (status, body) = ec2_query(
+        router,
+        "CreateLaunchTemplateVersion",
+        &[
+            p("LaunchTemplateName", name),
+            p("LaunchTemplateData.ImageId", image_id),
+            p("LaunchTemplateData.InstanceType", instance_type),
+        ],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateLaunchTemplateVersion for {name:?} expected 200, got {status}: \
+         {body}"
+    );
+}
+
 /// Create one launch template naming `image_id` and `instance_type`, over Amazon EC2's own
 /// wire.
 async fn create_launch_template(
@@ -148,6 +195,9 @@ async fn create_group(router: &MultiServiceRouter, case: &str, group: &str, temp
         p("DesiredCapacity", "0"),
         p("AvailabilityZones.member.1", zone()),
         p("LaunchTemplate.LaunchTemplateName", template),
+        // The group floats on the template's newest version, so each launch reads whichever
+        // version that word names at the instant it is made.
+        p("LaunchTemplate.Version", "$Latest"),
     ];
     let (status, body) = query(router, "CreateAutoScalingGroup", &borrowed(&params)).await;
     assert_eq!(
@@ -314,8 +364,19 @@ async fn a_launch_is_made_only_where_the_ami_and_the_instance_type_agree() {
         let image_name = format!("{}-image", row.group);
         let image_id = register_image(&router, case, &image_name, row.image_architecture).await;
         let template = format!("{}-template", row.group);
-        create_launch_template(&router, case, &template, &image_id, row.instance_type).await;
+        // The group is configured against a version whose pair AGREES, which is the only
+        // configuration a create accepts; the row's pair arrives as the next version, the one
+        // the group's `$Latest` then names.
+        create_launch_template(
+            &router,
+            case,
+            &template,
+            &image_id,
+            agreeing_instance_type(row.image_architecture),
+        )
+        .await;
         create_group(&router, case, row.group, &template).await;
+        create_template_version(&router, case, &template, &image_id, row.instance_type).await;
         ask_for_one_instance(&router, case, row.group).await;
 
         let outcome = settled_activity(&router, case, row.group).await;
@@ -382,8 +443,25 @@ async fn the_capacity_a_refused_launch_left_owed_is_placed_once_the_source_agree
     let (router, _engine) = emulator();
     let group = "arch-repointed";
     let image_id = register_image(&router, case, "arch-repointed-image", "arm64").await;
-    create_launch_template(&router, case, "arch-repointed-mismatched", &image_id, "m5.large").await;
+    // Configured against a version whose pair agrees, then moved under the group by a newer
+    // version that pairs the same AMI with a 64-bit x86 type.
+    create_launch_template(
+        &router,
+        case,
+        "arch-repointed-mismatched",
+        &image_id,
+        "t4g.micro",
+    )
+    .await;
     create_group(&router, case, group, "arch-repointed-mismatched").await;
+    create_template_version(
+        &router,
+        case,
+        "arch-repointed-mismatched",
+        &image_id,
+        "m5.large",
+    )
+    .await;
     ask_for_one_instance(&router, case, group).await;
 
     let refused = settled_activity(&router, case, group).await;

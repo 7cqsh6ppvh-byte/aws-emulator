@@ -64,6 +64,53 @@ pub const ONE_LAUNCH_SOURCE_MESSAGE: &str = "Valid requests must contain either 
                                              LaunchConfigurationName, InstanceId or \
                                              MixedInstancesPolicy parameter.";
 
+/// The same sentence over the launch-source members of an operation whose input carries NO
+/// `InstanceId`.
+///
+/// The rule is about the launch-source members the REQUEST could have stated, so the sentence
+/// names the ones that operation has: `UpdateAutoScalingGroup` takes `LaunchTemplate`,
+/// `LaunchConfigurationName` and `MixedInstancesPolicy` and no `InstanceId`
+/// (`smithy_query(query="operation",operation="UpdateAutoScalingGroup")`), so its sentence
+/// names those three. Fixed text with no variable part, for the reason
+/// [`ONE_LAUNCH_SOURCE_MESSAGE`] has none — in particular it names no resource, so a request
+/// designating two sources is never answered a sentence about one of the values it named.
+pub const ONE_LAUNCH_SOURCE_WITHOUT_INSTANCE_MESSAGE: &str =
+    "Valid requests must contain either LaunchTemplate, LaunchConfigurationName or \
+     MixedInstancesPolicy parameter.";
+
+/// Which launch-source members an operation's input carries, and whether a request of it has
+/// to designate one — the two things the launch-source rule differs in between the operations
+/// that write a group's launch source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchSource {
+    /// `CreateAutoScalingGroup`, which also carries `InstanceId`: the group it creates
+    /// launches from something, so a request designating no source describes no group.
+    Created,
+    /// `UpdateAutoScalingGroup`, which carries no `InstanceId`: a request designating no
+    /// launch source leaves the group launching from the source it already has, so only
+    /// designating SEVERAL is a request that cannot be carried out.
+    Changed,
+}
+
+impl LaunchSource {
+    /// The sentence the service answers the launch-source rule with for this operation.
+    #[must_use]
+    pub fn one_source_message(self) -> &'static str {
+        match self {
+            Self::Created => ONE_LAUNCH_SOURCE_MESSAGE,
+            Self::Changed => ONE_LAUNCH_SOURCE_WITHOUT_INSTANCE_MESSAGE,
+        }
+    }
+
+    /// Whether a request of this operation designating `stated` launch sources is refused.
+    fn refuses(self, stated: usize) -> bool {
+        match self {
+            Self::Created => stated != 1,
+            Self::Changed => stated > 1,
+        }
+    }
+}
+
 /// What Amazon EC2 Auto Scaling answers a request that states one healthy-percentage
 /// threshold and not the other.
 ///
@@ -202,18 +249,21 @@ pub fn unknown_availability_zone_error<E>(
     ))
 }
 
-/// Whether a request names exactly ONE launch source, and the refusal when it does not.
+/// Whether a request DESIGNATES one launch source, and the refusal when it does not.
 ///
 /// "Valid requests must contain either LaunchTemplate, LaunchConfigurationName, InstanceId or
-/// MixedInstancesPolicy parameter": the four members are alternative ways of saying what a
-/// group launches from, so a group has exactly one launch source and a request names exactly
-/// one member for it. A request naming none cannot describe a group, and one naming several
-/// describes two groups.
+/// MixedInstancesPolicy parameter": the members are alternative ways of saying what a group
+/// launches from, so a group has exactly one launch source and a request designates at most
+/// one member for it — a request designating several describes two groups, and one designating
+/// none describes no group where the operation has to be told what the group launches from
+/// ([`LaunchSource`], which also decides which members the sentence names).
 ///
 /// Decided from the members ALONE, which is why it is answered before any of their values is
-/// resolved: a request naming two launch sources is refused for naming two, and the caller is
-/// told to remove one rather than to go and create the launch configuration it also named.
+/// resolved against the account's own state: a request designating two launch sources is
+/// refused for designating two, and the caller is told to remove one rather than told that a
+/// launch configuration it also named does not exist.
 pub fn launch_source_error<E>(
+    designation: LaunchSource,
     instance_id: Option<&str>,
     launch_configuration_name: Option<&str>,
     launch_template: Option<&LaunchTemplateSpecification>,
@@ -228,7 +278,9 @@ pub fn launch_source_error<E>(
     .into_iter()
     .filter(|stated| *stated)
     .count();
-    (stated != 1).then(|| Scaffolded::validation_error(ONE_LAUNCH_SOURCE_MESSAGE))
+    designation
+        .refuses(stated)
+        .then(|| Scaffolded::validation_error(designation.one_source_message()))
 }
 
 /// What Amazon EC2 Auto Scaling answers a launch-template specification that does not name
@@ -692,6 +744,168 @@ fn policy_states_instance_types(mixed_instances_policy: Option<&MixedInstancesPo
                 .is_some_and(|instance_type| !instance_type.trim().is_empty())
                 || entry.instance_requirements.is_some()
         })
+}
+
+/// The refusal for a launch source whose launch-template version names an AMI the instance
+/// type that version's launches would be made as cannot run, or `None` when every pairing the
+/// launch source states could be launched.
+///
+/// An instance runs the machine code of ONE processor architecture, so an AMI built for
+/// another architecture cannot boot on it: Amazon EC2 Auto Scaling reads the version a group
+/// would launch from when the group is CONFIGURED and refuses a request pointing it at a
+/// pairing no launch could be made from, which is why no group is stored for it and the name
+/// the request asked for stays free. The verdict is the owning service's own — Amazon EC2 owns
+/// the images and the instance types and states the mismatch in its own words
+/// ([`ec2::ComAmazonawsEc2Amazonec2State::launch_architecture_mismatch`], the one wording of it
+/// in this emulator, which the launches of that service and of this one are also judged by) —
+/// after this service's preamble for a launch source it cannot use
+/// ([`INVALID_LAUNCH_SOURCE`]): the same two-part sentence an instance profile that does not
+/// resolve is reported with ([`super::iam_instance_profiles`]).
+///
+/// The pairings weighed are the ones a launch of the group would send Amazon EC2
+/// ([`architecture_pairings`]), so a request refused here and a launch that would be refused
+/// are never judged on different parameters.
+///
+/// Asked AFTER [`unlaunchable_launch_template_error`] and
+/// [`launch_template_instance_type_error`]: a version naming no image, naming a type nothing
+/// offers, or naming no type at all is reported for that, since there is then no pair to weigh.
+/// `None` covers a version the account does not hold, an image the account's Amazon EC2 store
+/// holds no record of and an engine carrying no Amazon EC2 store at all: a refusal has to be
+/// grounded in what that service answered, never assumed.
+pub fn launch_template_architecture_error<Eng: Send + Sync + 'static, E>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    let pairings = architecture_pairings(engine, launch_template, mixed_instances_policy);
+    if pairings.is_empty() {
+        return None;
+    }
+    let state = ec2::service_state(engine)?;
+    let mismatch = {
+        let store = state.lock();
+        pairings.into_iter().find_map(|(image_id, instance_type)| {
+            store.launch_architecture_mismatch(&image_id, &instance_type)
+        })?
+    };
+    Some(Scaffolded::validation_error(format!(
+        "{INVALID_LAUNCH_SOURCE} {mismatch}"
+    )))
+}
+
+/// Every `(AMI, instance type)` pairing a launch of the group this launch source configures
+/// would be made from, in the order the request states them.
+///
+/// A launch is made from ONE launch-template version and as ONE instance type, and the launch
+/// source says which: the group's own `LaunchTemplate` launches as the type its version names,
+/// while a mixed instances policy spreads its capacity over its overrides — each override
+/// launching as the type it names, from the launch template it names itself when it carries one
+/// ("some instance types might require a launch template with a different AMI",
+/// `LaunchTemplateOverrides$LaunchTemplateSpecification`) and from the policy's own template
+/// otherwise. So an override naming its own template is weighed against THAT template's image
+/// and never against another's.
+///
+/// An override that states `InstanceRequirements` instead of a type contributes no pairing: the
+/// type is then the service's to select from the attributes, not a type the request named, and
+/// which architectures those attributes admit is the selection's own question
+/// ([`super::instance_requirements`]).
+fn architecture_pairings<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    launch_template: Option<&LaunchTemplateSpecification>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Vec<(String, String)> {
+    // (the specification the launch would read, the type the request states for that launch).
+    let mut launches: Vec<(&LaunchTemplateSpecification, Option<&str>)> = Vec::new();
+    if let Some(specification) = launch_template {
+        launches.push((specification, None));
+    }
+    if let Some(template) = mixed_instances_policy.and_then(|policy| policy.launch_template.as_ref())
+    {
+        let policy_specification = template.launch_template_specification.as_ref();
+        let overrides = template.overrides.as_deref().unwrap_or_default();
+        // A policy that spreads its capacity over no override launches as the type its own
+        // template names, exactly as a group launching from a template alone does.
+        if overrides.is_empty() {
+            if let Some(specification) = policy_specification {
+                launches.push((specification, None));
+            }
+        }
+        for entry in overrides {
+            let Some(specification) = entry
+                .launch_template_specification
+                .as_ref()
+                .or(policy_specification)
+            else {
+                continue;
+            };
+            launches.push((specification, entry.instance_type.as_deref()));
+        }
+    }
+    launches
+        .into_iter()
+        .filter_map(|(specification, stated_type)| {
+            let data = super::ec2_instances::launch_template_data(engine, specification)?;
+            let image_id = data
+                .image_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|image_id| !image_id.is_empty())?;
+            let instance_type = stated_type
+                .or(data.instance_type.as_deref())
+                .map(str::trim)
+                .filter(|instance_type| !instance_type.is_empty())?;
+            Some((image_id.to_string(), instance_type.to_string()))
+        })
+        .collect()
+}
+
+/// What Amazon EC2 Auto Scaling answers a request counting a group's capacity in a unit that
+/// only an attribute-based launch source can be counted in.
+///
+/// "Amazon EC2 Auto Scaling supports `DesiredCapacityType` for attribute-based instance type
+/// selection only"
+/// (`smithy_query(query="doc",shape="CreateAutoScalingGroupType",member="DesiredCapacityType")`):
+/// a unit other than the instance itself counts an ATTRIBUTE of the instances a group holds,
+/// and a group states the attributes it selects its types by in the `InstanceRequirements` of
+/// its mixed instances policy — so a group that names its types outright has no attributes to
+/// count its capacity in. The unit the request stated is the sentence's one variable part; the
+/// rest states the rule and the change the caller has to make.
+#[must_use]
+pub fn attribute_based_capacity_type_message(desired_capacity_type: &str) -> String {
+    format!(
+        "The DesiredCapacityType {desired_capacity_type} is only allowed in mixed instances \
+         groups containing InstanceRequirements. Please include a MixedInstancesPolicy with \
+         InstanceRequirements for your group and try again."
+    )
+}
+
+/// The refusal for a request counting a group's capacity in a unit its launch source cannot be
+/// counted in, or `None` when the unit is one the group's configuration supports.
+///
+/// The units that count an instance ATTRIBUTE ([`super::instance_requirements::capacity_units`]
+/// reads the same two) are the ones the rule holds over: a group counted in them fulfils its
+/// `DesiredCapacity` with the vCPUs or the memory of the instances it launches, which the
+/// service can only choose by attributes. `units` — the documented default, "which translates
+/// into number of instances" — counts the instances themselves, so every group may be counted
+/// in it.
+///
+/// Decided from the request's MEMBERS against the configuration it leaves the group with, so it
+/// is answered before anything is stored and a refused request leaves the group exactly as it
+/// was. A request stating no unit at all states nothing to refuse.
+pub fn attribute_based_capacity_type_error<E>(
+    desired_capacity_type: Option<&str>,
+    mixed_instances_policy: Option<&MixedInstancesPolicy>,
+) -> Option<Scaffolded<E>> {
+    let desired_capacity_type = desired_capacity_type?;
+    if !super::instance_requirements::counts_an_instance_attribute(desired_capacity_type) {
+        return None;
+    }
+    if mixed_instances_policy.is_some_and(super::instance_requirements::states_requirements) {
+        return None;
+    }
+    Some(Scaffolded::validation_error(
+        attribute_based_capacity_type_message(desired_capacity_type),
+    ))
 }
 
 /// What Amazon EC2 Auto Scaling answers a launch source whose `Version` is a word that names
@@ -1357,10 +1571,18 @@ pub fn force_delete_retention_error<E>() -> Scaffolded<E> {
 mod tests {
     use super::*;
 
-    /// One row of the launch-source table: the case, whether the request names an instance,
-    /// a launch configuration, a launch template and a mixed instances policy, and whether
-    /// it is refused.
-    type LaunchSourceRow = (&'static str, bool, bool, bool, bool, bool);
+    /// One row of the launch-source table: the case, the operation's launch-source members,
+    /// whether the request names an instance, a launch configuration, a launch template and a
+    /// mixed instances policy, and the sentence it is refused with.
+    type LaunchSourceRow = (
+        &'static str,
+        LaunchSource,
+        bool,
+        bool,
+        bool,
+        bool,
+        Option<&'static str>,
+    );
 
     /// One row of the threshold table: the case, `MinHealthyPercentage`,
     /// `MaxHealthyPercentage`, and the refusal expected of the pair.
@@ -1379,8 +1601,8 @@ mod tests {
         }
     }
 
-    /// RULE: a request names exactly one launch source; naming none and naming several are
-    /// the same refusal, and it is the one AWS states.
+    /// RULE: a request designates at most one launch source, and the operation it is made of
+    /// decides whether it has to designate one and which members the refusal names.
     #[test]
     fn exactly_one_launch_source_is_accepted() {
         let template = LaunchTemplateSpecification {
@@ -1388,37 +1610,177 @@ mod tests {
             ..LaunchTemplateSpecification::default()
         };
         let policy = MixedInstancesPolicy::default();
-        // (case, instance id, launch configuration, launch template, mixed instances policy,
-        //  whether the request is refused)
+        // (case, the operation's members, instance id, launch configuration, launch template,
+        //  mixed instances policy, the sentence the request is refused with)
         let rows: &[LaunchSourceRow] = &[
-            ("no launch source at all", false, false, false, false, true),
-            ("a launch template alone", false, false, true, false, false),
-            ("a launch configuration alone", false, true, false, false, false),
-            ("a mixed instances policy alone", false, false, false, true, false),
-            ("an instance alone", true, false, false, false, false),
-            ("a launch template and a configuration", false, true, true, false, true),
-            ("a launch template and a policy", false, false, true, true, true),
-            ("an instance and a launch template", true, false, true, false, true),
-            ("all four", true, true, true, true, true),
+            (
+                "a create naming no launch source at all",
+                LaunchSource::Created,
+                false,
+                false,
+                false,
+                false,
+                Some(ONE_LAUNCH_SOURCE_MESSAGE),
+            ),
+            (
+                "a create naming a launch template alone",
+                LaunchSource::Created,
+                false,
+                false,
+                true,
+                false,
+                None,
+            ),
+            (
+                "a create naming a launch configuration alone",
+                LaunchSource::Created,
+                false,
+                true,
+                false,
+                false,
+                None,
+            ),
+            (
+                "a create naming a mixed instances policy alone",
+                LaunchSource::Created,
+                false,
+                false,
+                false,
+                true,
+                None,
+            ),
+            (
+                "a create naming an instance alone",
+                LaunchSource::Created,
+                true,
+                false,
+                false,
+                false,
+                None,
+            ),
+            (
+                "a create naming a launch template and a configuration",
+                LaunchSource::Created,
+                false,
+                true,
+                true,
+                false,
+                Some(ONE_LAUNCH_SOURCE_MESSAGE),
+            ),
+            (
+                "a create naming a launch template and a policy",
+                LaunchSource::Created,
+                false,
+                false,
+                true,
+                true,
+                Some(ONE_LAUNCH_SOURCE_MESSAGE),
+            ),
+            (
+                "a create naming an instance and a launch template",
+                LaunchSource::Created,
+                true,
+                false,
+                true,
+                false,
+                Some(ONE_LAUNCH_SOURCE_MESSAGE),
+            ),
+            (
+                "a create naming all four",
+                LaunchSource::Created,
+                true,
+                true,
+                true,
+                true,
+                Some(ONE_LAUNCH_SOURCE_MESSAGE),
+            ),
+            (
+                "an update naming no launch source at all",
+                LaunchSource::Changed,
+                false,
+                false,
+                false,
+                false,
+                None,
+            ),
+            (
+                "an update naming a launch template alone",
+                LaunchSource::Changed,
+                false,
+                false,
+                true,
+                false,
+                None,
+            ),
+            (
+                "an update naming a launch configuration alone",
+                LaunchSource::Changed,
+                false,
+                true,
+                false,
+                false,
+                None,
+            ),
+            (
+                "an update naming a mixed instances policy alone",
+                LaunchSource::Changed,
+                false,
+                false,
+                false,
+                true,
+                None,
+            ),
+            (
+                "an update naming a configuration and a launch template",
+                LaunchSource::Changed,
+                false,
+                true,
+                true,
+                false,
+                Some(ONE_LAUNCH_SOURCE_WITHOUT_INSTANCE_MESSAGE),
+            ),
+            (
+                "an update naming a configuration and a policy",
+                LaunchSource::Changed,
+                false,
+                true,
+                false,
+                true,
+                Some(ONE_LAUNCH_SOURCE_WITHOUT_INSTANCE_MESSAGE),
+            ),
+            (
+                "an update naming all three",
+                LaunchSource::Changed,
+                false,
+                true,
+                true,
+                true,
+                Some(ONE_LAUNCH_SOURCE_WITHOUT_INSTANCE_MESSAGE),
+            ),
         ];
-        for (case, instance, configuration, launch_template, mixed, expected) in rows {
+        for (case, designation, instance, configuration, launch_template, mixed, expected) in rows {
             let error = launch_source_error::<()>(
+                *designation,
                 instance.then_some("i-0"),
                 configuration.then_some("lc"),
                 launch_template.then_some(&template),
                 mixed.then_some(&policy),
             );
-            assert_eq!(
-                error.is_some(),
-                *expected,
-                "case {case:?}: expected refused {expected}, got {error:?}"
-            );
-            if let Some(error) = error {
-                assert_eq!(
-                    refused(&error),
-                    ONE_LAUNCH_SOURCE_MESSAGE,
-                    "case {case:?}: expected the one-of sentence"
-                );
+            match expected {
+                Some(message) => {
+                    let error = error.unwrap_or_else(|| {
+                        panic!("case {case:?}: expected {message:?}, got no refusal")
+                    });
+                    assert_eq!(
+                        refused(&error),
+                        *message,
+                        "case {case:?}: expected the one-of sentence of this operation"
+                    );
+                }
+                None => assert!(
+                    error.is_none(),
+                    "case {case:?}: expected the request to be accepted, got {error:?}"
+                ),
             }
         }
     }

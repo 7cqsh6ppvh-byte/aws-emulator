@@ -85,6 +85,21 @@ const CPU_MANUFACTURER_AWS: &str = "amazon-web-services";
 /// The architecture prefix those processors carry, as Amazon EC2 publishes it.
 const ARM_ARCHITECTURE: &str = "arm64";
 
+/// Whether a `DesiredCapacityType` counts an ATTRIBUTE of the instances a group holds rather
+/// than the instances themselves.
+///
+/// [`CAPACITY_TYPE_VCPU`] and [`CAPACITY_TYPE_MEMORY_MIB`] name an attribute Amazon EC2
+/// publishes per instance type, so a group counted in one of them fulfils its
+/// `DesiredCapacity` with that attribute's total; [`CAPACITY_TYPE_UNITS`] — the documented
+/// default — counts the instances. THE ONE reading of that difference in this crate, so the
+/// capacity arithmetic below and the rule a request is taken against
+/// ([`super::group_configuration::attribute_based_capacity_type_error`]) can never disagree
+/// about which units are counted from an instance's attributes.
+#[must_use]
+pub fn counts_an_instance_attribute(desired_capacity_type: &str) -> bool {
+    desired_capacity_type == CAPACITY_TYPE_VCPU || desired_capacity_type == CAPACITY_TYPE_MEMORY_MIB
+}
+
 /// How many units one instance of `instance_type` provides to a group whose capacity is
 /// counted in `desired_capacity_type`.
 ///
@@ -98,9 +113,7 @@ pub fn capacity_units(
     instance_type: Option<&str>,
 ) -> Option<i32> {
     let desired_capacity_type = desired_capacity_type?;
-    if desired_capacity_type != CAPACITY_TYPE_VCPU
-        && desired_capacity_type != CAPACITY_TYPE_MEMORY_MIB
-    {
+    if !counts_an_instance_attribute(desired_capacity_type) {
         return None;
     }
     let record = ec2::instance_type_record(instance_type?)?;

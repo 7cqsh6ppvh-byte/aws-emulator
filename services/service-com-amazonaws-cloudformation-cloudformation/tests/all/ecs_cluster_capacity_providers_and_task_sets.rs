@@ -150,7 +150,7 @@ const ASSOCIATIONS: &[Association] = &[
               "Type": "AWS::EC2::LaunchTemplate",
               "Properties": {
                 "LaunchTemplateData": {
-                  "ImageId": "ami-00000000000000079",
+                  "ImageId": "ami-00000000000000001",
                   "InstanceType": "t3.micro"
                 }
               }

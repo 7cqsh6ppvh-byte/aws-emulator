@@ -490,6 +490,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // told to remove one rather than told to go and create the launch configuration it
         // also named.
         if let Some(refusal) = crate::state::group_configuration::launch_source_error(
+            crate::state::group_configuration::LaunchSource::Created,
             input.instance_id.as_deref(),
             input.launch_configuration_name.as_deref(),
             input.launch_template.as_ref(),
@@ -841,7 +842,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             return Err(refusal);
         }
-
         // The launch template a group launches from carries the IAM instance profile its
         // instances run under. That is a reference to another service's resource, which
         // Amazon EC2 stores without resolving and this service — the consumer of the
@@ -867,6 +867,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.launch_template.as_ref(),
             input.mixed_instances_policy.as_ref(),
         ) {
+            return Err(refusal);
+        }
+
+        // And the AMI those launch parameters name has to be one that TYPE can run: an
+        // instance runs the machine code of one processor architecture, so a group pointed at
+        // a version pairing an image with a type of another architecture could launch nothing
+        // at all. The pairing is weighed by the service that owns the images and the instance
+        // types ([`crate::state::group_configuration::launch_template_architecture_error`]) —
+        // after every reference the version NAMES has been resolved, since a version naming a
+        // resource the account does not hold is reported for that reference — and before the
+        // group's name is weighed and before anything is stored, so the create leaves no group
+        // behind and the name it asked for stays free.
+        if let Some(refusal) =
+            crate::state::group_configuration::launch_template_architecture_error(
+                &*self.engine,
+                input.launch_template.as_ref(),
+                input.mixed_instances_policy.as_ref(),
+            )
+        {
+            return Err(refusal);
+        }
+
+        // And the unit it counts the group's capacity in has to be one the group's launch
+        // source can be counted in: a unit naming an instance ATTRIBUTE is counted from the
+        // attributes the service selects the group's types by, which only a mixed instances
+        // policy stating `InstanceRequirements` has
+        // ([`crate::state::group_configuration::attribute_based_capacity_type_error`]). Asked
+        // LAST of the request's own members, after everything the group's launch source is
+        // resolved for, because the unit is the one thing about the request that cannot be
+        // judged until what the group launches from is known to be usable.
+        if let Some(refusal) =
+            crate::state::group_configuration::attribute_based_capacity_type_error(
+                input.desired_capacity_type.as_deref(),
+                input.mixed_instances_policy.as_ref(),
+            )
+        {
             return Err(refusal);
         }
 
