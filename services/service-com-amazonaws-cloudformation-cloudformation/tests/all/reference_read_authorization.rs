@@ -63,7 +63,12 @@ fn staged_url(key: &str) -> String {
 /// The sentence CloudFormation answers for a read Amazon S3 would not serve, stated here
 /// independently of the crate: what Amazon S3 answered, under the prefix CloudFormation
 /// reports another service's refusal under, and the line that error is documented on.
-fn access_denied() -> String {
+///
+/// `pub(crate)` because the suite that holds `CreateChangeSet`'s own template reference to
+/// this rule asserts the SAME sentence
+/// ([`crate::change_set_template_reference_read_as_the_caller`]), so the wording a refused
+/// read is reported in is written down once.
+pub(crate) fn access_denied() -> String {
     "S3 error: Access Denied\nFor more information check \
      http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
         .to_string()
