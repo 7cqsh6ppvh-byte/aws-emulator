@@ -140,12 +140,13 @@ pub fn event_stream_not_found(event_stream_name: &str, domain_name: &str) -> Str
 /// domain with: the operations bound under `/domains/{DomainName}/event-streams` report
 /// that absence in their own fixed sentence, which names the resource kind, says the name
 /// is a name, and ends "not found" — whose only variable part is the `DomainName` the
-/// request's URI label carried. Shared by every operation of this surface, so the same
-/// absent name reads the same whichever of them was called, and distinct from the sentence
-/// the domain operations themselves ([`super::domain_not_found`]) and the upload-job
-/// surface ([`super::upload_job_domain_not_found`]) word the same absence with.
+/// request's URI label carried ([`super::domain_with_name_not_found`]). Shared by every
+/// operation of this surface, so the same absent name reads the same whichever of them was
+/// called, and distinct from the sentence the domain operations themselves
+/// ([`super::domain_not_found`]) and the operations that create, read and start an upload
+/// job ([`super::upload_job_domain_not_found`]) word the same absence with.
 pub fn event_stream_domain_not_found(domain_name: &str) -> String {
-    format!("Domain with name {domain_name} not found")
+    super::domain_with_name_not_found(domain_name)
 }
 
 /// The `BadRequestException` message for an event stream name the domain already holds:

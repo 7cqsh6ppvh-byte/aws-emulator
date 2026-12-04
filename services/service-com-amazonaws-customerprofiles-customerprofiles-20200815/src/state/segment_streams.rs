@@ -110,6 +110,15 @@ pub fn segment_stream_not_found(domain_name: &str) -> String {
     format!("No segment event stream found for domain {domain_name}")
 }
 
+/// The `ResourceNotFoundException` message the SEGMENT-STREAM operations word an absent
+/// domain with: the service reports that absence from the `/segment-streams` path in the
+/// surface ([`super::domain_with_name_could_not_be_found`]), whose only variable part
+/// is the `DomainName` the request's URI label carried. Shared by every operation of this
+/// surface, so the same absent name reads the same whichever of them was called.
+pub fn segment_stream_domain_not_found(domain_name: &str) -> String {
+    super::domain_with_name_could_not_be_found(domain_name)
+}
+
 /// The `BadRequestException` message for an association asked of a domain whose stream is
 /// still publishing: `AssociateStreamForSegments` documents "a domain can have only one
 /// associated stream at a time", and the service words that refusal in one fixed sentence,

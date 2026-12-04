@@ -145,7 +145,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         let domain = store.domain_mut(&region, &input.domain_name).ok_or_else(|| {
-            not_found(crate::state::upload_job_domain_not_found(
+            not_found(crate::state::stop_upload_job_domain_not_found(
                 &input.domain_name,
             ))
         })?;
@@ -159,7 +159,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Only processing can be stopped: a job no call has started is not processing, and
         // one whose processing has finished has nothing left to stop.
         if status != crate::state::UPLOAD_JOB_IN_PROGRESS {
-            return Err(bad_request(crate::state::upload_job_not_stoppable()));
+            return Err(bad_request(
+                crate::state::UPLOAD_JOB_NOT_STOPPABLE.to_string(),
+            ));
         }
 
         // The run ends here: the job reports the stopped state and the records that run

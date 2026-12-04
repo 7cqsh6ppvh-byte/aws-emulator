@@ -148,7 +148,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut store = state.lock();
         let domain = store
             .domain_mut(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            .ok_or_else(|| {
+                not_found(crate::state::segment_stream_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
         let stream = domain.segment_stream.as_mut().ok_or_else(|| {
             not_found(crate::state::segment_stream_not_found(&input.domain_name))
         })?;

@@ -163,7 +163,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let store = state.lock();
         let domain = store
             .domain(&region, &input.domain_name)
-            .ok_or_else(|| not_found(crate::state::domain_not_found(&input.domain_name)))?;
+            .ok_or_else(|| {
+                not_found(crate::state::segment_stream_domain_not_found(
+                    &input.domain_name,
+                ))
+            })?;
         // A domain that was never associated with a stream has no stream to report, which
         // is an absent resource rather than an empty answer.
         let stream = domain.segment_stream.as_ref().ok_or_else(|| {

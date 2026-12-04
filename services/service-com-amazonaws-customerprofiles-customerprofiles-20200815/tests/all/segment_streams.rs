@@ -520,7 +520,7 @@ async fn an_absent_domain_has_no_segment_stream_to_read_or_change() {
                 status, 404,
                 "case {case:?}: expected {operation} 404, got {status} {refused:?}"
             );
-            let expected = format!("Domain {domain} is not found");
+            let expected = format!("Domain with name {domain} could not be found");
             assert_eq!(
                 (error_code(&refused), error_message(&refused)),
                 ("ResourceNotFoundException", expected.as_str()),

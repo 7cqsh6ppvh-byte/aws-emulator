@@ -36,8 +36,9 @@ const CREATED: &str = "CREATED";
 /// stopped or terminated before completion."
 const STOPPED: &str = "STOPPED";
 
-/// The sentence the service refuses a stop of a job whose processing is not under way with.
-const NOT_STOPPABLE: &str = "Job status is not in IN_PROGRESS status and cannot be stopped";
+/// The sentence the service refuses a stop of a job whose processing is not under way
+/// with: fixed prose that interpolates nothing — not the job, not the status it is in.
+const NOT_STOPPABLE: &str = "Job is not in progress and cannot be stopped";
 
 /// `StopUploadJob`: `PUT /domains/{DomainName}/upload-jobs/{JobId}/stop`.
 async fn stop_job(emulator: &Emulator, domain: &str, job_id: &str) -> (u16, Value) {
@@ -312,20 +313,20 @@ async fn a_job_is_stoppable_only_while_its_processing_is_under_way() {
     }
 
     // A reference to something not stored is the absence of that resource, reported in the
-    // wording the upload-job operations use for it.
+    // wording the stop path uses for it: the domain "not found", the job "with Id".
     let absent_job = "0".repeat(32);
     let absent: Vec<(&str, String, String, String)> = vec![
         (
             "a domain that is not stored",
             "nosuchdomain".to_string(),
             created.clone(),
-            "Domain with name nosuchdomain could not be found".to_string(),
+            "Domain with name nosuchdomain not found".to_string(),
         ),
         (
             "a domain name of the maximum modelled length",
             "d".repeat(64),
             created.clone(),
-            format!("Domain with name {} could not be found", "d".repeat(64)),
+            format!("Domain with name {} not found", "d".repeat(64)),
         ),
         (
             "a job the stored domain does not hold",

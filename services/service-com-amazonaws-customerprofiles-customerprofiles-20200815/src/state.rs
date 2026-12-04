@@ -101,8 +101,9 @@ pub use event_streams::{
 pub mod segment_streams;
 
 pub use segment_streams::{
-    segment_stream_already_active, segment_stream_disassociated, segment_stream_not_found,
-    StoredSegmentStream, SEGMENT_STREAM_STATE_RUNNING, SEGMENT_STREAM_STATE_STOPPED,
+    segment_stream_already_active, segment_stream_disassociated, segment_stream_domain_not_found,
+    segment_stream_not_found, StoredSegmentStream, SEGMENT_STREAM_STATE_RUNNING,
+    SEGMENT_STREAM_STATE_STOPPED,
 };
 
 pub use segment_definitions::{
@@ -2881,13 +2882,43 @@ pub fn profile_collection_domain_not_found(domain_name: &str) -> String {
     )
 }
 
-/// The `ResourceNotFoundException` message the UPLOAD-JOB operations word an absent
-/// domain with: the service reports that absence from its upload-job path in its own
-/// fixed sentence, whose only variable part is the `DomainName` the request's URI label
-/// carried. Shared by every operation on the upload-job surface, so the same absent name
-/// reads the same whichever of them was called.
-pub fn upload_job_domain_not_found(domain_name: &str) -> String {
+/// The `ResourceNotFoundException` message for an absent domain as the surfaces that name
+/// the domain "with name" and end "could not be found" word it: one fixed sentence whose
+/// ONLY variable part is the `DomainName` the request's URI label carried. The operations
+/// that create, read and start an upload job ([`upload_job_domain_not_found`]) and the
+/// segment-stream surface ([`segment_stream_domain_not_found`]) both report that absence
+/// with this sentence, so the one wording lives here once and each surface names it
+/// through its own helper.
+pub fn domain_with_name_could_not_be_found(domain_name: &str) -> String {
     format!("Domain with name {domain_name} could not be found")
+}
+
+/// The `ResourceNotFoundException` message for an absent domain as the paths that name the
+/// domain "with name" and end plainly "not found" word it — the event-stream surface
+/// ([`event_stream_domain_not_found`]) and the stop of an upload job
+/// ([`stop_upload_job_domain_not_found`]). Its ONLY variable part is the `DomainName` the
+/// request's URI label carried.
+pub fn domain_with_name_not_found(domain_name: &str) -> String {
+    format!("Domain with name {domain_name} not found")
+}
+
+/// The `ResourceNotFoundException` message the operations that CREATE, READ and START an
+/// upload job word an absent domain with: the service reports that absence from those
+/// paths in the "could not be found" sentence
+/// ([`domain_with_name_could_not_be_found`]), whose only variable part is the `DomainName`
+/// the request's URI label carried. The STOP of a job is the one upload-job path that
+/// words it otherwise ([`stop_upload_job_domain_not_found`]).
+pub fn upload_job_domain_not_found(domain_name: &str) -> String {
+    domain_with_name_could_not_be_found(domain_name)
+}
+
+/// The `ResourceNotFoundException` message `StopUploadJob` words an absent domain with:
+/// the stop path reports that absence in the plain "not found" sentence
+/// ([`domain_with_name_not_found`]) rather than the one the rest of the upload-job surface
+/// uses ([`upload_job_domain_not_found`]), with the `DomainName` the request's URI label
+/// carried as its only variable part.
+pub fn stop_upload_job_domain_not_found(domain_name: &str) -> String {
+    domain_with_name_not_found(domain_name)
 }
 
 /// The `ResourceNotFoundException` message for an upload job the domain the request
@@ -2916,13 +2947,12 @@ pub fn upload_job_not_startable() -> String {
 }
 
 /// The `BadRequestException` message for a `StopUploadJob` call naming a job whose
-/// processing is not under way, worded the way this service words the same refusal of a
-/// start ([`upload_job_not_startable`]): one fixed sentence naming the status the call
-/// requires ([`UPLOAD_JOB_IN_PROGRESS`]) and the action it refuses, interpolating neither
-/// the job the request named nor the status that job is actually in.
-pub fn upload_job_not_stoppable() -> String {
-    format!("Job status is not in {UPLOAD_JOB_IN_PROGRESS} status and cannot be stopped")
-}
+/// processing is not under way, as the service words THAT refusal: one fixed sentence
+/// stating the condition the stop requires in prose, interpolating nothing at all — not
+/// the job the request named, not the status that job is actually in, and not the
+/// `UploadJobStatus` literal the sibling refusal of a start names
+/// ([`upload_job_not_startable`]).
+pub const UPLOAD_JOB_NOT_STOPPABLE: &str = "Job is not in progress and cannot be stopped";
 
 /// The `ResourceNotFoundException` message for a profile a domain does not hold, as the
 /// service words that refusal: a fixed sentence naming the resource kind and referring to
