@@ -123,17 +123,27 @@ fn calls() -> Vec<Call> {
 /// The bucket every row of this suite addresses.
 const BUCKET: &str = "checksum-algorithm-bucket";
 
+/// The header the REQUEST-checksum algorithm travels in, on the calls whose checksum covers
+/// the request payload (`PutObjectRequest$ChecksumAlgorithm` and the rest of the operations
+/// the model marks with the request-checksum trait).
+const SDK_ALGORITHM_HEADER: &str = "x-amz-sdk-checksum-algorithm";
+
 /// `call` sent against [`BUCKET`], naming `algorithm` in the header the call binds (or naming
-/// none when `algorithm` is `None`).
+/// none when `algorithm` is `None`), and carrying `declared` — the digest of its payload —
+/// when the call's algorithm is the request-checksum one.
 async fn send_call(
     router: &MultiServiceRouter,
     call: &Call,
     algorithm: Option<&str>,
+    declared: Option<(&str, &str)>,
 ) -> Answer {
     let uri = call.uri.replace("{bucket}", BUCKET);
     let mut headers: Vec<(&str, &str)> = call.extra_headers.to_vec();
     if let Some(algorithm) = algorithm {
         headers.push((call.header, algorithm));
+    }
+    if let Some(declared) = declared {
+        headers.push(declared);
     }
     send_bytes(router, call.method, &uri, &headers, call.body.as_bytes()).await
 }
@@ -164,7 +174,7 @@ async fn an_unsupported_checksum_algorithm_is_refused_with_the_published_set() {
     for call in calls() {
         for algorithm in UNSUPPORTED {
             let case = format!("{} naming {algorithm:?}", call.operation);
-            let answered = send_call(&router, &call, Some(algorithm)).await;
+            let answered = send_call(&router, &call, Some(algorithm), None).await;
             let body = text(&answered);
             assert_eq!(
                 answered.status, 400,
@@ -217,6 +227,12 @@ async fn an_unsupported_checksum_algorithm_is_refused_with_the_published_set() {
 
 /// RULE (the other side of it): every algorithm the model declares IS accepted, so the
 /// refusals above are about the value being outside the set rather than about the header.
+///
+/// A call whose checksum covers its request PAYLOAD carries the digest the algorithm it names
+/// computes over that payload: "when you send this header, there must be a corresponding
+/// `x-amz-checksum` or `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request
+/// with the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`), which
+/// is the refusal [`super::request_payload_checksums`] pins.
 #[tokio::test]
 async fn every_published_checksum_algorithm_is_accepted() {
     let router = router();
@@ -240,7 +256,18 @@ async fn every_published_checksum_algorithm_is_accepted() {
     for algorithm in PUBLISHED_ALGORITHMS.split(", ") {
         for call in calls() {
             let case = format!("{} naming {algorithm:?}", call.operation);
-            let answered = send_call(&router, &call, Some(algorithm)).await;
+            // The digest of the call's own payload, on the calls whose algorithm member is the
+            // request-checksum one (`x-amz-sdk-checksum-algorithm`); the two calls that name
+            // the algorithm an OBJECT is stored under carry no request checksum at all.
+            let digest = service_com_amazonaws_s3_amazons3::state::full_object_checksum(
+                algorithm,
+                call.body.as_bytes(),
+            )
+            .unwrap_or_else(|| panic!("case {case}: the store must compute a {algorithm} digest"));
+            let header = service_com_amazonaws_s3_amazons3::state::checksum_header_name(algorithm);
+            let declared = (call.header == SDK_ALGORITHM_HEADER)
+                .then_some((header.as_str(), digest.as_str()));
+            let answered = send_call(&router, &call, Some(algorithm), declared).await;
             // Each call has its own modelled success status, so what is asserted is that the
             // request was SERVED rather than refused.
             assert!(

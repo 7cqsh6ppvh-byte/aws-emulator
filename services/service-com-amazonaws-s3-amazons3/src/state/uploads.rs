@@ -1686,6 +1686,24 @@ pub enum IntegrityRejection {
     MultipleChecksumTypes,
     /// A well-formed `Content-MD5` that is not the MD5 of the payload.
     ContentMd5Mismatch,
+    /// A request that NAMED the algorithm its payload is checksummed under and carried no
+    /// checksum at all: no `x-amz-checksum-*` header and no trailing one declared.
+    ///
+    /// "When you send this header, there must be a corresponding `x-amz-checksum` or
+    /// `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request with the HTTP
+    /// status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`, repeated by every
+    /// operation that binds that member) — the request declares an integrity check it then
+    /// supplies no value for, so there is nothing to check the payload against.
+    DeclaredAlgorithmWithoutChecksum,
+    /// A write that asks for a RETENTION PERIOD under S3 Object Lock and declares no
+    /// integrity value at all.
+    ///
+    /// "The `Content-MD5` or `x-amz-sdk-checksum-algorithm` header is required for any
+    /// request to upload an object with a retention period configured using Amazon S3 Object
+    /// Lock" (`PutObjectRequest$ContentMD5`): a version that cannot be overwritten or deleted
+    /// for the length of its period is accepted only when the client said what its bytes
+    /// hash to.
+    ObjectLockWithoutIntegrityCheck,
 }
 
 impl IntegrityRejection {
@@ -1695,10 +1713,16 @@ impl IntegrityRejection {
     /// in your request isn't valid" — and a malformed `Content-MD5` is `InvalidDigest`, the
     /// code S3's *Error responses* list publishes for that header specifically. Either
     /// value failing the COMPARISON is `BadDigest`, the code that list publishes for a
-    /// digest that does not describe the bytes.
+    /// digest that does not describe the bytes. A request that declares an integrity check
+    /// without a value for it, and one that omits the check its Object Lock parameters
+    /// require, carry no digest to compare at all: each is a request S3 cannot carry out as
+    /// given, which is `InvalidRequest`.
     pub fn code(&self) -> &'static str {
         match self {
-            Self::MalformedChecksum { .. } | Self::MultipleChecksumTypes => INVALID_REQUEST_CODE,
+            Self::MalformedChecksum { .. }
+            | Self::MultipleChecksumTypes
+            | Self::DeclaredAlgorithmWithoutChecksum
+            | Self::ObjectLockWithoutIntegrityCheck => INVALID_REQUEST_CODE,
             Self::MalformedContentMd5 => INVALID_DIGEST_CODE,
             Self::ChecksumMismatch { .. } | Self::ContentMd5Mismatch => BAD_DIGEST_CODE,
         }
@@ -1729,18 +1753,45 @@ impl std::fmt::Display for IntegrityRejection {
             Self::MalformedContentMd5 => write!(f, "{INVALID_DIGEST_MESSAGE}"),
             Self::ContentMd5Mismatch => write!(f, "{CONTENT_MD5_MISMATCH_MESSAGE}"),
             Self::MultipleChecksumTypes => write!(f, "{MULTIPLE_CHECKSUM_TYPES_MESSAGE}"),
+            Self::DeclaredAlgorithmWithoutChecksum => {
+                write!(f, "{DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE}")
+            }
+            Self::ObjectLockWithoutIntegrityCheck => {
+                write!(f, "{OBJECT_LOCK_WITHOUT_INTEGRITY_CHECK_MESSAGE}")
+            }
         }
     }
 }
 
 /// The code S3 answers a `Content-MD5` that is not a Base64 128-bit digest at all:
-/// "InvalidDigest — The Content-MD5 or checksum value that you specified is not valid"
-/// (Amazon S3 *Error responses*, list of error codes), HTTP 400.
+/// `InvalidDigest` (Amazon S3 *Error responses*, list of error codes), HTTP 400.
 pub const INVALID_DIGEST_CODE: &str = "InvalidDigest";
 
-/// See [`INVALID_DIGEST_CODE`] — the text that list publishes for it.
-pub const INVALID_DIGEST_MESSAGE: &str =
-    "The Content-MD5 or checksum value that you specified is not valid.";
+/// See [`INVALID_DIGEST_CODE`] — the sentence S3 answers that header with, which names the
+/// `Content-MD5` header itself and nothing of the value it carried: fixed text with no
+/// variable part.
+pub const INVALID_DIGEST_MESSAGE: &str = "The Content-MD5 you specified was invalid.";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a request that NAMED a checksum
+/// algorithm and supplied no checksum under it
+/// ([`IntegrityRejection::DeclaredAlgorithmWithoutChecksum`]).
+///
+/// Fixed text: it names the header that declared the algorithm and the two header families a
+/// value may arrive in, which is the whole of what the caller has to fix, and nothing of the
+/// algorithm named or the operation addressed.
+pub const DECLARED_ALGORITHM_WITHOUT_CHECKSUM_MESSAGE: &str =
+    "x-amz-sdk-checksum-algorithm specified, but no corresponding x-amz-checksum-* or \
+     x-amz-trailer headers were found.";
+
+/// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for an upload that configures an
+/// Object Lock retention period and declares no integrity value
+/// ([`IntegrityRejection::ObjectLockWithoutIntegrityCheck`]).
+///
+/// Fixed text naming the two header families that satisfy the requirement, and nothing of the
+/// period asked for or the key written.
+pub const OBJECT_LOCK_WITHOUT_INTEGRITY_CHECK_MESSAGE: &str =
+    "Content-MD5 OR x-amz-checksum- HTTP header is required for Put Object requests with \
+     Object Lock parameters";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a write that declared more
 /// than one `x-amz-checksum-*` header: "Expecting a single x-amz-checksum- header. Multiple

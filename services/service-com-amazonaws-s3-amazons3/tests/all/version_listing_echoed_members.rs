@@ -56,8 +56,13 @@ const UNPREFIXED: &str = "top-level.txt";
 const PREFIX: &str = "reports 2026/";
 
 /// The header a write names the algorithm its checksum is computed under on:
-/// `PutObjectRequest$ChecksumAlgorithm` is `httpHeader x-amz-sdk-checksum-algorithm`.
+/// `PutObjectRequest$ChecksumAlgorithm` is `httpHeader x-amz-sdk-checksum-algorithm`, and
+/// `ChecksumCRC32` the `x-amz-checksum-crc32` the digest it names travels on — "when you send
+/// this header, there must be a corresponding `x-amz-checksum` or `x-amz-trailer` header
+/// sent", so a write of this suite carries both.
 const ALGORITHM_HEADER: &str = "x-amz-sdk-checksum-algorithm";
+/// See [`ALGORITHM_HEADER`].
+const CHECKSUM_HEADER: &str = "x-amz-checksum-crc32";
 
 /// The checksum algorithm the first key's versions are written under, and the type a single
 /// write settles for it. `CRC32` is one of the algorithms a whole-object checksum may use,
@@ -221,24 +226,38 @@ async fn given_versions(router: &MultiServiceRouter, name: &str) -> String {
     // The key is written through the wire path, so its space travels percent-encoded in the
     // request URI and is stored decoded.
     let first = "reports%202026/q1.csv";
+    let older = b"q1, first revision";
+    let newer = b"q1, second revision";
+    let digest_of = |body: &[u8]| {
+        service_com_amazonaws_s3_amazons3::state::full_object_checksum(ALGORITHM, body)
+            .expect("the store must compute a CRC32 checksum")
+    };
+    let older_digest = digest_of(older);
     minted(
         &put_object(
             router,
             name,
             first,
-            b"q1, first revision",
-            &[(ALGORITHM_HEADER, ALGORITHM)],
+            older,
+            &[
+                (ALGORITHM_HEADER, ALGORITHM),
+                (CHECKSUM_HEADER, older_digest.as_str()),
+            ],
         )
         .await,
         "the older version of the checksummed key",
     );
+    let newer_digest = digest_of(newer);
     let newest = minted(
         &put_object(
             router,
             name,
             first,
-            b"q1, second revision",
-            &[(ALGORITHM_HEADER, ALGORITHM)],
+            newer,
+            &[
+                (ALGORITHM_HEADER, ALGORITHM),
+                (CHECKSUM_HEADER, newer_digest.as_str()),
+            ],
         )
         .await,
         "the newest version of the checksummed key",

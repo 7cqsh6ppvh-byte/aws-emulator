@@ -777,6 +777,12 @@ async fn an_exported_asset_is_readable_with_the_stored_objects_metadata() {
             // pair.
             let (algorithm, digest) = reported_checksum(&case, &read);
             let control_key = format!("control/{row_index}/{index}");
+            // The digest is declared under its own `x-amz-checksum-*` header: naming the
+            // algorithm alone declares a check with no value — "when you send this header,
+            // there must be a corresponding `x-amz-checksum` or `x-amz-trailer` header sent.
+            // Otherwise, Amazon S3 fails the request with the HTTP status code 400 Bad
+            // Request" (`PutObjectRequest$ChecksumAlgorithm`).
+            let declared = format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase());
             put_object(
                 &router,
                 &case,
@@ -785,6 +791,7 @@ async fn an_exported_asset_is_readable_with_the_stored_objects_metadata() {
                 &[
                     ("content-type", asset.media_type),
                     ("x-amz-sdk-checksum-algorithm", algorithm),
+                    (declared.as_str(), digest.as_str()),
                 ],
                 asset.content,
             )

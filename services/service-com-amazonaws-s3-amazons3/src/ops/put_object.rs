@@ -566,6 +566,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
         )
         .map_err(integrity_refusal)?;
 
+        // And the one integrity value a write does not merely DECLARE but must carry: "the
+        // `Content-MD5` or `x-amz-sdk-checksum-algorithm` header is required for any request
+        // to upload an object with a retention period configured using Amazon S3 Object Lock"
+        // (`PutObjectRequest$ContentMD5`). The retention period is what the requirement is
+        // stated for — the `x-amz-object-lock-mode` / `x-amz-object-lock-retain-until-date`
+        // pair, whose version cannot be overwritten or deleted while it runs — so a write that
+        // asks for one and says nothing about what its bytes hash to is refused before
+        // anything is stored, with the sentence that requirement publishes
+        // ([`crate::state::IntegrityRejection::ObjectLockWithoutIntegrityCheck`]).
+        //
+        // Any of the four ways a write states that is enough, because each ends in a digest of
+        // the payload: the `Content-MD5`, an individual `x-amz-checksum-*` value, the
+        // `ChecksumAlgorithm` the write names (whose value the seam in front of this handler
+        // holds the request to, [`crate::service::request_checksum`]), and the trailer a framed
+        // body declares one in.
+        let states_object_lock_retention =
+            input.object_lock_mode.is_some() || input.object_lock_retain_until_date.is_some();
+        let states_an_integrity_check = input.content_md5.is_some()
+            || declared_checksums.declared_count() > 0
+            || input.checksum_algorithm.is_some()
+            || crate::service::chunked_upload::trailer_checksum_algorithm(ctx.parts()).is_some();
+        if states_object_lock_retention && !states_an_integrity_check {
+            return Err(integrity_refusal(
+                crate::state::IntegrityRejection::ObjectLockWithoutIntegrityCheck,
+            ));
+        }
+
         // Which algorithm this write's checksum is computed under: the one an individual
         // `Checksum*` member named, else the `ChecksumAlgorithm` member — "if you provide an
         // individual checksum, Amazon S3 ignores any provided ChecksumAlgorithm parameter"

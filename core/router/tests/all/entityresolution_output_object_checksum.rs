@@ -588,8 +588,16 @@ async fn listing(router: &MultiServiceRouter, case: &str, prefix: &str) -> Strin
 }
 
 /// What Amazon S3 itself computes for `body` under `algorithm`: the oracle a row's digest is
-/// compared against, taken by uploading those same bytes through a `PutObject` that NAMES the
-/// algorithm and reading the checksum the write answers with.
+/// compared against, taken by storing those same bytes and then COPYING them under the
+/// algorithm, which is the call that names the algorithm an object is stored under without
+/// declaring any digest of its own.
+///
+/// Not a `PutObject` naming the algorithm: that write declares a request checksum it does not
+/// supply, which Amazon S3 refuses — "when you send this header, there must be a corresponding
+/// `x-amz-checksum` or `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request with
+/// the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`). A copy carries
+/// no request payload at all, so `x-amz-checksum-algorithm` on it names only what the
+/// destination object is checksummed under.
 async fn s3_checksum_of(
     router: &MultiServiceRouter,
     case: &str,
@@ -597,11 +605,12 @@ async fn s3_checksum_of(
     name: &str,
     body: &[u8],
 ) -> String {
+    let source = format!("oracle/{name}");
     let written = s3(
         router,
         "PUT",
-        &format!("/{BUCKET}/oracle/{name}"),
-        &[(ALGORITHM_HEADER, algorithm)],
+        &format!("/{BUCKET}/{source}"),
+        &[],
         body.to_vec(),
     )
     .await;
@@ -612,15 +621,49 @@ async fn s3_checksum_of(
         written.status,
         written.text()
     );
-    let reported_type = written.header(TYPE_HEADER);
+    let copied_key = format!("oracle/{name}-{}", algorithm.to_ascii_lowercase());
+    let copied = s3(
+        router,
+        "PUT",
+        &format!("/{BUCKET}/{copied_key}"),
+        &[
+            ("x-amz-copy-source", &format!("/{BUCKET}/{source}")),
+            ("x-amz-checksum-algorithm", algorithm),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        copied.status,
+        200,
+        "case {case:?}: the oracle copy must succeed, got {} {}",
+        copied.status,
+        copied.text()
+    );
+    let read = s3(
+        router,
+        "GET",
+        &format!("/{BUCKET}/{copied_key}"),
+        &[(MODE_HEADER, "ENABLED")],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        read.status,
+        200,
+        "case {case:?}: the oracle read must succeed, got {} {}",
+        read.status,
+        read.text()
+    );
+    let reported_type = read.header(TYPE_HEADER);
     assert_eq!(
         reported_type.as_deref(),
         Some(FULL_OBJECT),
         "case {case:?}: a single-request upload is stored {FULL_OBJECT}, got {reported_type:?}"
     );
     let header = format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase());
-    written.header(&header).unwrap_or_else(|| {
-        panic!("case {case:?}: the oracle upload must report {header}, got none")
+    read.header(&header).unwrap_or_else(|| {
+        panic!("case {case:?}: the oracle object must report {header}, got none")
     })
 }
 
@@ -805,10 +848,23 @@ async fn a_write_that_names_an_algorithm_keeps_it_and_only_an_unnamed_one_takes_
 
     for (case, named, expected) in cases {
         let key = format!("named/{}", named.unwrap_or("none").to_ascii_lowercase());
-        let headers: Vec<(&str, &str)> = named
-            .map(|algorithm| vec![(ALGORITHM_HEADER, algorithm)])
-            .unwrap_or_default();
         let body = format!("the object of {case}\n").into_bytes();
+        // A write that names an algorithm declares the digest under it too: "when you send
+        // this header, there must be a corresponding `x-amz-checksum` or `x-amz-trailer`
+        // header sent" (`PutObjectRequest$ChecksumAlgorithm`). The value is the one Amazon S3
+        // itself computes for these bytes under that algorithm ([`s3_checksum_of`]).
+        let declared = match named {
+            Some(algorithm) => Some((
+                format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase()),
+                s3_checksum_of(&router, &case, algorithm, &key.replace('/', "-"), &body).await,
+            )),
+            None => None,
+        };
+        let mut headers: Vec<(&str, &str)> = Vec::new();
+        if let (Some(algorithm), Some((header, digest))) = (named, declared.as_ref()) {
+            headers.push((ALGORITHM_HEADER, algorithm));
+            headers.push((header.as_str(), digest.as_str()));
+        }
         let written = s3(&router, "PUT", &format!("/{BUCKET}/{key}"), &headers, body).await;
         assert_eq!(
             written.status,

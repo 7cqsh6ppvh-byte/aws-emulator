@@ -52,7 +52,7 @@
 use aws_smithy_types::date_time::Format;
 use aws_smithy_types::DateTime;
 use service_com_amazonaws_s3_amazons3::state::{
-    ACCESS_DENIED_CODE, COMPLIANCE_RETENTION_MODE, EVENT_HOLD_OFF_STATUS,
+    content_md5, ACCESS_DENIED_CODE, COMPLIANCE_RETENTION_MODE, EVENT_HOLD_OFF_STATUS,
     EVENT_HOLD_ON_REQUIRES_ONE_DURATION_MESSAGE, EVENT_HOLD_ON_STATUS,
     EVENT_HOLD_REQUIRES_MODE_MESSAGE, GOVERNANCE_RETENTION_MODE, INVALID_ARGUMENT_CODE,
     INVALID_REQUEST_CODE, INVALID_REQUEST_MESSAGE, LEGAL_HOLD_OFF_STATUS, LEGAL_HOLD_ON_STATUS,
@@ -73,6 +73,21 @@ const PAYLOAD: &[u8] = b"locked-payload";
 /// How far from now a retention period that is still RUNNING ends, in seconds — an hour,
 /// which is long enough that no row's delete can race its expiry.
 const ONE_HOUR: i64 = 60 * 60;
+
+/// The integrity header every `PutObject` of this suite carries beside the lock members:
+/// "the `Content-MD5` or `x-amz-sdk-checksum-algorithm` header is required for any request to
+/// upload an object with a retention period configured using Amazon S3 Object Lock"
+/// (`PutObjectRequest$ContentMD5`), so a write that asks for a period and declares neither is
+/// refused rather than stored — which [`super::request_payload_checksums`] is what pins.
+///
+/// Computed once from [`PAYLOAD`] rather than written out, so the two cannot drift apart.
+fn payload_integrity_header() -> (&'static str, &'static str) {
+    static DIGEST: ::std::sync::OnceLock<String> = ::std::sync::OnceLock::new();
+    (
+        "content-md5",
+        DIGEST.get_or_init(|| content_md5(PAYLOAD)).as_str(),
+    )
+}
 
 /// `HEAD /<bucket>/<key>?versionId=<id>` — `HeadObject` of one stored version.
 async fn head_version(
@@ -192,7 +207,11 @@ async fn write_object(
     case: &str,
 ) -> Answer {
     match write {
-        Write::Put => put_object(router, name, key, PAYLOAD, headers).await,
+        Write::Put => {
+            let mut all: Vec<(&str, &str)> = vec![payload_integrity_header()];
+            all.extend_from_slice(headers);
+            put_object(router, name, key, PAYLOAD, &all).await
+        }
         Write::Copy => {
             let source = "sources/to-copy.bin";
             let stored = put_object(router, name, source, PAYLOAD, &[]).await;
@@ -914,6 +933,7 @@ async fn a_retention_write_changes_the_event_hold_and_keeps_the_period_it_is_a_m
             &key,
             PAYLOAD,
             &[
+                payload_integrity_header(),
                 (OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE),
                 (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, until.as_str()),
                 (EVENT_HOLD_HEADER, EVENT_HOLD_ON_STATUS),
@@ -1220,6 +1240,7 @@ async fn a_retention_write_whose_hold_does_not_agree_with_its_period_is_refused(
         key,
         PAYLOAD,
         &[
+            payload_integrity_header(),
             (OBJECT_LOCK_MODE_HEADER, GOVERNANCE_RETENTION_MODE),
             (OBJECT_LOCK_RETAIN_UNTIL_DATE_HEADER, until.as_str()),
         ],

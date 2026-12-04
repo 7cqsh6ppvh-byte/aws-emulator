@@ -226,7 +226,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The container the request carried, in the order it arrived. `WebsiteConfiguration`
         // is the @httpPayload and is required, so reaching here means the boundary parsed
         // it; `ChecksumAlgorithm` and `ContentMD5` describe the integrity of the bytes that
-        // parsed, so neither changes what is stored.
+        // parsed, and are judged against those bytes before this handler runs
+        // ([`crate::service::request_checksum`]), so neither changes what is stored.
         let _ = (&input.checksum_algorithm, &input.content_md5);
         let configuration = stored_configuration(&input.website_configuration);
 

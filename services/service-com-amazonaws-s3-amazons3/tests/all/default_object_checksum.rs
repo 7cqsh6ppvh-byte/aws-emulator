@@ -80,9 +80,13 @@ fn header_of(algorithm: &str) -> String {
 enum Names {
     /// Nothing at all, so the object carries the default.
     Nothing,
-    /// `x-amz-sdk-checksum-algorithm`, the member that asks S3 to compute the digest.
+    /// `x-amz-sdk-checksum-algorithm`, the member that names the algorithm the digest beside
+    /// it was computed under — "when you send this header, there must be a corresponding
+    /// `x-amz-checksum` or `x-amz-trailer` header sent"
+    /// (`PutObjectRequest$ChecksumAlgorithm`), so the row carries that digest too.
     TheAlgorithm,
-    /// The write's own `x-amz-checksum-<algorithm>` digest of the same bytes.
+    /// The write's own `x-amz-checksum-<algorithm>` digest of the same bytes, and no
+    /// algorithm member beside it.
     ItsOwnDigest,
 }
 
@@ -242,7 +246,10 @@ async fn every_stored_object_carries_a_whole_object_checksum_on_every_surface() 
         let own_header = header_of(algorithm);
         let headers: Vec<(&str, &str)> = match names {
             Names::Nothing => Vec::new(),
-            Names::TheAlgorithm => vec![("x-amz-sdk-checksum-algorithm", algorithm)],
+            Names::TheAlgorithm => vec![
+                ("x-amz-sdk-checksum-algorithm", algorithm),
+                (own_header.as_str(), expected.as_str()),
+            ],
             Names::ItsOwnDigest => vec![(own_header.as_str(), expected.as_str())],
         };
 

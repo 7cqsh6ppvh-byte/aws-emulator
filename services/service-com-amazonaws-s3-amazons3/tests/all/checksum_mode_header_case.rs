@@ -62,6 +62,16 @@ fn digest_of(data: &[u8]) -> String {
     base64::encode(Sha256::digest(data))
 }
 
+/// The headers the checksummed object of this suite is written under: the algorithm, and the
+/// digest it names — "when you send this header, there must be a corresponding
+/// `x-amz-checksum` or `x-amz-trailer` header sent" (`PutObjectRequest$ChecksumAlgorithm`).
+fn write_headers(digest: &str) -> Vec<(&'static str, &str)> {
+    vec![
+        ("x-amz-sdk-checksum-algorithm", ALGORITHM),
+        (ALGORITHM_HEADER, digest),
+    ]
+}
+
 /// How a row ADDRESSES the object: the two forms this service resolves a bucket from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Address {
@@ -109,11 +119,9 @@ async fn a_mode_header_is_read_whatever_case_its_value_is_written_in() {
     let name = "checksum-mode-bucket";
     bucket(&router, name).await;
 
+    let digest = digest_of(BODY);
     for (key, headers) in [
-        (
-            CHECKSUMMED,
-            vec![("x-amz-sdk-checksum-algorithm", ALGORITHM)],
-        ),
+        (CHECKSUMMED, write_headers(&digest)),
         (PLAIN, Vec::new()),
     ] {
         let stored = put_object(&router, name, key, BODY, &headers).await;
@@ -186,14 +194,8 @@ async fn a_value_that_is_not_a_mode_the_model_lists_is_still_refused() {
     let router = router();
     let name = "checksum-mode-refusal-bucket";
     bucket(&router, name).await;
-    let stored = put_object(
-        &router,
-        name,
-        CHECKSUMMED,
-        BODY,
-        &[("x-amz-sdk-checksum-algorithm", ALGORITHM)],
-    )
-    .await;
+    let stored = put_object(&router, name, CHECKSUMMED, BODY, &write_headers(&digest_of(BODY)))
+        .await;
     assert_eq!(
         stored.status,
         200,

@@ -376,7 +376,10 @@ async fn an_upload_naming_an_algorithm_keeps_it_rather_than_the_default() {
 /// How the row's request names the algorithm its checksum is computed under.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Names {
-    /// The `x-amz-sdk-checksum-algorithm` header — `ChecksumAlgorithm`.
+    /// The `x-amz-sdk-checksum-algorithm` header — `ChecksumAlgorithm` — with the digest it
+    /// names beside it: "when you send this header, there must be a corresponding
+    /// `x-amz-checksum` or `x-amz-trailer` header sent"
+    /// (`PutObjectAnnotationRequest$ChecksumAlgorithm`).
     TheAlgorithm,
     /// The individual `x-amz-checksum-<algorithm>` header, carrying the client's own digest
     /// of the same payload.
@@ -454,7 +457,10 @@ async fn an_annotation_write_reports_the_checksum_of_the_payload_it_stored() {
         let expected = digest_of(algorithm, payload);
         let header = header_of(algorithm);
         let headers: Vec<(&str, &str)> = match names {
-            Names::TheAlgorithm => vec![("x-amz-sdk-checksum-algorithm", algorithm)],
+            Names::TheAlgorithm => vec![
+                ("x-amz-sdk-checksum-algorithm", algorithm),
+                (header.as_str(), expected.as_str()),
+            ],
             Names::ItsOwnDigest => vec![(header.as_str(), expected.as_str())],
             Names::Nothing => Vec::new(),
         };

@@ -653,9 +653,28 @@ async fn every_objects_listing_reports_the_checksum_pair_the_write_recorded() {
         let case = row.case;
         match row.written {
             Written::OneShot(algorithm) => {
-                let headers: Vec<(&str, &str)> = algorithm
-                    .map(|algorithm| vec![("x-amz-sdk-checksum-algorithm", algorithm)])
-                    .unwrap_or_default();
+                // A write that names an algorithm declares the digest under it too: "when you
+                // send this header, there must be a corresponding `x-amz-checksum` or
+                // `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request with
+                // the HTTP status code 400 Bad Request"
+                // (`PutObjectRequest$ChecksumAlgorithm`).
+                let declared = algorithm.map(|algorithm| {
+                    (
+                        format!("x-amz-checksum-{}", algorithm.to_ascii_lowercase()),
+                        service_com_amazonaws_s3_amazons3::state::full_object_checksum(
+                            algorithm, &row.body,
+                        )
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: a {algorithm} digest must be computable")
+                        }),
+                    )
+                });
+                let mut headers: Vec<(&str, &str)> = Vec::new();
+                if let (Some(algorithm), Some((header, digest))) = (algorithm, declared.as_ref())
+                {
+                    headers.push(("x-amz-sdk-checksum-algorithm", algorithm));
+                    headers.push((header.as_str(), digest.as_str()));
+                }
                 let stored = emulator
                     .put_object(bucket, row.key, &headers, &row.body)
                     .await;

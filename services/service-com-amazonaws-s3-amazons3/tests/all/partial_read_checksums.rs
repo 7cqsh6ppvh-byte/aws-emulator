@@ -155,10 +155,17 @@ async fn a_response_advertises_the_checksum_of_the_bytes_it_carries() {
     )
     .await;
     let whole = seeded_payload(0x0f0f_0f0f, 4_096);
+    let declared = digest_of(&whole);
     for (key, headers) in [
         (
             "written.bin",
-            vec![("x-amz-sdk-checksum-algorithm", ALGORITHM)],
+            // The algorithm, and the digest it names: "when you send this header, there must
+            // be a corresponding `x-amz-checksum` or `x-amz-trailer` header sent"
+            // (`PutObjectRequest$ChecksumAlgorithm`).
+            vec![
+                ("x-amz-sdk-checksum-algorithm", ALGORITHM),
+                (ALGORITHM_HEADER, declared.as_str()),
+            ],
         ),
         ("unchecksummed.bin", Vec::new()),
     ] {

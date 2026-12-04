@@ -159,13 +159,18 @@ async fn a_range_applies_only_while_the_if_range_validator_matches_the_version()
 
     let body = payload(0x1234_5678, 36);
     let key = "validated.txt";
+    let declared = digest_of(&body);
     let written = put_object(
         &router,
         name,
         key,
         &body,
         &[
+            // The algorithm, and the digest it names: "when you send this header, there must
+            // be a corresponding `x-amz-checksum` or `x-amz-trailer` header sent"
+            // (`PutObjectRequest$ChecksumAlgorithm`).
             ("x-amz-sdk-checksum-algorithm", ALGORITHM),
+            (ALGORITHM_HEADER, declared.as_str()),
             ("content-type", "text/plain"),
         ],
     )
@@ -390,6 +395,7 @@ async fn a_range_a_stale_validator_ignored_is_not_refused_either() {
     ] {
         let body = payload(0x0f0f_0f0f + length as u32, length);
         let key = format!("sized/{length}.txt");
+        let declared = digest_of(&body);
         let written = put_object(
             &router,
             name,
@@ -397,6 +403,7 @@ async fn a_range_a_stale_validator_ignored_is_not_refused_either() {
             &body,
             &[
                 ("x-amz-sdk-checksum-algorithm", ALGORITHM),
+                (ALGORITHM_HEADER, declared.as_str()),
                 ("content-type", "text/plain"),
             ],
         )

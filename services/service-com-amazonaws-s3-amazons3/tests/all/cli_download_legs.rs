@@ -299,8 +299,15 @@ async fn stored_objects(router: &MultiServiceRouter, name: &str) -> Vec<Stored> 
             false,
         ),
     ] {
+        let declared = digest_of(&bytes);
         let headers: Vec<(&str, &str)> = match checksummed {
-            true => vec![("x-amz-sdk-checksum-algorithm", ALGORITHM)],
+            // The algorithm, and the digest it names: "when you send this header, there must
+            // be a corresponding `x-amz-checksum` or `x-amz-trailer` header sent"
+            // (`PutObjectRequest$ChecksumAlgorithm`).
+            true => vec![
+                ("x-amz-sdk-checksum-algorithm", ALGORITHM),
+                (CHECKSUM_HEADER, declared.as_str()),
+            ],
             false => Vec::new(),
         };
         let stored = put_object(router, name, key, &bytes, &headers).await;

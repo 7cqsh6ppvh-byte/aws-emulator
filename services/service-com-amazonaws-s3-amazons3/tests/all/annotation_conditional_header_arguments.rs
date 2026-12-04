@@ -286,6 +286,14 @@ async fn a_matching_tag_is_served_in_either_spelling_and_round_trips() {
     object(&router, name, "conditional.txt", OBJECT_BODY).await;
 
     for (case, value) in matching_spellings() {
+        // The digest the write declares under the algorithm it names: "when you send this
+        // header, there must be a corresponding `x-amz-checksum` or `x-amz-trailer` header
+        // sent" (`PutObjectAnnotationRequest$ChecksumAlgorithm`).
+        let declared = service_com_amazonaws_s3_amazons3::state::full_object_checksum(
+            "CRC32",
+            ANNOTATION_PAYLOAD,
+        )
+        .expect("the store must compute a CRC32 checksum");
         // The WRITE is served, and reports the entity tag of the payload it recorded, the
         // checksum the request asked for under the algorithm it named, and the encryption the
         // parent object carries ("annotations inherit the encryption of their parent object").
@@ -298,6 +306,7 @@ async fn a_matching_tag_is_served_in_either_spelling_and_round_trips() {
             &[
                 ("x-amz-object-if-match", value.as_str()),
                 ("x-amz-sdk-checksum-algorithm", "CRC32"),
+                ("x-amz-checksum-crc32", declared.as_str()),
             ],
         )
         .await;

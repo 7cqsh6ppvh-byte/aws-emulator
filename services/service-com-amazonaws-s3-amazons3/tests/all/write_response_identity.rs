@@ -443,12 +443,21 @@ async fn a_copy_reports_the_checksum_and_type_the_destination_object_carries() {
 
     // A copy that names NO algorithm carries the source object's own whole-object
     // checksum — the bytes are the same bytes — and reports it with its type.
+    //
+    // The source write names the algorithm AND carries the digest it names: "when you send
+    // this header, there must be a corresponding `x-amz-checksum` or `x-amz-trailer` header
+    // sent" (`PutObjectRequest$ChecksumAlgorithm`).
+    let declared = service_com_amazonaws_s3_amazons3::state::full_object_checksum("CRC32", payload)
+        .expect("the store must compute a CRC32 checksum");
     let with_checksum = put_object(
         &router,
         name,
         "checksummed.txt",
         payload,
-        &[("x-amz-sdk-checksum-algorithm", "CRC32")],
+        &[
+            ("x-amz-sdk-checksum-algorithm", "CRC32"),
+            ("x-amz-checksum-crc32", declared.as_str()),
+        ],
     )
     .await;
     let stored = with_checksum.header("x-amz-checksum-crc32");

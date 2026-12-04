@@ -294,7 +294,9 @@ enum NamedBy {
     /// parts" (`UploadPartRequest$ChecksumAlgorithm`), so a part of such an upload carries
     /// a digest even when its own request names nothing.
     Initiation,
-    /// This request's `x-amz-sdk-checksum-algorithm` header.
+    /// This request's `x-amz-sdk-checksum-algorithm` header, with the digest it names beside
+    /// it: "when you send this header, there must be a corresponding `x-amz-checksum` or
+    /// `x-amz-trailer` header sent" (`UploadPartRequest$ChecksumAlgorithm`).
     AlgorithmHeader,
     /// This request's individual `x-amz-checksum-<algorithm>` header, carrying the client's
     /// own digest of the same bytes.
@@ -333,7 +335,10 @@ async fn a_part_write_answers_the_digest_of_that_parts_own_bytes() {
             let headers: Vec<(&str, &str)> = match named_by {
                 NamedBy::Initiation => Vec::new(),
                 NamedBy::AlgorithmHeader => {
-                    vec![("x-amz-sdk-checksum-algorithm", *algorithm)]
+                    vec![
+                        ("x-amz-sdk-checksum-algorithm", *algorithm),
+                        (header.as_str(), expected.as_str()),
+                    ]
                 }
                 NamedBy::DeclaredDigest => vec![(header.as_str(), expected.as_str())],
             };

@@ -120,6 +120,9 @@ pub mod post_object;
 // principal and the bucket's own policy let it perform the action it asks for — see
 // `service/request_authorization.rs`.
 pub mod request_authorization;
+// The integrity value a request declares over its own PAYLOAD, and the refusal a value that
+// does not describe that payload earns — see `service/request_checksum.rs`.
+pub mod request_checksum;
 // The refusal a request DOCUMENT this service's published schema cannot READ earns, ahead of
 // the framework's own sequence — see `service/readable_document.rs`.
 pub mod readable_document;
@@ -2031,6 +2034,15 @@ fn front_door<Eng: Send + Sync + 'static>(
         chunked_upload::REFUSE_MALFORMED_TRAILER,
         Box::new(chunked_upload::RefuseMalformedTrailer::new()),
     );
+    // And the refusal a request earns for the integrity value it declared over its own
+    // PAYLOAD: a digest that is not the payload's, or an algorithm named with no digest under
+    // it ([`request_checksum`]). Held here for the same reason and under a key of the same
+    // kind: it stands in front of every operation whose model says that value describes the
+    // request body, which no routing key can name.
+    table.add_operation(
+        request_checksum::REFUSE_REQUEST_CHECKSUM,
+        Box::new(request_checksum::RefuseRequestChecksum::new()),
+    );
     // And the refusals a request presenting its own QUERY CREDENTIAL earns, one entry per
     // condition: the credential travels in a presentation no authenticator registered with
     // the framework can read, so this service recomputes its signature itself and answers the
@@ -2490,6 +2502,24 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         }
         let operation = self.addressed_operation(req)?;
         self.door.get(directory_bucket::refusal_key(&operation)?)
+    }
+
+    /// Why the integrity value `req` declared over its own PAYLOAD cannot be accepted, as the
+    /// operation that answers that refusal — `None` for a request that declared none, for one
+    /// addressing an operation whose model says no such value describes its body, and for one
+    /// whose declared value IS the digest of the body received ([`request_checksum`] holds the
+    /// rule and the catalogue).
+    ///
+    /// The cheap half comes first: a request carrying none of those headers — the
+    /// overwhelmingly common case — is answered without resolving the operation it addressed
+    /// or reading its body.
+    fn refuses_the_request_checksum(&self, req: &RtRequest) -> Option<&dyn ErasedOperation> {
+        if !request_checksum::declares_an_integrity_value(req) {
+            return None;
+        }
+        let operation = self.addressed_operation(req)?;
+        request_checksum::refusal_of(&operation, req)?;
+        self.door.get(request_checksum::REFUSE_REQUEST_CHECKSUM)
     }
 
     /// The operation of this model `req`'s address names, or `None` for a request whose
@@ -3105,6 +3135,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             if let Some(refusal) = self.door.get(chunked_upload::REFUSE_MALFORMED_TRAILER) {
                 return Some(refusal);
             }
+        }
+        // And the integrity value the request declared over its own PAYLOAD — an
+        // `x-amz-checksum-*` digest or a `Content-MD5` that is not the digest of the body
+        // received, or an algorithm named with no digest under it — is refused for that
+        // value, before the operation it addressed runs and so before anything is deleted,
+        // stored, restored or configured. AFTER the trailing data above, for the same reason
+        // that one is judged after the credential: a value in the TRAILER of a signed
+        // streaming body is covered by the chunk signature chain. See [`request_checksum`].
+        if let Some(refusal) = self.refuses_the_request_checksum(req) {
+            return Some(refusal);
         }
         // A request addressing a bucket by a name S3 can address no bucket by is refused for
         // the NAME, whichever operation its address names; see

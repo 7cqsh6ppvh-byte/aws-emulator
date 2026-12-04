@@ -78,12 +78,6 @@ const CHECKSUM_HEADERS: [&str; 10] = [
     "x-amz-checksum-xxhash128",
 ];
 
-/// `PutObject`'s own `ChecksumAlgorithm` header
-/// (`smithy_query(query="operation",operation="PutObject")` reports
-/// `ChecksumAlgorithm -> x-amz-sdk-checksum-algorithm`), which is how the oracle below asks
-/// Amazon S3 for the `CRC32` of the very bytes the delivery stored.
-const ALGORITHM_HEADER: &str = "x-amz-sdk-checksum-algorithm";
-
 /// The CRC-32 of the nine ASCII digits `123456789`, Base64 encoded as a checksum value is.
 ///
 /// A PUBLISHED constant, not a value read out of this emulator: `0xCBF43926` is the check
@@ -401,14 +395,21 @@ async fn delivered(router: &MultiServiceRouter, row: &Row) -> (String, String) {
 }
 
 /// What Amazon S3 itself computes for `body` under `CRC32`: the oracle every row's digest is
-/// compared against, taken by uploading those same bytes through `PutObject` naming that
-/// algorithm and reading the checksum the write answers with.
+/// compared against, taken by storing those same bytes and then COPYING them under that
+/// algorithm, which is the call that names the algorithm an object is stored under without
+/// declaring any digest of its own.
+///
+/// Not a `PutObject` naming the algorithm: that write declares a request checksum it does not
+/// supply, which Amazon S3 refuses — "when you send this header, there must be a corresponding
+/// `x-amz-checksum` or `x-amz-trailer` header sent. Otherwise, Amazon S3 fails the request with
+/// the HTTP status code 400 Bad Request" (`PutObjectRequest$ChecksumAlgorithm`).
 async fn s3_crc32_of(router: &MultiServiceRouter, case: &str, name: &str, body: &[u8]) -> String {
+    let source = format!("oracle/{name}");
     let written = s3(
         router,
         "PUT",
-        &format!("/{BUCKET}/oracle/{name}"),
-        &[(ALGORITHM_HEADER, CRC32)],
+        &format!("/{BUCKET}/{source}"),
+        &[],
         body.to_vec(),
     )
     .await;
@@ -419,15 +420,49 @@ async fn s3_crc32_of(router: &MultiServiceRouter, case: &str, name: &str, body: 
         written.status,
         written.text()
     );
-    let reported_type = written.header(TYPE_HEADER);
+    let copied_key = format!("oracle/{name}-crc32");
+    let copied = s3(
+        router,
+        "PUT",
+        &format!("/{BUCKET}/{copied_key}"),
+        &[
+            ("x-amz-copy-source", &format!("/{BUCKET}/{source}")),
+            ("x-amz-checksum-algorithm", CRC32),
+        ],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        copied.status,
+        200,
+        "case {case:?}: the oracle copy must succeed, got {} {}",
+        copied.status,
+        copied.text()
+    );
+    let read = s3(
+        router,
+        "GET",
+        &format!("/{BUCKET}/{copied_key}"),
+        &[(MODE_HEADER, ENABLED)],
+        Vec::new(),
+    )
+    .await;
+    assert_eq!(
+        read.status,
+        200,
+        "case {case:?}: the oracle read must succeed, got {} {}",
+        read.status,
+        read.text()
+    );
+    let reported_type = read.header(TYPE_HEADER);
     assert_eq!(
         reported_type.as_deref(),
         Some(FULL_OBJECT),
         "case {case:?}: a single-request upload under {CRC32} is stored {FULL_OBJECT}, got \
          {reported_type:?}"
     );
-    written.header(CRC32_HEADER).unwrap_or_else(|| {
-        panic!("case {case:?}: the oracle upload must report {CRC32_HEADER}, got none")
+    read.header(CRC32_HEADER).unwrap_or_else(|| {
+        panic!("case {case:?}: the oracle object must report {CRC32_HEADER}, got none")
     })
 }
 

@@ -66,7 +66,12 @@ const AWS_CHUNKED: &str = "aws-chunked";
 const DECODED_CONTENT_LENGTH_HEADER: &str = "x-amz-decoded-content-length";
 
 /// The header a framed body names its trailing checksum in.
-const TRAILER_HEADER: &str = "x-amz-trailer";
+///
+/// `pub(super)`: the request-checksum rule reads it too — a request that declares its
+/// checksum ALGORITHM up front satisfies the model's "there must be a corresponding
+/// `x-amz-checksum` or `x-amz-trailer` header" with either, so both seams name the header
+/// from here ([`super::request_checksum`]).
+pub(super) const TRAILER_HEADER: &str = "x-amz-trailer";
 
 /// The prefix every checksum trailer name carries, the rest of it being the algorithm:
 /// `x-amz-checksum-crc32` names `CRC32` (the `Checksum*` members' own headers).
