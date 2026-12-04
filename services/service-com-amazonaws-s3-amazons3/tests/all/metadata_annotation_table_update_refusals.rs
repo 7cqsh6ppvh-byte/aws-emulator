@@ -8,7 +8,7 @@
 //! is the wire behaviour — status, error code, `<Message>`, the members of the `<Error>`
 //! document — and what the configuration reads back as afterwards.
 //!
-//! The two rules under test:
+//! The three rules under test:
 //!
 //! * A table of an S3 Metadata configuration that DEPENDS on that configuration's journal
 //!   table cannot be reconfigured while the journal table is still being created: there is
@@ -17,6 +17,13 @@
 //!   very same request is served once the journal table is in service. The annotation table
 //!   is such a table — it belongs to the same configuration — and so is the inventory table,
 //!   whose records "require a journal table with an `ACTIVE` status".
+//! * An ENCRYPTION configuration such an update carries describes the table that update would
+//!   provision, and an update "to enable or disable the annotation table, or to update its
+//!   associated IAM role" (that operation's own documentation) provisions one only where it
+//!   ENABLES it: an encryption configuration beside a state that leaves no table behind is
+//!   refused `InvalidRequest` (400) under the terse sentence this family answers every
+//!   semantic refusal of its payloads with, writes nothing, and the same update without it is
+//!   served.
 //! * A refusal of that update that is ABOUT the resource the request addressed — the bucket
 //!   this emulator does not hold, or the metadata configuration the bucket does not carry —
 //!   carries, beside the fixed `<Code>` and `<Message>` of its class, a `<BucketName>` copied
@@ -49,7 +56,7 @@ use smithy_server_runtime::MultiServiceRouter;
 use super::bucket_lifecycle::{create_bucket, router, router_with_engine, send, Answer};
 use super::bucket_metadata_configuration::{
     create_metadata_configuration, get_metadata_configuration, inside, text as element_text,
-    ANNOTATION_ROLE, XMLNS,
+    ANNOTATION_ROLE, KMS_KEY_ARN, XMLNS,
 };
 use super::object_and_tagging_roundtrip::text;
 
@@ -60,6 +67,14 @@ const ANOTHER_ANNOTATION_ROLE: &str = "arn:aws:iam::000000000000:role/s3-metadat
 /// How far a row moves the journal table's due instant when it wants that table reported as
 /// still being created: long enough that no row can outrun it.
 const WELL_INTO_THE_FUTURE: Duration = Duration::from_secs(60 * 60);
+
+/// The TERSE `<Message>` this API family answers every semantic refusal of one of its payloads
+/// with — a document the published schema admits that asks for a state the service cannot put
+/// the configuration in. Spelled out here rather than read from the service's own constants, so
+/// this suite pins the wire contract a client branches on and not the implementation's spelling
+/// of it; `xml_payload_semantic_refusals` pins the same sentence for a `ConfigurationState`
+/// outside the set its enum publishes.
+const TERSE_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
 
 /// The `MetadataConfiguration` every row of the journal-state table starts from: a journal
 /// table with its record expiration off, and both optional tables enabled, so each update has
@@ -318,6 +333,168 @@ async fn an_update_of_a_dependent_table_waits_for_the_journal_table() {
         assert_eq!(
             reported_state(&after, container),
             *updated,
+            "case {case:?}: the served update must be what the read reports, got {after:?}"
+        );
+    }
+}
+
+/// The `EncryptionConfiguration` container naming `algorithm`, with the KMS key ARN beside it
+/// where the algorithm is the KMS one — "if server-side encryption with Key Management Service
+/// (KMS) keys (SSE-KMS) is specified, you must also specify the KMS key Amazon Resource Name
+/// (ARN)" (`MetadataTableEncryptionConfiguration$KmsKeyArn`), so a row carrying that algorithm
+/// is not refused for the key instead of for the rule it is about.
+fn encryption_of(algorithm: &str) -> String {
+    let key = match algorithm {
+        "aws:kms" => format!("<KmsKeyArn>{KMS_KEY_ARN}</KmsKeyArn>"),
+        _ => String::new(),
+    };
+    format!(
+        "<EncryptionConfiguration><SseAlgorithm>{algorithm}</SseAlgorithm>{key}\
+         </EncryptionConfiguration>"
+    )
+}
+
+/// The `AnnotationTableConfigurationUpdates` document naming `state`, the `Role` the call
+/// applies when it names one, and an `EncryptionConfiguration` when the case carries one.
+fn annotation_updates_with(
+    state: &str,
+    role: Option<&str>,
+    encryption: Option<&str>,
+) -> String {
+    let role = role.map_or(String::new(), |role| format!("<Role>{role}</Role>"));
+    let encryption = encryption.map_or(String::new(), encryption_of);
+    format!(
+        "<AnnotationTableConfiguration xmlns=\"{XMLNS}\">\
+         <ConfigurationState>{state}</ConfigurationState>{encryption}{role}\
+         </AnnotationTableConfiguration>"
+    )
+}
+
+/// The `InventoryTableConfigurationUpdates` document naming `state`, with an
+/// `EncryptionConfiguration` when the case carries one.
+fn inventory_updates_with(state: &str, encryption: Option<&str>) -> String {
+    let encryption = encryption.map_or(String::new(), encryption_of);
+    format!(
+        "<InventoryTableConfiguration xmlns=\"{XMLNS}\">\
+         <ConfigurationState>{state}</ConfigurationState>{encryption}\
+         </InventoryTableConfiguration>"
+    )
+}
+
+/// RULE: an encryption configuration an update of a metadata table carries describes the table
+/// that update would PROVISION, so an update naming a state that leaves no table behind is
+/// refused for carrying one — `InvalidRequest` (400) naming the member that cannot be stated
+/// — and the same update with the encryption left out, or with the state that does provision
+/// the table, is served.
+///
+/// The rows differ along what the rule generalises over: which of the two updates that carry
+/// the pair is driven (the annotation table's and the inventory table's), the algorithm the
+/// container names (S3 managed and a KMS key), and the state beside it (the one that leaves no
+/// table, and the one that provisions it).
+#[tokio::test]
+async fn an_encryption_configuration_beside_a_state_that_provisions_no_table_is_refused() {
+    let (router, engine) = router_with_engine();
+
+    // (case, the subresource, the payload carrying the encryption beside DISABLED, the same
+    // payload with the encryption left out, the container the read reports the table in).
+    let rows: [(&str, &str, String, String, &str); 4] = [
+        (
+            "the annotation table, disabled with S3 managed encryption",
+            "metadataAnnotationTable",
+            annotation_updates_with("DISABLED", None, Some("AES256")),
+            annotation_updates_with("DISABLED", None, None),
+            "AnnotationTableConfigurationResult",
+        ),
+        (
+            "the annotation table, disabled with KMS encryption and a role",
+            "metadataAnnotationTable",
+            annotation_updates_with("DISABLED", Some(ANOTHER_ANNOTATION_ROLE), Some("aws:kms")),
+            annotation_updates_with("DISABLED", Some(ANOTHER_ANNOTATION_ROLE), None),
+            "AnnotationTableConfigurationResult",
+        ),
+        (
+            "the inventory table, disabled with S3 managed encryption",
+            "metadataInventoryTable",
+            inventory_updates_with("DISABLED", Some("AES256")),
+            inventory_updates_with("DISABLED", None),
+            "InventoryTableConfigurationResult",
+        ),
+        (
+            "the inventory table, disabled with KMS encryption",
+            "metadataInventoryTable",
+            inventory_updates_with("DISABLED", Some("aws:kms")),
+            inventory_updates_with("DISABLED", None),
+            "InventoryTableConfigurationResult",
+        ),
+    ];
+
+    for (index, (case, subresource, with_encryption, without_encryption, container)) in
+        rows.iter().enumerate()
+    {
+        let bucket = format!("encryption-beside-disable-{index}");
+        create_bucket(&router, &bucket, None, None).await;
+        let created =
+            create_metadata_configuration(&router, &bucket, &[], &starting_configuration()).await;
+        assert_eq!(
+            created.status, 200,
+            "case {case:?}: the configuration must be created first, got {} with body {:?}",
+            created.status,
+            text(&created)
+        );
+        // The journal table is in service, so nothing below is refused for ITS status.
+        given_the_journal_table_falls_due_at(
+            &engine,
+            &bucket,
+            SystemTime::now() - Duration::from_secs(1),
+        );
+
+        let refused = update(&router, &bucket, subresource, with_encryption).await;
+        assert_eq!(
+            refused.status, INVALID_REQUEST_STATUS,
+            "case {case:?}: expected HTTP {INVALID_REQUEST_STATUS}, got {} with body {:?}",
+            refused.status,
+            text(&refused)
+        );
+        assert_eq!(
+            refused.error_code(),
+            INVALID_REQUEST_CODE,
+            "case {case:?}: expected the error code {INVALID_REQUEST_CODE:?}, got {:?}",
+            refused.error_code()
+        );
+        // The sentence is the TERSE one this family answers every semantic refusal of its
+        // payloads with, which states that the request as given cannot be carried out and
+        // nothing of the request itself.
+        assert_eq!(
+            refused.error_message(),
+            TERSE_INVALID_REQUEST_MESSAGE,
+            "case {case:?}: expected the published sentence, got {:?}",
+            refused.error_message()
+        );
+
+        // Nothing was written: the table this row updates still reports what the create left
+        // it reporting, so the refused update is not a silent half-update.
+        let body = text(&get_metadata_configuration(&router, &bucket, &[]).await);
+        let before = reported_state(&body, container);
+        assert_eq!(
+            before.0.as_deref(),
+            Some("ENABLED"),
+            "case {case:?}: a refused update must leave the table enabled, got {body:?}"
+        );
+
+        // The SAME update with the encryption left out is served, so the refusal was about
+        // that member and not about the state or the table.
+        let served = update(&router, &bucket, subresource, without_encryption).await;
+        assert_eq!(
+            served.status, 200,
+            "case {case:?}: the same update without the encryption must be served, got {} with \
+             body {:?}",
+            served.status,
+            text(&served)
+        );
+        let after = text(&get_metadata_configuration(&router, &bucket, &[]).await);
+        assert_eq!(
+            reported_state(&after, container).0.as_deref(),
+            Some("DISABLED"),
             "case {case:?}: the served update must be what the read reports, got {after:?}"
         );
     }

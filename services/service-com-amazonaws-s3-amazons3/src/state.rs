@@ -514,9 +514,6 @@ pub enum AnnotationNameRejection {
     TooLong { bytes: usize },
     /// The name carries no character at all, under the documented minimum length of 1.
     Empty,
-    /// The name begins with a character no annotation name may begin with — see
-    /// [`names_begin_with_a_letter_or_a_digit`].
-    LeadingCharacter { character: char },
     /// The name carries a character no annotation name may carry at all — see
     /// [`annotation_names_carry`].
     Character { character: char },
@@ -526,67 +523,52 @@ pub enum AnnotationNameRejection {
 
 /// Whether an annotation name may carry `character` ANYWHERE in it.
 ///
-/// An annotation name is spelled out of letters, digits and the separators a namespaced name
-/// is written with ([`ANNOTATION_NAME_SEPARATORS`]): "annotation names are UTF-8 encoded"
-/// (`DeleteObjectAnnotationRequest$AnnotationName`), so the letter-or-digit test is made over
-/// that whole alphabet (`char::is_alphanumeric`) rather than over ASCII, and a name of any
-/// script is one this service accepts. Recorded behaviour: a name carrying a symbol — an `!`
-/// inside one — is refused rather than stored, so the characters a name is made of are a rule
-/// of the namespace and not only of its first position. The model states no `pattern` of its
-/// own (`smithy_query(query="shape",shape="AnnotationName")`), which is why the alphabet is
+/// An annotation name is spelled out of LETTERS, DECIMAL DIGITS and the separators a
+/// namespaced name is written with ([`ANNOTATION_NAME_SEPARATORS`]). Recorded behaviour: a
+/// name carrying anything else is refused for its characters rather than stored — a symbol
+/// (an `!` inside one), a space, a colon, the path separator (`draft/notes`) and a NUMBER
+/// that is no decimal digit (a vulgar fraction, a superscript, a numeral letter) — while a
+/// decimal digit of any script is one a name carries.
+///
+/// So the test is the Unicode general category itself: the five LETTER categories and
+/// `Nd`. Neither of the standard library's predicates draws that line —
+/// `char::is_numeric` admits `No` and `Nl` beside `Nd`, and `char::is_alphabetic` admits
+/// `Nl` (the Alphabetic property includes the numeral letters) — so the category is read
+/// through the Unicode crate that publishes it. It is made over the whole alphabet rather
+/// than over ASCII because "annotation names are UTF-8 encoded"
+/// (`DeleteObjectAnnotationRequest$AnnotationName`), so a name written in any script is one
+/// this service accepts. The model states no `pattern` of its own
+/// (`smithy_query(query="shape",shape="AnnotationName")`), which is why the alphabet is
 /// stated here, once, for every operation that takes a name or a prefix of one.
 pub fn annotation_names_carry(character: char) -> bool {
-    character.is_alphanumeric() || ANNOTATION_NAME_SEPARATORS.contains(&character)
+    use ::unicode_properties::GeneralCategory;
+
+    matches!(
+        ::unicode_properties::UnicodeGeneralCategory::general_category(character),
+        GeneralCategory::UppercaseLetter
+            | GeneralCategory::LowercaseLetter
+            | GeneralCategory::TitlecaseLetter
+            | GeneralCategory::ModifierLetter
+            | GeneralCategory::OtherLetter
+            | GeneralCategory::DecimalNumber
+    ) || ANNOTATION_NAME_SEPARATORS.contains(&character)
 }
 
 /// The separators an annotation name is spelled with: the ones a namespaced name of this
-/// service's own corpus carries (`team.review.notes`, `my-aws-notes`, `report/2026`,
-/// `com.example.pipeline.stage`). Anything else — a symbol, a space, a punctuation mark — is
-/// not a character a name of this namespace is written with
+/// service's own corpus carries (`team.review.notes`, `my-aws-notes`,
+/// `com.example.pipeline.stage`). Anything else — a symbol, a space, a punctuation mark, the
+/// path separator — is not a character a name of this namespace is written with
 /// ([`annotation_names_carry`]).
-///
-/// The path separator is spelled INSIDE a name only: a name may not OPEN with it
-/// ([`ANNOTATION_NAME_OPENING_SEPARATORS`]), which is the recorded `InvalidPrefix` refusal of
-/// a listing filtered by a prefix of `/`.
-pub const ANNOTATION_NAME_SEPARATORS: [char; 4] = ['-', '_', '.', '/'];
-
-/// Whether an annotation name may begin with `character`.
-///
-/// An annotation name opens with a LETTER, a DIGIT or one of the separators a namespaced
-/// name is spelled with ([`ANNOTATION_NAME_OPENING_SEPARATORS`]). Recorded behaviour: S3
-/// refuses an annotation selector that no name of the namespace could begin with — a listing
-/// filtered by a prefix of `/` is answered `InvalidPrefix` rather than with an empty page —
-/// so a name opening with a path separator, a space or a symbol is not a name this namespace
-/// holds. The model states no character rule of its own (`AnnotationName` carries no
-/// `pattern` trait), so what is refused here is only what the recording evidences: a leading
-/// character outside letters, digits and those separators. The test is made over UTF-8 rather
-/// than ASCII because "annotation names are UTF-8 encoded"
-/// (`DeleteObjectAnnotationRequest$AnnotationName`): `char::is_alphanumeric` is the
-/// letter-or-digit test over that alphabet, so a name opening with a letter of any script is
-/// one this service accepts.
-///
-/// It says nothing about the REST of the name.
-pub fn names_begin_with_a_letter_or_a_digit(character: char) -> bool {
-    character.is_alphanumeric() || ANNOTATION_NAME_OPENING_SEPARATORS.contains(&character)
-}
-
-/// The separators an annotation name may OPEN with beside a letter or a digit: the ones a
-/// namespaced name of this service's own corpus is spelled with (`team.review.notes`,
-/// `my-aws-notes`, `com.example.pipeline.stage`), which a name may therefore also lead with.
-///
-/// A path separator is deliberately NOT one of them: that is the leading character the
-/// recorded `InvalidPrefix` refusal is about.
-pub const ANNOTATION_NAME_OPENING_SEPARATORS: [char; 3] = ['-', '_', '.'];
+pub const ANNOTATION_NAME_SEPARATORS: [char; 3] = ['-', '_', '.'];
 
 /// Why `name` is not an annotation name this service accepts, or `None` when it is one.
 ///
 /// ONE place, so a name is valid or invalid wherever it arrives: the two bounds its own
 /// member documents (1 to [`MAX_ANNOTATION_NAME_BYTES`] bytes), the prefixes S3 keeps for
 /// itself ([`RESERVED_ANNOTATION_NAME_PREFIXES`]) and the characters a name is spelled out of
-/// ([`annotation_names_carry`], and [`names_begin_with_a_letter_or_a_digit`] for the first of
-/// them). The length is measured in BYTES because that is the unit both the member and the
-/// `AnnotationNameTooLong` error state it in, which differs from the character count for any
-/// name outside ASCII.
+/// ([`annotation_names_carry`]). The length is measured in BYTES because that is the unit
+/// both the member and the `AnnotationNameTooLong` error state it in, which differs from the
+/// character count for any name outside ASCII.
 ///
 /// The ORDER is what the refusals say: each rejection carries its own sentence, and a name
 /// under a reserved prefix is refused for the PREFIX however it is spelled after it — the
@@ -596,9 +578,9 @@ pub fn annotation_name_rejection(name: &str) -> Option<AnnotationNameRejection> 
     if name.len() > MAX_ANNOTATION_NAME_BYTES {
         return Some(AnnotationNameRejection::TooLong { bytes: name.len() });
     }
-    let Some(first) = name.chars().next() else {
+    if name.is_empty() {
         return Some(AnnotationNameRejection::Empty);
-    };
+    }
     let reserved = RESERVED_ANNOTATION_NAME_PREFIXES.into_iter().find(|reserved| {
         name.as_bytes()
             .get(..reserved.len())
@@ -606,9 +588,6 @@ pub fn annotation_name_rejection(name: &str) -> Option<AnnotationNameRejection> 
     });
     if let Some(prefix) = reserved {
         return Some(AnnotationNameRejection::ReservedPrefix { prefix });
-    }
-    if !names_begin_with_a_letter_or_a_digit(first) {
-        return Some(AnnotationNameRejection::LeadingCharacter { character: first });
     }
     name.chars()
         .find(|character| !annotation_names_carry(*character))
@@ -4098,6 +4077,38 @@ pub fn metadata_table_encryption_refusal(
     (encryption.sse_algorithm == METADATA_TABLE_SSE_KMS_ALGORITHM
         && encryption.kms_key_arn.is_none())
     .then_some(METADATA_TABLE_ENCRYPTION_KEY_REQUIRED_MESSAGE)
+}
+
+/// The [`INVALID_REQUEST_CODE`] message an UPDATE of one metadata table earns for carrying an
+/// encryption configuration beside a `ConfigurationState` that leaves no table to encrypt, or
+/// `None` when the pair is one S3 can carry out.
+///
+/// An update "to enable or disable the [table], or to update its associated IAM role"
+/// (`UpdateBucketMetadataAnnotationTableConfiguration`'s own documentation) provisions a table
+/// only where it ENABLES one ([`METADATA_CONFIGURATION_STATE_ENABLED`]); every other state
+/// leaves no table behind, so an encryption configuration beside it describes nothing the call
+/// would provision. The document validates as a document and each member's value is one its
+/// own enum publishes, so what is refused is the REQUEST — the state the payload asks for —
+/// rather than its schema ([`MALFORMED_XML_CODE`], which is what a document that does not
+/// validate earns).
+///
+/// The sentence is therefore this family's own: S3 answers every semantic refusal of an S3
+/// Metadata configuration payload [`INVALID_REQUEST_CODE`] under the TERSE sentence
+/// ([`TERSE_INVALID_REQUEST_MESSAGE`]), which states that the request as given is not one it
+/// can carry out and nothing of the request itself — recorded behaviour for these same
+/// payloads, which `tests/all/xml_payload_semantic_refusals.rs` holds this service to for a
+/// `ConfigurationState` outside the set its own enum publishes.
+///
+/// ONE place for the rule, so the two updates that carry the pair — the annotation table's and
+/// the inventory table's, the only `*TableConfigurationUpdates` shapes with both members
+/// (`smithy_query(query="shape",shape="AnnotationTableConfigurationUpdates,InventoryTableConfigurationUpdates,JournalTableConfigurationUpdates")`)
+/// — cannot drift apart on it.
+pub fn metadata_table_encryption_beside_a_disable_refusal(
+    configuration_state: &str,
+    encryption: Option<&crate::ops::types::MetadataTableEncryptionConfiguration>,
+) -> Option<&'static str> {
+    (encryption.is_some() && configuration_state != METADATA_CONFIGURATION_STATE_ENABLED)
+        .then_some(TERSE_INVALID_REQUEST_MESSAGE)
 }
 
 /// The `InvalidRequest` message the journal table record expiration settings `expiration`

@@ -17,9 +17,10 @@
 //!   time of the stored payload.
 //! * The name is bounded: "Minimum length of 1. Maximum length of 512 bytes"
 //!   (`PutObjectAnnotationRequest$AnnotationName`) — a longer one is
-//!   `AnnotationNameTooLong` — and "cannot start with `aws` or `s3` (case-insensitive)"
-//!   (`DeleteObjectAnnotationRequest$AnnotationName`), which with every other break of the
-//!   naming rules is `InvalidAnnotation`.
+//!   `AnnotationNameTooLong`, and a name that states nothing at all is
+//!   `UserAnnotationNameMustBeSpecified` — and "cannot start with `aws` or `s3`
+//!   (case-insensitive)" (`DeleteObjectAnnotationRequest$AnnotationName`), which with every
+//!   other break of the naming rules is `InvalidAnnotation`.
 //! * The payload is bounded and must be text: "Must be between 1 byte and 1 MiB in size,
 //!   and must be valid UTF-8 encoded text. If the payload contains invalid UTF-8 bytes, the
 //!   request fails with HTTP 415 (Unsupported Media Type)"
@@ -292,12 +293,13 @@ async fn an_annotation_name_outside_its_published_rules_is_refused() {
 
     // The rows walk the published bound (the 512-byte maximum, and one byte past it, in
     // ASCII and in multi-byte UTF-8 where the two units differ), the characters a name is
-    // spelled out of (a symbol, a space and a colon, and the path separator the namespace IS
-    // spelled with, at the front of a name and inside one) and the reserved prefixes, in both
-    // cases, at and past the prefix itself. `AnnotationNameTooLong` is "Your annotation name
-    // is too long." and every other break of the rules is `InvalidAnnotation`, so each row
-    // names the one its own rule earns — and the READ of the same name earns the same
-    // refusal, because the name is judged before the annotation it addresses is resolved.
+    // spelled out of (a symbol, a space, a colon, a numeric character that is no decimal
+    // digit, and the path separator, at the front of a name and inside one) and the reserved
+    // prefixes, in both cases, at and past the prefix itself. `AnnotationNameTooLong` is
+    // "Your annotation name is too long." and every other break of the rules is
+    // `InvalidAnnotation`, so each row names the one its own rule earns — and the READ of the
+    // same name earns the same refusal, because the name is judged by the one rule both
+    // calls judge it by.
     let too_long_in_bytes = "é".repeat(MAX_ANNOTATION_NAME_BYTES / 2 + 1);
     assert_eq!(
         too_long_in_bytes.len(),
@@ -305,7 +307,7 @@ async fn an_annotation_name_outside_its_published_rules_is_refused() {
         "the test's own multi-byte name must be past the bound in BYTES, got {} bytes",
         too_long_in_bytes.len()
     );
-    let rows: [RefusalRow<'_>; 12] = [
+    let rows: [RefusalRow<'_>; 13] = [
         (
             "one byte past the published maximum",
             name_of(MAX_ANNOTATION_NAME_BYTES + 1),
@@ -363,11 +365,18 @@ async fn an_annotation_name_outside_its_published_rules_is_refused() {
             "InvalidAnnotation",
         ),
         (
-            "a path separator inside the name, which the namespace is spelled with",
+            "a path separator inside the name",
             "notes/2026".to_string(),
-            b"a name".to_vec(),
-            200,
-            "",
+            b"not a name".to_vec(),
+            400,
+            "InvalidAnnotation",
+        ),
+        (
+            "a numeric character that is no decimal digit",
+            "page\u{bd}".to_string(),
+            b"not a name".to_vec(),
+            400,
+            "InvalidAnnotation",
         ),
         (
             "a leading path separator",
@@ -455,16 +464,17 @@ async fn an_annotation_payload_outside_its_published_rules_is_refused() {
     object(&router, "payload-rule-bucket", "data.json", b"{}").await;
 
     // The rows walk both published payload bounds — the one-byte minimum and the 1 MiB
-    // maximum, each on the bound and one byte outside it — and the UTF-8 rule, with bytes
-    // that are no encoding of any text (a lone 0xFF, a truncated multi-byte sequence).
-    // "If the payload contains invalid UTF-8 bytes, the request fails with HTTP 415".
+    // maximum, each on the bound and one byte outside it, refused for the SIZE against the
+    // bound it broke — and the UTF-8 rule, with bytes that are no encoding of any text (a
+    // lone 0xFF, a truncated multi-byte sequence). "If the payload contains invalid UTF-8
+    // bytes, the request fails with HTTP 415".
     let rows: [RefusalRow<'_>; 6] = [
         (
             "nothing at all, under the one-byte minimum",
             "empty".to_string(),
             Vec::new(),
             400,
-            "InvalidRequest",
+            "EntityTooSmall",
         ),
         (
             "exactly the minimum",
@@ -485,7 +495,7 @@ async fn an_annotation_payload_outside_its_published_rules_is_refused() {
             "past-the-maximum".to_string(),
             text_of(MAX_ANNOTATION_PAYLOAD_BYTES + 1),
             400,
-            "InvalidRequest",
+            "EntityTooLarge",
         ),
         (
             "a byte that encodes no character",

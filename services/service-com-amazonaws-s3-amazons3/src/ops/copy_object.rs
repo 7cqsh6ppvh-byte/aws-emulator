@@ -1144,14 +1144,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
         // the refusal states it, and a client can tell an illegal self-copy from a malformed
         // request. It therefore travels through the unmodelled channel, which is what carries
         // a message of the handler's own. A self-copy that DOES change one of those
-        // attributes is the documented way to change it in place, and is served.
+        // attributes is the documented way to change it in place, and is served — the
+        // ANNOTATION directive is not one of them: it states which of the source's
+        // annotations the copy carries over, and a self-copy's source and destination are one
+        // object, so the object it would write is the object that is there.
         let onto_itself =
             source.bucket == input.bucket && source.key == input.key && source.version_id.is_none();
         let changes_nothing = !replaces_metadata
             && !replaces_tags
-            // Excluding the source's annotations changes what the destination object
-            // carries, so a self-copy that asks for it is a copy that changes something.
-            && !excludes_annotations
             && input.storage_class.is_none()
             && input.website_redirect_location.is_none()
             && requested.names_no_member();
@@ -1228,6 +1228,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CopyObject<Eng> {
                 crate::state::NOT_IMPLEMENTED_CODE,
                 crate::state::NOT_IMPLEMENTED_STATUS,
                 crate::service::directory_bucket::unsupported_message(restriction),
+            ));
+        }
+
+        // The same rule for the source's ANNOTATIONS: "for directory buckets, annotations are
+        // not supported. Use `EXCLUDE` to copy objects to directory buckets without errors. If
+        // you specify `COPY` for a directory bucket, the request returns HTTP 501 (Not
+        // Implemented)" (`CopyObjectRequest$AnnotationDirective`). So a copy into a directory
+        // bucket is refused when it asks for annotations that bucket kind does not have — by
+        // STATING `COPY`, whatever the source carries — and when the directive it defaults to
+        // would carry a source's annotations across; `EXCLUDE` is the remedy the member names,
+        // and it is served. Judged before anything is written.
+        //
+        // Both forms carry the ONE sentence that rule publishes
+        // ([`crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE`], the same one
+        // the annotation operations themselves answer such a bucket with), because what they
+        // ask for is the same thing and the remedy the member states is the same.
+        let copies_annotations = !excludes_annotations;
+        let states_the_directive = input.annotation_directive.is_some();
+        if into_a_directory_bucket
+            && copies_annotations
+            && (states_the_directive || !source_object.annotations.is_empty())
+        {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
             ));
         }
 

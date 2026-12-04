@@ -265,21 +265,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
-        // The NAME, judged against its own documented rules before anything else about the
-        // request is: `AnnotationName` carries neither a `length` nor a `pattern` trait in
-        // the model, so nothing refused an over-long, empty or ill-spelled one at the
-        // boundary. Judged and reported through the one place every annotation operation
-        // judges a name ([`crate::scaffolded::Scaffolded::annotation_name`]), so a name this
-        // write would refuse is not a name a read of the same object reports as absent.
-        if let Some(rejection) = crate::state::annotation_name_rejection(&input.annotation_name) {
-            return Err(crate::scaffolded::Scaffolded::annotation_name(&rejection));
-        }
-
         // "must be valid UTF-8 encoded text. If the payload contains invalid UTF-8 bytes,
         // the request fails with HTTP 415 (Unsupported Media Type). To store binary data,
         // encode the payload using Base64 before uploading"
         // (`PutObjectAnnotationRequest$AnnotationPayload`) — which is exactly what the
-        // modelled `UnsupportedMediaType` reports.
+        // modelled `UnsupportedMediaType` reports, under the sentence that code sends
+        // (`crate::scaffolded::DOCUMENTED_ERROR_MESSAGES`): the payload's media type is not
+        // one this call takes.
         if ::std::str::from_utf8(&input.annotation_payload).is_err() {
             return Err(
                 PutObjectAnnotationErrorModeled::UnsupportedMediaType(UnsupportedMediaType {})
@@ -287,16 +279,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // "Must be between 1 byte and 1 MiB in size" (same member). A payload outside that
-        // range is a parameter that is not valid for this request, which is what the
-        // modelled `InvalidRequest` reports; the size is not expressed in the model, so
-        // nothing refused it at the boundary either.
+        // "Must be between 1 byte and 1 MiB in size" (same member), and a payload outside
+        // that range is refused for its SIZE: S3 answers what was proposed against the bound
+        // it broke — [`crate::state::ENTITY_TOO_SMALL_CODE`] under the floor and
+        // [`crate::state::ENTITY_TOO_LARGE_CODE`] past the ceiling, each with that class's own
+        // fixed sentence — rather than reporting an unspecified invalid parameter, so a client
+        // learns which way to change the payload. Neither bound is expressed in the model, so
+        // nothing refused either at the boundary. Both travel on the unmodelled channel, which
+        // is what carries a code this model declares no shape for.
         let size = input.annotation_payload.len();
-        if !(crate::state::MIN_ANNOTATION_PAYLOAD_BYTES
-            ..=crate::state::MAX_ANNOTATION_PAYLOAD_BYTES)
-            .contains(&size)
-        {
-            return Err(PutObjectAnnotationErrorModeled::InvalidRequest(InvalidRequest {}).into());
+        if size < crate::state::MIN_ANNOTATION_PAYLOAD_BYTES {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ENTITY_TOO_SMALL_CODE,
+                crate::state::ENTITY_SIZE_STATUS,
+                crate::state::ANNOTATION_PAYLOAD_TOO_SMALL_MESSAGE,
+            ));
+        }
+        if size > crate::state::MAX_ANNOTATION_PAYLOAD_BYTES {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::ENTITY_TOO_LARGE_CODE,
+                crate::state::ENTITY_SIZE_STATUS,
+                crate::state::ANNOTATION_PAYLOAD_TOO_LARGE_MESSAGE,
+            ));
         }
 
         // The conditional member this operation defines for itself, judged as the ARGUMENT it
@@ -335,6 +339,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(bucket) = store.bucket(&input.bucket) else {
             return Err(PutObjectAnnotationErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
+
+        // "Annotations are not supported by the following features: … and S3 Express One Zone
+        // (directory buckets)" (this operation's own documentation), so a bucket of that kind
+        // has no annotation plane for this write to record anything on — refused through the
+        // one place this service words that rule
+        // ([`crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE`]) at the status
+        // the model names for it, and nothing is written.
+        if bucket.directory_placement().is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
+        // A version id that names a DELETE MARKER names no object: a marker holds no bytes to
+        // hang an annotation on, so the method is one the resource it addressed does not allow
+        // — 405, through the one place every object-level call addressed at a marker answers it
+        // ([`crate::scaffolded::Scaffolded::delete_marker_method_not_allowed`]), which names
+        // the marker in the two delete-marker headers.
+        if let Some(marker) = input
+            .version_id
+            .as_deref()
+            .and_then(|named| bucket.delete_marker_version(&input.key, named))
+        {
+            return Err(
+                crate::scaffolded::Scaffolded::delete_marker_method_not_allowed(
+                    ANNOTATION_WRITE_METHOD,
+                    marker,
+                ),
+            );
+        }
+
         let Some(object) = bucket.addressed_object(&input.key, input.version_id.as_deref()) else {
             // A well-formed `versionId` that names no stored version is `NoSuchVersion`
             // (404), which this model carries no shape for; a request naming no version at
@@ -358,10 +395,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // or without HTTP's quoted-string quotes names the same object. S3 answers a
         // precondition that does not hold `PreconditionFailed` (412), a code this model
         // carries no shape for, naming the header that did not hold in its `<Condition>`.
+        //
+        // The precondition is about the OBJECT, so it is judged before the annotation name is
+        // — a stale tag is refused whether or not the name the request carries is one this
+        // service accepts, which is what keeps a client from being told to fix the name of a
+        // call that would be refused on the object anyway.
         if crate::state::object_if_match_is_unmet(input.object_if_match.as_deref(), &object.etag) {
             return Err(crate::scaffolded::Scaffolded::precondition_failed(
                 crate::state::OBJECT_IF_MATCH_CONDITION,
             ));
+        }
+
+        // "Objects encrypted with SSE-C cannot have annotations" (this operation's own
+        // documentation): the annotation surface does not serve an object whose plaintext comes
+        // of a key the caller supplies — this request carries no customer key members at all —
+        // so the write is refused and nothing is recorded, under the sentence that rule
+        // publishes ([`crate::state::ANNOTATION_ON_CUSTOMER_KEY_OBJECT_MESSAGE`]).
+        if object.encryption.sse_customer_key_md5.is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                crate::state::ANNOTATION_ON_CUSTOMER_KEY_OBJECT_MESSAGE,
+            ));
+        }
+
+        // The NAME, judged against its own documented rules once the object it would hang on
+        // is resolved and the preconditions on that object hold: `AnnotationName` carries
+        // neither a `length` nor a `pattern` trait in the model, so nothing refused an
+        // over-long, empty or ill-spelled one at the boundary. Judged and reported through the
+        // one place every annotation operation judges a name
+        // ([`crate::scaffolded::Scaffolded::annotation_name`]), so a name this write would
+        // refuse is not a name a read of the same object reports as absent.
+        if let Some(rejection) = crate::state::annotation_name_rejection(&input.annotation_name) {
+            return Err(crate::scaffolded::Scaffolded::annotation_name(&rejection));
         }
 
         // "Annotations inherit the encryption of their parent object" (this operation's own
@@ -517,6 +583,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The HTTP method the model binds this write at (`smithy_query(query="operation",
+/// operation="PutObjectAnnotation")` reports `http {method: "PUT", uri:
+/// "/{Bucket}/{Key+}?annotation"}`) — what a `MethodNotAllowed` document reports as the
+/// `<Method>` it refused, for a version id that names a delete marker.
+const ANNOTATION_WRITE_METHOD: &str = "PUT";
 
 /// The `Checksum*` members of this request, as the store's one mapping from member to
 /// `ChecksumAlgorithm` reads them ([`crate::state::DeclaredChecksums`]) — the same mapping

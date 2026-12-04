@@ -243,6 +243,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .naming_bucket(&input.bucket));
         };
+
+        // "Annotations are not supported by the following features: … and S3 Express One Zone
+        // (directory buckets)" (this operation's own documentation), so a bucket of that kind
+        // has no annotation plane for this read to report from — refused the way the write and
+        // the delete of the same subresource refuse it.
+        if bucket.directory_placement().is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
         let Some(object) = bucket.addressed_object(&input.key, input.version_id.as_deref()) else {
             return Err(match input.version_id.as_deref() {
                 Some(_) => crate::scaffolded::Scaffolded::unmodeled(

@@ -393,8 +393,8 @@ const FILTERED_NAMES: [&str; 7] = [
     "alpha.beta",
     "beta",
     "données-été",
-    "report/2024",
-    "report/2025",
+    "report.2024",
+    "report.2025",
     "zeta",
 ];
 
@@ -416,7 +416,7 @@ async fn a_listing_filters_by_annotation_prefix() {
 
     // The rows differ along what the rule generalises over: no prefix at all, the empty
     // prefix (which filters nothing out), a prefix that is itself a whole name, one that is
-    // a strict extension of a name, a path-like prefix selecting several, a multi-byte UTF-8
+    // a strict extension of a name, one that selects several names, a multi-byte UTF-8
     // prefix, one that selects nothing, and one at the published 512-byte name maximum.
     let at_the_bound = name_of(MAX_ANNOTATION_NAME_BYTES);
     let rows: [PrefixRow<'_>; 8] = [
@@ -437,9 +437,9 @@ async fn a_listing_filters_by_annotation_prefix() {
             vec!["alpha.beta"],
         ),
         (
-            "a path-like prefix",
-            Some("report/"),
-            vec!["report/2024", "report/2025"],
+            "a prefix that selects several names",
+            Some("report."),
+            vec!["report.2024", "report.2025"],
         ),
         (
             "a prefix of multi-byte UTF-8 text",

@@ -17,11 +17,14 @@
 //!   (`DeleteObjectAnnotation`'s own documentation). The success is the modelled 204 with an
 //!   empty body; the object and every annotation the request did not name are left exactly
 //!   as they were.
-//! * The annotation is addressed by bucket, key and name, so the first missing link of that
-//!   chain is what the request answers: `NoSuchBucket`, `NoSuchKey` or `NoSuchAnnotation`,
-//!   each HTTP 404 with the `<Message>` S3's error document carries for that code. A name
-//!   outside the naming rules — past the published 512-byte bound, or under a prefix S3
-//!   reserves — is judged BEFORE that chain and refused for the rule it breaks
+//! * The annotation is addressed by bucket, key and name, and the first missing link of the
+//!   bucket → object chain is what the request answers: `NoSuchBucket` or `NoSuchKey`, each
+//!   HTTP 404 with the `<Message>` S3's error document carries for that code. A NAME the
+//!   addressed object does not carry is not a missing link but a removal with nothing left to
+//!   do — the model declares no not-there error for this call, where the READ of the same
+//!   subresource declares `NoSuchAnnotation` — so it is served, and the delete is idempotent.
+//!   A name outside the naming rules — past the published 512-byte bound, or under a prefix
+//!   S3 reserves — is refused for the rule it breaks
 //!   (`AnnotationNameTooLong` / `InvalidAnnotation`, both 400), the same refusal the write
 //!   of that name answers.
 //! * "Use the x-amz-object-if-match header to perform a conditional delete that only
@@ -50,11 +53,9 @@ use super::object_versioning::set_versioning;
 const NOT_THE_OWNER: &str = "123456789012";
 
 /// The `<Message>` S3's error document carries for each code of the address chain, as the
-/// service publishes them (the codes' entries in S3's *Error responses* list, and the error
-/// shapes' own documentation in this service's model for the annotation code).
+/// service publishes them (the codes' entries in S3's *Error responses* list).
 const NO_SUCH_BUCKET_MESSAGE: &str = "The specified bucket does not exist";
 const NO_SUCH_KEY_MESSAGE: &str = "The specified key does not exist.";
-const NO_SUCH_ANNOTATION_MESSAGE: &str = "The specified annotation does not exist.";
 /// The `<Message>` each NAME-RULE refusal carries: the fixed sentence of its own class, the
 /// same text the write of that name answers.
 const ANNOTATION_NAME_TOO_LONG_MESSAGE: &str = "Your annotation name is too long.";
@@ -321,11 +322,13 @@ async fn a_delete_is_addressed_by_bucket_key_and_name() {
     .await;
 
     // The rows walk the chain bucket → object → annotation: each link absent in turn, a key
-    // that is only a PREFIX of a stored one, two names no write could ever have recorded
-    // (one byte past the published 512-byte bound, and a reserved prefix), and the address
-    // that is there. The two unrecordable names are the rule's edge: the name is judged
-    // before the chain is walked, so the delete answers the same name-rule refusal the write
-    // of that name does.
+    // that is only a PREFIX of a stored one, a name the object does not carry (which the
+    // removal is SERVED for — the state it asks for is the state the object is already in),
+    // two names no write could ever have recorded (one byte past the published 512-byte
+    // bound, and a reserved prefix), and the address that is there. The two unrecordable
+    // names are the rule's edge: the name is judged once the object it addresses is
+    // resolved, so the delete answers the same name-rule refusal the write of that name
+    // does.
     let rows: [AddressRow<'_>; 6] = [
         (
             "a bucket this emulator does not hold",
@@ -359,9 +362,9 @@ async fn a_delete_is_addressed_by_bucket_key_and_name() {
             "annotation-address-bucket",
             "present.txt",
             "never-written".to_string(),
-            404,
-            "NoSuchAnnotation",
-            NO_SUCH_ANNOTATION_MESSAGE,
+            204,
+            "",
+            "",
         ),
         (
             "a name one byte past the published maximum, which no write could record",
@@ -417,10 +420,11 @@ async fn a_delete_is_addressed_by_bucket_key_and_name() {
         );
     }
 
-    // The address that IS there is a 204, and a second delete of the same name finds
-    // nothing: "Deleting an annotation is permanent … no delete marker or way to recover a
-    // deleted annotation", so the delete is not idempotent in its answer.
-    for (attempt, status, code) in [(1u8, 204u16, ""), (2, 404, "NoSuchAnnotation")] {
+    // The address that IS there is a 204, and so is a second delete of the same name: a
+    // removal is stated by its EFFECT — "deleting an annotation is permanent … no delete
+    // marker or way to recover a deleted annotation" — so the name being gone is what each
+    // call answers, and the delete is idempotent.
+    for (attempt, status, code) in [(1u8, 204u16, ""), (2, 204, "")] {
         let deleted = delete_annotation(
             &router,
             "annotation-address-bucket",

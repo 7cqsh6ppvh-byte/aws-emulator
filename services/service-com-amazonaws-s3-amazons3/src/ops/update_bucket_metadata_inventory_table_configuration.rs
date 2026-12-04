@@ -240,6 +240,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the pair this update carries, judged by the one place that rule lives
+        // ([`crate::state::metadata_table_encryption_beside_a_disable_refusal`], which the
+        // annotation table's update is judged by too): an encryption configuration beside a
+        // state that leaves no table behind describes nothing this call would provision.
+        if let Some(message) = crate::state::metadata_table_encryption_beside_a_disable_refusal(
+            &input.inventory_table_configuration.configuration_state,
+            input
+                .inventory_table_configuration
+                .encryption_configuration
+                .as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
         // A table this creates falls due to be in service a span after this call, so a
         // caller reading the configuration straight afterwards still sees `CREATING`;
         // nothing waits for the instant here.

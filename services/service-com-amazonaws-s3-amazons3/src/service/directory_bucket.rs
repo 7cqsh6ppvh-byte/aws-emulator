@@ -195,6 +195,26 @@ pub const SSE_CUSTOMER_KEY: &str = "server side encryption with a customer provi
 /// tagging API. Recorded verbatim, like [`OBJECT_TAGS`] beside it.
 pub const COPYING_SOURCE_OBJECT_TAGS: &str = "copying source objects with Object Tags";
 
+/// The `<Message>` S3 refuses a call that asks a DIRECTORY bucket for an object's ANNOTATIONS
+/// with — the annotation operations themselves, and a COPY whose directive would carry a
+/// source object's annotations into one — at [`crate::state::NOT_IMPLEMENTED_STATUS`] (501)
+/// under [`crate::state::NOT_IMPLEMENTED_CODE`].
+///
+/// "Annotations are not supported by the following features: … and S3 Express One Zone
+/// (directory buckets)" (`PutObjectAnnotation`'s own documentation), and "for directory
+/// buckets, annotations are not supported. Use `EXCLUDE` to copy objects to directory buckets
+/// without errors. If you specify `COPY` for a directory bucket, the request returns HTTP 501
+/// (Not Implemented)" (`CopyObjectRequest$AnnotationDirective`) — the rule, the copy's remedy
+/// and the status.
+///
+/// The sentence is the one recorded for the COPY of annotations into such a bucket: FIXED text
+/// naming the plane and the bucket KIND, rather than the [`unsupported_message`] family that
+/// names a feature of the addressed bucket. It is ONE sentence for the whole rule — the copy
+/// and the annotation operations ask the same bucket for the same plane and are told the same
+/// thing — rather than one recorded sentence per call.
+pub const ANNOTATIONS_UNSUPPORTED_MESSAGE: &str =
+    "Annotations are not supported for S3 directory buckets.";
+
 /// The one bucket-configuration document a DIRECTORY bucket's endpoint parses.
 ///
 /// A directory bucket is configured by the create that places it in its zone — "the location

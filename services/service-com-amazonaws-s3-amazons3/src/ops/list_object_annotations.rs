@@ -224,8 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a prefix of this namespace at all — which is the modelled `InvalidPrefix` (400).
         // Judged by the one place the name rules live
         // ([`crate::state::annotation_name_rejection`]), so the prefix filter and the writer
-        // agree on which names exist: past the 512-byte name maximum, opening with a
-        // character no name opens with, carrying a character no name carries, or under a
+        // agree on which names exist: past the 512-byte name maximum, carrying a character no
+        // name carries, or under a
         // prefix S3 reserves for itself. An EMPTY prefix is not a name — it filters nothing
         // out — so it is the whole listing, exactly as an empty `prefix` is for an object
         // listing. Judged before the page it would filter is taken, so a prefix that is not
@@ -235,7 +235,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 None | Some(crate::state::AnnotationNameRejection::Empty) => {}
                 Some(
                     crate::state::AnnotationNameRejection::TooLong { .. }
-                    | crate::state::AnnotationNameRejection::LeadingCharacter { .. }
                     | crate::state::AnnotationNameRejection::Character { .. }
                     | crate::state::AnnotationNameRejection::ReservedPrefix { .. },
                 ) => {
@@ -330,6 +329,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(bucket) = store.bucket(&input.bucket) else {
             return Err(ListObjectAnnotationsErrorModeled::NoSuchBucket(NoSuchBucket {}).into());
         };
+
+        // "Annotations are not supported by the following features: … and S3 Express One Zone
+        // (directory buckets)" (this operation's own documentation), so a bucket of that kind
+        // has no annotation plane for this listing to report — refused the way the write, the
+        // read and the delete of the same subresource refuse it, rather than answered with an
+        // empty page that would look like an object carrying none.
+        if bucket.directory_placement().is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
         let Some(object) = bucket.addressed_object(&input.key, input.version_id.as_deref()) else {
             // A well-formed `versionId` that names no stored version is `NoSuchVersion`
             // (404), which this model carries no shape for; a request naming no version at

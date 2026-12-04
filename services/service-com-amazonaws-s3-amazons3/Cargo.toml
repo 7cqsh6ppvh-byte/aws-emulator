@@ -116,6 +116,13 @@ service-com-amazonaws-cloudwatch-graniteserviceversion20100801 = { workspace = t
 # own suites mount Amazon S3 beside it), so the cycle closes through a dev-dependency, which
 # Cargo allows.
 service-com-amazonaws-cloudfront-cloudfront2020-05-31 = { workspace = true }
+# The Unicode general category an annotation name's characters are judged by: a name is
+# spelled with letters and DECIMAL digits, and `char::is_numeric` admits the whole numeric
+# class (fractions, superscripts) that no name may carry, so the category itself is read
+# through the Unicode crate that publishes it (`state::annotation_names_carry`).
+unicode-properties = { version = "0.1", default-features = false, features = [
+    "general-category",
+] }
 # The S3 Tables store owns the tables an S3 Metadata configuration is provisioned into: the
 # managed table bucket, the namespace of the general purpose bucket they belong to and the
 # journal, inventory and annotation tables themselves are written into that service's own

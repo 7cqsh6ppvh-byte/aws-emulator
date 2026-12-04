@@ -524,7 +524,12 @@ pub const DOCUMENTED_ERROR_MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "UnsupportedMediaType",
-        "The annotation payload is not valid UTF-8 encoded text.",
+        // The sentence S3 sends on the wire for this code, as recorded behaviour words it: a
+        // statement about the MEDIA TYPE of the payload the request carried. The model's own
+        // prose for the shape states the RULE the payload broke ("the annotation payload is
+        // not valid UTF-8 encoded text") for the API reference, and is not what reaches the
+        // wire.
+        "The request payload contains an unsupported media type.",
     ),
 ];
 
@@ -2031,8 +2036,10 @@ impl<E> Scaffolded<E> {
     /// The refusal every operation that takes an annotation NAME answers a name outside the
     /// naming rules with ([`crate::state::annotation_name_rejection`] decides which rule it
     /// breaks): a name past the published byte maximum is
-    /// [`crate::state::ANNOTATION_NAME_TOO_LONG_CODE`], and every other break of the rules is
-    /// [`crate::state::INVALID_ANNOTATION_CODE`], both at HTTP 400. Each carries the fixed
+    /// [`crate::state::ANNOTATION_NAME_TOO_LONG_CODE`], a name that states nothing at all is
+    /// [`crate::state::USER_ANNOTATION_NAME_MUST_BE_SPECIFIED_CODE`], and every other break of
+    /// the rules is
+    /// [`crate::state::INVALID_ANNOTATION_CODE`], all at HTTP 400. Each carries the fixed
     /// sentence of the rule it broke — the length, the reserved prefixes
     /// ([`crate::state::RESERVED_ANNOTATION_PREFIX_MESSAGE`]) or the characters a name is
     /// spelled out of ([`crate::state::INVALID_ANNOTATION_CHARACTERS_MESSAGE`]) — with
@@ -2066,16 +2073,18 @@ impl<E> Scaffolded<E> {
             crate::state::AnnotationNameRejection::ReservedPrefix { .. } => Self::invalid_annotation(
                 crate::state::RESERVED_ANNOTATION_PREFIX_MESSAGE,
             ),
-            crate::state::AnnotationNameRejection::LeadingCharacter { .. }
-            | crate::state::AnnotationNameRejection::Character { .. } => Self::invalid_annotation(
+            crate::state::AnnotationNameRejection::Character { .. } => Self::invalid_annotation(
                 crate::state::INVALID_ANNOTATION_CHARACTERS_MESSAGE,
             ),
-            // A name with no character at all breaks the published minimum length rather
-            // than any rule above, and the model's own sentence for an invalid name is what
-            // states that.
-            crate::state::AnnotationNameRejection::Empty => {
-                Self::invalid_annotation(crate::state::INVALID_ANNOTATION_MESSAGE)
-            }
+            // A name with no character at all states no annotation for the call to act on,
+            // rather than stating one whose spelling breaks a rule, so it carries the code and
+            // the sentence of the field the request did not state
+            // ([`crate::state::USER_ANNOTATION_NAME_MUST_BE_SPECIFIED_CODE`]).
+            crate::state::AnnotationNameRejection::Empty => Self::unmodeled(
+                crate::state::USER_ANNOTATION_NAME_MUST_BE_SPECIFIED_CODE,
+                crate::state::INVALID_ANNOTATION_STATUS,
+                crate::state::USER_ANNOTATION_NAME_MUST_BE_SPECIFIED_MESSAGE,
+            ),
         }
     }
 

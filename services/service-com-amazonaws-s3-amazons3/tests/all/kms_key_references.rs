@@ -836,7 +836,7 @@ fn urlencoded(value: &str) -> String {
 }
 
 #[tokio::test]
-async fn an_annotation_selector_no_name_can_begin_with_is_refused() {
+async fn an_annotation_selector_outside_the_name_alphabet_is_refused() {
     let router = router_with_kms();
     bucket(&router, "annotation-selector-bucket").await;
     put_object(&router, "annotation-selector-bucket", "report.txt", BODY, &[]).await;
@@ -846,7 +846,7 @@ async fn an_annotation_selector_no_name_can_begin_with_is_refused() {
         &router,
         "annotation-selector-bucket",
         "report.txt",
-        "report/2026",
+        "report.2026",
         b"first",
     )
     .await;
@@ -857,8 +857,8 @@ async fn an_annotation_selector_no_name_can_begin_with_is_refused() {
         text(&attached)
     );
 
-    // The rows differ along the CLASS of character the selector opens with: a path
-    // separator (the recorded refusal), an exclamation mark, a space, a colon, a symbol
+    // The rows differ along the CLASS of character the selector carries: a path separator
+    // (the recorded refusal), an exclamation mark, a space, a colon, a symbol
     // outside any alphabet, and a separator with a name after it. The sentence is
     // `InvalidPrefix`'s own, which S3 sends as fixed text.
     let refused: [(&str, &str); 6] = [
@@ -928,14 +928,14 @@ async fn an_annotation_selector_no_name_can_begin_with_is_refused() {
         );
     }
 
-    // And a selector that DOES open with a letter, a digit or one of the separators a
-    // namespaced name is spelled with is a prefix of the namespace, whatever it carries after
-    // that: the rows span a letter, a digit, a name with a separator inside it, a letter
+    // And a selector made of the characters a name of this namespace is spelled with is a
+    // prefix of it, whatever it carries after that: the rows span a letter, a digit, a name
+    // with a separator inside it, a letter
     // outside ASCII, each of the three leading separators, and the whole stored name.
     let served: [(&str, &str, usize); 9] = [
         ("a letter", "r", 1),
-        ("the whole stored name", "report/2026", 1),
-        ("a name with a separator inside it", "report/", 1),
+        ("the whole stored name", "report.2026", 1),
+        ("a name with a separator inside it", "report.", 1),
         ("a digit", "2026", 0),
         ("a letter outside ASCII", "émile", 0),
         ("a leading hyphen", "-report", 0),

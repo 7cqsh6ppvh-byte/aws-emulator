@@ -412,7 +412,7 @@ async fn an_annotation_scoped_refusal_names_the_annotation_in_its_error_document
         AnnotationRow {
             case: "a name spelled with a character the query has to percent-encode",
             key: "bare.txt",
-            annotation: "quarterly/report-2026".to_string(),
+            annotation: "rapport-trimestriel-été".to_string(),
         },
         AnnotationRow {
             case: "a name ANOTHER object carries, addressed on an object that does not",
@@ -428,33 +428,46 @@ async fn an_annotation_scoped_refusal_names_the_annotation_in_its_error_document
             annotation,
         } = row;
 
-        // The read and the delete of the same absent name: both are refused about the
-        // annotation, so both name it.
+        // The READ of an absent name is refused about the annotation, so it names it. The
+        // DELETE of the same name is served — a removal is stated by its effect, and the name
+        // is already gone — so it carries no error document at all.
         let read = get_annotation(&router, bucket_name, key, annotation).await;
+        assert_eq!(
+            read.status, 404,
+            "case {case:?}/GetObjectAnnotation: expected HTTP 404, got {} with body {:?}",
+            read.status,
+            text(&read)
+        );
+        assert_eq!(
+            read.error_code(),
+            "NoSuchAnnotation",
+            "case {case:?}/GetObjectAnnotation: expected the error code \"NoSuchAnnotation\", \
+             got {:?}",
+            read.error_code()
+        );
+        assert_eq!(
+            read.element("AnnotationName").as_deref(),
+            Some(annotation.as_str()),
+            "case {case:?}/GetObjectAnnotation: the error document must name the annotation \
+             the request addressed, got {:?} in {:?}",
+            read.element("AnnotationName"),
+            text(&read)
+        );
+
         let removed = delete_annotation(&router, bucket_name, key, annotation, "", &[]).await;
-        for (call, refused) in [("GetObjectAnnotation", &read), ("DeleteObjectAnnotation", &removed)]
-        {
-            assert_eq!(
-                refused.status, 404,
-                "case {case:?}/{call}: expected HTTP 404, got {} with body {:?}",
-                refused.status,
-                text(refused)
-            );
-            assert_eq!(
-                refused.error_code(),
-                "NoSuchAnnotation",
-                "case {case:?}/{call}: expected the error code \"NoSuchAnnotation\", got {:?}",
-                refused.error_code()
-            );
-            assert_eq!(
-                refused.element("AnnotationName").as_deref(),
-                Some(annotation.as_str()),
-                "case {case:?}/{call}: the error document must name the annotation the \
-                 request addressed, got {:?} in {:?}",
-                refused.element("AnnotationName"),
-                text(refused)
-            );
-        }
+        assert_eq!(
+            removed.status, 204,
+            "case {case:?}/DeleteObjectAnnotation: a removal of a name the object does not \
+             carry is served, got {} with body {:?}",
+            removed.status,
+            text(&removed)
+        );
+        assert!(
+            removed.body.is_empty(),
+            "case {case:?}/DeleteObjectAnnotation: a 204 carries no document to name anything \
+             in, got {:?}",
+            text(&removed)
+        );
     }
 
     // The annotation that WAS stored still reads back, so every refusal above reported an

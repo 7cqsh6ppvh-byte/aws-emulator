@@ -165,22 +165,18 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteObjectAnnotationNo
     }
 }
 
-// The operation's MODELED errors, widened with `extra_errors` by the 404 shape this SERVICE
-// models for an annotation that is not there.
+// The operation's MODELED errors.
 //
-// The model lists `NoSuchBucket` and `NoSuchKey` for this operation, the first two links of
-// the chain bucket → object → annotation that `AnnotationName` addresses; the third link has
-// its own shape, `NoSuchAnnotation` (`@httpError(404)`), which the READER of this same
-// subresource answers for a name no object carries. Widening the set with it is what lets a
-// delete answer the same 404 for the same cause rather than reporting a removal it did not
-// make.
-#[smithy_macros::operation_error(
-    "com.amazonaws.s3#DeleteObjectAnnotation",
-    extra_errors = ["NoSuchAnnotation"]
-)]
+// The model lists `NoSuchBucket` and `NoSuchKey` for this operation — the first two links of
+// the chain bucket → object → annotation that `AnnotationName` addresses — and NO shape for
+// the third link, where the READER of this same subresource declares `NoSuchAnnotation`
+// (`smithy_query(query="operation",operation="DeleteObjectAnnotation,GetObjectAnnotation")`).
+// That difference is the contract: a removal is stated by its EFFECT, so a name the addressed
+// object does not carry leaves nothing to remove and the call is served rather than refused,
+// exactly as a `DeleteObject` of a key that holds nothing is. Recorded behaviour agrees.
+#[smithy_macros::operation_error("com.amazonaws.s3#DeleteObjectAnnotation")]
 #[derive(Debug)]
 pub enum DeleteObjectAnnotationErrorModeled {
-    NoSuchAnnotation(NoSuchAnnotation),
     NoSuchBucket(NoSuchBucket),
     NoSuchKey(NoSuchKey),
 }
@@ -256,15 +252,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // The NAME, judged against the naming rules before the annotation it addresses is
-        // resolved, through the one place every annotation operation judges a name
-        // ([`crate::scaffolded::Scaffolded::annotation_name`]): a name outside the rules
-        // addresses no annotation of any object, so the removal reports which rule it broke
-        // rather than describing an annotation that could never have been recorded.
-        if let Some(rejection) = crate::state::annotation_name_rejection(&input.annotation_name) {
-            return Err(crate::scaffolded::Scaffolded::annotation_name(&rejection));
-        }
-
         // The conditional member this operation defines for itself, judged as the ARGUMENT it
         // is — before the address is resolved and before any precondition is evaluated — so a
         // value this API cannot compare is reported as an illegal request form rather than as
@@ -306,6 +293,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .naming_bucket(&input.bucket));
         };
+
+        // "Annotations are not supported by the following features: … and S3 Express One Zone
+        // (directory buckets)" (this operation's own documentation), so a bucket of that kind
+        // has no annotation plane for this call to remove anything from — refused the way the
+        // write and the reads of the same subresource refuse it, and nothing is removed.
+        if bucket.directory_placement().is_some() {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::NOT_IMPLEMENTED_CODE,
+                crate::state::NOT_IMPLEMENTED_STATUS,
+                crate::service::directory_bucket::ANNOTATIONS_UNSUPPORTED_MESSAGE,
+            ));
+        }
+
+        // A version id that names a DELETE MARKER names no object, so there is no annotation
+        // of one to remove: 405, through the one place every object-level call addressed at a
+        // marker answers it.
+        if let Some(marker) = input
+            .version_id
+            .as_deref()
+            .and_then(|named| bucket.delete_marker_version(&input.key, named))
+        {
+            return Err(
+                crate::scaffolded::Scaffolded::delete_marker_method_not_allowed(
+                    ANNOTATION_DELETE_METHOD,
+                    marker,
+                ),
+            );
+        }
+
         let Some(object) = bucket.addressed_object(&input.key, input.version_id.as_deref()) else {
             // A well-formed `versionId` that names no stored version is `NoSuchVersion`
             // (404), which this model carries no shape for; a request naming no version at
@@ -337,6 +353,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // The NAME, judged against the naming rules once the object it addresses is resolved
+        // and the preconditions on that object hold, through the one place every annotation
+        // operation judges a name ([`crate::scaffolded::Scaffolded::annotation_name`]): a name
+        // outside the rules addresses no annotation of any object, so the removal reports
+        // which rule it broke rather than describing an annotation that could never have been
+        // recorded. The OBJECT's precondition is judged first, so a stale entity tag is
+        // refused whether or not the name beside it is one this service accepts.
+        if let Some(rejection) = crate::state::annotation_name_rejection(&input.annotation_name) {
+            return Err(crate::scaffolded::Scaffolded::annotation_name(&rejection));
+        }
+
         // "The version ID of the object that the annotation was deleted from"
         // (`DeleteObjectAnnotationOutput$ObjectVersionId`), read off the stored version
         // before the removal rather than invented, so it is reported exactly when that
@@ -354,8 +381,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.version_id.as_deref(),
             &input.annotation_name,
         );
-        match outcome {
-            Some(crate::state::AnnotationRemoval::Removed) => {}
+        let removed = match outcome {
+            Some(crate::state::AnnotationRemoval::Removed) => true,
             // Unreachable through this handler (the address was just resolved under the
             // same lock), and answered rather than asserted so a future caller of this
             // state seam cannot turn a vanished address into a panic.
@@ -369,41 +396,41 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(DeleteObjectAnnotationErrorModeled::NoSuchKey(NoSuchKey {}).into())
             }
             // The third link of the address: the object is there and carries no annotation
-            // under that name, so there is nothing this call could delete. That is also
-            // what a name no write could have recorded (one past the published bounds, or
-            // under a prefix S3 reserves) answers, since no object can be carrying it —
-            // exactly as the reader of this subresource answers the same name.
-            Some(crate::state::AnnotationRemoval::NoSuchAnnotation) => {
-                // An annotation-scoped refusal names the ANNOTATION it is about: the name
-                // the request addressed, exactly as the reader of this subresource names it.
-                return Err(crate::scaffolded::Scaffolded::Modeled(
-                    DeleteObjectAnnotationErrorModeled::NoSuchAnnotation(NoSuchAnnotation {}),
-                )
-                .naming_annotation(&input.annotation_name))
-            }
-        }
+            // under that name, so the state this removal asks for — that name gone from this
+            // object version — is the state the object is already in. A removal is stated by
+            // its EFFECT rather than by what it found, which is why the model declares no
+            // not-there shape for this call while the READER of the same subresource does
+            // (`NoSuchAnnotation`): the call is served, nothing is removed, and the delete is
+            // idempotent, exactly as a `DeleteObject` of a key that holds nothing is.
+            Some(crate::state::AnnotationRemoval::NoSuchAnnotation) => false,
+        };
 
         // Removing an annotation is an object event of its own
         // (`s3:ObjectAnnotation:Delete`), published the way the writer publishes
-        // `s3:ObjectAnnotation:Put`.
-        let unannotated = crate::state::notifications::ObjectEvent::new(
-            crate::state::notifications::ObjectEventKind::AnnotationDelete,
-            &input.key,
-        );
-        let unannotated = match store
-            .bucket(&input.bucket)
-            .and_then(|bucket| bucket.addressed_object(&input.key, input.version_id.as_deref()))
-        {
-            Some(object) => unannotated.of_object(object),
-            None => unannotated,
+        // `s3:ObjectAnnotation:Put` — and owed only by a call that really took an annotation
+        // away, so a repeated delete publishes nothing for a removal it did not make.
+        let pending = match removed {
+            false => crate::state::notifications::Pending::default(),
+            true => {
+                let unannotated = crate::state::notifications::ObjectEvent::new(
+                    crate::state::notifications::ObjectEventKind::AnnotationDelete,
+                    &input.key,
+                );
+                let unannotated = match store.bucket(&input.bucket).and_then(|bucket| {
+                    bucket.addressed_object(&input.key, input.version_id.as_deref())
+                }) {
+                    Some(object) => unannotated.of_object(object),
+                    None => unannotated,
+                };
+                crate::state::notifications::pending(
+                    &store,
+                    &input.bucket,
+                    &[unannotated],
+                    &correlation,
+                    &crate::state::notifications::request_source_address(ctx.parts()),
+                )
+            }
         };
-        let pending = crate::state::notifications::pending(
-            &store,
-            &input.bucket,
-            &[unannotated],
-            &correlation,
-            &crate::state::notifications::request_source_address(ctx.parts()),
-        );
         drop(store);
         crate::state::notifications::publish(ctx, pending);
         // Recorded LAST, so the response carries the pair the notifications already named
@@ -418,3 +445,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })
     }
 }
+
+/// The HTTP method the model binds this removal at (`smithy_query(query="operation",
+/// operation="DeleteObjectAnnotation")` reports `http {method: "DELETE", uri:
+/// "/{Bucket}/{Key+}?annotation"}`) — what a `MethodNotAllowed` document reports as the
+/// `<Method>` it refused, for a version id that names a delete marker.
+const ANNOTATION_DELETE_METHOD: &str = "DELETE";

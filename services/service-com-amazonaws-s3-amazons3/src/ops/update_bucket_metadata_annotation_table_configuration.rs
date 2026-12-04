@@ -233,6 +233,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
+        // And the pair this update carries, judged by the one place that rule lives
+        // ([`crate::state::metadata_table_encryption_beside_a_disable_refusal`], which the
+        // inventory table's update is judged by too): this call enables or disables the
+        // annotation table, or re-points its role, so an encryption configuration beside a
+        // state that leaves no table behind describes nothing it would provision.
+        if let Some(message) = crate::state::metadata_table_encryption_beside_a_disable_refusal(
+            &updates.configuration_state,
+            updates.encryption_configuration.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::unmodeled(
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::INVALID_REQUEST_STATUS,
+                message,
+            ));
+        }
+
         // The one caller-supplied string a metadata configuration retains, bounded so the
         // record one bucket carries is bounded whatever a caller sends — the emulator's own
         // ceiling, so it goes out through the framework's 400 refusal channel rather than as
