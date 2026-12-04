@@ -84,6 +84,16 @@ use super::{GlyphBox, Ink};
 #[cfg(test)]
 mod unused;
 
+/// A figure and the letter it is cut from, over the bank's own cuts.
+///
+/// TODO: this file belongs at `src/state/ocr/glyphs/alike.rs`, which is the module it is
+/// declared as; it is reached through a `#[path]` override only because the tooling that
+/// added it could create a file but not rename one. Rename it and drop the override on the
+/// next touch of this module.
+#[cfg(test)]
+#[path = "glyphs/alike_probe.rs"]
+mod alike;
+
 /// Why a comparison measured only as far as it can still change the answer gives the answer
 /// an unbounded one gives.
 #[cfg(test)]
@@ -1307,6 +1317,28 @@ struct Candidate {
     /// Which FACE of the bank cuts the character the way the mark's ink agreed with: `None`
     /// where no face of it agreed better than the floor it was measured against.
     face: Option<usize>,
+    /// Whether this character is held for the CLASS comparison alone ([`Alike`]): the closest
+    /// figure and the closest letter are measured whatever the narrowing made of them, so that
+    /// a mark whose class the ink leaves open never loses one of the two before it is weighed
+    /// — but a character the narrowing dropped is not one of the characters the mark is READ
+    /// as, which stay the ones the narrowing kept.
+    only_class: bool,
+}
+
+/// How far a mark's ink stands from the cut `cut` of one character in everything but the
+/// grid: what each is MADE of ([`Mark::shape_apart`]) and where each STANDS on its line
+/// ([`Mark::stands_apart`]).
+///
+/// What a comparison of the two grids cannot see. How wide each is SET is NOT part of it,
+/// because a character is held in the bank in a few dozen faces and the comparison takes each
+/// character's own closest one: the widths of two cuts from two different faces say which of
+/// the bank's faces stands nearer the page rather than which character the ink is, and a mark
+/// whose own ink the page drew short of its width — a stroke that broke, an apex the
+/// anti-aliasing rounded off — would be read as whichever character some face cuts that
+/// narrow. Inside ONE face the widths ARE the comparison, and that is where they are weighed
+/// ([`nearer_in_face`]).
+fn apart_of(mark: &Mark, cut: &Mark) -> f32 {
+    SHAPE_APART * mark.shape_apart(cut) + STANDS_APART * mark.stands_apart(cut)
 }
 
 /// How well `mark`'s ink agrees with the character `glyph`, by the measure the answer is
@@ -1344,8 +1376,7 @@ fn agreed_against(
         .into_iter()
         .chain(glyph.faces.iter())
     {
-        let apart = SHAPE_APART * mark.shape_apart(&cut.ink)
-            + STANDS_APART * mark.stands_apart(&cut.ink);
+        let apart = apart_of(mark, &cut.ink);
         // What this face has to beat is the best found so far and the shapes' own distance
         // on top of it, and the answer is raised only where it really was beaten: a floor a
         // face failed to reach is reported as the floor itself rather than as what adding
@@ -1472,6 +1503,7 @@ fn name_mark_in_face(mark: &Mark, face: usize) -> Option<Named> {
                 held: index,
                 score,
                 face: Some(face),
+                only_class: false,
             },
         );
     }
@@ -1528,7 +1560,16 @@ fn agreed_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 }
 
 /// Which of the characters `named` a mark is read as, and what that reading leaves open.
-fn named_from(mark: &Mark, named: &[Candidate], in_face: Option<usize>) -> Option<Named> {
+fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Option<Named> {
+    // What the mark is READ as is taken from the characters the narrowing kept; the closest
+    // figure and the closest letter it held back are for the CLASS comparison alone
+    // ([`Candidate::only_class`]), so holding them changes no reading.
+    let named: Vec<Candidate> = found
+        .iter()
+        .copied()
+        .filter(|candidate| !candidate.only_class)
+        .collect();
+    let named = named.as_slice();
     let best = settled(mark, named, in_face)?;
     if best.score < MIN_MATCH {
         return None;
@@ -1576,18 +1617,58 @@ fn named_from(mark: &Mark, named: &[Candidate], in_face: Option<usize>) -> Optio
         .filter(|candidate| candidate.ch.is_ascii_alphanumeric() && candidate.score >= MIN_MATCH)
         .reduce(|held, found| if found.score > held.score { found } else { held })
         .map(|candidate| candidate.ch);
+    // Which figure and which letter the ink agreed with as closely as the best of the two,
+    // where the mark is a character of a word at all: the pair whose class the word the mark
+    // stands in settles ([`Alike`]).
+    //
+    // The bare STEMS are left out of it, both as the reading and as either side of the pair:
+    // the capital i, the small l and the figure one are the same case of the same rule, and
+    // they are settled by the ink the FACE draws each of them with and the word they stand in
+    // ([`StemSet`], [`super::settle_stems`]), which says which of the three a bar is where this
+    // would only say which class it belongs to.
+    let outside_stems = |ch: char| !STEMS.contains(&ch);
+    let closest = |which: &dyn Fn(char) -> bool| {
+        found
+            .iter()
+            .filter(|candidate| {
+                which(candidate.ch)
+                    && candidate.score >= MIN_MATCH
+                    && candidate.score >= best.score - ALIKE
+            })
+            .reduce(|held, found| if found.score > held.score { found } else { held })
+            .map(|candidate| candidate.ch)
+    };
+    let alike = if best.ch.is_ascii_alphanumeric() && outside_stems(best.ch) {
+        Alike {
+            figure: closest(&|ch: char| ch.is_ascii_digit() && outside_stems(ch)),
+            letter: closest(&|ch: char| ch.is_ascii_alphabetic() && outside_stems(ch)),
+        }
+    } else {
+        Alike::default()
+    };
     Some(Named {
         ch: best.ch,
         score: best.score,
         open,
         letter,
         stems,
+        alike,
         face: best.face,
     })
 }
 
 /// The characters `mark` could be, each with how well its ink agreed with that character's
-/// closest face: the [`CLOSE_LOOK`] the two narrowing steps keep.
+/// closest face: the [`CLOSE_LOOK`] the two narrowing steps keep, and the closest FIGURE and
+/// the closest LETTER besides.
+///
+/// Those two are kept whatever the narrowing made of them because a figure and a letter cut
+/// from one letterform are what a mark drawn small and enlarged cannot separate ([`Alike`]),
+/// and the narrowing measures the grids WHERE THEY STAND: two cuts of one letterform at
+/// different widths stand a cell apart there, which is the very difference the one-cell search
+/// of the step after it covers. Keeping the closest of each class costs that step two
+/// characters more and is what lets the reading be settled by the line's own face
+/// ([`nearer_in_face`]) or by the word the mark stands in, instead of by whichever of the two
+/// the narrowing happened to drop.
 ///
 /// Each step measures a character only while it can still change the step's answer: the
 /// poorest character the shortlist holds is what the next one has to beat to enter it, and a
@@ -1596,6 +1677,12 @@ fn named_from(mark: &Mark, named: &[Candidate], in_face: Option<usize>) -> Optio
 fn candidates(mark: &Mark) -> Vec<Candidate> {
     let bank = bank();
     let mut shortlist = Ranking::<usize, SHORTLIST>::new();
+    // The closest FIGURE and the closest LETTER by those same proportions, which is the one
+    // measure taken over every character the bank holds: how wide and how tall a mark stands
+    // is also exactly what separates a figure from the letter it was cut from, so the pair the
+    // class comparison needs is the pair this step already ranks.
+    let mut figure = Ranking::<usize, 1>::new();
+    let mut letter = Ranking::<usize, 1>::new();
     for (index, candidate) in bank.iter().enumerate() {
         let apart = candidate
             .faces
@@ -1603,6 +1690,11 @@ fn candidates(mark: &Mark) -> Vec<Candidate> {
             .map(|cut| mark.proportion_distance(&cut.ink))
             .fold(f32::MAX, f32::min);
         shortlist.offer(-apart, index);
+        if candidate.ch.is_ascii_digit() {
+            figure.offer(-apart, index);
+        } else if candidate.ch.is_ascii_alphabetic() {
+            letter.offer(-apart, index);
+        }
     }
     let mut close = Ranking::<(usize, usize), CLOSE_LOOK>::new();
     for index in shortlist.taken() {
@@ -1620,16 +1712,26 @@ fn candidates(mark: &Mark) -> Vec<Candidate> {
         }
         close.offer(scored, (index, closest));
     }
-    close
-        .taken()
+    let kept = close.taken();
+    let mut taken: Vec<(usize, usize, bool)> = kept
+        .iter()
+        .map(|(index, closest)| (*index, *closest, false))
+        .collect();
+    for also in figure.taken().into_iter().chain(letter.taken()) {
+        if !taken.iter().any(|(index, _, _)| *index == also) {
+            taken.push((also, 0, true));
+        }
+    }
+    taken
         .into_iter()
-        .map(|(index, closest)| {
+        .map(|(index, closest, only_class)| {
             let (score, face) = agreed_against(mark, &bank[index], NAMING_FLOOR, closest);
             Candidate {
                 ch: bank[index].ch,
                 held: index,
                 score,
                 face,
+                only_class,
             }
         })
         .collect()
@@ -1651,6 +1753,9 @@ pub(super) struct Named {
     pub(super) letter: Option<char>,
     /// Which of the [`STEMS`] this mark's ink did not separate: see [`StemSet`].
     pub(super) stems: StemSet,
+    /// The figure and the letter this mark's ink agreed with alike, where it agreed with one
+    /// of each that closely: see [`Alike`].
+    pub(super) alike: Alike,
     /// Which FACE of the bank cuts the character this way, where one of them agreed with the
     /// ink at all: what the face a LINE is set in is read off ([`super::settle_faces`]).
     pub(super) face: Option<usize>,
@@ -1698,6 +1803,42 @@ impl StemSet {
 /// figure one and the bar. Which of them a face gives a serif, a tail or a flag differs from
 /// face to face, so a mark that is a bare stem is every one of them at once.
 pub(super) const STEMS: &[char] = &['I', 'l', '1', '|'];
+
+/// Which FIGURE and which LETTER one mark's ink agrees with as closely as the best of the
+/// two: where it holds one of each, nothing the ink carries says which of the two CLASSES
+/// the mark belongs to.
+///
+/// A face cuts its figures and its letters from the same letterforms — the ring of its `0`
+/// against the ring of its `O`, the stem of its `1` against the stem of its `l`, the spine of
+/// its `5` against the spine of its `S` — and what tells two of those apart is a detail the
+/// size a page is drawn at may not carry at all: a bowl a hair narrower, a counter a pixel
+/// smaller, a terminal that stops a stroke short. A mark whose ink meets the figure and the
+/// letter alike is therefore BOTH at once, and which of them it is, is settled by the word it
+/// stands in ([`super::settle_stems`]) — exactly as a bare stem is — rather than by a hair of
+/// agreement either way.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Alike {
+    figure: Option<char>,
+    letter: Option<char>,
+}
+
+impl Alike {
+    /// The figure and the letter the ink left undecided between, where it left one of each:
+    /// `None` for a mark whose class its own ink settled.
+    pub(super) fn both(&self) -> Option<(char, char)> {
+        self.figure.zip(self.letter)
+    }
+}
+
+/// How close a FIGURE and a LETTER must agree with one mark's ink for which CLASS the mark
+/// belongs to to be left open ([`Alike`]).
+///
+/// As close as the blurred grids can tell two characters apart at all ([`TIED`]), which is
+/// what the same window measures everywhere else in this module: a figure and the letter it
+/// was cut from are the same ink but for a bowl a hair narrower or a terminal that stops a
+/// stroke short, and a page drawn small and enlarged carries no more of that than the blur
+/// does. A page that carries it separates the two by far more.
+const ALIKE: f32 = TIED;
 
 /// How close the best of the other [`STEMS`] must score for a mark's shape to have left
 /// which of them it is OPEN: a hair, since the four are the same ink only where the face

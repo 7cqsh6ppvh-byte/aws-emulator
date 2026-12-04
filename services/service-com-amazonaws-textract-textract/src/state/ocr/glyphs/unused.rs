@@ -31,6 +31,7 @@ pub(super) fn ranked(ink: &Ink, glyph: &GlyphBox, line: Line) -> Vec<(char, f32)
                 held,
                 score,
                 face,
+                only_class: false,
             }
         })
         .collect();

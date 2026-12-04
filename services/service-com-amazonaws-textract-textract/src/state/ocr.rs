@@ -2391,13 +2391,17 @@ fn settle(
             // really is one, which is what a close name a clear margin better than the whole
             // run's own says ([`PUNCTUATION_PIECE_MATCH`], [`PUNCTUATION_PIECE_GAIN`]): a
             // figure set tight against a point or a solidus the page drew leaves exactly
-            // that. A run that names punctuation itself, or names nothing at all, is ink of
-            // another kind and may be divided into whatever its pieces are.
+            // that. A run that names punctuation itself, or names nothing at all — which is
+            // what several characters whose strokes ran together name — carries no character
+            // for its pieces to be weighed against, and its pieces are then held to the
+            // punctuation a page really sets alone: the halves of a round letter are a pair of
+            // brackets and the slice a cut takes off a stroke is a bar, and neither is the
+            // mark the page drew there.
             punctuation: if character {
                 (whole.named.map_or(0.0, |found| found.score) + PUNCTUATION_PIECE_GAIN)
                     .max(PUNCTUATION_PIECE_MATCH)
             } else {
-                0.0
+                PUNCTUATION_PIECE_MATCH
             },
             settles: (!wide).then_some(index),
             character,
@@ -2560,6 +2564,28 @@ fn name_piece(
     })
 }
 
+/// Whether the connected regions `found` of one run's ink, in reading order, stand SIDE BY
+/// SIDE: more than one of them, each reaching columns the ones before it do not.
+///
+/// What it settles is whether ink that falls apart is one character's or several. A face draws
+/// the marks it sets apart from a character's body — the dot of an `i` or a `j`, the bars of an
+/// equals sign, the points of a colon — ABOVE or BELOW that body, in the character's own
+/// columns, and draws no character as two marks set beside each other. So regions that each
+/// begin and end further across the line than the one before are the marks of as many
+/// characters: a figure the page set tight against the point of an amount, a solidus against
+/// the figure after it, a letter whose ink reaches back under the letter before it.
+///
+/// Regions nested in one another's columns, or standing in the same ones, say nothing of the
+/// kind, and a character whose own strokes really do stand apart side by side — the rings of a
+/// percent sign, the ticks of a quotation mark, a stroke the page drew in two pieces — is kept
+/// whole by the reading that accounts for the ink better ([`cut_apart`]).
+fn set_side_by_side(found: &[Region]) -> bool {
+    found.len() > 1
+        && found
+            .windows(2)
+            .all(|pair| pair[0].glyph.x0 < pair[1].glyph.x0 && pair[0].glyph.x1 < pair[1].glyph.x1)
+}
+
 /// Read `whole`'s run apart into the marks that account for its ink best, and push what it
 /// settles as onto `out`.
 ///
@@ -2585,13 +2611,22 @@ fn cut_apart(
     budget: &mut Budget,
     out: &mut Vec<Settled>,
 ) -> Result<(), Unreadable> {
+    let run = whole.glyph;
+    // What its ink falls into: its own CONNECTED regions, in reading order, which is the
+    // order the marks of a line stand in whatever order the ink was walked in.
+    let mut found = ink.regions_in(&run, band);
+    found.sort_by_key(|region| (region.glyph.x0, region.glyph.x1));
+    // Whether those regions stand SIDE BY SIDE, each reaching columns the others do not:
+    // ink like that is more than one mark whatever single character its joined ink is shaped
+    // like, so it is read by its regions however well the run itself was named
+    // ([`set_side_by_side`]).
+    let beside = set_side_by_side(&found);
     // Nothing about this run says it holds more than one character: it is the mark it was
     // named as.
-    if look.cuts == 0 && !look.regions {
+    if look.cuts == 0 && !look.regions && !beside {
         out.push(whole);
         return Ok(());
     }
-    let run = whole.glyph;
     // What its own CONNECTED regions name as, where its ink falls into more than one of
     // them: two characters whose boxes overlap but whose strokes never touch. A run that is
     // one region is the one mark `whole` already named.
@@ -2600,14 +2635,18 @@ fn cut_apart(
     // pieces do: ink that does not is part of ONE character — the dot of an `i`, the piece a
     // stroke that broke left behind — and reading such a run by its regions would report a
     // letter as the marks of punctuation its pieces are shaped like. What puts a broken
-    // letter back together is [`join`].
+    // letter back together is [`join`]. Regions standing side by side are the exception the
+    // same reason makes: the marks a face draws apart from a character's body stand in that
+    // character's own columns, so a short region BESIDE the rest is no part of them — it is
+    // the point of an amount or the comma of a number the page set tight against the figure
+    // beside it.
     let mut regions: Vec<Settled> = Vec::new();
-    let found = ink.regions_in(&run, band);
     let apart = found.len() > 1
-        && found
-            .iter()
-            .all(|region| (region.glyph.height() as f32) >= MIN_PIECE_HEIGHT * line.cap);
-    if look.regions && apart {
+        && (beside
+            || found
+                .iter()
+                .all(|region| (region.glyph.height() as f32) >= MIN_PIECE_HEIGHT * line.cap));
+    if (look.regions || beside) && apart {
         for region in &found {
             regions.push(name_region(ink, region, line, budget)?);
         }
@@ -2617,9 +2656,18 @@ fn cut_apart(
         // break in it. So where a cut of this run would have to leave characters of a word
         // ([`LookInside::punctuation`]), so must a reading by its regions: the two diagonals
         // an `X` falls into when its crossing thins out are no two characters of a word.
+        //
+        // Regions standing SIDE BY SIDE are admitted whatever they name, because there what
+        // says the run holds more than one mark is the ink and not the names: no face draws
+        // one character as two marks beside each other. Which reading the run is read as is
+        // still the one that accounts for its ink better, so a character whose own strokes
+        // really do stand apart that way — the rings of a percent sign, the ticks of a quote,
+        // a stroke the page drew in two pieces — stays the one character its joined ink is
+        // named as.
+        let punctuation = if beside { 0.0 } else { look.punctuation };
         if !regions
             .iter()
-            .all(|region| divides_into(region, look.punctuation))
+            .all(|region| divides_into(region, punctuation))
         {
             regions.clear();
         }
@@ -3133,6 +3181,12 @@ fn line_face(marks: &[Settled]) -> Option<usize> {
 /// beside it settle which of them it is: a mark whose ink names a character of its own is
 /// that character, however nearly a stem the face draws it — the `t` of a face whose crossbar
 /// barely reaches past its own stem.
+///
+/// The bare stems are one case of the SAME rule, which the word settles the same way: a face
+/// cuts its figures and its letters from one set of letterforms, so a mark whose ink meets a
+/// figure and a letter alike ([`glyphs::Alike`]) — its `0` against its `O`, its `5` against
+/// its `S` — belongs to the class of the characters it stands among, the figure among figures
+/// and the letter among letters.
 fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(char, f32)> {
     let mut named: Vec<(char, f32)> = separated
         .iter()
@@ -3157,6 +3211,13 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
         .filter_map(|(at, _)| marks[*at].named)
         .map(|found| found.stems.holds('I') && found.stems.holds('l'))
         .collect();
+    // Which marks the ink left undecided between a FIGURE and a LETTER drawn from the one
+    // letterform: see [`glyphs::Alike`].
+    let alike: Vec<Option<(char, char)>> = separated
+        .iter()
+        .filter_map(|(at, _)| marks[*at].named)
+        .map(|found| found.alike.both())
+        .collect();
     // The words of the line: runs of marks nothing separates.
     let mut from = 0usize;
     for step in 1..=separated.len() {
@@ -3167,6 +3228,41 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
         from = step;
         if word.len() < 2 {
             continue;
+        }
+        // Which CLASS the marks the ink left between a figure and a letter belong to
+        // ([`glyphs::Alike`]), FIRST: what the bare stems below are read against is the
+        // characters of the word, so the characters of the word are settled before them — a
+        // stem beside a figure is the figure, and whether what stands beside it is a figure is
+        // exactly what this settles.
+        //
+        // What settles them is the class of the characters the ink DID settle in the same word:
+        // a word of figures sets its ambiguous mark as the figure of the pair and a word of
+        // letters as the letter, which is how a reader tells a nought from a round capital at
+        // all. A word that MIXES the two — an identifier, a plate, a token no dictionary holds
+        // — says nothing about which class any one of its marks belongs to, and neither does a
+        // word the ink settled none of, so there the reading the ink gave stands.
+        //
+        // A mark whose shape left WHICH CHARACTER it is open is not one of these: a bare stem is
+        // the capital i, the small l and the figure one at once, and which of the three it is,
+        // is what the pass below reads off the word — a question about the letterform and not
+        // about the class, which naming the class again would answer twice and differently.
+        let settled_class = |which: &dyn Fn(char) -> bool| {
+            word.clone().any(|other| {
+                !open[other] && alike[other].is_none() && which(named[other].0)
+            })
+        };
+        let figures = settled_class(&|ch: char| ch.is_ascii_digit());
+        let alphabet = settled_class(&|ch: char| ch.is_ascii_alphabetic());
+        if figures != alphabet {
+            for at in word.clone() {
+                if open[at] {
+                    continue;
+                }
+                let Some((figure, letter)) = alike[at] else {
+                    continue;
+                };
+                named[at].0 = if figures { figure } else { letter };
+            }
         }
         for at in word.clone() {
             // Only a mark whose own shape left the reading open is read off its
@@ -3892,6 +3988,10 @@ mod probe;
 /// Reading a page drawn small and enlarged to be legible.
 #[cfg(test)]
 mod upscaled;
+
+/// Reading the label/value lines of a receipt off an enlarged page.
+#[cfg(test)]
+mod receipts;
 
 /// The ink one piece of a cut run is named from: the stroke the cut severed.
 #[cfg(test)]
