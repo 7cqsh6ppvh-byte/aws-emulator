@@ -90,3 +90,18 @@ already been paused — past the calibration delivery the report names as the bl
 the sequence is refused or answered wrongly, and the emulator-side cost of all of it is seconds,
 so what is left of that 60-second budget goes on the check's own setup and poll granularity
 rather than inside the emulator.
+
+What a second pass over that residual added, since the one span a slow delivery could have
+hidden in was the FUNCTION'S OWN: a handler stopped on its `Timeout` keeps its batch, and the
+queue's `VisibilityTimeout` then hands the same message over again — one message would be
+reported tens of seconds after it was sent, on its SECOND attempt, with every call still
+answered correctly. That is now pinned not to happen, over the `Timeout` values a function may
+carry, by
+`services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_mapping_delivery_within_the_functions_timeout.rs`:
+with no `Timeout` stated at all (the model's own default of 3 seconds), with the smallest the
+model allows, and with one well past what the handler needs, the polled handler's one AWS SDK
+call is decided inside that span — every message is reported with
+`attributes.ApproximateReceiveCount` 1 and the queue drains, so no delivery is paid for twice.
+The whole wiring of one row — bucket, queue, least-privilege role, uploaded .zip function,
+mapping, send, the handler's own object in Amazon S3 and the drained queue — costs about 2.8 s
+of emulator time, which is the share of the check's 60-second budget this emulator can spend.
