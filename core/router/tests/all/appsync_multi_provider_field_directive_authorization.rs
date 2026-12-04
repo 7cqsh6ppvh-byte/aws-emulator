@@ -42,7 +42,7 @@ use crate::appsync_lambda_data_source_and_authorizer::{
 
 /// The Region every setup call here signs for, which is also the Region the API configures its
 /// user pool provider in.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The long-term key every setup call is signed with, and the one a SigV4 caller of the data
 /// plane presents.
@@ -59,15 +59,15 @@ const SUBJECT_ATTRIBUTE: &str = "sub";
 
 /// The token the API's authorizer GRANTS, and the one it refuses. The handler grants a token of
 /// the one prefix and publishes what follows it as the caller's `resolverContext`.
-const GRANTED_TOKEN: &str = "grant-n1";
-const GRANTED_NONCE: &str = "n1";
-const REFUSED_TOKEN: &str = "deny-n1";
+pub(crate) const GRANTED_TOKEN: &str = "grant-n1";
+pub(crate) const GRANTED_NONCE: &str = "n1";
+pub(crate) const REFUSED_TOKEN: &str = "deny-n1";
 
 /// The authorizer every call presenting a token of that prefix is decided by: it publishes the
 /// rest of the token as what a resolver reads under
 /// `$context.identity.resolverContext`, and states a zero reuse window, so each request is one
 /// decision of its own.
-const AUTHORIZER_HANDLER: &str = r#"
+pub(crate) const AUTHORIZER_HANDLER: &str = r#"
 def handler(event, context):
     token = event.get("authorizationToken", "")
     prefix = "grant-"
@@ -84,7 +84,7 @@ const AUTHORIZER_FUNCTION: &str = "directive-authorizer";
 
 /// The data source every resolver here resolves against: `NONE` is "there is no data source",
 /// so the request template's own `payload` is the result the response template is handed.
-const DATA_SOURCE: &str = "local";
+pub(crate) const DATA_SOURCE: &str = "local";
 
 /// The schema the API serves: one field per directive arrangement the rule covers, and one
 /// object type carrying the directive on the TYPE rather than on its field.
@@ -103,14 +103,14 @@ type Reserved @aws_cognito_user_pools {\n  value: String\n}\n";
 
 /// The `errorType` and the sentence a call no mode of the API authorizes is refused with, and
 /// the status it carries.
-const UNAUTHORIZED_STATUS: u16 = 401;
-const UNAUTHORIZED_ERROR_TYPE: &str = "UnauthorizedException";
-const UNAUTHORIZED_MESSAGE: &str = "You are not authorized to make this call.";
+pub(crate) const UNAUTHORIZED_STATUS: u16 = 401;
+pub(crate) const UNAUTHORIZED_ERROR_TYPE: &str = "UnauthorizedException";
+pub(crate) const UNAUTHORIZED_MESSAGE: &str = "You are not authorized to make this call.";
 
 /// The `errorType` a field the caller may not access is reported under, and the fixed opening of
 /// the sentence that names it.
-const FIELD_ERROR_TYPE: &str = "Unauthorized";
-const FIELD_REFUSAL: &str = "Not Authorized to access";
+pub(crate) const FIELD_ERROR_TYPE: &str = "Unauthorized";
+pub(crate) const FIELD_REFUSAL: &str = "Not Authorized to access";
 
 /// The type every field of the selections below is declared on.
 const QUERY_TYPE: &str = "Query";
@@ -118,11 +118,11 @@ const QUERY_TYPE: &str = "Query";
 /// How long a poll loop waits for a state the clock owes, and how often it looks again.
 /// Generous: what is under test is what the endpoint answers, never how fast the host reaches a
 /// transition.
-const BUDGET: Duration = Duration::from_secs(120);
-const LOOK_AGAIN: Duration = Duration::from_millis(50);
+pub(crate) const BUDGET: Duration = Duration::from_secs(120);
+pub(crate) const LOOK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The status a schema creation settles at once the document has been installed.
-const SCHEMA_CREATED: &str = "SUCCESS";
+pub(crate) const SCHEMA_CREATED: &str = "SUCCESS";
 
 /// What one caller of the data plane presents, and which mode of the API that makes its call.
 struct Caller {
@@ -444,7 +444,7 @@ async fn a_directive_on_the_declaring_type_decides_the_fields_it_declares() {
 
 /// The `(errorType, message, path)` of every error a result reports, in the order it reports
 /// them — which is how a refused field is named.
-fn refused_fields(answered: &Value) -> Vec<(String, String, Vec<String>)> {
+pub(crate) fn refused_fields(answered: &Value) -> Vec<(String, String, Vec<String>)> {
     answered["errors"]
         .as_array()
         .map(|entries| {
@@ -473,7 +473,7 @@ fn refused_fields(answered: &Value) -> Vec<(String, String, Vec<String>)> {
 
 /// The SigV4 material a signed caller of the data plane presents: the ambient key, which is the
 /// account's own published credential.
-fn sigv4_material() -> String {
+pub(crate) fn sigv4_material() -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential={AMBIENT_KEY}/20260101/{REGION}/appsync/aws4_request, \
          SignedHeaders=host, Signature=0000"
@@ -482,16 +482,16 @@ fn sigv4_material() -> String {
 
 /// The pool a caller's token comes from: the pool itself, the user it signed in and the
 /// identity token of that sign-in.
-struct Pool {
-    pool_id: String,
-    username: String,
-    subject: String,
-    id_token: String,
+pub(crate) struct Pool {
+    pub(crate) pool_id: String,
+    pub(crate) username: String,
+    pub(crate) subject: String,
+    pub(crate) id_token: String,
 }
 
 /// One user pool with one app client and one confirmed user, signed in — so the token a case
 /// presents is one that pool really minted and signed.
-async fn pool_with_signed_in_user(router: &MultiServiceRouter, name: &str) -> Pool {
+pub(crate) async fn pool_with_signed_in_user(router: &MultiServiceRouter, name: &str) -> Pool {
     let pool = cognito(router, "CreateUserPool", json!({"PoolName": name})).await;
     let pool_id = pool["UserPool"]["Id"]
         .as_str()
