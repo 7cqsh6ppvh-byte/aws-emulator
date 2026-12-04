@@ -1082,6 +1082,29 @@ pub fn resource_cannot_be_in_state_message(status: &str, resource_arn: &str) -> 
     ))
 }
 
+/// The sentence a `@paginated` listing of this service refuses a `NextToken` that names no
+/// position in it with. It is fixed text and names no value of the request: the token is
+/// opaque to the caller, so quoting it back says nothing the caller can act on, and the one
+/// thing it reports is that this service did not issue it.
+///
+/// The one place this service words that refusal, for every listing it serves —
+/// `ListConnectors` over the connectors of one Region and `ListChallengeMetadata` over one
+/// connector's challenges — so the two cannot state one rule in two sentences.
+///
+/// It takes the [`MalformedCursor`] the decode answered, so the mapping from that failure to
+/// this sentence is stated here as well and the sentence cannot be reached except from a
+/// cursor that really did fail to decode; the handler only lifts the result into its own
+/// error channel, as both tagging writes lift
+/// [`ComAmazonawsPcaconnectorscepPcaconnectorscepState::tag_write_refusal`].
+///
+/// One sentence covers every way a token can fail, because a cursor is self-describing and
+/// carries the scope of the listing that minted it ([`decode_cursor`]): a token this service
+/// never minted at all, and a token minted by the other listing, by another Region's endpoint
+/// or for another connector, all name no position here and are refused the same way.
+pub fn unminted_pagination_token_message(_failure: MalformedCursor) -> String {
+    "Invalid pagination token: it was not issued by this service".to_string()
+}
+
 /// The Region segment every ARN of this service carries, as both `ConnectorArn`'s and
 /// `ChallengeArn`'s own `@pattern` write it (smithy_query: shape ConnectorArn, ChallengeArn):
 /// two or more lower-case words joined by `-`, then a number with no leading zero.
@@ -1695,7 +1718,8 @@ pub fn encode_cursor(scope: &str, key: &str) -> String {
 }
 
 /// Decode a cursor minted by [`encode_cursor`] for the SAME `scope`; `None` starts at the
-/// beginning. A token of another scope is a [`MalformedCursor`], not a position.
+/// beginning. A token of another scope is a [`MalformedCursor`], not a position, which every
+/// listing words through [`unminted_pagination_token_message`].
 pub fn decode_cursor(
     scope: &str,
     next_token: Option<&str>,

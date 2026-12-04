@@ -1364,6 +1364,147 @@ async fn pagination_token_of_another_listing_is_refused() {
     );
 }
 
+/// The sentence this service refuses a `NextToken` that names no position in a listing with,
+/// spelled here as a wire expectation rather than read back out of the implementation. One
+/// sentence, because the rule is the service's own and not each listing handler's.
+const UNMINTED_TOKEN_MESSAGE: &str = "Invalid pagination token: it was not issued by this service";
+
+/// What one refused listing answered, in the values a caller branches on: the status, the
+/// error code, the `Reason` and the sentence.
+fn listing_refusal(answer: &Answer) -> (u16, String, Value, String) {
+    (
+        answer.status,
+        answer.error_type.clone(),
+        answer.body["Reason"].clone(),
+        answer.message().to_string(),
+    )
+}
+
+/// The `NextToken` a listing really did mint, so a case that feeds it to another scope is
+/// refused for the scope it carries rather than for failing to decode at all.
+fn minted_token(page: &Answer, listing: &str) -> String {
+    page.body["NextToken"]
+        .as_str()
+        .unwrap_or_else(|| panic!("expected a NextToken from {listing} in {:?}", page.body))
+        .to_string()
+}
+
+/// Both listings decode a `NextToken` for their own scope and refuse one that names no
+/// position in them with the SAME answer: the same status, the same error code, no `Reason`,
+/// and one sentence — because the rule and its wording are the service's, not each handler's.
+///
+/// The rows differ along what the rule generalises over, the way a token can fail to name a
+/// position: a value that is not a cursor at all (long and short), one that decodes but
+/// carries none of a cursor's structure, and a cursor another listing of this service really
+/// minted.
+#[tokio::test]
+async fn both_listings_word_an_unminted_pagination_token_identically() {
+    let (router, engine) = new_router();
+    let first = active_connector(&router, &engine, CA_ARNS[0]).await;
+    let second = active_connector(&router, &engine, CA_ARNS[1]).await;
+    for connector in [&first, &second] {
+        for _ in 0..2 {
+            let created = create_challenge(&router, json!({ "ConnectorArn": connector })).await;
+            assert_eq!(
+                created.status, 202,
+                "seeding {connector:?}: expected 202 from CreateChallenge, got {} / {:?}",
+                created.status, created.body
+            );
+        }
+    }
+
+    // Two connectors and two challenges per connector, so each listing pages and really does
+    // mint a cursor of its own scope.
+    let connectors_page = list_connectors(&router, "?MaxResults=1").await;
+    let connectors_token = minted_token(&connectors_page, "ListConnectors");
+    let challenges_page = list_challenge_metadata(&router, &first, "&MaxResults=1").await;
+    let challenges_token = minted_token(&challenges_page, "ListChallengeMetadata");
+
+    // Each row is `(case, the token fed to ListConnectors, the token fed to
+    // ListChallengeMetadata)`. Every value matches `NextToken`'s own pattern (base64url with
+    // optional padding), so the boundary validator admits it and the handler is what refuses
+    // it.
+    let rows: Vec<(&str, &str, &str)> = vec![
+        (
+            "base64url of unrelated text",
+            "bm90LWEtY3Vyc29yLWF0LWFsbA==",
+            "bm90LWEtY3Vyc29yLWF0LWFsbA==",
+        ),
+        ("a four-character token", "Zm9v", "Zm9v"),
+        (
+            "hex that decodes to text carrying none of a cursor's structure",
+            "6162636465666768",
+            "6162636465666768",
+        ),
+        (
+            "a cursor the other listing minted",
+            &challenges_token,
+            &connectors_token,
+        ),
+    ];
+
+    let expected = (
+        400u16,
+        "ValidationException".to_string(),
+        Value::Null,
+        UNMINTED_TOKEN_MESSAGE.to_string(),
+    );
+    for (case, connectors_cursor, challenges_cursor) in rows {
+        let refused_connectors =
+            list_connectors(&router, &format!("?NextToken={}", label(connectors_cursor))).await;
+        let refused_challenges = list_challenge_metadata(
+            &router,
+            &second,
+            &format!("&NextToken={}", label(challenges_cursor)),
+        )
+        .await;
+        for (listing, answer) in [
+            ("ListConnectors", &refused_connectors),
+            ("ListChallengeMetadata", &refused_challenges),
+        ] {
+            assert_eq!(
+                listing_refusal(answer),
+                expected,
+                "case {case:?} on {listing}: expected {expected:?}, got {:?} / {:?}",
+                listing_refusal(answer),
+                answer.body
+            );
+        }
+        assert_eq!(
+            listing_refusal(&refused_connectors),
+            listing_refusal(&refused_challenges),
+            "case {case:?}: the two listings must refuse such a token identically, got {:?} \
+             and {:?}",
+            listing_refusal(&refused_connectors),
+            listing_refusal(&refused_challenges)
+        );
+    }
+
+    // The agreement is not an agreement on refusing everything: each listing's own cursor
+    // still resumes it.
+    for (listing, answer) in [
+        (
+            "ListConnectors",
+            list_connectors(&router, &format!("?NextToken={}", label(&connectors_token))).await,
+        ),
+        (
+            "ListChallengeMetadata",
+            list_challenge_metadata(
+                &router,
+                &first,
+                &format!("&NextToken={}", label(&challenges_token)),
+            )
+            .await,
+        ),
+    ] {
+        assert_eq!(
+            answer.status, 200,
+            "case \"the cursor's own listing\" on {listing}: expected 200, got {} / {:?}",
+            answer.status, answer.body
+        );
+    }
+}
+
 /// A delete of a challenge removes the record, so the next reader cannot see it; a repeat
 /// delete of the same ARN asks for the end state already reached, so it is accepted (202) with
 /// nothing left to remove. Deleting a connector is accepted (202), takes its challenges with

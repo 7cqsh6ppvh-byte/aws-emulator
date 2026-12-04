@@ -167,16 +167,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // operation models no pagination-specific error, and `ValidationException`'s own
         // doc names "an invalid pagination token" as one of its cases. The cursor is scoped
         // to this Region's listing, so a token another Region's endpoint minted names no
-        // position here.
+        // position here. The refusal itself is worded by the service rather than here, so
+        // both listings state that one rule in one sentence.
         let scope = crate::state::cursor_scope_connectors(&region);
         let after = crate::state::decode_cursor(&scope, input.next_token.as_deref())
-        .map_err(|_| {
-            ListConnectorsErrorModeled::ValidationException(ValidationException {
-                message: "Invalid pagination token: it was not issued by this service"
-                    .to_string(),
-                reason: None,
-            })
-        })?;
+            .map_err(unminted_pagination_token)?;
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(store_unavailable)?;
         let mut store = state.lock();
@@ -194,6 +189,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             next_token: page.next_token,
         })
     }
+}
+
+/// The `NextToken` the request carried names no position in this listing — HTTP 400
+/// `ValidationException`, whose own doc names this case ("an invalid pagination token").
+///
+/// The sentence is the service's
+/// ([`crate::state::unminted_pagination_token_message`]), so this is purely the lift into
+/// this operation's error channel: nothing about which tokens are refused, or about how that
+/// refusal is worded, is decided here.
+fn unminted_pagination_token(failure: crate::state::MalformedCursor) -> ListConnectorsError {
+    ListConnectorsErrorModeled::ValidationException(ValidationException {
+        message: crate::state::unminted_pagination_token_message(failure),
+        // "The service doesn't return a reason for every validation exception" (`Reason`'s
+        // own doc), and `ValidationExceptionReason` carries no value for a pagination token:
+        // its values are about the state and the type of a resource the call names.
+        reason: None,
+    })
+    .into()
 }
 
 /// The store is unreachable — a server-side fault, which this operation models as
