@@ -233,7 +233,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ipam_resource_cidr_in_scope(current_scope_id, resource_id, resource_cidr)
             .filter(|view| view.resource_region.as_deref() == Some(resource_region));
         if held.is_none() {
-            return Err(crate::state::invalid_resource_cidr_not_found());
+            return Err(crate::state::invalid_resource_cidr_not_found(
+                resource_id,
+                resource_cidr,
+            ));
         }
 
         // "The ID of the scope you want to transfer the resource CIDR to"

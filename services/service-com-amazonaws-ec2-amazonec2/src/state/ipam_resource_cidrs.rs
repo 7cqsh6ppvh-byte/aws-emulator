@@ -79,27 +79,40 @@ pub const RESOURCE_NAME_TAG_KEY: &str = "Name";
 /// resolve the resource CIDR its members name with, as the wire corpus records.
 pub const INVALID_RESOURCE_CIDR_NOT_FOUND: &str = "InvalidResourceCidr.NotFound";
 
-/// The sentence EC2 answers [`INVALID_RESOURCE_CIDR_NOT_FOUND`] with.
+/// The sentence EC2 answers [`INVALID_RESOURCE_CIDR_NOT_FOUND`] with, for the pair of members that
+/// name the row it could not resolve.
 ///
-/// FIXED text: it says that the resource CIDR the request asked about could not be found and
-/// repeats no part of the request — the form this service's IPAM family words a not-found in, from
-/// the two such sentences the wire corpus records for it ([`BYOASN_NOT_FOUND_MESSAGE`], and the one
-/// [`cidr_not_found_in_ipam`] carries), where the caller sent the values and the message names the
-/// condition rather than echoing them.
-pub const RESOURCE_CIDR_NOT_FOUND_MESSAGE: &str = "The requested resource CIDR could not be found.";
+/// The sentence has FIXED text — `The specified resource ID `, ` and CIDR ` and ` does not exist.` —
+/// and two VARIABLE parts, which are the `ResourceId` and the `ResourceCidr` THE REQUEST sent, as
+/// the wire corpus records EC2 wording this refusal. So the two members a caller can get wrong are
+/// named back to it, and nothing of any one recorded call is baked in: the values come from the
+/// request this refusal answers.
+///
+/// Neither member carries a modelled `@length`
+/// (`smithy_query(query="operation",operation="ModifyIpamResourceCidr")`), so each echo is held to
+/// [`echoed_resource_id`], this crate's one ceiling for repeating a caller-chosen value back — far
+/// above any resource id EC2 issues or any CIDR notation, so a real request is always named in full.
+pub fn resource_cidr_not_found_message(resource_id: &str, resource_cidr: &str) -> String {
+    format!(
+        "The specified resource ID {resource_id} and CIDR {resource_cidr} does not exist.",
+        resource_id = echoed_resource_id(resource_id),
+        resource_cidr = echoed_resource_id(resource_cidr),
+    )
+}
 
 /// Refuse a request naming a resource CIDR IPAM monitors none of: HTTP 400
 /// [`INVALID_RESOURCE_CIDR_NOT_FOUND`], with EC2's own sentence for that code
-/// ([`RESOURCE_CIDR_NOT_FOUND_MESSAGE`]).
+/// ([`resource_cidr_not_found_message`]).
 ///
 /// A resource CIDR is named by the resource, the range, the Region the resource is in and the scope
 /// it is monitored in, and ANY of the four can be the reason the row cannot be resolved — which is
-/// one condition, stated once, rather than four refusals.
-pub fn invalid_resource_cidr_not_found<E>() -> Scaffolded<E> {
+/// one condition, stated once, rather than four refusals. The sentence names the resource and the
+/// range of the pair the request asked about, whichever of the four was the reason.
+pub fn invalid_resource_cidr_not_found<E>(resource_id: &str, resource_cidr: &str) -> Scaffolded<E> {
     Scaffolded::service_error(
         INVALID_RESOURCE_CIDR_NOT_FOUND,
         400,
-        RESOURCE_CIDR_NOT_FOUND_MESSAGE,
+        resource_cidr_not_found_message(resource_id, resource_cidr),
     )
 }
 

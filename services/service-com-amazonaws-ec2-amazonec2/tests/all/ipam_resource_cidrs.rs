@@ -1245,7 +1245,9 @@ async fn requests_naming_what_the_store_does_not_hold_are_refused() {
             params: modify_params(&scope, &vpc_id, "10.250.0.0/24", false),
             status: 400,
             code: INVALID_RESOURCE_CIDR_NOT_FOUND,
-            message: Some(ec2::state::RESOURCE_CIDR_NOT_FOUND_MESSAGE.to_string()),
+            message: Some(format!(
+                "The specified resource ID {vpc_id} and CIDR 10.250.0.0/24 does not exist."
+            )),
         },
         Refusal {
             case: "a modification naming a resource the account does not hold",
@@ -1253,7 +1255,9 @@ async fn requests_naming_what_the_store_does_not_hold_are_refused() {
             params: modify_params(&scope, "vpc-0123456789abcdef0", cidr, false),
             status: 400,
             code: INVALID_RESOURCE_CIDR_NOT_FOUND,
-            message: None,
+            message: Some(format!(
+                "The specified resource ID vpc-0123456789abcdef0 and CIDR {cidr} does not exist."
+            )),
         },
         Refusal {
             case: "a modification naming the Region the resource is not in",
@@ -1266,7 +1270,9 @@ async fn requests_naming_what_the_store_does_not_hold_are_refused() {
             },
             status: 400,
             code: INVALID_RESOURCE_CIDR_NOT_FOUND,
-            message: None,
+            message: Some(format!(
+                "The specified resource ID {vpc_id} and CIDR {cidr} does not exist."
+            )),
         },
         Refusal {
             case: "a modification naming no resource at all",
