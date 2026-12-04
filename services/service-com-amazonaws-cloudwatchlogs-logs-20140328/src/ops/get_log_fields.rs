@@ -76,9 +76,13 @@
 //! the recorded behaviour of the service is that a data source naming no stored resource is
 //! served a field schema, which is what makes this a discovery read over a categorization of
 //! logs rather than a read of a resource a caller created. Neither member carries a value set
-//! or a length to check either — `DataSourceName` and `DataSourceType` are unconstrained
-//! strings in the model — so there is nothing for `InvalidParameterException` to be answered
-//! against, and nothing a `ResourceNotFoundException` would name.
+//! or a length in the model — `DataSourceName` and `DataSourceType` are unconstrained strings
+//! — so a pair naming an unknown categorization is answered and nothing a
+//! `ResourceNotFoundException` would name is looked up.
+//!
+//! What IS refused is a pair the service cannot read as a selection at all: a data source is
+//! named by both parameters together, so one of them holding no characters selects no data
+//! source ([`crate::state::INVALID_DATA_SOURCE_PARAMETERS_MESSAGE`]).
 
 use std::collections::BTreeMap;
 
@@ -175,6 +179,16 @@ const GENERIC_DATA_SOURCE_FIELDS: [(&str, &str); 8] = [
     ("@logStreamId", TYPE_STRING),
     ("@source.log", TYPE_STRING),
 ];
+
+/// Whether one half of a data-source selection names nothing: a parameter carrying no
+/// characters at all, or only whitespace, which no data source is named by.
+///
+/// Both halves are `@required` in the model and neither carries a length, so the request
+/// arrives with them present and this is the one reading of "the parameter named nothing"
+/// ([`crate::state::INVALID_DATA_SOURCE_PARAMETERS_MESSAGE`]).
+fn names_no_data_source(parameter: &str) -> bool {
+    parameter.trim().is_empty()
+}
 
 /// The prefixes a data source AMAZON WEB SERVICES publishes is named under, which is what
 /// tells one of its own data sources from a caller's.
@@ -776,6 +790,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // `ctx` carries only request metadata; this operation answers from the store.
         let _ = ctx;
+
+        // A data source "categorizes logs by originating service and log type" and BOTH
+        // parameters together name one, so a selection in which either names nothing — a
+        // parameter holding no characters at all, whitespace included — selects no data source
+        // and is refused for the parameters rather than answered with a field schema.
+        if names_no_data_source(&input.data_source_name)
+            || names_no_data_source(&input.data_source_type)
+        {
+            return Err(GetLogFieldsErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(
+                        crate::state::INVALID_DATA_SOURCE_PARAMETERS_MESSAGE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetLogFieldsError::from(GetLogFieldsErrorModeled::ServiceUnavailableException(

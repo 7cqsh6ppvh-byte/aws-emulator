@@ -183,6 +183,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // The log group's CLASS decides who may write into it: the class reserved for the logs
+        // AWS itself delivers takes the records a vended-log delivery puts there and no stream
+        // a customer creates, so this creation is refused for the class — before the name
+        // collision below, because what the class does not take it does not take under any
+        // name ([`crate::state::SERVICE_VENDED_ONLY_MESSAGE`]).
+        if group.takes_only_vended_delivery() {
+            return Err(CreateLogStreamErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(crate::state::SERVICE_VENDED_ONLY_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
         if group.streams.contains_key(&input.log_stream_name) {
             return Err(CreateLogStreamErrorModeled::ResourceAlreadyExistsException(
                 ResourceAlreadyExistsException {

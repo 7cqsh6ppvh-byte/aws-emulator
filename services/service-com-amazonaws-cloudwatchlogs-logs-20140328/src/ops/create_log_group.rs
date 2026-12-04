@@ -306,8 +306,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut group =
-            crate::state::LogGroupRecord::new(&region, &input.log_group_name, crate::state::now_ms());
-        group.log_group_class = log_group_class;
+            crate::state::LogGroupRecord::new(&region, &input.log_group_name, crate::state::now_ms())
+                .with_class(&log_group_class);
         group.kms_key_id = input.kms_key_id.clone();
         group.deletion_protection_enabled = input.deletion_protection_enabled.unwrap_or(false);
         if let Some(tags) = &input.tags {

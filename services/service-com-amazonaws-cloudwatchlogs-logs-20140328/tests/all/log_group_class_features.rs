@@ -29,6 +29,12 @@ const LOG_GROUP_CLASSES: [&str; 3] = ["DELIVERY", "INFREQUENT_ACCESS", "STANDARD
 /// `Standard` log class supports all CloudWatch Logs features."
 const FULL_FEATURE_CLASS: &str = "STANDARD";
 
+/// The class reserved for the logs AWS itself delivers — "use the `Delivery` log class only
+/// for delivering Lambda logs to store in Amazon S3 or Amazon Data Firehose"
+/// (`CreateLogGroup$logGroupClass`) — which therefore takes no log stream or batch a customer
+/// writes.
+const VENDED_DELIVERY_CLASS: &str = "DELIVERY";
+
 /// The error code a call asking for a feature the class does not support is refused with:
 /// `ValidationException`, the service's refusal of a request it cannot perform, as the
 /// recorded refusal of a metric filter put and of a subscription filter put on an Infrequent
@@ -180,25 +186,32 @@ async fn reading_events_is_served_only_for_a_class_that_supports_it() {
             create["logGroupClass"] = json!(class);
         }
         logs.ok("CreateLogGroup", &create).await;
-        logs.ok(
-            "CreateLogStream",
-            &json!({"logGroupName": group, "logStreamName": stream}),
-        )
-        .await;
-        // Ingestion is served whatever the class: what the class decides is how the events
-        // are read back.
-        logs.ok(
-            "PutLogEvents",
-            &json!({
-                "logGroupName": group,
-                "logStreamName": stream,
-                "logEvents": [{
-                    "timestamp": crate::harness::now_ms() - 60 * 1_000,
-                    "message": "ingested whatever the class",
-                }],
-            }),
-        )
-        .await;
+        // The class reserved for vended delivery takes no customer write at all, so the
+        // stream and the batch below belong only to the classes that do take one; what the
+        // vended-only class answers such a write with is pinned by
+        // `tests/all/vended_delivery_class_writes.rs`.
+        let customer_writes = class != Some(VENDED_DELIVERY_CLASS);
+        if customer_writes {
+            logs.ok(
+                "CreateLogStream",
+                &json!({"logGroupName": group, "logStreamName": stream}),
+            )
+            .await;
+            // Ingestion is served for every class that takes a customer write: what the class
+            // decides is how the events are read back.
+            logs.ok(
+                "PutLogEvents",
+                &json!({
+                    "logGroupName": group,
+                    "logStreamName": stream,
+                    "logEvents": [{
+                        "timestamp": crate::harness::now_ms() - 60 * 1_000,
+                        "message": "ingested whatever the class",
+                    }],
+                }),
+            )
+            .await;
+        }
         let request = json!({"logGroupName": group});
         let case = format!("a search over a {} class group", class.unwrap_or("default"));
 

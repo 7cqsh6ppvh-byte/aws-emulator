@@ -2357,6 +2357,27 @@ impl LogGroupRecord {
         }
     }
 
+    /// This group put in `class`, with the retention a group of that class is CREATED with.
+    ///
+    /// The class and that retention are set TOGETHER because the second follows from the
+    /// first: the class reserved for vended delivery keeps what it takes in for a fixed short
+    /// period ([`VENDED_DELIVERY_RETENTION_IN_DAYS`]) while every other class is created with
+    /// none, so a create that chose a class cannot leave the group's retention unstated.
+    #[must_use]
+    pub fn with_class(mut self, class: &str) -> Self {
+        self.retention_in_days = (class == VENDED_DELIVERY_LOG_GROUP_CLASS)
+            .then_some(VENDED_DELIVERY_RETENTION_IN_DAYS);
+        self.log_group_class = class.to_string();
+        self
+    }
+
+    /// Whether this group is one of the class reserved for the logs AWS ITSELF delivers
+    /// ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]), which takes the records a delivery vends into it
+    /// and no write a customer makes ([`SERVICE_VENDED_ONLY_MESSAGE`]).
+    pub fn takes_only_vended_delivery(&self) -> bool {
+        self.log_group_class == VENDED_DELIVERY_LOG_GROUP_CLASS
+    }
+
     /// This group's `metricFilterCount` — "The number of metric filters" — which is the
     /// number of metric filters stored on it: `PutMetricFilter` associates one with a log
     /// group and `DeleteMetricFilter` takes it away, so the count is DERIVED from
@@ -3824,17 +3845,44 @@ pub static LOG_GROUP_SELECTORS_EXCLUSIVE: std::sync::LazyLock<String> =
 pub static LOG_GROUP_SELECTOR_REQUIRED: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| parameter_pairs::either_required("LogGroupName", "LogGroupArn"));
 
+/// How CloudWatch Logs refuses a log-group ARN naming another Region: a log group is a
+/// resource of ONE Region and this endpoint serves that Region alone, so an ARN whose Region
+/// field names a different one names no log group this endpoint can reach — "cross-region
+/// requests are not supported" — and the refusal states the Region the request had to name.
+///
+/// Fixed text whose ONE variable part is the Region this request is served in, taken from the
+/// request's own credential scope ([`request_region`]) rather than from the ARN.
+#[must_use]
+pub fn cross_region_log_group_arn_message(region: &str) -> String {
+    format!(
+        "Invalid LogGroup ARN. Cross-region requests are not supported. Region must be: {region}"
+    )
+}
+
 /// Resolve the log group an operation's `logGroupName` / `logGroupIdentifier` pair
 /// names. The model documents them as mutually exclusive with one of them required, so
 /// neither-or-both is a client error; the `Err` carries the message to refuse with, and
 /// [`LOG_GROUP_SELECTORS_EXCLUSIVE`] records which error shape a caller refuses with.
+///
+/// `region` is the Region the request is served in, which an identifier given as an ARN is
+/// held to: a log group lives in one Region, so an ARN naming another one is refused
+/// ([`cross_region_log_group_arn_message`]) instead of being read as a local group of the same
+/// name.
 pub fn resolve_log_group_target(
     log_group_name: Option<&str>,
     log_group_identifier: Option<&str>,
+    region: &str,
 ) -> Result<String, String> {
     match (log_group_name, log_group_identifier) {
         (Some(name), None) => Ok(name.to_string()),
-        (None, Some(identifier)) => Ok(log_group_name_from_identifier(identifier).to_string()),
+        (None, Some(identifier)) => {
+            if let Some(named) = ::service_common::arn::region_of(identifier, LOGS_ARN_VENDOR) {
+                if named != region {
+                    return Err(cross_region_log_group_arn_message(region));
+                }
+            }
+            Ok(log_group_name_from_identifier(identifier).to_string())
+        }
         (Some(_), Some(_)) => Err(LOG_GROUP_SELECTORS_EXCLUSIVE.clone()),
         (None, None) => Err(LOG_GROUP_SELECTOR_REQUIRED.clone()),
     }

@@ -311,6 +311,49 @@ pub const EVENT_SEARCH_LOG_GROUP_CLASS: &str = "STANDARD";
 pub const LOG_CLASS_UNSUPPORTED_OPERATION_MESSAGE: &str =
     "This operation is only supported on the Standard log class.";
 
+/// The log group class reserved for the logs AWS ITSELF delivers: "use the `Delivery` log
+/// class only for delivering Lambda logs to store in Amazon S3 or Amazon Data Firehose"
+/// (`CreateLogGroup$logGroupClass`), which is the class a vended-log delivery into a log group
+/// creates its destination in. Spelled as the model's `LogGroupClass` spells it
+/// (`LOG_GROUP_CLASS_VALUES`), and named apart from the classes a FEATURE requires
+/// ([`METRIC_FILTER_LOG_GROUP_CLASS`]) because this one states who may write into the group
+/// rather than which feature it carries.
+pub const VENDED_DELIVERY_LOG_GROUP_CLASS: &str = "DELIVERY";
+
+/// How CloudWatch Logs refuses a CUSTOMER's write into a log group of the class reserved for
+/// the logs AWS delivers ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]): such a group takes the records
+/// a delivery vends into it and nothing else, so creating a log stream in it, or ingesting a
+/// batch into one, is answered with the service's fixed sentence for a call only AWS's own
+/// services make.
+///
+/// Fixed text for the class: it carries nothing of the request — neither the log group, nor
+/// the stream, nor the operation — so one sentence answers every such write.
+pub const SERVICE_VENDED_ONLY_MESSAGE: &str = "This operation is only supported for AWS Services";
+
+/// The retention a log group of the class reserved for vended delivery
+/// ([`VENDED_DELIVERY_LOG_GROUP_CLASS`]) is CREATED with: that class keeps what it takes in
+/// for a fixed short period instead of for whatever a caller asks — "log events in log groups
+/// in the Delivery class are kept in CloudWatch Logs for only one day"
+/// (`CreateLogGroup$logGroupClass`) — so the retention is a property of the class, which the
+/// service puts on the group as it creates it and every read of the group then echoes.
+///
+/// The figure is the one RECORDED behaviour shows the service reporting for such a group,
+/// which is a day longer than the sentence above reads: what the class retains is documented
+/// prose, what it REPORTS is this. The other classes are created with no retention at all
+/// ("by default, log data is stored indefinitely", `PutRetentionPolicy`), which is why this is
+/// the one class carrying a retention of its own
+/// ([`crate::state::LogGroupRecord::with_class`]).
+pub const VENDED_DELIVERY_RETENTION_IN_DAYS: i32 = 2;
+
+/// How CloudWatch Logs refuses a `GetLogFields` whose data source it cannot read: a data
+/// source is named by BOTH of that operation's required parameters together, so a pair in which
+/// either names nothing selects no data source at all and the service refuses it with this
+/// fixed sentence rather than answering a field schema.
+///
+/// Fixed text for the class: it names neither parameter nor the value either carried, so one
+/// sentence answers every unreadable selection.
+pub const INVALID_DATA_SOURCE_PARAMETERS_MESSAGE: &str = "Invalid data source parameters";
+
 /// The condition key naming the RESOURCE a call this service makes for one of its own resources
 /// is made for — the log group whose events are forwarded, the destination being configured —
 /// which is what scopes another service's grant, or a role's trust, to that one resource

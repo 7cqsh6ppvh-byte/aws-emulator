@@ -34,6 +34,12 @@ const EVENT_OVERHEAD_BYTES: i64 = 26;
 /// `INFREQUENT_ACCESS` | `STANDARD`).
 const LOG_GROUP_CLASSES: [&str; 3] = ["DELIVERY", "INFREQUENT_ACCESS", "STANDARD"];
 
+/// The class reserved for the logs AWS itself delivers — "use the `Delivery` log class only
+/// for delivering Lambda logs to store in Amazon S3 or Amazon Data Firehose"
+/// (`CreateLogGroup$logGroupClass`) — which therefore takes no log stream or batch a customer
+/// writes.
+const VENDED_DELIVERY_CLASS: &str = "DELIVERY";
+
 /// What the events of `messages` add to the volume their log group holds.
 fn held_bytes(messages: &[&str]) -> i64 {
     messages
@@ -218,13 +224,21 @@ async fn the_metered_figure_is_the_same_whichever_filter_selects_the_group() {
             &json!({"logGroupName": group, "logGroupClass": class}),
         )
         .await;
-        logs.ok(
-            "CreateLogStream",
-            &json!({"logGroupName": group, "logStreamName": "stream"}),
-        )
-        .await;
+        // The class reserved for vended delivery takes no stream or batch a customer writes
+        // (`tests/all/vended_delivery_class_writes.rs`), so its group is metered holding
+        // nothing — which is as much a case of this rule as a group with events in it.
         let messages = ["one", "two", "three"];
-        put(&logs, &group, "stream", &messages).await;
+        let written: &[&str] = if class == VENDED_DELIVERY_CLASS {
+            &[]
+        } else {
+            logs.ok(
+                "CreateLogStream",
+                &json!({"logGroupName": group, "logStreamName": "stream"}),
+            )
+            .await;
+            put(&logs, &group, "stream", &messages).await;
+            &messages
+        };
         let (_arn, log_group_arn) = logs.group_arns(&group).await;
 
         // (case, the request that selects this group)
@@ -260,7 +274,7 @@ async fn the_metered_figure_is_the_same_whichever_filter_selects_the_group() {
                 .and_then(Value::as_i64);
             assert_eq!(
                 reported,
-                Some(held_bytes(&messages)),
+                Some(held_bytes(written)),
                 "case class {class} selected by {selection}: the measured figure is the \
                  volume held, got {page}"
             );

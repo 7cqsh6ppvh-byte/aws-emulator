@@ -38,6 +38,9 @@ const LOG_GROUP_CLASSES: [&str; 3] = ["DELIVERY", "INFREQUENT_ACCESS", "STANDARD
 /// from the `LogGroup` shape: every member whose value such a group has, which is every
 /// one except the ones it has not been given (`kmsKeyId`, `retentionInDays`,
 /// `dataProtectionStatus`, `inheritedProperties`).
+///
+/// A group of the class reserved for vended delivery carries one more, because that class is
+/// created WITH a retention of its own ([`DELIVERY_CLASS_PROJECTION`]).
 const DEFAULT_PROJECTION: [&str; 9] = [
     "arn",
     "bearerTokenAuthenticationEnabled",
@@ -49,6 +52,18 @@ const DEFAULT_PROJECTION: [&str; 9] = [
     "metricFilterCount",
     "storedBytes",
 ];
+
+/// The projection of a plainly created log group of the DELIVERY class: [`DEFAULT_PROJECTION`]
+/// plus the `retentionInDays` that class is created with, sorted as the member list is
+/// compared.
+fn default_projection_of(class: &str) -> Vec<&'static str> {
+    let mut members = DEFAULT_PROJECTION.to_vec();
+    if class == "DELIVERY" {
+        members.push("retentionInDays");
+        members.sort_unstable();
+    }
+    members
+}
 
 /// KMS key identifiers spanning several KEY ARNs — the form `kmsKeyId` takes ("The Amazon
 /// Resource Name (ARN) of the KMS key to use when encrypting log data"), in the ARN shape
@@ -142,7 +157,7 @@ async fn a_new_log_group_reports_the_whole_default_projection() {
         members.sort_unstable();
         assert_eq!(
             members,
-            DEFAULT_PROJECTION.to_vec(),
+            default_projection_of(class),
             "case {class}: the default projection is the documented member set, got {group}"
         );
 

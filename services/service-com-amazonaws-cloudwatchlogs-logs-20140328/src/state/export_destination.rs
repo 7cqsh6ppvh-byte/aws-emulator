@@ -70,10 +70,11 @@ pub async fn bucket_is_absent(
 /// cannot come to differ about which answer means what.
 ///
 /// The question is put with `HeadBucket`, the operation S3 documents for exactly it ("you can
-/// use this operation to determine if a bucket exists"), and only S3 ANSWERING that it holds no
-/// such bucket is [`Held::No`]: any other failure is this emulator not reaching an object store
-/// at all, which establishes nothing — and is worth a warning, because a deployment with no
-/// object store to ask is one where this resolution does not run.
+/// use this operation to determine if a bucket exists"), and S3 ANSWERING that it holds no such
+/// bucket is [`Held::No`] ([`reported_absent`] carries which answers say that): any other
+/// failure is this emulator not reaching an object store at all, which establishes nothing —
+/// and is worth a warning, because a deployment with no object store to ask is one where this
+/// resolution does not run.
 async fn held_bucket(client: &::aws_sdk_s3::Client, bucket: &str) -> Held {
     match client.head_bucket().bucket(bucket).send().await {
         Ok(_) => Held::Yes,
@@ -339,9 +340,18 @@ fn unresolved<E: ::std::error::Error + 'static>(bucket: &str, error: &E) {
     );
 }
 
-/// Whether an S3 `HeadBucket` failure is S3 reporting that the bucket does not exist
-/// (`NotFound`, the only error that operation models), as opposed to the call not reaching
-/// S3 at all.
+/// Whether an S3 `HeadBucket` failure is S3 ANSWERING that it holds no bucket under that
+/// name, as opposed to the call not reaching S3 at all.
+///
+/// Two answers say that, and both are S3 deciding the question: `NotFound`, the only error
+/// `HeadBucket` models, for a name no bucket of the store carries; and `InvalidBucketName`
+/// ("the specified bucket is not valid", S3's published error list) for a value S3 cannot
+/// address a bucket by at all — outside the length or the character set a bucket name may have
+/// — which therefore names no bucket in any account. A destination of either kind could never
+/// receive an export, which is why the refusal for them is the one sentence this service words
+/// a destination that is not there with
+/// ([`crate::state::EXPORT_DESTINATION_BUCKET_MISSING_MESSAGE`], whose own text asks the
+/// caller to make sure the bucket is valid).
 fn reported_absent(
     error: &::aws_sdk_s3::error::SdkError<
         ::aws_sdk_s3::operation::head_bucket::HeadBucketError,
@@ -351,4 +361,9 @@ fn reported_absent(
     error
         .as_service_error()
         .is_some_and(::aws_sdk_s3::operation::head_bucket::HeadBucketError::is_not_found)
+        || ::aws_sdk_s3::error::ProvideErrorMetadata::code(error) == Some(INVALID_BUCKET_NAME_CODE)
 }
+
+/// The error code Amazon S3 answers a request addressing a bucket by a name it cannot address
+/// one by with, which its own published error list names.
+const INVALID_BUCKET_NAME_CODE: &str = "InvalidBucketName";

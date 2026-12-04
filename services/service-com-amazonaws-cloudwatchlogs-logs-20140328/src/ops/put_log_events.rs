@@ -425,6 +425,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutLogEvents<Eng>
                 )
                 .into())
             }
+            Some(group) if group.takes_only_vended_delivery() => {
+                // The log group's CLASS decides who may write into it: the class reserved for
+                // the logs AWS itself delivers takes the records a vended-log delivery puts
+                // there and no batch a customer ingests. Judged before the stream is looked
+                // up, because a group that takes no customer write takes none into any stream
+                // of it ([`crate::state::SERVICE_VENDED_ONLY_MESSAGE`]).
+                return Err(invalid(
+                    crate::state::SERVICE_VENDED_ONLY_MESSAGE.to_string(),
+                ))
+            }
             Some(group) if !group.streams.contains_key(&input.log_stream_name) => {
                 return Err(PutLogEventsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {

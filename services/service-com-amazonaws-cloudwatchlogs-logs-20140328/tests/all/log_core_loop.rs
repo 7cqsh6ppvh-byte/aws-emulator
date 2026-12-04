@@ -107,9 +107,15 @@ async fn created_log_groups_are_described_exactly_as_created() {
             *kms,
             "case {name:?}: expected the requested KMS key, got {group}"
         );
-        assert!(
-            group.get("retentionInDays").is_none_or(Value::is_null),
-            "case {name:?}: a new group has no retention policy, got {group}"
+        // A new group is created with no retention of its own — "by default, log data is
+        // stored indefinitely" — except one in the class reserved for vended delivery, which
+        // is created with the retention that class keeps what it takes in for.
+        let class_retention = (*class == Some("DELIVERY")).then_some(2);
+        assert_eq!(
+            group.get("retentionInDays").and_then(Value::as_i64),
+            class_retention,
+            "case {name:?}: expected the retention the class is created with \
+             ({class_retention:?}), got {group}"
         );
         let creation = group.get("creationTime").and_then(Value::as_i64);
         assert!(

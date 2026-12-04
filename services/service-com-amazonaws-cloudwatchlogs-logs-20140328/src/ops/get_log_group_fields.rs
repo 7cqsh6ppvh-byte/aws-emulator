@@ -277,8 +277,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries only request metadata; this operation answers from the store.
-        let _ = ctx;
+        // `ctx` carries request metadata only: the Region it was signed for, which an
+        // identifier given as an ARN is held to below.
+        let region = crate::state::request_region(ctx.parts());
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetLogGroupFieldsError::from(
@@ -293,10 +294,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You can specify the log group to search by using either logGroupIdentifier or
         // logGroupName. You must specify one of these parameters, but you can't specify
         // both." Naming both, or neither, is the cross-member check this service answers
-        // with `ValidationException` (see `crate::state::LOG_GROUP_SELECTORS_EXCLUSIVE`).
+        // with `ValidationException` (see `crate::state::LOG_GROUP_SELECTORS_EXCLUSIVE`), and
+        // so is an identifier whose ARN names another Region than the one serving the request
+        // (`crate::state::cross_region_log_group_arn_message`).
         let log_group_name = crate::state::resolve_log_group_target(
             input.log_group_name.as_deref(),
             input.log_group_identifier.as_deref(),
+            &region,
         )
         .map_err(|message| {
             GetLogGroupFieldsError::from(GetLogGroupFieldsErrorModeled::ValidationException(

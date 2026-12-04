@@ -399,12 +399,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Naming both log-group selectors, or neither, is the cross-member check the
         // service answers with `ValidationException` rather than with this operation's
-        // `InvalidParameterException` (see `crate::state::LOG_GROUP_SELECTORS_EXCLUSIVE`).
+        // `InvalidParameterException` (see `crate::state::LOG_GROUP_SELECTORS_EXCLUSIVE`), and
+        // so is an identifier whose ARN names another Region than the one serving the request
+        // (`crate::state::cross_region_log_group_arn_message`).
         // Resolved before anything is looked up, because the group it names is what the
         // authorization decision below is about.
         let log_group_name = crate::state::resolve_log_group_target(
             input.log_group_name.as_deref(),
             input.log_group_identifier.as_deref(),
+            &region,
         )
         .map_err(|message| {
             FilterLogEventsError::from(FilterLogEventsErrorModeled::ValidationException(
