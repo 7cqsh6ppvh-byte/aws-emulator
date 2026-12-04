@@ -26,17 +26,15 @@
 //!
 //! And the lifecycle the first two meet in: `DeleteUpload` releases the upload its ARN
 //! names, so the record is gone — a later `GetUpload` reports it missing with Device Farm's
-//! own sentence, a second delete reports the same, the locator published for it is served
-//! no longer, and every other upload is untouched.
+//! own sentence, a second delete reports the same, the content stored for it is released
+//! from the object store that held it, and every other upload is untouched.
 //!
 //! The wire harness is the one [`crate::projects`] owns and every suite in this crate
 //! shares.
 
 use serde_json::{json, Value};
 
-use crate::projects::{
-    arn_of, error_code, foreign_arn, resource_id, Emulator, EMULATOR_HOST, REGION,
-};
+use crate::projects::{arn_of, error_code, foreign_arn, resource_id, Emulator, REGION};
 
 /// The resource type a device-pool ARN carries, as it appears in the ARN's resource field.
 const DEVICE_POOL_TYPE: &str = "devicepool";
@@ -957,10 +955,11 @@ fn expected_upload_absence(arn: &str) -> String {
 
 /// `DeleteUpload` releases the upload its ARN names: the record is gone, so a later read
 /// reports it missing with Device Farm's own sentence, a second delete reports the same, the
-/// locator published for it is served no longer, and every other upload is untouched.
+/// content stored for it is released from the object store that held it, and every other
+/// upload is untouched.
 #[tokio::test]
 async fn deleted_uploads_are_gone_from_every_later_read() {
-    let emu = Emulator::new();
+    let emu = Emulator::with_object_store();
     let project_arn = arn_of(&emu.create(&json!({ "name": "upload-teardown" })).await);
 
     // Every upload of the table, each with the locator published for it.
@@ -995,12 +994,43 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
             "case {case:?} before the delete: expected 200, got {status} with {response}"
         );
 
+        // The locator this upload published really holds its content: the object store that
+        // owns the object answers for it.
+        let object = format!(
+            "/devicefarm-uploads-{account}-{region}/uploads/{id}",
+            account = engine::EMULATOR_ACCOUNT_ID,
+            region = REGION.expect("the suite names a Region"),
+            id = resource_id(arn),
+        );
+        let (status, body) = emu
+            .request_url("PUT", url, b"content for a released upload".to_vec(), None)
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?} storing content: expected HTTP 200 from the published locator, got \
+             {status} with {:?}",
+            String::from_utf8_lossy(&body)
+        );
+        let held = emu.object_store("HEAD", &object).await;
+        assert_eq!(
+            held, 200,
+            "case {case:?}: the content store must hold the object at {object}, got {held}"
+        );
+
         let (status, response) = emu
             .call("DeleteUpload", REGION, &json!({ "arn": arn }))
             .await;
         assert_eq!(
             status, 200,
             "case {case:?}: expected DeleteUpload to answer 200, got {status} with {response}"
+        );
+
+        // The content goes with the upload: a released upload holds nothing.
+        let released = emu.object_store("HEAD", &object).await;
+        assert_eq!(
+            released, 404,
+            "case {case:?}: the content of a released upload must be gone from the store, got \
+             {released} for {object}"
         );
 
         // The read-back: the upload is gone, worded as Device Farm words an absent upload.
@@ -1024,18 +1054,6 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
             );
         }
 
-        // The locator published for it is no longer served: the content plane claims a
-        // locator only for an upload the store HOLDS.
-        let (status, body) = emu
-            .request_url("PUT", url, b"content for a released upload".to_vec(), None)
-            .await;
-        assert_eq!(
-            status, 404,
-            "case {case:?} writing to the released locator: expected HTTP 404, got {status} \
-             with {:?}",
-            String::from_utf8_lossy(&body)
-        );
-
         // Every upload not yet deleted still reads back.
         for (other_case, other_arn, _) in created.iter().skip(index + 1) {
             let (status, response) = emu
@@ -1055,21 +1073,4 @@ async fn deleted_uploads_are_gone_from_every_later_read() {
             );
         }
     }
-
-    // A locator of an upload this emulator never minted is not served either, which is what
-    // the released locators above are indistinguishable from now.
-    let (status, body) = emu
-        .request_url(
-            "PUT",
-            &format!("https://{EMULATOR_HOST}/_aws/devicefarm-uploads/0000/0000"),
-            b"content".to_vec(),
-            None,
-        )
-        .await;
-    assert_eq!(
-        status, 404,
-        "case a locator of an upload that never existed: expected HTTP 404, got {status} with \
-         {:?}",
-        String::from_utf8_lossy(&body)
-    );
 }

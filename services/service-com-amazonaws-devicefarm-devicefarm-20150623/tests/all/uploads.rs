@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end behaviour of the Device Farm **upload** operations and the content plane
+//! End-to-end behaviour of the Device Farm **upload** operations and the content store
 //! they publish: `CreateUpload`, the `PUT` to the locator it hands back (`Upload$url`),
 //! `GetUpload` and `ListUploads`.
 //!
 //! Every case drives the real wire path through the shared harness in [`crate::projects`]
 //! — `POST /` with `X-Amz-Target: DeviceFarm_20150623.<Operation>` for the modelled
-//! operations, and a plain unsigned `PUT` to the published URL for the content — so what is
-//! asserted is what an SDK client plus an HTTP client see.
+//! operations, and a plain `PUT` carrying no credential of its own to the published URL for
+//! the content — so what is asserted is what an SDK client plus an HTTP client see. The
+//! locator is a presigned Amazon S3 address, so the suites that store content mount the
+//! object store beside this service ([`crate::projects::Emulator::with_object_store`]).
 //!
 //! The rule the tables span: an upload is registered INITIALIZED with a locator of its
 //! own, the content stored against that locator is read as the package format the upload's
@@ -28,13 +30,14 @@
 
 use std::time::Duration;
 
+use bytes::Bytes;
 use serde_json::{json, Value};
 
 use service_com_amazonaws_devicefarm_devicefarm_20150623::state::{
     UPLOADS_PAGE_SIZE, UPLOAD_PROCESSING_SPAN,
 };
 
-use crate::projects::{arn_of, error_code, foreign_arn, Emulator, EMULATOR_HOST, REGION};
+use crate::projects::{arn_of, error_code, foreign_arn, Emulator, REGION};
 
 /// How often a case asks again for an upload whose processing is still running.
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -43,11 +46,22 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// here serves on no port, so it is the runtime's unserved base.
 const EMULATOR_BASE_URL: &str = ::smithy_server_runtime::UNSERVED_URL_BASE;
 
+/// The bucket this service keeps the content of this Region's uploads in, as the suites
+/// address it directly to ask the OWNER of that content about the object.
+fn content_bucket() -> String {
+    format!(
+        "devicefarm-uploads-{}-{}",
+        engine::EMULATOR_ACCOUNT_ID,
+        REGION.expect("the suite's calls name a Region")
+    )
+}
+
 /// The query fields a SigV4 query-presigned URL carries, as SigV4 spells them.
 ///
-/// `Upload$url` is documented as a presigned URL, and the signature in it is what the
-/// content plane verifies: it is what lets the published locator be followed with no
-/// credential of the caller's own, and what makes a locator nobody was handed unusable.
+/// `Upload$url` is documented as "the presigned Amazon S3 URL that was used to store a file
+/// using a PUT request", and the signature in it is the whole credential of the write it
+/// admits: it is what lets the published locator be followed with no credential of the
+/// caller's own, and what makes a locator nobody was handed unusable.
 const PRESIGNED_QUERY_FIELDS: [&str; 6] = [
     "X-Amz-Algorithm",
     "X-Amz-Credential",
@@ -151,7 +165,7 @@ struct Row {
 /// reports the outcome of that read — the whole published workflow, end to end.
 #[tokio::test]
 async fn uploaded_content_is_processed_against_the_format_its_type_names() {
-    let emu = Emulator::new();
+    let emu = Emulator::with_object_store();
     let project_arn = arn_of(&emu.create(&json!({ "name": "upload-processing" })).await);
 
     let rows: Vec<Row> = vec![
@@ -308,10 +322,11 @@ async fn uploaded_content_is_processed_against_the_format_its_type_names() {
             .as_str()
             .unwrap_or_else(|| panic!("case {:?}: expected a content URL, got {created}", row.case))
             .to_string();
+        let bucket = content_bucket();
         assert!(
-            url.starts_with(&format!("{EMULATOR_BASE_URL}/_aws/")),
-            "case {:?}: expected a locator on this emulator's own base URL, under the \
-             reserved data-plane path namespace, got {url:?}",
+            url.starts_with(&format!("{EMULATOR_BASE_URL}/{bucket}/")),
+            "case {:?}: expected a presigned Amazon S3 address of this upload's own object, \
+             in the bucket this service keeps upload content in ({bucket}), got {url:?}",
             row.case
         );
         for field in PRESIGNED_QUERY_FIELDS {
@@ -462,7 +477,7 @@ async fn settled_upload(emu: &Emulator, arn: &str, case: &str) -> Value {
 /// afresh, so content that failed the first time can be replaced by content that passes.
 #[tokio::test]
 async fn storing_content_again_reprocesses_the_upload() {
-    let emu = Emulator::new();
+    let emu = Emulator::with_object_store();
     let project_arn = arn_of(&emu.create(&json!({ "name": "upload-replacement" })).await);
     let created = upload_of(
         &emu,
@@ -646,75 +661,320 @@ async fn upload_requests_the_service_cannot_serve_are_refused() {
     );
 }
 
-/// The published locator serves the write it documents, and nothing else: a locator of an
-/// upload this emulator never minted is not served at all, and a method the locator does
-/// not describe is refused.
-#[tokio::test]
-async fn the_published_locator_serves_only_the_write_it_documents() {
-    let emu = Emulator::new();
-    let project_arn = arn_of(&emu.create(&json!({ "name": "locator-scope" })).await);
-    let created = upload_of(
-        &emu,
+/// The base URL the authenticating emulator below publishes and signs its locators for;
+/// its host is what a presigned signature covers.
+const SIGNED_BASE: &str = "https://devicefarm-presigned.invalid";
+
+/// The signing name this service verifies a request under (OPERATIONS.md, "Wire protocol").
+const SIGNING_NAME: &str = "devicefarm";
+
+/// One emulator that VERIFIES every request signature — the `--auth on` path the emulator
+/// boots in, and the only one under which a presigned locator is a credential at all — with
+/// the object store that serves the locator mounted beside this service on the same engine.
+fn authenticating_emulator() -> ::smithy_server_runtime::MultiServiceRouter {
+    let engine = std::sync::Arc::new(engine::InMemoryEngine::new());
+    let mut router = ::smithy_server_runtime::MultiServiceRouter::new();
+    router.set_request_authentication(true);
+    router.set_url_base(
+        ::smithy_server_runtime::EndpointUrl::parse(SIGNED_BASE).expect("the base URL parses"),
+    );
+    router.register_service(
+        service_com_amazonaws_devicefarm_devicefarm_20150623::EmulatedService::new(
+            std::sync::Arc::clone(&engine),
+        ),
+    );
+    router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(engine));
+    router
+}
+
+/// One control-plane call, SigV4-signed with the keys this emulator process publishes by the
+/// workspace's own signer, so the authenticating emulator serves it.
+async fn signed_call(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    op: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let keys = ::emulator_server::request_authentication::SigV4Authenticator::for_this_process();
+    let mut request = ::http::Request::builder()
+        .method("POST")
+        .uri(format!("{SIGNED_BASE}/"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .header("x-amz-target", format!("DeviceFarm_20150623.{op}"))
+        .body(body.to_string().into_bytes())
+        .expect("the test request is well formed");
+    ::service_common::in_process_sigv4::sign_in_process_request_as(
+        &mut request,
+        SIGNING_NAME,
+        REGION.expect("the suite names a Region"),
+        &keys.access_key_id,
+        &keys.secret_access_key,
+    )
+    .await
+    .expect("the test request must sign");
+    let (parts, body) = request.into_parts();
+    let response = router
+        .dispatch(::http::Request::from_parts(parts, Bytes::from(body)))
+        .await;
+    let status = response.status().as_u16();
+    let payload = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, payload)
+}
+
+/// Follow `url` the way a client follows a presigned address: at the address it names, with
+/// `headers` of its own and no credential beyond the presigned query the URL already holds.
+async fn follow(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    method: &str,
+    url: &str,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (u16, Vec<u8>) {
+    let authority = url
+        .split_once("://")
+        .and_then(|(_scheme, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_string();
+    let mut builder = ::http::Request::builder()
+        .method(method)
+        .uri(url)
+        .header("host", authority);
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let request = builder
+        .body(Bytes::from(body))
+        .expect("the test request is well formed");
+    let response = router.dispatch(request).await;
+    (response.status().as_u16(), response.body().to_vec())
+}
+
+/// Register one upload of `project_arn` on the authenticating emulator and answer the
+/// locator its create published.
+async fn signed_upload_locator(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    project_arn: &str,
+    name: &str,
+    upload_type: &str,
+    case: &str,
+) -> (String, String) {
+    let (status, created) = signed_call(
+        router,
         "CreateUpload",
-        &json!({ "projectArn": project_arn, "name": "fixtures.zip", "type": "EXTERNAL_DATA" }),
+        &json!({ "projectArn": project_arn, "name": name, "type": upload_type }),
     )
     .await;
-    let arn = arn_of(&created);
-    let url = created["url"].as_str().expect("a content URL").to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateUpload must be served, got {status} with {created}"
+    );
+    let upload = &created["upload"];
+    let arn = upload["arn"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a created upload carries an arn, got {upload}"))
+        .to_string();
+    let url = upload["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case:?}: a created upload publishes a locator: {upload}"))
+        .to_string();
+    (arn, url)
+}
 
-    // (case, method, url, declared content length, expected status)
-    let cases: Vec<(&str, &str, String, Option<u64>, u16)> = vec![
-        ("a read of the locator", "GET", url.clone(), None, 405),
-        ("a delete of the locator", "DELETE", url.clone(), None, 405),
-        (
-            // `can_handle` claims a locator only for an upload the store HOLDS, so this
-            // request is never routed into the plane at all: the 404 is the framework's own
-            // answer for a request no service claimed. The plane's own `NoSuchKey` refusal
-            // covers the narrow race where the upload goes away between the claim and the
-            // serve, which no caller can drive from outside.
-            "a write to a locator of an upload that does not exist",
-            "PUT",
-            format!("https://{EMULATOR_HOST}/_aws/devicefarm-uploads/0000/0000"),
-            None,
-            404,
-        ),
-        (
-            // The path is not a locator at all, so the content plane does not serve it:
-            // what answers is the framework's own refusal of a request that reached this
-            // service and named no operation.
-            "a write to a path that is no locator",
-            "PUT",
-            format!("https://{EMULATOR_HOST}/_aws/devicefarm-uploads/"),
-            None,
-            400,
-        ),
-        (
-            "a write declaring more content than one store accepts",
-            "PUT",
-            url.clone(),
-            Some(64 * 1024 * 1024 + 1),
-            400,
-        ),
+/// RULE: a locator this service presigned is honoured on the first `PUT` that follows it —
+/// answered 200 with an empty body, whatever media type the caller declares and whatever
+/// body it sends — because a presigned write binds no header and commits to no payload; and
+/// the signature in it is the whole credential of that write, so the same address without it,
+/// with it altered, or used for another method, is refused.
+///
+/// Driven on the emulator that VERIFIES signatures, which is the only configuration in which
+/// a published locator is a credential at all. The rows differ along what the rule
+/// generalises over: the media type the caller declares (none, the generic one, another) and
+/// the size and form of the body.
+#[tokio::test]
+async fn a_presigned_locator_is_honoured_whatever_body_and_headers_follow_it() {
+    let router = authenticating_emulator();
+    let (status, project) =
+        signed_call(&router, "CreateProject", &json!({ "name": "presigned" })).await;
+    assert_eq!(
+        status, 200,
+        "CreateProject must be served on the authenticating emulator, got {status} with {project}"
+    );
+    let project_arn = arn_of(&project["project"]);
+
+    // One row of the write table: what the client declares and what it sends.
+    struct Write {
+        case: &'static str,
+        /// The headers the client sends with the `PUT`, none of which the locator bound.
+        headers: Vec<(&'static str, &'static str)>,
+        body: Vec<u8>,
+    }
+
+    let rows: Vec<Write> = vec![
+        Write {
+            case: "no header of the client's own, a few bytes",
+            headers: Vec::new(),
+            body: b"sim2real arbitrary payload".to_vec(),
+        },
+        Write {
+            case: "the generic media type an HTTP client declares, a longer body",
+            headers: vec![("content-type", "application/octet-stream")],
+            body: b"EXTERNAL_DATA payload line\n".repeat(16),
+        },
+        Write {
+            case: "another media type the locator never bound",
+            headers: vec![("content-type", "text/plain")],
+            body: b"any bytes are valid EXTERNAL_DATA".to_vec(),
+        },
+        Write {
+            case: "a zip archive as the body",
+            headers: vec![("content-type", "application/zip")],
+            body: test_package(),
+        },
     ];
-    for (case, method, target, declared, expected) in &cases {
-        let (status, body) = emu
-            .request_url(method, target, b"content".to_vec(), *declared)
-            .await;
+
+    let mut stored: Vec<(&str, String)> = Vec::new();
+    for Write {
+        case,
+        headers,
+        body,
+    } in &rows
+    {
+        let (arn, url) =
+            signed_upload_locator(&router, &project_arn, "fixtures.dat", "EXTERNAL_DATA", case)
+                .await;
+        let (status, answered) = follow(&router, "PUT", &url, headers, body.clone()).await;
         assert_eq!(
-            status, *expected,
-            "case {case:?}: expected HTTP {expected}, got {status} with {:?}",
-            String::from_utf8_lossy(&body)
+            status, 200,
+            "case {case:?}: the locator this service signed must be honoured, got {status} \
+             with {:?}",
+            String::from_utf8_lossy(&answered)
+        );
+        assert!(
+            answered.is_empty(),
+            "case {case:?}: a stored write answers an empty body, got {:?}",
+            String::from_utf8_lossy(&answered)
+        );
+        stored.push((case, arn));
+    }
+
+    // The content really reached the store: the upload leaves INITIALIZED and settles on the
+    // outcome of reading it, which arbitrary bytes satisfy.
+    for (case, arn) in &stored {
+        let settled = settled_signed_upload(&router, arn, case).await;
+        assert_eq!(
+            settled["status"],
+            json!("SUCCEEDED"),
+            "case {case:?}: content the type admits settles SUCCEEDED, got {settled}"
         );
     }
 
-    // None of those touched the upload: it is still waiting for its content.
-    let untouched = upload_of(&emu, "GetUpload", &json!({ "arn": arn })).await;
+    // The signature is the credential: the same address presented without it, with it
+    // altered, or for a method it was not signed for, stores nothing.
+    let (arn, url) = signed_upload_locator(
+        &router,
+        &project_arn,
+        "guarded.dat",
+        "EXTERNAL_DATA",
+        "the guarded locator",
+    )
+    .await;
+    let (address, query) = url
+        .split_once('?')
+        .expect("a presigned locator carries its query");
+    let altered = {
+        let digit = |c: char| if c == '0' { '1' } else { '0' };
+        let mut parts = query.rsplitn(2, '=');
+        let signature = parts.next().unwrap_or_default();
+        let head = parts.next().unwrap_or_default();
+        let mut chars: Vec<char> = signature.chars().collect();
+        if let Some(first) = chars.first_mut() {
+            *first = digit(*first);
+        }
+        format!("{head}={}", chars.into_iter().collect::<String>())
+    };
+
+    // (case, method, the address as the client presents it, the status it is answered)
+    let refused: Vec<(&str, &str, String, u16)> = vec![
+        (
+            // An address presented with no credential at all names no service for the
+            // router to resolve it by, so nothing claims the request: it is refused before
+            // any signature is weighed, and stores nothing either way.
+            "no signature at all",
+            "PUT",
+            address.to_string(),
+            404,
+        ),
+        (
+            "one digit of the signature altered",
+            "PUT",
+            format!("{address}?{altered}"),
+            403,
+        ),
+        (
+            "the signed address read instead of written",
+            "GET",
+            url.clone(),
+            403,
+        ),
+        (
+            "the signed address deleted instead of written",
+            "DELETE",
+            url.clone(),
+            403,
+        ),
+    ];
+    for (case, method, target, expected) in &refused {
+        let (status, answered) = follow(&router, method, target, &[], b"content".to_vec()).await;
+        assert_eq!(
+            status, *expected,
+            "case {case:?}: expected the write to be refused {expected}, got {status} with {:?}",
+            String::from_utf8_lossy(&answered)
+        );
+    }
+
+    // None of those stored anything: the guarded upload is still waiting for its content.
+    let (status, read) = signed_call(&router, "GetUpload", &json!({ "arn": arn })).await;
     assert_eq!(
-        untouched["status"],
-        json!("INITIALIZED"),
-        "case the upload after five refused requests to its locator: expected INITIALIZED, \
-         got {untouched}"
+        status, 200,
+        "the guarded upload must still read back, got {status} with {read}"
     );
+    assert_eq!(
+        read["upload"]["status"],
+        json!("INITIALIZED"),
+        "case the guarded upload after every refused request: expected INITIALIZED, got {read}"
+    );
+}
+
+/// The upload `arn` on the authenticating emulator once its processing has reached a
+/// terminal status, waited for rather than slept through.
+async fn settled_signed_upload(
+    router: &::smithy_server_runtime::MultiServiceRouter,
+    arn: &str,
+    case: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + UPLOAD_PROCESSING_SPAN * 20;
+    loop {
+        let (status, read) = signed_call(router, "GetUpload", &json!({ "arn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: GetUpload must be served, got {status} with {read}"
+        );
+        let upload = read["upload"].clone();
+        let reported = upload["status"].as_str().unwrap_or_default().to_string();
+        if reported == "SUCCEEDED" || reported == "FAILED" {
+            return upload;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: expected the processing of the content to reach a terminal status \
+             within {:?}, still {reported:?}",
+            UPLOAD_PROCESSING_SPAN * 20
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// The uploads a project holds for the `ListUploads` tables: one row per kind of upload the

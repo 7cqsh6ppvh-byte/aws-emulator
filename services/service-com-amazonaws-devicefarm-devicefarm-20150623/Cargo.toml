@@ -32,6 +32,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # `DescribeSubnets` / `DescribeSecurityGroups` / `DescribeVpcs` before they write. Only
 # the generated client is needed — the emulator supplies the transport.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The AWS SDK for Amazon S3, over the same in-process callback: an upload's content lives
+# in an object of this emulator's own Amazon S3 (`Upload$url` is a presigned Amazon S3
+# address), so `CreateUpload` stands the bucket up and the upload's reads fetch the object
+# back to report its processing.
+aws-sdk-s3 = { version = "1", default-features = false }
 # `aws-types`: the request id EC2 answered the read with, which the relayed refusal names
 # the call it reports by.
 aws-types = { version = "1", default-features = false }
@@ -50,6 +55,11 @@ hex = { workspace = true }
 # resolution can only be driven end to end with it on the same engine.
 # DEV-ONLY: this crate depends on no other service's crate outside its tests.
 service-com-amazonaws-ec2-amazonec2 = { workspace = true }
+# The OWNER of an upload's content, mounted beside this service in the test harness: the
+# locator `CreateUpload` publishes is a presigned Amazon S3 address, so the store that
+# answers it has to be on the same engine for the content round trip to be driven at all.
+# DEV-ONLY, like the line above.
+service-com-amazonaws-s3-amazons3 = { workspace = true }
 
 [lints]
 workspace = true

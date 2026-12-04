@@ -7,6 +7,12 @@
 //! content is stored against — all written to the record in [`crate::state`] and read back
 //! out of it for the response, so every later `GetUpload` reports the identical values.
 //!
+//! The locator is a presigned Amazon S3 address of the upload's own object, signed through
+//! the emulator's own signer ([`crate::state::upload_content::upload_content_url`]), and the
+//! bucket it writes into is stood up here — so a client that does what the API documents
+//! (`CreateUpload`, then `PUT` the file to `upload.url`) stores content the Amazon S3 this
+//! emulator holds then serves back to the upload's own reads.
+//!
 //! The upload starts INITIALIZED: the name and type are registered before any content
 //! exists for them. A name that is not a usable file name for the type it is registered
 //! under is refused as a bad argument ([`crate::state::upload_name_refusal`]).
@@ -190,123 +196,85 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let region = crate::state::request_region(ctx.parts());
-        let created = crate::state::now();        let mut store = state.lock();
-        // An upload lives inside a project, so one cannot be registered for a project the
-        // store does not hold.
-        if !store.projects.contains_key(&input.project_arn) {
-            return Err(CreateUploadErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::project_not_found_message(&input.project_arn)),
-            })
-            .into());
-        }
-        // The store's own bound: refuse rather than let an unbounded number of calls grow
-        // the state without end. Checked before anything is minted, so a refused call
-        // leaves the store exactly as it was.
-        if store.uploads.len() >= crate::state::UPLOAD_QUOTA {
-            return Err(CreateUploadErrorModeled::LimitExceededException(
-                LimitExceededException {
-                    message: Some(format!(
-                        "The account has reached its limit of {} uploads",
-                        crate::state::UPLOAD_QUOTA
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The ARN and the locator are minted ONCE here and stored on the record; nothing
-        // recomputes them per response.
-        let arn = store.mint_upload_arn(&region, &input.project_arn);
-        let record = crate::state::UploadRecord {
-            url: content_url(ctx, &region, &arn),
-            arn: arn.clone(),
-            project_arn: input.project_arn,
-            name: input.name,
-            created,
-            r#type: input.r#type,
-            // The upload is registered before any content is stored against it.
-            status: crate::state::UPLOAD_STATUS_INITIALIZED.to_string(),
-            // Both are reported for content that HAS been stored: the parsed manifest of
-            // an app package, and the service's word on how its processing ended. Nothing
-            // has been stored yet, so the upload reports neither.
-            metadata: None,
-            message: None,
-            // Reported as the request named it, and absent when the request named none:
-            // an absent content type and one the caller chose are different answers.
-            content_type: input.content_type,
-            // `CURATED` describes the uploads Device Farm itself manages; what a caller
-            // creates in its own project is the caller's own.
-            category: crate::state::UPLOAD_CATEGORY_PRIVATE.to_string(),
-            // No content has been stored against the upload, so nothing is being read for
-            // it and no status transition is owed.
-            processing: None,
-        };
-
-        // The response is built from the record the store now HOLDS, through the entry the
-        // insert hands back, so it can never report a value the store does not have. A
-        // minted ARN the store already holds cannot occur: the mint keeps only an id no
-        // upload the store holds is published under. That is an internal invariant breach,
-        // never someone else's upload returned under a 200.
-        let upload = match store.uploads.entry(arn) {
-            ::std::collections::btree_map::Entry::Vacant(slot) => slot.insert(record).to_upload(),
-            ::std::collections::btree_map::Entry::Occupied(_) => {
-                return Err(CreateUploadErrorModeled::ServiceAccountException(
-                    ServiceAccountException {
-                        message: Some(
-                            "the Device Farm state store minted an upload id it already holds"
-                                .to_string(),
-                        ),
+        let created = crate::state::now();
+        let minted = {
+            let mut store = state.lock();
+            // An upload lives inside a project, so one cannot be registered for a project
+            // the store does not hold.
+            if !store.projects.contains_key(&input.project_arn) {
+                return Err(CreateUploadErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(crate::state::project_not_found_message(&input.project_arn)),
+                })
+                .into());
+            }
+            // The store's own bound: refuse rather than let an unbounded number of calls
+            // grow the state without end. Checked before anything is minted, so a refused
+            // call leaves the store exactly as it was.
+            if store.uploads.len() >= crate::state::UPLOAD_QUOTA {
+                return Err(CreateUploadErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "The account has reached its limit of {} uploads",
+                            crate::state::UPLOAD_QUOTA
+                        )),
                     },
                 )
                 .into());
             }
+
+            // The ARN and the locator are minted ONCE here and stored on the record; nothing
+            // recomputes them per response.
+            let arn = store.mint_upload_arn(&region, &input.project_arn);
+            let record = crate::state::UploadRecord {
+                url: crate::state::upload_content::upload_content_url(ctx, &arn),
+                arn: arn.clone(),
+                project_arn: input.project_arn,
+                name: input.name,
+                created,
+                r#type: input.r#type,
+                // Reported as the request named it, and absent when the request named none:
+                // an absent content type and one the caller chose are different answers.
+                content_type: input.content_type,
+                // `CURATED` describes the uploads Device Farm itself manages; what a caller
+                // creates in its own project is the caller's own.
+                category: crate::state::UPLOAD_CATEGORY_PRIVATE.to_string(),
+            };
+
+            // The response is built from the record the store now HOLDS, through the entry
+            // the insert hands back, so it can never report a value the store does not have.
+            // A minted ARN the store already holds cannot occur: the mint keeps only an id
+            // no upload the store holds is published under. That is an internal invariant
+            // breach, never someone else's upload returned under a 200.
+            match store.uploads.entry(arn) {
+                ::std::collections::btree_map::Entry::Vacant(slot) => slot
+                    .insert(record)
+                    // The upload is registered before any content is stored against it, and
+                    // its status is read off that content — so what a create reports is the
+                    // INITIALIZED upload it just registered.
+                    .to_upload(&crate::state::upload_content::ReportedProcessing::initialized()),
+                ::std::collections::btree_map::Entry::Occupied(_) => {
+                    return Err(CreateUploadErrorModeled::ServiceAccountException(
+                        ServiceAccountException {
+                            message: Some(
+                                "the Device Farm state store minted an upload id it already holds"
+                                    .to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
         };
+
+        // The bucket the published locator writes into is stood up for an upload that was
+        // registered, with no state guard held: the address was handed out, so the write it
+        // admits has somewhere to land. A store that answers nothing leaves the record
+        // exactly as it is — what a client then finds at the address is the store's answer.
+        crate::state::upload_content::open_upload_content_store(ctx, &region).await;
+
         Ok(CreateUploadOutput {
-            upload: Some(upload),
+            upload: Some(minted),
         })
     }
 }
 
-/// Where the content of the upload `arn` names is stored against it, as the modelled `url`
-/// member reports it: the locator this service serves
-/// ([`crate::state::upload_content_path`]) on this emulator's own endpoint, query-signed
-/// through the emulator's signer for `region` — which is what the member documents ("the
-/// presigned Amazon S3 URL that was used to store a file using a PUT request").
-///
-/// Signing is also what puts the content plane behind the emulator's own authentication: the
-/// plane that serves the locator is an operation the router authenticates
-/// ([`crate::service`]), and the signature it verifies is the one THIS call signed into the
-/// URL, so a caller follows the published URL with no credential of its own while nobody who
-/// was never handed it can write an upload's content.
-///
-/// `None` only for a locator that cannot be signed at all — the path and the validity are
-/// this service's own, so no request can cause it — which the optional member reports as the
-/// absent URL it is rather than as a locator that leads nowhere.
-fn content_url(
-    ctx: &smithy_server_runtime::OperationContext<'_>,
-    region: &str,
-    arn: &str,
-) -> Option<String> {
-    let path = crate::state::upload_content_path(arn)?;
-    let signed = ::smithy_server_runtime::SignedUrlRequest::new(
-        ::http::Method::PUT,
-        ctx.identity().signing_name(),
-        &path,
-    )
-    .region(region);
-    match ctx.url_signer().sign(signed, UPLOAD_URL_VALIDITY) {
-        Ok(url) => Some(url.as_str().to_string()),
-        Err(error) => {
-            ::tracing::warn!(%error, "the upload content locator could not be signed");
-            None
-        }
-    }
-}
-
-/// How long the published locator stays usable.
-///
-/// Neither the model nor AWS documents how long a Device Farm upload URL is valid, so this
-/// span is the emulator's OWN: long enough for a caller to store the content of the upload
-/// it has just registered, and short enough that the URL is plainly a temporary grant rather
-/// than a standing one.
-const UPLOAD_URL_VALIDITY: ::std::time::Duration = ::std::time::Duration::from_secs(60 * 60);

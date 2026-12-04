@@ -26,6 +26,10 @@ mod device_pool_rules;
 
 pub use device_pool_rules::rule_operand_refusal;
 
+/// Where the CONTENT of an upload is stored — the presigned Amazon S3 address
+/// `CreateUpload` publishes — and how an upload's reported status is read back off it.
+pub mod upload_content;
+
 /// The execution timeout a project gets when `CreateProject` is called without
 /// `defaultJobTimeoutMinutes`.
 ///
@@ -83,11 +87,6 @@ pub const UPLOAD_STATUS_FAILED: &str = "FAILED";
 /// upload straight after storing its content still sees PROCESSING, exactly as a caller of
 /// the real service can.
 pub const UPLOAD_PROCESSING_SPAN: ::std::time::Duration = ::std::time::Duration::from_secs(3);
-
-/// The segment that names THIS data plane under the emulator's reserved data-plane path
-/// namespace (`service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE`): a content
-/// locator is `/_aws/<this>/<project-id>/<upload-id>`.
-pub const UPLOAD_CONTENT_PLANE: &str = "devicefarm-uploads";
 
 /// The category an upload created through the API has.
 ///
@@ -289,10 +288,15 @@ impl DevicePoolRecord {
     }
 }
 
-/// One stored upload: the single source of truth every `Upload` response is built from.
+/// One stored upload: the single source of truth every `Upload` response is built from,
+/// beside the content stored for it.
 ///
 /// The ARN, the `created` instant and the content locator are minted once, at create time,
-/// and never recomputed — so every later `GetUpload` reports byte-identical values.
+/// and never recomputed — so every later `GetUpload` reports byte-identical values. The
+/// three members that describe the upload's PROCESSING (`status`, `message`, `metadata`)
+/// are deliberately NOT here: they are read off the content stored at the published locator
+/// and the clock, per call ([`upload_content::reported_processing`]), so no caller's read
+/// moves an upload's status and a second read of unchanged content answers identically.
 #[derive(Debug, Clone)]
 pub struct UploadRecord {
     pub arn: String,
@@ -302,30 +306,9 @@ pub struct UploadRecord {
     pub name: String,
     pub created: ::aws_smithy_types::DateTime,
     pub r#type: String,
-    pub status: String,
     pub url: Option<String>,
-    pub metadata: Option<String>,
     pub content_type: Option<String>,
-    pub message: Option<String>,
     pub category: String,
-    /// The outcome the content stored against this upload was read to, and the instant it
-    /// becomes the upload's reported status. `None` for an upload no content has been
-    /// stored against, and cleared once the outcome has been applied.
-    ///
-    /// Crate-private: it is written by `CreateUpload` (as `None`) and by
-    /// [`UploadRecord::begin_processing`], and read only by [`UploadRecord::settle`], so no
-    /// response can report a status the clock has not made due.
-    pub(crate) processing: Option<PendingProcessing>,
-}
-
-/// The terminal status an upload's processing reached, waiting for the instant it is
-/// reported from.
-#[derive(Debug, Clone)]
-pub(crate) struct PendingProcessing {
-    /// When the outcome becomes the upload's reported status, per
-    /// [`UPLOAD_PROCESSING_SPAN`].
-    due: ::std::time::Instant,
-    outcome: ProcessingOutcome,
 }
 
 /// How the content stored against an upload was read: the terminal status it puts the
@@ -343,56 +326,22 @@ pub struct ProcessingOutcome {
 }
 
 impl UploadRecord {
-    /// The modelled `Upload` for this record. Every member is read off the record, so a
-    /// response can never carry a value the store does not hold.
-    pub fn to_upload(&self) -> Upload {
+    /// The modelled `Upload` for this record, reporting `processing` for the content stored
+    /// against it. Every member is read off the record or off that reading, so a response
+    /// can never carry a value neither the store nor the content store holds.
+    pub fn to_upload(&self, processing: &upload_content::ReportedProcessing) -> Upload {
         Upload {
             arn: Some(self.arn.clone()),
             name: Some(self.name.clone()),
             created: Some(self.created),
             r#type: Some(self.r#type.clone()),
-            status: Some(self.status.clone()),
+            status: Some(processing.status.to_string()),
             url: self.url.clone(),
-            metadata: self.metadata.clone(),
+            metadata: processing.metadata.clone(),
             content_type: self.content_type.clone(),
-            message: self.message.clone(),
+            message: processing.message.clone(),
             category: Some(self.category.clone()),
         }
-    }
-
-    /// Take the content stored against this upload into processing: the upload reports
-    /// PROCESSING, and `outcome` becomes its status once [`UPLOAD_PROCESSING_SPAN`] has
-    /// passed.
-    ///
-    /// Storing content again restarts the processing of the upload, because the outcome is
-    /// the outcome of the content it now holds.
-    pub fn begin_processing(&mut self, outcome: ProcessingOutcome, now: ::std::time::Instant) {
-        self.status = UPLOAD_STATUS_PROCESSING.to_string();
-        self.message = None;
-        self.metadata = None;
-        self.processing = Some(PendingProcessing {
-            due: now + UPLOAD_PROCESSING_SPAN,
-            outcome,
-        });
-    }
-
-    /// Apply the processing outcome the clock has already made due, if any.
-    ///
-    /// A reporting operation calls this before it reads the record: the transition was owed
-    /// at `now` whether or not anybody asked, so applying it is materialising a change the
-    /// clock made, never a change the read itself caused.
-    pub fn settle(&mut self, now: ::std::time::Instant) {
-        let Some(pending) = &self.processing else {
-            return;
-        };
-        if now < pending.due {
-            return;
-        }
-        let outcome = pending.outcome.clone();
-        self.status = outcome.status.to_string();
-        self.message = outcome.message;
-        self.metadata = outcome.metadata;
-        self.processing = None;
     }
 }
 
@@ -478,10 +427,10 @@ impl ComAmazonawsDevicefarmDevicefarm20150623State {
     /// An upload lives inside a project, so its ARN carries both ids
     /// (`upload:<project-id>/<upload-id>`) exactly as a network profile's does. The upload's
     /// own id is a freshly drawn GUID ([`new_resource_id`]) no upload the store holds is
-    /// published under — the content locator a response publishes names the upload by that
-    /// pair alone ([`upload_content_path`]), so the pair has to name at most one upload
-    /// however many regions the store holds uploads in. The ARN is stored on the record and
-    /// never recomputed.
+    /// published under — the object an upload's content is stored in names the upload by
+    /// that pair alone ([`upload_content::upload_content_key`]), so the pair has to name at
+    /// most one upload however many regions the store holds uploads in. The ARN is stored on
+    /// the record and never recomputed.
     pub fn mint_upload_arn(&mut self, region: &str, project_arn: &str) -> String {
         let project_id = devicefarm_resource_id(project_arn, PROJECT_RESOURCE_TYPE).unwrap_or("");
         loop {
@@ -497,20 +446,7 @@ impl ComAmazonawsDevicefarmDevicefarm20150623State {
         }
     }
 
-    /// The upload whose published content locator carries `resource_id`
-    /// (`<project-id>/<upload-id>`), for writing.
-    ///
-    /// An upload's id is drawn so that no two uploads the store holds share one
-    /// ([`Self::mint_upload_arn`]), so a resource id names at most one upload however many
-    /// regions the store holds uploads in.
-    pub fn upload_of_resource_id_mut(&mut self, resource_id: &str) -> Option<&mut UploadRecord> {
-        self.uploads.values_mut().find(|record| {
-            devicefarm_resource_id(&record.arn, UPLOAD_RESOURCE_TYPE) == Some(resource_id)
-        })
-    }
-
-    /// Whether the store holds an upload whose published content locator carries
-    /// `resource_id`.
+    /// Whether the store holds an upload whose content is stored under `resource_id`.
     pub fn holds_upload_of_resource_id(&self, resource_id: &str) -> bool {
         self.uploads.values().any(|record| {
             devicefarm_resource_id(&record.arn, UPLOAD_RESOURCE_TYPE) == Some(resource_id)
@@ -707,57 +643,6 @@ pub fn is_upload_arn(arn: &str) -> bool {
     is_devicefarm_arn_of_type(arn, UPLOAD_RESOURCE_TYPE)
 }
 
-/// The path the content of the upload `arn` names is stored against it, which the modelled
-/// `url` member reports once it has been SIGNED (`crate::ops::create_upload`).
-///
-/// AWS answers a presigned Amazon S3 URL here. This emulator has no object data plane, so
-/// the locator names THIS upload on this emulator's own endpoint, under the workspace's
-/// reserved data-plane path namespace so it collides with no modelled route, and this
-/// service SERVES it (`crate::service`): the content a caller stores against the locator is
-/// what the upload's processing then reads, so the URL the response publishes can actually
-/// be used.
-///
-/// Only the PATH lives here. The endpoint it is published on, the signature a caller
-/// presents with it and the expiry it carries are the emulator's signer's, so the published
-/// URL is presigned exactly as the member documents.
-pub fn upload_content_path(arn: &str) -> Option<String> {
-    let resource_id = devicefarm_resource_id(arn, UPLOAD_RESOURCE_TYPE)?;
-    Some(format!(
-        "/{namespace}/{UPLOAD_CONTENT_PLANE}/{resource_id}",
-        namespace = ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
-    ))
-}
-
-/// The upload resource id a request path names, when the path is a content locator this
-/// service publishes ([`upload_content_path`]).
-///
-/// The path is read back through the workspace's one reader of data-plane addressing, so
-/// the namespace and the plane segment are judged exactly as every other plane judges
-/// them. Reading it is a syntax check only: whether it names an upload the store holds is
-/// the store's own judgement.
-pub fn upload_content_resource_id(path: &str) -> Option<&str> {
-    use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
-
-    let (namespace, under_namespace) = first_segment(path)?;
-    if namespace != EMULATOR_PATH_NAMESPACE {
-        return None;
-    }
-    let (plane, under_plane) = first_segment(under_namespace)?;
-    if plane != UPLOAD_CONTENT_PLANE {
-        return None;
-    }
-    let resource_id = under_plane.strip_prefix('/')?;
-    let mut segments = resource_id.split('/');
-    match (segments.next(), segments.next(), segments.next()) {
-        (Some(project_id), Some(upload_id), None)
-            if !project_id.is_empty() && !upload_id.is_empty() =>
-        {
-            Some(resource_id)
-        }
-        _ => None,
-    }
-}
-
 /// What the content stored against an upload of a given `UploadType` is read as.
 ///
 /// `UploadType` (read with `smithy_query(query="shape",shape="UploadType")`) names three
@@ -767,7 +652,7 @@ pub fn upload_content_resource_id(path: &str) -> Option<&str> {
 /// `*_TEST_SPEC` types (a test spec document) — whose content Device Farm does not read as
 /// an archive at all.
 ///
-/// One classification serves the judgement the content plane makes of the bytes; what file
+/// One classification serves the judgement made of an upload's stored bytes; what file
 /// name a type may carry is its own rule ([`upload_name_rule`]), because a type whose
 /// content Device Farm does not unpack still has a documented file name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

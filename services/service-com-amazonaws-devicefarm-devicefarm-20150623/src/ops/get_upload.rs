@@ -137,7 +137,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetUploadErrorModeled::ServiceAccountException(
                 ServiceAccountException {
@@ -157,25 +156,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
-        match store.uploads.get_mut(&input.arn) {
-            Some(record) => {
-                // The processing outcome the clock has already made due becomes the
-                // reported status here: it was owed at this instant whether or not anybody
-                // read the upload, so nothing about the report depends on this call having
-                // been made.
-                record.settle(::std::time::Instant::now());
-                Ok(GetUploadOutput {
-                    upload: Some(record.to_upload()),
-                })
-            }
-            None => Err(GetUploadErrorModeled::NotFoundException(NotFoundException {
+        // The record is taken under the lock and the guard released before the content is
+        // read: the read awaits, and a read of the content store must never be made with
+        // this service's state held.
+        let Some(record) = state.lock().uploads.get(&input.arn).cloned() else {
+            return Err(GetUploadErrorModeled::NotFoundException(NotFoundException {
                 message: Some(crate::state::arn_not_found_message(
                     crate::state::UPLOAD_RESOURCE_TYPE,
                     &input.arn,
                 )),
             })
-            .into()),
-        }
+            .into());
+        };
+
+        // The upload's status, message and metadata are the content store's and the clock's,
+        // read here rather than held on the record: the object stored at the published
+        // locator is what the upload was asked about, and the outcome of reading it was owed
+        // at this instant whether or not anybody asked. Nothing is written for the read.
+        let stored = crate::state::upload_content::stored_upload_content(ctx, &record.arn).await;
+        let processing = crate::state::upload_content::reported_processing(
+            &record.r#type,
+            &stored,
+            ::std::time::SystemTime::now(),
+        );
+        Ok(GetUploadOutput {
+            upload: Some(record.to_upload(&processing)),
+        })
     }
 }

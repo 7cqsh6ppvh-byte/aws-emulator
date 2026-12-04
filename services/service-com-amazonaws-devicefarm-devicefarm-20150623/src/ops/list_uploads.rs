@@ -161,7 +161,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(ListUploadsErrorModeled::ServiceAccountException(
                 ServiceAccountException {
@@ -200,51 +199,62 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
-        let now = ::std::time::Instant::now();
-        let mut store = state.lock();
-
-        // An upload is held by its own ARN and outlives the project it was minted under, so
-        // an ARN whose uploads the store still holds names something this account has. Only
-        // an ARN with neither a project record nor an upload of its own resolves to nothing.
-        if !store.projects.contains_key(&input.arn)
-            && !store
-                .uploads
-                .values()
-                .any(|record| record.project_arn == input.arn)
+        let mut page: Vec<crate::state::UploadRecord> = Vec::new();
+        let mut next_token = None;
         {
-            return Err(ListUploadsErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::project_not_found_message(&input.arn)),
-            })
-            .into());
+            let store = state.lock();
+
+            // An upload is held by its own ARN and outlives the project it was minted under,
+            // so an ARN whose uploads the store still holds names something this account
+            // has. Only an ARN with neither a project record nor an upload of its own
+            // resolves to nothing.
+            if !store.projects.contains_key(&input.arn)
+                && !store
+                    .uploads
+                    .values()
+                    .any(|record| record.project_arn == input.arn)
+            {
+                return Err(ListUploadsErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(crate::state::project_not_found_message(&input.arn)),
+                })
+                .into());
+            }
+
+            // One page of the ARN-ordered uploads of this project, SEEKING to the token's
+            // ARN when one was handed back rather than scanning from the front. `nextToken`
+            // is emitted ONLY when a further upload of this project remains, and `type`
+            // selects the uploads registered under exactly that type.
+            for (arn, record) in store.uploads.range(resume_from..) {
+                if record.project_arn != input.arn {
+                    continue;
+                }
+                if input
+                    .r#type
+                    .as_deref()
+                    .is_some_and(|wanted| record.r#type != wanted)
+                {
+                    continue;
+                }
+                if page.len() == crate::state::UPLOADS_PAGE_SIZE {
+                    next_token = Some(arn.clone());
+                    break;
+                }
+                page.push(record.clone());
+            }
         }
 
-        // One page of the ARN-ordered uploads of this project, SEEKING to the token's ARN
-        // when one was handed back rather than scanning from the front. `nextToken` is
-        // emitted ONLY when a further upload of this project remains, and `type` selects
-        // the uploads registered under exactly that type.
-        let mut uploads = Vec::new();
-        let mut next_token = None;
-        for (arn, record) in store.uploads.range_mut(resume_from..) {
-            if record.project_arn != input.arn {
-                continue;
-            }
-            if input
-                .r#type
-                .as_deref()
-                .is_some_and(|wanted| record.r#type != wanted)
-            {
-                continue;
-            }
-            if uploads.len() == crate::state::UPLOADS_PAGE_SIZE {
-                next_token = Some(arn.clone());
-                break;
-            }
-            // The processing outcome the clock has already made due becomes the reported
-            // status here, exactly as `GetUpload` reports it: it was owed at this instant
-            // whether or not anybody listed the project, so nothing about the report
-            // depends on this call having been made.
-            record.settle(now);
-            uploads.push(record.to_upload());
+        // The page's records are read, then the content stored for each is read with the
+        // guard released: every upload reports the status its own stored content and the
+        // clock give it, exactly as `GetUpload` reports it, so a listed upload and a read
+        // one cannot disagree. The work is bounded by one page.
+        let now = ::std::time::SystemTime::now();
+        let mut uploads = Vec::with_capacity(page.len());
+        for record in page {
+            let stored =
+                crate::state::upload_content::stored_upload_content(ctx, &record.arn).await;
+            let processing =
+                crate::state::upload_content::reported_processing(&record.r#type, &stored, now);
+            uploads.push(record.to_upload(&processing));
         }
 
         Ok(ListUploadsOutput {

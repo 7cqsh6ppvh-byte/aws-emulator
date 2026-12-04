@@ -133,7 +133,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        let _ = ctx;
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(DeleteUploadErrorModeled::ServiceAccountException(
                 ServiceAccountException {
@@ -154,19 +153,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let mut store = state.lock();
         // The record leaves the store here, which is what makes a later read of this ARN
         // report the upload as missing; an ARN the store has no record for is refused
-        // rather than reported as deleted.
-        if store.uploads.remove(&input.arn).is_none() {
-            return Err(DeleteUploadErrorModeled::NotFoundException(NotFoundException {
-                message: Some(crate::state::arn_not_found_message(
-                    crate::state::UPLOAD_RESOURCE_TYPE,
-                    &input.arn,
-                )),
-            })
-            .into());
+        // rather than reported as deleted. The guard is scoped so none is held across the
+        // await below.
+        {
+            let mut store = state.lock();
+            if store.uploads.remove(&input.arn).is_none() {
+                return Err(DeleteUploadErrorModeled::NotFoundException(NotFoundException {
+                    message: Some(crate::state::arn_not_found_message(
+                        crate::state::UPLOAD_RESOURCE_TYPE,
+                        &input.arn,
+                    )),
+                })
+                .into());
+            }
         }
+
+        // The content an upload was reading its status off goes with the upload: a released
+        // upload holds nothing.
+        crate::state::upload_content::release_upload_content(ctx, &input.arn).await;
 
         Ok(DeleteUploadOutput {})
     }

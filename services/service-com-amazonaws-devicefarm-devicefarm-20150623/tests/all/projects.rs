@@ -76,6 +76,23 @@ impl Emulator {
         (Self { router }, callback)
     }
 
+    /// As [`Emulator::new`], with Amazon S3 mounted beside this service on the SAME engine.
+    ///
+    /// An upload's content lives in an object of this emulator's own Amazon S3 — the
+    /// locator `CreateUpload` publishes is a presigned Amazon S3 address — so the OWNER of
+    /// that object has to be answering beside this service for the content round trip to be
+    /// driven at all.
+    pub(crate) fn with_object_store() -> Self {
+        let engine = Arc::new(engine::InMemoryEngine::new());
+        let mut router = MultiServiceRouter::new();
+        router.set_request_authentication(false);
+        router.register_service(EmulatedService::new(Arc::clone(&engine)));
+        router.register_service(service_com_amazonaws_s3_amazons3::EmulatedService::new(
+            engine,
+        ));
+        Self { router }
+    }
+
     /// Call `op` with `body`, signed for `region` (`None` sends it unsigned).
     pub(crate) async fn call(&self, op: &str, region: Option<&str>, body: &Value) -> (u16, Value) {
         let mut builder = ::http::Request::builder()
@@ -118,8 +135,9 @@ impl Emulator {
     }
 
     /// Dispatch one request to a URL this emulator PUBLISHED, the way a client follows it:
-    /// the method and body of its own choosing, no `X-Amz-Target`, and no credential —
-    /// which is how a presigned URL is followed. Used by the upload content plane's suite.
+    /// at the address the URL names, the method and body of its own choosing, no
+    /// `X-Amz-Target`, and no credential of its own — which is how a presigned URL is
+    /// followed, the signature it already carries being its whole credential.
     ///
     /// `declared` overrides the `Content-Length` the request states, so a case can state a
     /// length other than the one it sends; `None` states the body's own length.
@@ -134,7 +152,8 @@ impl Emulator {
         let request = ::http::Request::builder()
             .method(method)
             .uri(url)
-            .header("host", EMULATOR_HOST)
+            // The host the published URL names, which is the host its signature covers.
+            .header("host", url_authority(url))
             .header("content-length", length.to_string())
             .header("content-type", "application/octet-stream")
             .body(Bytes::from(body))
@@ -142,6 +161,34 @@ impl Emulator {
         let response = self.router.dispatch(request).await;
         (response.status().as_u16(), response.body().to_vec())
     }
+
+    /// One request to the Amazon S3 mounted beside this service
+    /// ([`Emulator::with_object_store`]), addressed path-style and scoped to `s3` so the
+    /// router resolves it to the object store — what a suite asks when it wants the OWNER
+    /// of an upload's content to answer for the object itself.
+    pub(crate) async fn object_store(&self, method: &str, path: &str) -> u16 {
+        let request = ::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("host", EMULATOR_HOST)
+            .header(
+                "authorization",
+                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/us-west-2/s3/aws4_request, \
+                 SignedHeaders=host, Signature=abc",
+            )
+            .body(Bytes::new())
+            .expect("the test request is well formed");
+        self.router.dispatch(request).await.status().as_u16()
+    }
+}
+
+/// The authority a published URL names, for the `Host` header a client sends when it
+/// follows that URL.
+fn url_authority(url: &str) -> String {
+    url.split_once("://")
+        .and_then(|(_scheme, rest)| rest.split('/').next())
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The endpoint every request in this crate's suites is addressed to, and therefore the
