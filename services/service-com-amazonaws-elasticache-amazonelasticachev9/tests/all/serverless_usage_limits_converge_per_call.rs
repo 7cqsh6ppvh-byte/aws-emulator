@@ -47,7 +47,10 @@
 
 use service_com_amazonaws_elasticache_amazonelasticachev9::state;
 
-use crate::harness::{assert_refusal, params, release_pending_changes, Emulator, Reply};
+use crate::harness::{
+    assert_refusal, params, release_pending_changes, Emulator, Reply, ECPU_PER_SECOND_MAX,
+    ECPU_PER_SECOND_MIN,
+};
 
 /// The form pairs one request sends beside its action, as [`params`] builds them.
 type Pairs = Vec<(String, String)>;
@@ -61,14 +64,12 @@ const STORAGE_UNIT: &str = "GB";
 const ENGINE: &str = "valkey";
 
 /// The largest `ECPUPerSecond` bound this service accepts, which is where the rows that test
-/// magnitude put their ceiling. The member carries no modelled `@range`
-/// (`smithy_query(query="shape",shape="ECPUPerSecond")`), and this is the value the accepted
-/// envelopes of [`crate::serverless_usage_limit_range`] are written from.
-const ECPU_MAX: i32 = 15_000_000;
+/// magnitude put their ceiling: the one reading of that edge, beside the smallest positive
+/// floor those same accepted envelopes use ([`crate::harness::ECPU_PER_SECOND_MAX`]).
+const ECPU_MAX: i32 = ECPU_PER_SECOND_MAX;
 
-/// The smallest `ECPUPerSecond` bound a row names: a cache runs capacity, so the floor is the
-/// smallest positive value those same accepted envelopes use.
-const ECPU_MIN: i32 = 1_000;
+/// See [`ECPU_MAX`].
+const ECPU_MIN: i32 = ECPU_PER_SECOND_MIN;
 
 /// One flow: the envelope the create sends, and the envelope the modify asks for — with a
 /// member the modify leaves out spelled `None`, because the rule says such a member keeps the

@@ -43,6 +43,20 @@ pub const API_VERSION: &str = "2015-02-02";
 /// write down a second one.
 pub const TEST_NODE_TYPE: &str = "cache.t3.micro";
 
+/// The edges of the `ECPUPerSecond` envelope this service accepts: the largest
+/// ceiling, and the smallest positive floor, an accepted
+/// `CacheUsageLimits.ECPUPerSecond` carries.
+///
+/// The member carries no modelled `@range`
+/// (`smithy_query(query="shape",shape="ECPUPerSecond")`), so these are the values
+/// the accepted envelopes of [`crate::serverless_usage_limit_range`] are written
+/// from. Held here once, beside the other values a suite names rather than
+/// derives, so a suite that puts a bound at the edge of what this service takes
+/// does not carry a second reading of it.
+pub const ECPU_PER_SECOND_MAX: i32 = 15_000_000;
+/// See [`ECPU_PER_SECOND_MAX`].
+pub const ECPU_PER_SECOND_MIN: i32 = 1_000;
+
 /// Long enough past [`state::CLUSTER_TRANSITION`] that the clock owes a
 /// resource its next status; no mutating call of the service sleeps for a span
 /// it scheduled, so only the test waits.
