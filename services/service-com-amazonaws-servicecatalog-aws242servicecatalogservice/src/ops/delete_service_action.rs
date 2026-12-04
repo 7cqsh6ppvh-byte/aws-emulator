@@ -139,10 +139,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(crate::state::state_unavailable)?;
         let mut state = state.lock();
 
+        // An action a product version still carries cannot be deleted: that is what
+        // `ResourceInUseException` ("A resource that is currently in use. Ensure that it
+        // is not in use before deleting") refuses, and refusing it BEFORE the delete is
+        // what keeps a version from carrying an action the account no longer holds.
+        // `DisassociateServiceActionFromProvisioningArtifact` is how a caller releases
+        // it.
+        if state.service_action_in_use(&input.id) {
+            return Err(DeleteServiceActionErrorModeled::ResourceInUseException(
+                ResourceInUseException {
+                    message: Some(format!(
+                        "Service action {} is associated with one or more provisioning artifacts",
+                        input.id
+                    )),
+                },
+            )
+            .into());
+        }
+
         if state.service_actions.remove(&input.id).is_none() {
             return Err(DeleteServiceActionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!("Service action {} not found", input.id)),
+                    message: Some(crate::state::service_action_not_found_message(&input.id)),
                 },
             )
             .into());
@@ -153,11 +171,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let deleted = input.id;
         state.forget_service_action_tokens(&deleted);
 
-        // `ResourceInUseException` is the refusal for an action still associated with a
-        // provisioning artifact. Nothing can associate one yet
-        // (`AssociateServiceActionWithProvisioningArtifact` is still scaffolded at 501),
-        // so no stored action can be in use and that refusal is unreachable rather than
-        // guessed at here.
         Ok(DeleteServiceActionOutput {})
     }
 }

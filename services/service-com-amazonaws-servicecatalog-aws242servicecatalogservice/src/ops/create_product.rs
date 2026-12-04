@@ -315,6 +315,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // A created version is a copy of nothing, so it carries no copy
                     // lineage; only `CopyProduct` records one.
                     copied_from: None,
+                    // A self-service action is associated with a version by an explicit
+                    // call, so a version a create minted carries none.
+                    service_action_ids: std::collections::BTreeSet::new(),
                 },
             );
         }

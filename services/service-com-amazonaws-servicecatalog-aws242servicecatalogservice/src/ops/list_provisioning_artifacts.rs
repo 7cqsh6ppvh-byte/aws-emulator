@@ -148,7 +148,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 ListProvisioningArtifactsErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!("Product {} not found.", input.product_id)),
+                        message: Some(crate::state::product_not_found_message(&input.product_id)),
                     },
                 )
                 .into(),

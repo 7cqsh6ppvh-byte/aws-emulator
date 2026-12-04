@@ -139,7 +139,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(action) = state.service_actions.get(&input.id) else {
             return Err(DescribeServiceActionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!("Service action {} not found", input.id)),
+                    message: Some(crate::state::service_action_not_found_message(&input.id)),
                 },
             )
             .into());

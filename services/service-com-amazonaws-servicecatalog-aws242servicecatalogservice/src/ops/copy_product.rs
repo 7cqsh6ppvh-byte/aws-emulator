@@ -490,6 +490,10 @@ fn copied_artifacts(
                     source_product_id: source_product_id.to_string(),
                     source_provisioning_artifact_id: artifact.id.clone(),
                 }),
+                // A self-service action is associated with ONE version by an explicit
+                // call, so the copy starts carrying none: the association names the
+                // version it was made against, not the template it was copied from.
+                service_action_ids: std::collections::BTreeSet::new(),
                 ..artifact.clone()
             },
         );

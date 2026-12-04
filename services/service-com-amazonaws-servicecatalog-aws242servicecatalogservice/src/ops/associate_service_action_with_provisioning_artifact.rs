@@ -1,15 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateServiceActionWithProvisioningArtifact
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `AssociateServiceActionWithProvisioningArtifact`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`AssociateServiceActionWithProvisioningArtifact::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +141,94 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `AssociateServiceActionWithProvisioningArtifact` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(AssociateServiceActionWithProvisioningArtifactErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("AssociateServiceActionWithProvisioningArtifact"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+        let mut state = state.lock();
+
+        // Every one of the three resources this association is made out of must exist
+        // before anything is stored, so a refused association records nothing. The
+        // action is checked first: it is the subject of the call, and the account has to
+        // hold one before any version can carry it.
+        if !state.service_actions.contains_key(&input.service_action_id) {
+            return Err(not_found(crate::state::service_action_not_found_message(
+                &input.service_action_id,
+            )));
+        }
+
+        // A version lives ON its product, so the product is resolved first: an id no
+        // stored product answers to resolves no version at all.
+        let Some(product) = state.products.get_mut(&input.product_id) else {
+            return Err(not_found(crate::state::product_not_found_message(
+                &input.product_id,
+            )));
+        };
+        let Some(artifact) = product
+            .provisioning_artifacts
+            .get_mut(&input.provisioning_artifact_id)
+        else {
+            return Err(not_found(crate::state::not_found_message(
+                crate::state::KIND_PROVISIONING_ARTIFACT,
+                &input.provisioning_artifact_id,
+            )));
+        };
+
+        // An association IS the (version, action) pair, so a pair already stored is what
+        // `DuplicateResourceException` ("The specified resource is a duplicate") refuses;
+        // the association already made stands unchanged. The association is addressed by
+        // that pair rather than by the `IdempotencyToken` the request may carry, and it
+        // mints no id of its own, so there is nothing a token could name instead.
+        if artifact
+            .service_action_ids
+            .contains(&input.service_action_id)
+        {
+            return Err(
+                AssociateServiceActionWithProvisioningArtifactErrorModeled::DuplicateResourceException(
+                    DuplicateResourceException {
+                        message: Some(format!(
+                            "Service action {} is already associated with provisioning artifact {}",
+                            input.service_action_id, input.provisioning_artifact_id
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The version's quota, consulted for the pair that would grow the set and refused
+        // before it is stored, so a caller cannot grow one version's associations without
+        // bound by repeating the call.
+        if artifact.service_action_ids.len()
+            >= crate::state::MAX_SERVICE_ACTIONS_PER_PROVISIONING_ARTIFACT
+        {
+            return Err(
+                AssociateServiceActionWithProvisioningArtifactErrorModeled::LimitExceededException(
+                    LimitExceededException {
+                        message: Some(format!(
+                            "A provisioning artifact cannot hold more than {} associated service \
+                             actions.",
+                            crate::state::MAX_SERVICE_ACTIONS_PER_PROVISIONING_ARTIFACT
+                        )),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        artifact.service_action_ids.insert(input.service_action_id);
+
+        Ok(AssociateServiceActionWithProvisioningArtifactOutput {})
     }
+}
+
+/// The modelled not-found for one of the three resources this association is made out
+/// of, already worded by the caller: the three are refused through the one error, so the
+/// lift into this operation's error channel is spelled once.
+fn not_found(message: String) -> AssociateServiceActionWithProvisioningArtifactError {
+    AssociateServiceActionWithProvisioningArtifactErrorModeled::ResourceNotFoundException(
+        ResourceNotFoundException {
+            message: Some(message),
+        },
+    )
+    .into()
 }

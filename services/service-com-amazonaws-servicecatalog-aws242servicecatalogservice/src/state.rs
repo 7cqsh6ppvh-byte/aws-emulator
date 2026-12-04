@@ -397,6 +397,19 @@ pub const KIND_RECORD: &str = "Record";
 /// The resource kind a product version is, as its not-found names it.
 pub const KIND_PROVISIONING_ARTIFACT: &str = "Provisioning artifact";
 
+/// The sentence every operation that addresses a self-service action by id refuses an id
+/// no stored action answers to with: the id the request carried is the only variable
+/// part. Shared, so two operations cannot refuse the same id two different ways.
+pub fn service_action_not_found_message(service_action_id: &str) -> String {
+    format!("Service action {service_action_id} not found")
+}
+
+/// The sentence every operation that addresses a product by id refuses an id no stored
+/// product answers to with, worded the same way for the same reason.
+pub fn product_not_found_message(product_id: &str) -> String {
+    format!("Product {product_id} not found.")
+}
+
 /// The resource kind the operations that take "the resource identifier" of a portfolio
 /// OR a product report in their not-found: the request named neither kind, so the
 /// refusal names the generic resource it addressed rather than guessing which map the
@@ -691,6 +704,14 @@ pub struct ProvisioningArtifact {
     /// The version this one was copied from, for an artifact `CopyProduct` created;
     /// `None` for one a create minted, which was copied from nothing.
     pub copied_from: Option<ArtifactCopyLineage>,
+    /// The self-service actions associated with this version, by service-action id.
+    ///
+    /// A version is one half of the pair `AssociateServiceActionWithProvisioningArtifact`
+    /// addresses an association by, so the association is stored ON the version — a
+    /// version dropped with its product takes its associations with it — and one version
+    /// holds each action at most once. A `BTreeSet` so every report of them walks one
+    /// stable order, which is also the order a page cursor resumes in.
+    pub service_action_ids: BTreeSet<String>,
 }
 
 /// Where a copied provisioning artifact came from: the product that was copied and the
@@ -1526,6 +1547,13 @@ pub const MAX_PROVISIONED_PRODUCTS: usize = 500;
 /// ([`ComAmazonawsServicecatalogAws242servicecatalogserviceState::remember_record`]).
 pub const MAX_RECORDS: usize = 1000;
 
+/// The most self-service actions one product version can carry, bounding every version
+/// record and answered with the `LimitExceededException` that
+/// `AssociateServiceActionWithProvisioningArtifact` models. The emulator's own bound,
+/// finite and small, checked before every association is stored; without it a caller
+/// could grow one version's record up to the whole action set by repeating the call.
+pub const MAX_SERVICE_ACTIONS_PER_PROVISIONING_ARTIFACT: usize = 25;
+
 /// The most self-service actions this account can hold, which also bounds this store.
 ///
 /// `CreateServiceAction` models `LimitExceededException` for a create past the account's
@@ -1702,6 +1730,23 @@ impl ComAmazonawsServicecatalogAws242servicecatalogserviceState {
     pub fn forget_service_action_tokens(&mut self, action_id: &str) {
         self.service_action_idempotency
             .retain(|_, id| id != action_id);
+    }
+
+    /// Whether any product version still carries `service_action_id` \u2014 what makes a
+    /// stored self-service action IN USE.
+    ///
+    /// An association is stored on the version
+    /// ([`ProvisioningArtifact::service_action_ids`]), so the question is answered by
+    /// walking the versions of the products the account holds; the store bounds both
+    /// ([`MAX_PRODUCTS`], [`MAX_PROVISIONING_ARTIFACTS_PER_PRODUCT`]), so the walk is
+    /// bounded too.
+    pub fn service_action_in_use(&self, service_action_id: &str) -> bool {
+        self.products.values().any(|product| {
+            product
+                .provisioning_artifacts
+                .values()
+                .any(|artifact| artifact.service_action_ids.contains(service_action_id))
+        })
     }
 
     /// The constraint a create carrying `token` already made, if it is still stored.
