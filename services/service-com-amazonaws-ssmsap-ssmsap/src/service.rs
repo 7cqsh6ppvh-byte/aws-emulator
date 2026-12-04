@@ -28,7 +28,8 @@
 //!   generated table's own protocol resolves, so nothing is re-routed.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. THIS service uses it: it keeps the framework's
-//!   `ValidationException` envelope, clause and echoed value, reports a
+//!   `ValidationException` envelope, clause and echoed value — bar the value of a member
+//!   the model marks `@sensitive`, which no clause quotes — reports a
 //!   `@pattern` requirement as the expression without the model's outer `^`/`$`
 //!   anchors, and attributes a constraint broken by an element of a list to the list
 //!   member with that element's requirement nested (see the inline notes on those
@@ -49,13 +50,14 @@
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema_server::ProtocolError;
+use service_common::sensitive_members::WithheldMembers;
 use service_common::validation::list_of_element;
 use smithy_server_runtime::{
     http, BoxFuture, ErasedOperation, Operation, OperationContext, OperationRoutingTable, Refusal,
     Refused, ServerHttpProtocol, Service, Violation, ViolationKind,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 /// The error code this service answers an input-constraint violation with: the
 /// modelled `ValidationException` (`com.amazonaws.ssmsap#ValidationException`,
@@ -160,6 +162,35 @@ const ELEMENT_CONSTRAINT_OPEN: &str = "Member must satisfy constraint: [";
 /// enough to state a list of lists were the model to grow one.
 const MAX_ELEMENT_DEPTH: usize = 2;
 
+/// This service's Smithy model, as it ships beside this crate: the one source for which of
+/// its members the model marks `@sensitive`, and so for which of them a clause states no
+/// value at all.
+const MODEL_JSON: &str = include_str!("../smithy-model/com-amazonaws-ssmsap-ssmsap.json");
+
+/// The members of this model whose value a refusal WITHHOLDS, read off [`MODEL_JSON`]
+/// rather than listed here, so the rule holds for every `@sensitive` member of every
+/// operation at whatever depth a refusal names one.
+///
+/// Built once, on the first refusal that asks, and asked per clause
+/// ([`withholds_value`]).
+static WITHHELD_MEMBERS: LazyLock<WithheldMembers> =
+    LazyLock::new(|| WithheldMembers::from_model(MODEL_JSON));
+
+/// Whether the clause stating `violation` quotes NO value, because what it is about is not
+/// this service's to disclose.
+///
+/// Two readings, and either withholds: the flag the framework's own walk sets as it records
+/// a violation it refused to store the value of, and this service's own reading of its model
+/// ([`WITHHELD_MEMBERS`]) — needed because the collecting half every refused request of this
+/// service is worded from (`service_common::validation::refusing_violations_with_lists`) puts
+/// the submitted value BACK and clears that flag, for the services whose published clause
+/// quotes it. Asking both means the two refusal paths — the wrapper ahead of each operation
+/// and [`Service::override_refusal`] — cannot disagree about a member, whether or not the
+/// value reached the violation.
+fn withholds_value(violation: &Violation) -> bool {
+    violation.sensitive || WITHHELD_MEMBERS.withholds_value(&violation.path)
+}
+
 /// The member path a clause names, and how many collection steps it walked out of to get
 /// there: `instances.1.member` is stated at `instances`, one step out.
 ///
@@ -223,6 +254,12 @@ fn list_value(
 /// against what it sent must see its own bytes — and an ABSENT member, which has no
 /// submitted value, is stated as the `null` it was.
 ///
+/// A member the model does not disclose ([`withholds_value`]) is the exception: its clause
+/// names the path and the requirement and NO value, the framework's own rendering for a
+/// violation whose value it withheld (`Violation::message`). A value the caller sent is not
+/// reported as the `null` an absent member is stated as either: the member WAS there, and
+/// only its value is not this service's to word into a response.
+///
 /// A constraint broken by an ELEMENT of a list is stated at the LIST member, with no
 /// position and no `member` step: the value echoed is the whole list the member held
 /// ([`list_value`]) and the element's requirement is nested inside
@@ -247,6 +284,17 @@ fn constraint_message(
             requirement = format!("{ELEMENT_CONSTRAINT_OPEN}{requirement}]");
         }
         if !stated.insert((path.to_string(), requirement.clone())) {
+            continue;
+        }
+        if withholds_value(violation) {
+            // Asked before the value halves below, because what a withheld clause states is
+            // neither of them: not the value — restored or not — and not the `null` of a
+            // member that was never sent. A list whose ELEMENTS are not disclosed is
+            // withheld by the same reading, since any segment of the path decides, so the
+            // whole list is never quoted in its place either.
+            clauses.push(format!(
+                "Value at '{path}' failed to satisfy constraint: {requirement}"
+            ));
             continue;
         }
         let held = (depth > 0)
@@ -566,9 +614,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // `@pattern` violation states — the expression without the model's outer
         // anchors (see [`unanchored`]) — and the member a constraint broken by a
         // list's ELEMENT is attributed to (see [`constraint_message`]). The count, the
-        // clause form, the echoed value and the envelope stay the framework's, and the
-        // code stays the modelled `ValidationException` (HTTP 400) the framework would
-        // have answered.
+        // clause form, the echoed value — withheld for a member the model does not
+        // disclose, exactly as the framework withholds it ([`withholds_value`]) — and the
+        // envelope stay the framework's, and the code stays the modelled
+        // `ValidationException` (HTTP 400) the framework would have answered.
         //
         // An authentication refusal keeps the framework's wording: it is not an
         // input-constraint failure.
@@ -861,6 +910,130 @@ mod tests {
         }
     }
 
+    /// A value no clause of this service words into a response, so a test asserting on
+    /// the whole message also asserts the value is nowhere in it.
+    const WITHHELD_SECRET: &str = "sap-hana-admin-secret-arn";
+
+    /// The paths a refusal names the one `@sensitive` member of this service's inputs at:
+    /// `ApplicationCredential$SecretId`, reached through `RegisterApplication$Credentials`
+    /// and `UpdateApplicationSettings`'s two credential lists, as the validating walk
+    /// spells a path into a list of structures. Source: `smithy_query(query="shape",
+    /// shape="ApplicationCredential")` — `SecretId` is `@sensitive` with `@length(min: 1,
+    /// max: 100)`.
+    const SECRET_MEMBER_PATHS: &[&str] = &[
+        "credentials.1.member.secretId",
+        "credentialsToAddOrUpdate.2.member.secretId",
+        "credentialsToRemove.1.member.secretId",
+    ];
+
+    /// A clause about a member the model does not disclose names the path and the
+    /// requirement and NO value — whether the violation reached this file still carrying
+    /// the framework's withholding flag ([`Service::override_refusal`]) or with the
+    /// submitted value put back by the collecting half ([`stated_refusal`]).
+    #[test]
+    fn a_clause_about_a_sensitive_member_states_no_value_on_either_path() {
+        for path in SECRET_MEMBER_PATHS {
+            // (case, the violation as that path hands it over)
+            let rows = [
+                (
+                    "the framework's own withholding",
+                    Violation {
+                        path: (*path).to_string(),
+                        kind: ViolationKind::MaxLength(100),
+                        value: None,
+                        sensitive: true,
+                    },
+                ),
+                (
+                    "the value the collecting half put back",
+                    Violation {
+                        path: (*path).to_string(),
+                        kind: ViolationKind::MaxLength(100),
+                        value: Some(WITHHELD_SECRET.to_string()),
+                        sensitive: false,
+                    },
+                ),
+                (
+                    "a value the framework had already elided",
+                    Violation {
+                        path: (*path).to_string(),
+                        kind: ViolationKind::MinLength(1),
+                        value: Some(format!("{WITHHELD_SECRET}... [4096 bytes]")),
+                        sensitive: false,
+                    },
+                ),
+            ];
+            for (case, violation) in rows {
+                let stated = constraint_envelope(std::slice::from_ref(&violation))
+                    .unwrap_or_else(|| panic!("case {case:?}: a constraint refusal is stated"));
+                let requirement = requirement(&violation.kind).expect("a stated class");
+                let expected = format!(
+                    "1 validation error detected: Value at '{path}' failed to satisfy \
+                     constraint: {requirement}"
+                );
+                assert_eq!(
+                    stated, expected,
+                    "case {case:?} at {path:?}: expected {expected:?}, got {stated:?}"
+                );
+                assert!(
+                    !stated.contains(WITHHELD_SECRET),
+                    "case {case:?} at {path:?}: expected no part of the value in the \
+                     message, got {stated:?}"
+                );
+            }
+
+            // And the clause is the framework's own rendering for a violation it marked
+            // withheld, so the two cannot drift apart.
+            let withheld = Violation {
+                path: (*path).to_string(),
+                kind: ViolationKind::MaxLength(100),
+                value: None,
+                sensitive: true,
+            };
+            let framework = aws_smithy_schema_server::constraints::envelope(
+                std::slice::from_ref(&withheld),
+            )
+            .expect("the framework states it");
+            let stated =
+                constraint_envelope(std::slice::from_ref(&withheld)).expect("one clause");
+            assert_eq!(
+                stated, framework,
+                "case \"the framework's wording\" at {path:?}: expected {framework:?}, got \
+                 {stated:?}"
+            );
+        }
+    }
+
+    /// Which members are withheld is read off the MODEL, so the member beside a secret in
+    /// the same structure — and every other member of this service's inputs — keeps the
+    /// value half a clause states.
+    #[test]
+    fn only_the_models_sensitive_members_are_withheld() {
+        assert!(
+            WITHHELD_MEMBERS.names().contains("secretId"),
+            "case \"the model's sensitive member\": expected secretId to be withheld, got \
+             the withheld set {:?}",
+            WITHHELD_MEMBERS.names()
+        );
+        // (case, the path a clause is stated at)
+        let disclosed = [
+            ("the member beside the secret", "credentials.1.member.databaseName"),
+            ("the credential's type", "credentials.1.member.credentialType"),
+            ("the list the credentials sit in", "credentials"),
+            ("a scalar member of the same input", "applicationId"),
+            ("a member of another operation", "nextToken"),
+        ];
+        for (case, path) in disclosed {
+            let violation = violation(path, ViolationKind::MinLength(1), Some(""));
+            assert!(
+                !withholds_value(&violation),
+                "case {case:?}: expected the clause at {path:?} to quote its value, got the \
+                 withheld set {:?}",
+                WITHHELD_MEMBERS.names()
+            );
+        }
+    }
+
     /// The value a clause states at a list member is the WHOLE list when the request's
     /// lists are in hand, and the refused elements when only the violations are — and two
     /// elements breaking ONE rule are one clause, not two.
@@ -934,25 +1107,18 @@ mod tests {
         );
     }
 
-    /// This service's Smithy model, as it ships beside this crate. Read at test time rather
-    /// than embedded: it is JSON no non-test build needs.
-    const MODEL_PATH: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/smithy-model/com-amazonaws-ssmsap-ssmsap.json"
-    );
-
     /// The whole surface: every operation the model declares is served behind
     /// [`StatedPerOperation`], under the same key the generated routing table is keyed by.
     ///
     /// The names come from the MODEL rather than from a second hand list, so an operation
     /// added to the model and not to `stated_operations!` fails here instead of silently
-    /// answering a list-element refusal without the request's lists in hand.
+    /// answering a list-element refusal without the request's lists in hand. It is
+    /// [`MODEL_JSON`] — the one copy of the model this file reads, the same text
+    /// [`WITHHELD_MEMBERS`] is built from — so the two readings cannot drift.
     #[test]
     fn every_modelled_operation_is_served_with_this_services_refusal_wording() {
-        let model = std::fs::read_to_string(MODEL_PATH)
-            .expect("the model that generated this crate ships beside it");
         let model: serde_json::Value =
-            serde_json::from_str(&model).expect("the model that generated this crate is JSON");
+            serde_json::from_str(MODEL_JSON).expect("the model that generated this crate is JSON");
         let shapes = model["shapes"]
             .as_object()
             .expect("a Smithy model declares shapes");
