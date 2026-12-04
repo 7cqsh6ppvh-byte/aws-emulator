@@ -5,8 +5,8 @@
 //!
 //! One rule: a custom billing view carries the policy document the account's
 //! resource shares attach to it — `GetResourcePolicy` reports the statements
-//! those shares instantiate on the view, and answers 404
-//! `ResourceNotFoundException` while nothing has attached one. This service's
+//! those shares instantiate on the view, and reports the resolved ARN with no
+//! `policy` member while nothing has attached one. This service's
 //! model declares no operation that attaches a policy (there is no
 //! `PutResourcePolicy`), so the path that attaches one is the account SHARING
 //! the view, which is AWS Resource Access Manager's `CreateResourceShare` — and
@@ -202,6 +202,24 @@ fn granted_principals(case: &str, body: &Value) -> Vec<String> {
     granted
 }
 
+/// The answer a read of a view carrying NO document must be: the resolved ARN,
+/// and no `policy` member at all.
+fn assert_no_document(case: &str, view: &str, status: u16, body: &Value) {
+    assert_eq!(
+        status, 200,
+        "case {case:?}: a view that exists is reported, got {status} {body:?}"
+    );
+    assert_eq!(
+        body["resourceArn"].as_str(),
+        Some(view),
+        "case {case:?}: the answer must name the resource it answered for, got {body:?}"
+    );
+    assert!(
+        body.get("policy").is_none(),
+        "case {case:?}: expected no attached document, got {body:?}"
+    );
+}
+
 /// One row of the sharing table: how the view is shared, and which identities
 /// the policy the read reports must then grant — empty for a view that carries
 /// no policy at all.
@@ -272,13 +290,10 @@ async fn the_policy_a_view_carries_is_the_one_its_shares_attach() {
         let case = row.case;
         let view = create_view(&router, case, &format!("shared-view-{index}")).await;
 
-        // Before anything shares it, the view carries no policy at all.
+        // Before anything shares it, the view carries no policy at all — and it
+        // exists, so the read says so rather than denying the ARN.
         let (status, body) = get_policy(&router, &view).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: a view no share shares carries no policy, got {status} {body:?}"
-        );
+        assert_no_document(case, &view, status, &body);
 
         for (share_index, principals) in row.shares.iter().enumerate() {
             share_resource(
@@ -293,11 +308,7 @@ async fn the_policy_a_view_carries_is_the_one_its_shares_attach() {
 
         let (status, body) = get_policy(&router, &view).await;
         if row.granted.is_empty() {
-            assert_eq!(
-                (status, error_code(&body).as_str()),
-                (404, "ResourceNotFoundException"),
-                "case {case:?}: shares that grant nothing attach no policy, got {status} {body:?}"
-            );
+            assert_no_document(case, &view, status, &body);
             continue;
         }
 
@@ -430,13 +441,9 @@ async fn the_policy_follows_the_shares_the_view_has_now() {
         );
 
         // The view is not shared any more, so there is no document attached to
-        // it: the read answers its modelled 404 again.
+        // it: the read reports the view with no `policy` member again.
         let (status, body) = get_policy(&router, &view).await;
-        assert_eq!(
-            (status, error_code(&body).as_str()),
-            (404, "ResourceNotFoundException"),
-            "case {case:?}: a view nothing shares carries no policy, got {status} {body:?}"
-        );
+        assert_no_document(case, &view, status, &body);
 
         // Sharing it again attaches a policy again: the read reports what the
         // shares hold now, never what they once held.
@@ -467,16 +474,18 @@ async fn a_shared_arn_that_is_no_custom_view_of_this_account_carries_no_policy()
 
     // Each row is an ARN a share CAN hold but whose policy is not a custom view
     // of this account's: the managed PRIMARY view, whose sharing is the
-    // service's own, and an ARN no view is stored under.
+    // service's own and which EXISTS, and ARNs no view is stored under, which do
+    // not. Existence decides the answer, not whether a share holds the ARN.
     let rows = [
-        ("the managed PRIMARY view", PRIMARY_ARN.to_string()),
+        ("the managed PRIMARY view", PRIMARY_ARN.to_string(), true),
         (
             "an ARN no billing view answers to",
             format!("arn:aws:billing::{ACCOUNT_ID}:billingview/never-created"),
+            false,
         ),
     ];
 
-    for (index, (case, arn)) in rows.iter().enumerate() {
+    for (index, (case, arn, exists)) in rows.iter().enumerate() {
         share_resource(
             &router,
             case,
@@ -486,10 +495,14 @@ async fn a_shared_arn_that_is_no_custom_view_of_this_account_carries_no_policy()
         )
         .await;
         let (status, body) = get_policy(&router, arn).await;
+        if *exists {
+            assert_no_document(case, arn, status, &body);
+            continue;
+        }
         assert_eq!(
             (status, error_code(&body).as_str()),
             (404, "ResourceNotFoundException"),
-            "case {case:?}: only a custom billing view of this account reports a policy, \
+            "case {case:?}: an ARN naming no billing view of this account does not exist, \
              got {status} {body:?}"
         );
     }

@@ -36,8 +36,9 @@ const POLICY_STATEMENT_ELEMENT: &str = "Statement";
 /// resources that share shares, and those instantiated statements ARE the
 /// document attached to the resource. A view no share shares, one whose shares
 /// instantiate no statement, and a view read on an engine holding no resource
-/// sharing store at all, all carry none — the case the read answers with its
-/// modelled `ResourceNotFoundException`.
+/// sharing store at all, all carry none — the case the read reports as the
+/// resolved ARN with its optional `policy` member absent, NOT as the modelled
+/// `ResourceNotFoundException`, which answers an ARN naming no view at all.
 ///
 /// `engine` is the handler's own `&*self.engine`, so this reads the one store
 /// the emulator's resource sharing service writes. Every live share there is a

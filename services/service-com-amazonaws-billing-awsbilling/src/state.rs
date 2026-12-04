@@ -2216,7 +2216,9 @@ pub fn invalid_billing_view_arn(arn: &str) -> String {
 ///
 /// ONE form for that case, stated once, so an unresolvable ARN of the caller's
 /// own account draws the same refusal whichever operation resolved it to act on
-/// that view's own record: the message is this service's ARN-validation sentence
+/// or report that view's own record — including the read that reports the
+/// resource-based policy attached to it, which identifies the same view by
+/// `resourceArn`: the message is this service's ARN-validation sentence
 /// ([`invalid_billing_view_arn`]), and the modeled members report the ARN that
 /// resolved to nothing and the billing-view resource type. The two operations
 /// that EDIT or END the view's life answer [`not_a_custom_view`] for the same

@@ -19,8 +19,9 @@
 //! * `TagResource`/`ListTagsForResource` read and write the view's tag set, refusing
 //!   a managed view with 400 `ValidationException` and an unknown ARN with 404
 //!   `ResourceNotFoundException`.
-//! * `GetResourcePolicy` answers 404 `ResourceNotFoundException` for a view no
-//!   share has attached a policy to; the document a SHARED view carries, and the
+//! * `GetResourcePolicy` reports no `policy` for a view no share has attached
+//!   one to and 404 `ResourceNotFoundException` only for an ARN naming no view;
+//!   the document a SHARED view carries, and the
 //!   path by which it comes into existence, are
 //!   `tests/all/shared_view_resource_policy.rs`.
 
@@ -865,22 +866,45 @@ async fn tagging_refuses_a_managed_view_and_an_unknown_resource() {
 }
 
 #[tokio::test]
-async fn get_resource_policy_404s_for_a_view_no_share_has_attached_a_policy_to() {
+async fn get_resource_policy_reports_no_document_for_a_view_no_share_shares() {
     let router = emulator();
     let unshared = create_view(&router, "unshared", &[PRIMARY_ARN.to_string()]).await;
 
-    // Nothing has attached a policy document: the modeled 404, for a managed view
-    // that resolves through GetBillingView just as much as for an absent ARN.
+    // Nothing has attached a policy document to these ARNs, and each of them
+    // names a view this account HAS: the read reports the ARN it resolved and
+    // omits the member the model does not require.
     for (case, arn) in [
         ("the managed PRIMARY view", PRIMARY_ARN.to_string()),
         ("a custom view no share shares", unshared.clone()),
+    ] {
+        let (status, body) =
+            call(&router, "GetResourcePolicy", &json!({ "resourceArn": arn })).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200, got {status} {body:?}"
+        );
+        assert_eq!(
+            body["resourceArn"].as_str(),
+            Some(arn.as_str()),
+            "case {case:?}: the answer must name the resource it answered for, got {body:?}"
+        );
+        assert!(
+            body.get("policy").is_none(),
+            "case {case:?}: a view carrying no document reports no policy, got {body:?}"
+        );
+    }
+
+    // An ARN naming no billing view at all is the one case the modelled 404
+    // answers, whatever its resource-type segment.
+    for (case, arn) in [
         ("an absent billing view", ABSENT_ARN.to_string()),
         (
             "an absent non-billingview resource",
             format!("arn:aws:billing::{ACCOUNT_ID}:budget/none"),
         ),
     ] {
-        let (status, body) = call(&router, "GetResourcePolicy", &json!({ "resourceArn": arn })).await;
+        let (status, body) =
+            call(&router, "GetResourcePolicy", &json!({ "resourceArn": arn })).await;
         assert_eq!(
             status, 404,
             "case {case:?}: expected HTTP 404, got {status} {body:?}"
@@ -891,8 +915,8 @@ async fn get_resource_policy_404s_for_a_view_no_share_has_attached_a_policy_to()
             "case {case:?}: expected ResourceNotFoundException, got {body:?}"
         );
     }
-    // The same ARN still resolves through GetBillingView: the 404 above is about
-    // the policy, not about the view.
+    // The ARN of the managed view resolves through GetBillingView as well, which
+    // is the read that defines whether a view exists.
     let (status, _) = call(&router, "GetBillingView", &json!({ "arn": PRIMARY_ARN })).await;
     assert_eq!(
         status, 200,

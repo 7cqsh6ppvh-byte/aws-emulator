@@ -11,10 +11,17 @@
 //! stored view.
 //!
 //! Only a CUSTOM billing view can carry one — a managed view's sharing is the
-//! service's own — so an ARN that names no stored view, names a managed one, or
-//! names a view no share has attached a policy to is a
-//! `ResourceNotFoundException` (404), even where `GetBillingView` resolves the
-//! same ARN.
+//! service's own — and a view nothing shares carries none, which the output
+//! shape expresses: `resourceArn` is required and `policy` is not, so such a
+//! read answers 200 reporting the ARN it resolved with the `policy` member
+//! absent.
+//!
+//! The modelled `ResourceNotFoundException` (404) is reserved for what it
+//! documents — an ARN that doesn't exist — so it answers exactly the ARNs that
+//! name no billing view of this account, decided over the same views
+//! `GetBillingView` resolves (the stored ones and the `BILLING_GROUP` views
+//! projected from Billing Conductor's groups) and reported in this service's one
+//! form for an unresolvable billing-view ARN.
 //!
 //! The caller-account boundary is decided before that lookup, as it is for every
 //! operation that identifies a billing view by ARN: an ARN whose embedded account
@@ -164,8 +171,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The modeled `resourceArn` pattern is refused by the boundary validator
-        // before this runs; what is left to decide is whether a policy document
-        // is attached to it.
+        // before this runs; what is left to decide is whether it names a billing
+        // view of this account at all and, if it does, which policy document is
+        // attached to it.
         // The account boundary comes first, as it does for every operation that
         // identifies a billing view by ARN: a well-formed ARN outside the
         // caller's own account is refused before the store is consulted, so the
@@ -181,40 +189,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // A `BILLING_GROUP` billing view is a Billing Conductor billing group
+        // seen from this plane, so the views of that type this account has are
+        // read off that service's store BEFORE this one is locked, the way every
+        // read of this plane resolves them: serving this read never holds two
+        // services' stores at once.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetResourcePolicyErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
             })
         })?;
-        // Whether this ARN names a view whose policy is the customer's at all is
-        // this store's answer; the document itself is not held here, so the
-        // store's lock is released before the shares that produce it are read.
-        let addresses_custom_view = state
-            .lock()
-            .billing_views
-            .get(&input.resource_arn)
-            .is_some_and(|view| !view.is_managed());
+        // EXISTENCE is the only thing the modelled 404 reports, so it is the
+        // only thing decided against the store: an ARN this account holds no
+        // billing view under names nothing, and is refused in this service's one
+        // form for that case, the same payload `GetBillingView` answers for the
+        // very same ARN. Whether the resolved view carries a document is decided
+        // after, and reported in the response rather than as that error.
+        //
+        // The document itself is not held here, so the store's lock is released
+        // before the shares that produce it are read.
+        let addresses_custom_view = {
+            let state = state.lock();
+            let view = state
+                .billing_views
+                .get(&input.resource_arn)
+                .or_else(|| billing_group_views.get(&input.resource_arn))
+                .ok_or_else(|| {
+                    GetResourcePolicyErrorModeled::ResourceNotFoundException(
+                        crate::state::unresolved_billing_view_arn(&input.resource_arn),
+                    )
+                })?;
+            !view.is_managed()
+        };
 
-        // One refusal for all three cases, because a caller is told the same
-        // thing by each: there is no custom billing view carrying a policy at
-        // this ARN. Whether the view exists at all is not disclosed here —
-        // `GetBillingView` is the read that answers that.
+        // Only a CUSTOM view's sharing is the account's own, so only such a view
+        // carries a document a caller may read. A view that carries none — one
+        // no share shares, one whose shares instantiate no statement, and every
+        // managed view — reports the ARN this read resolved with no `policy`
+        // member, which is the representation the output shape has for "nothing
+        // is attached": `policy` is the one member it does not require.
         let policy = addresses_custom_view
             .then(|| crate::state::attached_resource_policy(&*self.engine, &input.resource_arn))
-            .flatten()
-            .ok_or_else(|| {
-                GetResourcePolicyErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: "The custom billing view does not exist.".to_string(),
-                        resource_id: input.resource_arn.clone(),
-                        resource_type: crate::state::BILLING_VIEW_RESOURCE_TYPE.to_string(),
-                    },
-                )
-            })?;
+            .flatten();
 
         Ok(GetResourcePolicyOutput {
             resource_arn: input.resource_arn,
-            policy: Some(policy),
+            policy,
         })
     }
 }
