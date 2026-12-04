@@ -46,3 +46,40 @@ Check intent (docstring): "An explicit Deny of sqs:ReceiveMessage with Principal
 ## Steps to Reproduce
 Cause 1: create a table with StreamSpecification {StreamEnabled: true, StreamViewType: NEW_AND_OLD_IMAGES}; PutItem row-0, UpdateItem row-0 (MODIFY), PutItem row-1 (INSERT); create a Lambda and CreateEventSourceMapping(EventSourceArn=<stream arn>, StartingPosition=TRIM_HORIZON, FilterCriteria={"Filters":[{"Pattern":"{\"eventName\":[\"INSERT\"]}"}]}); poll the function's output. AWS delivers the INSERT records and never the MODIFY; the emulator delivers nothing.
 Cause 2: create a queue and a table; create a Lambda whose role has sqs:ReceiveMessage/DeleteMessage/GetQueueAttributes on the queue and dynamodb:PutItem on the table; CreateEventSourceMapping(EventSourceArn=<queue arn>, FunctionName=<fn>, BatchSize=1); SendMessage and poll the table for the handler's write. AWS records the message; the emulator records nothing and the mapping still reports Enabled.
+
+## Resolution
+Neither cause as REPORTED is present: both kinds of mapping DO deliver, driven through the recorded
+wiring and observed where a client observes it.
+
+Cause 1 — a table created with `StreamSpecification {StreamEnabled: true, StreamViewType:
+NEW_AND_OLD_IMAGES}`, a least-privilege execution role granting the four stream reads on the stream
+ARN and the one send on the sink, a `python3.12` function created from a `.zip`, the three writes
+(PutItem row-0, UpdateItem row-0, PutItem row-1) made BEFORE the mapping exists, and
+`CreateEventSourceMapping(StartingPosition=TRIM_HORIZON, BatchSize=10,
+MaximumBatchingWindowInSeconds=1, FilterCriteria=[{"eventName":["INSERT"]}])`: the table reports
+`ACTIVE` with a `LatestStreamArn`, the mapping settles into `Enabled`, the shard is read from the
+horizon, BOTH inserts reach the handler — including the one written AFTER the filtered-out `MODIFY`,
+which is what shows the position advanced past it — the `MODIFY` never does, the mapping reports
+`Enabled` with `OK`, and the sink is quiet afterwards.
+
+Cause 2 — the whole queue-policy differential is served and already pinned on the STARTED binary by
+`core/router/tests/all/sqs_queue_policy_deny_suppresses_its_lambda_esm_on_a_started_emulator.rs`
+(baseline delivery; a `Deny` naming the execution role alone that does not suppress; a `Principal:
+"*"` `Deny` that silently does, with the message still queued and the mapping still `Enabled`; the
+caller's own `ReceiveMessage` refused 403/`AccessDenied`; and the release once the attribute is
+cleared).
+
+Added here: `services/service-com-amazonaws-lambda-awsgirapiservice/tests/all/queue_and_stream_mappings_deliver_side_by_side.rs`,
+which pins the two KINDS of poller running side by side on one store — the shape this report
+describes, where neither a stream mapping nor a queue mapping is said to deliver — each delivering
+every record of its own source and taking nothing out of the other's.
+
+Residual, not an emulator divergence: the recorded checks' own WALL CLOCK. The emulator's whole
+contribution to either scenario is seconds (about 3.0 s for the table to reach `ACTIVE`, 0.5 s for
+the function to reach `Active`, 0.5 s for the mapping to settle, about 2 s for the first delivery
+including the handler's cold start and well under a second for each delivery after it); the new
+suite drives three complete side-by-side scenarios in about 40 s. Both checks are killed inside a
+watch that FOLLOWS a delivery — cause 1 inside `sqs.receive_message` (`_collect#19`), long-polling a
+sink it has already drained, and cause 2 inside `_assert_absent_for#30`, the quiet window that alone
+runs for more than 30 s of the 60 s cap and which it reaches only after the legs before it
+converged — so neither `Timeout` key is evidence that a record is undelivered.
