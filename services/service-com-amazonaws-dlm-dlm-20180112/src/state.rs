@@ -30,6 +30,14 @@ pub use archive_creation_frequency::{
     archive_creation_frequency_violation, ARCHIVE_CREATION_FREQUENCY_MIN_DAYS,
 };
 
+/// How MUCH a deprecation rule may deprecate — the sentence bounding each
+/// deprecation by the retention it deprecates within, and by the ceiling the same
+/// sentence publishes — which [`schedule_rule_violation`] judges beside the form
+/// rules.
+mod deprecate_magnitude;
+
+pub use deprecate_magnitude::{deprecate_magnitude_violation, DEPRECATE_PERIOD_MAX_YEARS};
+
 /// Where a schedule that specifies cross-Region copy rules may create the
 /// snapshots those rules copy — the sentence relating `CreateRule$Location` to
 /// the `Schedule$CrossRegionCopyRules` beside it — which both write paths judge
@@ -2574,7 +2582,14 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 ///   IntervalUnit. For count-based schedules, you must specify Count." The same
 ///   either/or, except that the schedule's own retention mode decides WHICH of
 ///   the two forms the rule states, so a form the other mode's sentence names is
-///   refused as the form the schedule's mode requires being omitted.
+///   refused as the form the schedule's mode requires being omitted. How MUCH
+///   each deprecation rule the schedule carries deprecates is the other half of
+///   those members' documentation — "The count must be less than or equal to the
+///   schedule's retention count", "The period must be less than or equal to the
+///   schedule's retention period", and the same sentence on
+///   `CrossRegionCopyRule$DeprecateRule` against the copy rule's own retention —
+///   see [`deprecate_magnitude_violation`]. It is judged after the forms, since
+///   the magnitude is read from the form the rule stated.
 /// * `ArchiveRule`'s `RetentionArchiveTier` — "For count-based schedules, you
 ///   must specify Count. For age-based schedules, you must specify Interval and
 ///   IntervalUnit." The same sentence as the deprecation rule's, judged the same
@@ -2616,6 +2631,7 @@ pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<Invali
                 .or_else(|| retain_rule_violation(&label, &path, schedule))
                 .or_else(|| fast_restore_rule_violation(&label, &path, schedule))
                 .or_else(|| deprecate_rule_violation(&label, &path, schedule))
+                .or_else(|| deprecate_magnitude_violation(&label, schedule))
                 .or_else(|| archive_tier_violation(&label, &path, schedule))
                 .or_else(|| archive_creation_frequency_violation(&label, schedule))
         })
