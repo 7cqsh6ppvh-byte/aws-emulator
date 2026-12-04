@@ -280,8 +280,15 @@ const TRUST_STORE_PROPERTIES_NOT_SENT: &[&str] = &["Name", "Tags"];
 /// group's name and the traffic it takes, the load balancer a listener is on and the listener
 /// a rule is on.
 ///
-/// A deployment that changes one of these is reported as NOT applied ([`update`] answers
-/// `None`) rather than as a success that dropped the caller's change.
+/// A declaration that states one of these differently asks for a resource the one in force
+/// cannot become, so the deployment REPLACES that resource: it creates the one the new
+/// declaration asks for, publishes the identifier Elastic Load Balancing minted for it, and
+/// leaves what becomes of the superseded resource to its `UpdateReplacePolicy`. The walk reads
+/// this very list to decide that ([`create_only_properties`], which
+/// [`crate::state::template::replacement_properties`] answers with for these types), and
+/// [`update`] answers `None` for one only as the guard behind it — a change none of that
+/// service's calls can make is reported as NOT applied rather than as a success that dropped
+/// the caller's change.
 const CREATE_ONLY_PROPERTIES: &[(&str, &[&str])] = &[
     (ELB_LOAD_BALANCER, &["Name", "Scheme", "Type"]),
     (
@@ -1037,6 +1044,23 @@ fn declared_attributes(declared: &[Value], answered: &str) -> Value {
     Value::Array(entries)
 }
 
+/// The properties of `resource_type` the resource that EXISTS cannot take a new value for
+/// ([`CREATE_ONLY_PROPERTIES`]), and the empty list for a type this arm does not provision.
+///
+/// Read by the DEPLOYMENT as well as by this module ([`create_only_property_changed`]): a
+/// declaration that states one of them differently asks for a resource the one in force cannot
+/// become, which the deployment REPLACES
+/// ([`crate::state::template::replacement_properties`] reads this list rather than carrying a
+/// second copy of it, so the walk's replacement decision and this arm's own reading of a change
+/// it cannot apply in place cannot disagree).
+pub(in crate::state) fn create_only_properties(resource_type: &str) -> &'static [&'static str] {
+    CREATE_ONLY_PROPERTIES
+        .iter()
+        .find(|(named, _)| *named == resource_type)
+        .map(|(_, properties)| *properties)
+        .unwrap_or_default()
+}
+
 /// Whether a property of the type that cannot change on the resource that exists is declared
 /// differently from the way the resource was deployed.
 fn create_only_property_changed(
@@ -1044,12 +1068,7 @@ fn create_only_property_changed(
     resource: &StoredResource,
     declared: &Value,
 ) -> bool {
-    let properties = CREATE_ONLY_PROPERTIES
-        .iter()
-        .find(|(named, _)| *named == resource_type)
-        .map(|(_, properties)| *properties)
-        .unwrap_or_default();
-    properties
+    create_only_properties(resource_type)
         .iter()
         .any(|property| changed(resource, declared, property))
 }

@@ -1406,6 +1406,26 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // environment's state and its capacity limits, so a declaration stating another type
         // asks for a different environment.
         BATCH_SERVICE_ENVIRONMENT => &["ServiceEnvironmentType"],
+        // The five Elastic Load Balancing v2 types keep what their create fixed, which the arm
+        // that provisions them already names
+        // ([`crate::state::provisioning::elastic_load_balancing::create_only_properties`], read
+        // here rather than copied, so the walk's replacement decision and that arm's own
+        // reading of a change it cannot apply in place cannot disagree): a load balancer's
+        // scheme and family, a target group's traffic and the VPC it is in, the load balancer a
+        // listener is on, the listener a rule is on. Each is a member of that type's create and
+        // of no call Elastic Load Balancing publishes for the resource that exists, so a
+        // declaration stating one differently asks for a DIFFERENT resource, which
+        // CloudFormation replaces — a listener re-pointed at another load balancer and a rule
+        // re-pointed at another listener included, neither type publishing a name for
+        // [`name_is_create_only`] to catch. (Each type's own name is in that position too, and
+        // every other property of the five reaches the resource in place through that arm's
+        // modify calls.)
+        ELB_LOAD_BALANCER | ELB_TARGET_GROUP | ELB_LISTENER | ELB_LISTENER_RULE
+        | ELB_TRUST_STORE => {
+            crate::state::provisioning::elastic_load_balancing::create_only_properties(
+                resource_type,
+            )
+        }
         _ => composite_identity_properties(resource_type),
     }
 }
