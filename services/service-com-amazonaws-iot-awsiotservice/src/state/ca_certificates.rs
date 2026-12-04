@@ -42,7 +42,9 @@ use super::{
     certificate_id, fresh_uuid, read_certificate_material,
     unreadable_certificate_material_message, CERTIFICATE_MODE_DEFAULT,
 };
-use crate::ops::types::{CACertificateDescription, CertificateValidity, RegistrationConfig};
+use crate::ops::types::{
+    CACertificate, CACertificateDescription, CertificateValidity, RegistrationConfig,
+};
 
 /// `CACertificateStatus$ACTIVE` — the status of a CA certificate a registration asked to
 /// have set as active (`smithy_query(query="shape",shape="CACertificateStatus")`).
@@ -172,6 +174,62 @@ impl RegisteredCaCertificate {
             certificate_mode: Some(self.certificate_mode.clone()),
         }
     }
+
+    /// This record as the `CACertificate` a LISTING of CA certificates reports: the four
+    /// members that shape carries — "The ARN of the CA certificate", "The ID of the CA
+    /// certificate", "The status of the CA certificate" and "The date the CA certificate
+    /// was created" (`smithy_query(query="shape",shape="CACertificate")`) — projected from
+    /// the same stored record [`RegisteredCaCertificate::description`] reports, so a
+    /// listing and a reader of one CA certificate cannot drift.
+    pub fn summary(&self) -> CACertificate {
+        CACertificate {
+            certificate_arn: Some(self.certificate_arn.clone()),
+            certificate_id: Some(self.certificate_id.clone()),
+            status: Some(self.status.clone()),
+            creation_date: Some(super::to_date_time(self.creation_date)),
+        }
+    }
+}
+
+/// Where `certificate` sits in a CA-certificate listing, as a row that sorts ASCENDING in
+/// that listing's own order whichever direction it runs.
+///
+/// `ListCACertificates$ascendingOrder` "Determines the order of the results" and the
+/// listing reports `CACertificate$creationDate`, so the creation date is the ordering key
+/// and the flag is its direction — the same encoding every position-ordered listing of
+/// this service shares ([`super::position_listing_row`]), with the `certificateId` making
+/// the order total so a page boundary names exactly one position.
+pub fn ca_certificate_listing_row(
+    certificate: &RegisteredCaCertificate,
+    ascending_order: bool,
+) -> String {
+    let created_at = certificate
+        .creation_date
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since_epoch| {
+            u64::try_from(since_epoch.as_micros()).unwrap_or(u64::MAX)
+        });
+    super::position_listing_row(created_at, ascending_order, &certificate.certificate_id)
+}
+
+/// The rows `certificates` occupy in a listing of that direction, in the listing's order —
+/// the total order [`ca_certificate_listing_row`] defines, which is what makes a page
+/// boundary meaningful.
+pub fn ca_certificate_listing_rows<'a>(
+    certificates: impl Iterator<Item = &'a RegisteredCaCertificate>,
+    ascending_order: bool,
+) -> Vec<String> {
+    let mut rows: Vec<String> = certificates
+        .map(|certificate| ca_certificate_listing_row(certificate, ascending_order))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// The `certificateId` a CA-certificate listing row names, or `None` for a string that is
+/// not one [`ca_certificate_listing_row`] built.
+pub fn ca_certificate_listing_row_id(row: &str) -> Option<&str> {
+    super::position_listing_row_name(row)
 }
 
 /// The ARN of a CA certificate: `arn:aws:iot:<region>:<account>:cacert/<certificateId>`.
