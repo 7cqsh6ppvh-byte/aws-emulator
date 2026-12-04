@@ -26,7 +26,7 @@ use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    a_report_requiring_acceptance, call, emulator, follow_announced_url, get, ENDPOINT,
+    a_gated_report, call, emulator, follow_announced_url, get, ENDPOINT,
 };
 
 /// One document this suite follows the announced URL of: the case it is named by, and the
@@ -152,13 +152,13 @@ fn inequivalent_spellings(path: &str) -> Vec<(String, String)> {
 }
 
 /// Every document this suite drives both planes over: the term and report documents of a
-/// report whose download requires the explicit acceptance of its term (so the path is one
-/// a receipt authorises), at its first and its newest published version, and the document
+/// published report (so the path is one a download receipt authorises), at its first and
+/// its newest published version, and the document
 /// exported from an inquiry this suite creates.
 async fn announced(router: &MultiServiceRouter) -> Vec<Announced> {
     let mut rows = Vec::new();
 
-    let report = a_report_requiring_acceptance();
+    let report = a_gated_report();
     let mut versions = vec![
         report.versions.first().copied().unwrap_or(1),
         report.latest(),

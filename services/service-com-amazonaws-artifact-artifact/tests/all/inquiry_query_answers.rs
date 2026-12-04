@@ -259,17 +259,21 @@ struct Case {
 fn cases() -> Vec<Case> {
     vec![
         Case {
-            label: "a query naming a report series and its standard",
-            body: text_body("Certification", "Which ISO 27001 certification applies?"),
-            expected: vec![Some("ISO 27001")],
+            label: "a query naming a report series and its subject",
+            body: text_body(
+                "Accessibility",
+                "Which VPAT accessibility conformance report applies?",
+            ),
+            expected: vec![Some("VPAT")],
         },
         Case {
             label: "a query naming prose from a published description",
             body: text_body(
-                "Card data",
-                "Who assessed the cardholder data environment?",
+                "Assurance",
+                "Who made the independent assessment against the Information Assurance \
+                 Regulation?",
             ),
-            expected: vec![Some("cardholder")],
+            expected: vec![Some("Information Assurance Regulation")],
         },
         Case {
             label: "a query naming one term",
@@ -290,12 +294,12 @@ fn cases() -> Vec<Case> {
             expected: vec![None],
         },
         Case {
-            label: "an uploaded document whose sections name a series and nothing",
+            label: "an uploaded document whose sections name a subject and nothing",
             body: file_body(
                 "Vendor questionnaire",
-                &["SOC 2 Type 2 controls", "zzqqxx wibblewobble"],
+                &["Outposts information security", "zzqqxx wibblewobble"],
             ),
-            expected: vec![Some("SOC"), None],
+            expected: vec![Some("Outposts"), None],
         },
     ]
 }
@@ -336,9 +340,8 @@ async fn an_answer_quotes_the_catalog_sources_the_query_matched() {
         let label = case.label;
         let id = create(&router, &case.body).await;
         // The answer is released at the inquiry's due instant, so the listing that reads it
-        // is taken after that span.
-        std::thread::sleep(PAST_THE_PROCESSING_SPAN);
-        let queries = list_queries(&router, &id).await;
+        // polls for that CONDITION rather than resting for the span.
+        let queries = settled_queries(&router, label, &id).await;
         assert_eq!(
             queries.len(),
             case.expected.len(),
@@ -527,26 +530,32 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
     let links = published_source_links(&engine);
 
     // The rows span the TERMS a query names, the FORM of the submission and the CLASS of
-    // the catalog the answer comes out of (a compliance programme's documents, several
-    // programmes at once, a programme publishing its documents under one page, and the
-    // accessibility-conformance reports); each is read back through every endpoint of
+    // the catalog the answer comes out of (a compliance programme's document, several
+    // classes at once, and the accessibility-conformance reports, which publish their
+    // documents under one page); each is read back through every endpoint of
     // `READING_ENDPOINTS`.
     for case in [
         LinkCase {
-            label: "a text query naming a report series and its standard",
-            body: text_body("Certification", "Which ISO 27001 certification applies?"),
+            label: "a text query naming a report series and its subject",
+            body: text_body(
+                "Certification",
+                "Which certifications and attestations apply?",
+            ),
             least_sources: 1,
         },
         LinkCase {
             label: "a text query naming prose from a published description",
-            body: text_body("Card data", "Who assessed the cardholder data environment?"),
+            body: text_body(
+                "Assurance",
+                "Who made the independent compliance assessment?",
+            ),
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query matching several compliance programmes",
+            label: "a text query matching several classes of the catalog",
             body: text_body(
                 "Audit",
-                "Which independent auditor assessed the SOC 2 and ISO 27001 controls?",
+                "Which independent report assesses the information security controls?",
             ),
             least_sources: 2,
         },
@@ -554,7 +563,10 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
             label: "an uploaded document naming two sections",
             body: file_body(
                 "Questionnaire",
-                &["SOC 2 Type 2 controls", "ISO 27001 certification scope"],
+                &[
+                    "information security assessment report",
+                    "accessibility conformance report",
+                ],
             ),
             least_sources: 1,
         },
@@ -567,10 +579,10 @@ async fn a_citation_carries_the_stored_link_of_the_source_it_names() {
             least_sources: 1,
         },
         LinkCase {
-            label: "a text query naming a programme that publishes several documents",
+            label: "a text query naming a class that publishes several documents",
             body: text_body(
-                "SOC",
-                "Which SOC 1, SOC 2 and SOC 3 reports cover the AWS control environment?",
+                "ACR",
+                "Which accessibility conformance reports cover the AWS products?",
             ),
             least_sources: 2,
         },
@@ -940,19 +952,25 @@ async fn a_citation_is_one_triple_in_every_projection_of_the_query() {
             label: "a text query citing several sources",
             body: text_body(
                 "Audit",
-                "Which independent auditor assessed the SOC 2 and ISO 27001 controls?",
+                "Which independent report assesses the information security controls?",
             ),
             reported: vec![
-                "Which independent auditor assessed the SOC 2 and ISO 27001 controls?",
+                "Which independent report assesses the information security controls?",
             ],
         },
         Record {
             label: "an uploaded document citing several sources",
             body: file_body(
                 "Questionnaire",
-                &["SOC 2 Type 2 controls", "ISO 27001 certification scope"],
+                &[
+                    "information security assessment report",
+                    "accessibility conformance report",
+                ],
             ),
-            reported: vec!["SOC 2 Type 2 controls", "ISO 27001 certification scope"],
+            reported: vec![
+                "information security assessment report",
+                "accessibility conformance report",
+            ],
         },
     ] {
         let label = case.label;

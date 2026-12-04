@@ -38,7 +38,7 @@ use service_com_amazonaws_artifact_artifact::state::{
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    a_report_requiring_acceptance, call, emulator, get, get_report, get_term_for_report, Answer,
+    a_gated_report, call, emulator, get, get_report, get_term_for_report, Answer,
 };
 
 /// How many ids a fresh store is asked for in the shape case: enough to pin the first id,
@@ -141,7 +141,7 @@ async fn fixture(store: Store) -> Fixture {
     Fixture {
         store,
         router,
-        report: a_report_requiring_acceptance().id,
+        report: a_gated_report().id,
         inquiry_id,
     }
 }

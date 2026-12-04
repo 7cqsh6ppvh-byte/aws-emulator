@@ -99,15 +99,13 @@ fn satisfies_term_token_constraints(value: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c.is_whitespace())
 }
 
-/// The catalog rows whose `acceptanceType` requires the explicit acceptance of their term
-/// — the downloads a receipt gates at all. Each row carries the versions it publishes, so
+/// The catalog rows a download receipt gates — every published report, since
+/// `GetReportRequest$termToken` is `@required` of every download whatever a row's
+/// `acceptanceType` says. Each row carries the versions it publishes, so
 /// which version a case accepts through comes from the harness ([`Expected::latest`])
 /// rather than from a second copy of that rule here.
 fn gated_reports() -> Vec<&'static Expected> {
-    CATALOG
-        .iter()
-        .filter(|row| row.requires_explicit_acceptance())
-        .collect()
+    CATALOG.iter().collect()
 }
 
 /// Accept the term governing one version of `report_id` and take the receipt and the

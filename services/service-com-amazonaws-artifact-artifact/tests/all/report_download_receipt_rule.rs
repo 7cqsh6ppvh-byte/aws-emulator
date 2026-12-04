@@ -120,17 +120,23 @@ fn assert_invalid_token(case: &str, answer: &Answer) {
 async fn a_term_token_no_acceptance_minted_is_refused_on_every_report() {
     let router = emulator();
 
-    // The rows are the whole published catalog crossed with the token shapes above: both
-    // acceptance types, reports publishing one version and reports publishing several, and
-    // the first and the newest version of each.
-    let mut explicit = 0usize;
-    let mut passthrough = 0usize;
+    // The rows are the whole published catalog crossed with the token shapes above:
+    // reports publishing one version and reports publishing several, and the first and the
+    // newest version of each. Each row also pins that the `acceptanceType` the catalog
+    // reports for it is one the model declares — the refusal is the same whichever it is,
+    // since `GetReportRequest$termToken` is `@required` of every download — and the count
+    // below is of the (report, version, token) triples the refusal really held for.
+    let mut refused = 0usize;
     for expected in CATALOG {
-        match expected.acceptance_type {
-            ACCEPTANCE_EXPLICIT => explicit += 1,
-            ACCEPTANCE_PASSTHROUGH => passthrough += 1,
-            other => panic!("{}: unmodelled acceptanceType {other:?}", expected.id),
-        }
+        assert!(
+            matches!(
+                expected.acceptance_type,
+                ACCEPTANCE_EXPLICIT | ACCEPTANCE_PASSTHROUGH
+            ),
+            "{}: unmodelled acceptanceType {:?}",
+            expected.id,
+            expected.acceptance_type
+        );
         let versions = [
             expected.versions.first().copied(),
             Some(expected.latest()),
@@ -152,15 +158,17 @@ async fn a_term_token_no_acceptance_minted_is_refused_on_every_report() {
                     None => format!("?reportId={}&termToken={token}", expected.id),
                 };
                 assert_invalid_token(&case, &get_report(&router, &query).await);
+                refused += 1;
             }
         }
     }
-    // The table spans both values of the attribute the old rule keyed on, so this suite
-    // cannot pass by covering only one of them.
-    assert!(
-        explicit > 0 && passthrough > 0,
-        "the catalog must publish reports of both acceptance types, got {explicit} explicit \
-         and {passthrough} passthrough"
+    // The rule was asserted on every published report, at its first and its newest version
+    // and with no version at all, for every token shape — so the suite cannot pass by
+    // covering none of them.
+    assert_eq!(
+        refused,
+        CATALOG.len() * 3 * never_issued().len(),
+        "the refusal must be asserted on every (report, version, token) triple, got {refused}"
     );
 }
 

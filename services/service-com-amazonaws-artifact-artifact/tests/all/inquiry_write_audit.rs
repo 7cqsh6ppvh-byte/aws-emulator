@@ -60,9 +60,10 @@ const ABSENT_INQUIRY: &str = "compliance-inquiry-0000000000000000";
 const ABSENT_REPORT: &str = "report-0000000000000000";
 
 /// The report a term is accepted for, and the version it publishes. A row the issue did not
-/// cite: `report-9pQ2mT8xLbV4sZ1c` ("SOC 2 Type 2 Report") requires the explicit acceptance
-/// of its term, which is what a grant is the receipt for.
-const GATED_REPORT: &str = "report-9pQ2mT8xLbV4sZ1c";
+/// cite: `report-0QjvdIs6Bsw4uPxb` is the accessibility-conformance report the recorded
+/// catalog publishes under that id, and its download — like every report's — is served only
+/// against the receipt a grant is.
+const GATED_REPORT: &str = "report-0QjvdIs6Bsw4uPxb";
 
 /// A version `GATED_REPORT` publishes.
 const GATED_VERSION: i64 = 2;

@@ -20,7 +20,7 @@ use serde_json::Value;
 use service_com_amazonaws_artifact_artifact::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{ACCEPTANCE_EXPLICIT, ACCEPTANCE_PASSTHROUGH};
+use crate::harness::ACCEPTANCE_PASSTHROUGH;
 
 /// A SigV4 credential scope naming this service: what routes a control-plane request to
 /// it.
@@ -355,18 +355,14 @@ async fn every_announced_document_url_serves_its_stored_document() {
 async fn a_document_is_served_only_under_a_grant_for_its_term() {
     let router = emulator();
     let rows = catalog(&router).await;
-    // The gate this test pins is the one a report requiring the explicit acceptance of
-    // its term is served under, so the row is such a report; what a report that requires
-    // no acceptance is served under is pinned by the test below.
-    let mut gated = None;
-    for (candidate, versions) in &rows {
-        if acceptance_type(&router, candidate).await == ACCEPTANCE_EXPLICIT {
-            gated = Some((candidate.clone(), versions.clone()));
-            break;
-        }
-    }
-    let (id, versions) =
-        gated.expect("the catalog publishes a report requiring explicit acceptance");
+    // The gate this test pins is the one every published report's document is served
+    // under — `GetReportRequest$termToken` is `@required` whatever a report's
+    // `acceptanceType` says — so the row is a published report, and the test below pins
+    // what the acceptance type does and does not change about it.
+    let (id, versions) = rows
+        .first()
+        .cloned()
+        .expect("the catalog publishes a report");
     let id = &id;
     let version = versions.first().copied().unwrap_or(1);
 

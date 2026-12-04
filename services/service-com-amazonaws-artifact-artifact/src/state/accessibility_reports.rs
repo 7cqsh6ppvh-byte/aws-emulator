@@ -13,14 +13,12 @@
 //! row.
 //!
 //! Catalog membership is not something the model bounds: AWS Artifact has no
-//! `CreateReport`, so what the catalog holds is the published inventory, and this class is
-//! part of it. Three rows below carry the ids the corpus discloses for an
-//! accessibility-conformance report — `report-7g5j2DTVeNXWx7St` at one published version,
-//! `report-0QjvdIs6Bsw4uPxb` at two and `report-0c1IXmudeXuTlHJJ` at three — which are
-//! AWS's own, as a recorded `ListReports` body shows them; the remaining rows carry ids
-//! this catalog assigns (they satisfy `ReportId`'s `^report-[a-zA-Z0-9]{16}$` and are not a
-//! claim that AWS issued them), as [`super::SEED`]'s own doc comment explains for the rows
-//! there.
+//! `CreateReport`, so what the catalog holds is the published inventory, and a row is
+//! seeded only for a report whose PUBLISHED IDENTITY is known, as
+//! [`super::programme_reports`] states the rule for the catalog as a whole. The rows below
+//! are therefore the ones a recorded `ListReports` body discloses for this class —
+//! `report-7g5j2DTVeNXWx7St` at one published version, `report-0QjvdIs6Bsw4uPxb` at two and
+//! `report-0c1IXmudeXuTlHJJ` at three — each under the id AWS publishes it with.
 //!
 //! An id the corpus discloses names ONE published report, so the row that carries it is
 //! the report the recording reports under it: a listing projects each entry from the row
@@ -92,11 +90,6 @@ struct Batch {
     effective_to: u64,
 }
 
-/// The batch published in the fourth quarter of 2022.
-const BATCH_2022: Batch = Batch {
-    published_at: T2022NOV,
-    effective_to: T2023JAN,
-};
 /// The batch published in the fourth quarter of 2023.
 const BATCH_2023: Batch = Batch {
     published_at: T2023NOV,
@@ -137,6 +130,10 @@ const fn published_in(version: i64, batch: Batch) -> SeedVersion {
 /// discloses are the AWS Transfer Family report's single version, published in the fourth
 /// quarter of 2024, and the Amazon Polly report's third, published in the fourth quarter of
 /// 2025.
+///
+/// One row per report whose published identity the recording discloses, and no row for a
+/// product this emulator merely knows AWS evaluates: an entry under an id AWS did not
+/// publish is a report the service does not serve.
 ///
 /// A version's `published_at` opens the window it covers rather than closing it: an
 /// accessibility conformance report states the conformance of a product AS EVALUATED, and
@@ -188,81 +185,5 @@ pub(super) const ACCESSIBILITY_SEED: &[SeedReport] = &[
         term_object: "Accessibility-Conformance-Report-AWS-Transfer-Family-Term.txt",
         source_link: ACCESSIBILITY_SOURCE_LINK,
         versions: &[published_in(1, BATCH_2024)],
-    },
-    SeedReport {
-        id: "report-M2hXsL5bQw9TnF4j",
-        name: "Accessibility Conformance Report (VPAT) - Amazon WorkSpaces",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-Amazon-WorkSpaces.pdf",
-        term_object: "Accessibility-Conformance-Report-Amazon-WorkSpaces-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[published_in(1, BATCH_2023), published_in(2, BATCH_2024)],
-    },
-    SeedReport {
-        id: "report-N7kDvR3mYt8ZpB6c",
-        name: "Accessibility Conformance Report (VPAT) - Amazon QuickSight",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-Amazon-QuickSight.pdf",
-        term_object: "Accessibility-Conformance-Report-Amazon-QuickSight-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[published_in(1, BATCH_2024)],
-    },
-    SeedReport {
-        id: "report-P5qZmJ8hXc2VtL9d",
-        name: "Accessibility Conformance Report (VPAT) - Amazon Chime SDK",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-Amazon-Chime-SDK.pdf",
-        term_object: "Accessibility-Conformance-Report-Amazon-Chime-SDK-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[
-            published_in(1, BATCH_2022),
-            published_in(2, BATCH_2023),
-            published_in(3, BATCH_2024),
-        ],
-    },
-    SeedReport {
-        id: "report-Q8tBnW4fKz6RmS3h",
-        name: "Accessibility Conformance Report (VPAT) - AWS CloudShell",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-AWS-CloudShell.pdf",
-        term_object: "Accessibility-Conformance-Report-AWS-CloudShell-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[published_in(1, BATCH_2025)],
-    },
-    SeedReport {
-        id: "report-R3vYkT9pLd5XnQ7b",
-        name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Studio",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Studio.pdf",
-        term_object: "Accessibility-Conformance-Report-Amazon-SageMaker-Studio-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[published_in(1, BATCH_2024), published_in(2, BATCH_2025)],
-    },
-    SeedReport {
-        id: "report-S6mFqH2xVb8JtZ4n",
-        name: "Accessibility Conformance Report (VPAT) - Amazon Lex",
-        description: ACCESSIBILITY_DESCRIPTION,
-        series: ACCESSIBILITY_SERIES,
-        category: ACCESSIBILITY_CATEGORY,
-        acceptance_type: ACCESSIBILITY_ACCEPTANCE,
-        document_object: "Accessibility-Conformance-Report-Amazon-Lex.pdf",
-        term_object: "Accessibility-Conformance-Report-Amazon-Lex-Term.txt",
-        source_link: ACCESSIBILITY_SOURCE_LINK,
-        versions: &[published_in(1, BATCH_2025)],
     },
 ];

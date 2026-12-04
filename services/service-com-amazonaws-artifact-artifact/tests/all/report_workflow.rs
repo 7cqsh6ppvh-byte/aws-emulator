@@ -26,7 +26,7 @@ use service_com_amazonaws_artifact_artifact::state::TERM_GRANT_CAPACITY;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    a_report_requiring_acceptance, emulator, get_report, get_report_metadata, get_signed,
+    a_gated_report, emulator, get_report, get_report_metadata, get_signed,
     get_term_for_report, list_report_versions, list_reports, signed_for, CATALOG, HOME_REGION,
     REGION, SIGNED_FOR_A_MALFORMED_REGION,
 };
@@ -548,7 +548,7 @@ async fn list_report_versions_returns_every_stored_version_of_one_report() {
 }
 
 #[tokio::test]
-async fn a_report_requiring_acceptance_downloads_only_under_a_term_grant_issued_for_it() {
+async fn a_published_report_downloads_only_under_a_term_grant_issued_for_it() {
     let router = emulator();
     let mut issued: Vec<(String, i64, String)> = Vec::new();
 
@@ -622,9 +622,9 @@ async fn a_report_requiring_acceptance_downloads_only_under_a_term_grant_issued_
         "every GetTermForReport call must mint its own token, got {issued:?}"
     );
 
-    // A token this service never issued is not a token: for a report whose acceptance
-    // type requires the explicit acceptance of its term, no URL and a modelled 400.
-    let gated = a_report_requiring_acceptance();
+    // A token this service never issued is not a token: on a published report, no URL and
+    // a modelled 400.
+    let gated = a_gated_report();
     for bogus in [
         "bogus-token",
         "term-0000000000000000",
@@ -653,10 +653,9 @@ async fn a_report_requiring_acceptance_downloads_only_under_a_term_grant_issued_
 
     // A grant covers the TERM it was accepted under, and one term document governs
     // every version of its report: so a token minted through ANY version of a report
-    // downloads ALL of them, and downloads no other report that requires an acceptance —
-    // each of which is governed by its own term document. (A report that requires no
-    // acceptance downloads whatever token is presented, which is this grant's business
-    // nowhere: `report_acceptance_type.rs` pins it.)
+    // downloads ALL of them, and downloads no OTHER report — each of which is governed by
+    // its own term document, whatever acceptance type it is published under
+    // (`report_acceptance_type.rs` pins that no acceptance type waives the receipt).
     for (report_id, version, token) in &issued {
         let expected = CATALOG
             .iter()
@@ -676,10 +675,7 @@ async fn a_report_requiring_acceptance_downloads_only_under_a_term_grant_issued_
                 served.status, served.body
             );
         }
-        for other in CATALOG
-            .iter()
-            .filter(|row| row.id != report_id && row.requires_explicit_acceptance())
-        {
+        for other in CATALOG.iter().filter(|row| row.id != report_id) {
             let case = format!("{} under the grant for {report_id} v{version}", other.id);
             let refused = get_report(
                 &router,
@@ -763,9 +759,8 @@ async fn a_report_id_naming_nothing_is_unauthorized_on_every_report_operation() 
     }
 
     // A refused GetTermForReport leaves no grant behind, so nothing it "minted" can be
-    // spent: a catalog report that requires the explicit acceptance of its term still
-    // needs a real acceptance.
-    let gated = a_report_requiring_acceptance();
+    // spent: a published report still needs a real acceptance to download.
+    let gated = a_gated_report();
     let refused =
         get_report(&router, &format!("?reportId={}&termToken=anything", gated.id)).await;
     assert_eq!(
@@ -1000,9 +995,9 @@ async fn a_report_arn_names_this_service_s_own_region_whatever_was_signed_for() 
 #[tokio::test]
 async fn the_term_grant_store_stays_bounded_however_many_terms_are_accepted() {
     let router = emulator();
-    // A report that requires the explicit acceptance of its term, so whether a grant is
-    // still held is observable through `GetReport`.
-    let report = a_report_requiring_acceptance().id;
+    // A published report, whose download needs the receipt of an acceptance, so whether a
+    // grant is still held is observable through `GetReport`.
+    let report = a_gated_report().id;
 
     // One acceptance past the emulator's own bound on the grant store.
     let mut first = String::new();

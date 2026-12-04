@@ -52,8 +52,9 @@ const ACCESSIBILITY_DESCRIPTION: &str =
 /// Source for `report-073F0fUCdVVNKJrF` and `report-5eevElBv6MyRmQsD`: the recorded
 /// `ListReports` body for those reports, as the issues named in this file's header quote
 /// it. The accessibility-conformance rows carry that class's one published description,
-/// also recorded. The others are the catalog's own published text (see `SEED` in
-/// `src/state.rs`).
+/// also recorded. Every row of the catalog is a report whose published identity a recording
+/// discloses (see `programme_reports` and `accessibility_reports` in `src/state.rs`), so
+/// every description named here is a published one.
 const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-073F0fUCdVVNKJrF",
@@ -79,141 +80,6 @@ const PUBLISHED: &[(&str, &str)] = &[
     (
         "report-7g5j2DTVeNXWx7St",
         ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-9pQ2mT8xLbV4sZ1c",
-        "The AWS SOC 2 Type 2 report describes the AWS control environment and the results \
-         of the independent auditor's tests of the controls relevant to the security, \
-         availability and confidentiality trust services criteria. It covers the services \
-         and AWS Regions listed in the report over the examination period stated on it. The \
-         report is confidential and is released under the term the customer accepts before \
-         downloading it.",
-    ),
-    (
-        "report-Af3KdN7yRw2HqS5e",
-        "The PCI DSS Attestation of Compliance records the assessment of the AWS \
-         cardholder data environment against the Payment Card Industry Data Security \
-         Standard by a qualified security assessor. It lists the services and AWS Regions \
-         in scope and the requirements each one was assessed against. Customer teams use it \
-         as the service provider attestation for their own PCI DSS assessments.",
-    ),
-    (
-        "report-Bq7WmF3xTk9ZpL2a",
-        "The AWS SOC 1 report describes the AWS control environment and the results of the \
-         independent auditor's tests of the controls that are relevant to a customer's \
-         internal control over financial reporting. It covers the services and AWS Regions \
-         listed in the report over the examination period stated on it. Customer teams and \
-         their auditors use it where AWS is a service organization in the scope of a \
-         financial audit.",
-    ),
-    (
-        "report-C4tYhR8nJd6VxQ3b",
-        "The AWS SOC 3 report is the general use summary of the SOC 2 examination: it \
-         carries the independent auditor's opinion on the AWS control environment without \
-         the detailed tests of controls. It covers the services and AWS Regions listed in \
-         the report over the examination period stated on it. Unlike the SOC 1 and SOC 2 \
-         reports it may be shared freely.",
-    ),
-    (
-        "report-D9kPzX2mLb7TnR4c",
-        "The ISO/IEC 27017:2015 certificate records the certification of the AWS \
-         information security controls for cloud services by an accredited independent \
-         registrar. It names the services and AWS Regions in the scope of the certification \
-         and the dates of the certification cycle it was issued for. The controls it covers \
-         extend the ISO/IEC 27002 guidance to the provision and use of cloud services.",
-    ),
-    (
-        "report-E2nVbK6yQw8MsZ5d",
-        "The ISO/IEC 27018:2019 certificate records the certification of the AWS controls \
-         for the protection of personally identifiable information processed in a public \
-         cloud by an accredited independent registrar. It names the services and AWS \
-         Regions in the scope of the certification and the dates of the certification cycle \
-         it was issued for. Customer teams use it as evidence of the privacy controls a \
-         public cloud processor is certified against.",
-    ),
-    (
-        "report-F6sJdL9xRt3WqN7e",
-        "The ISO/IEC 27701:2019 certificate records the certification of the AWS privacy \
-         information management system by an accredited independent registrar. It names the \
-         services and AWS Regions in the scope of the certification and the dates of the \
-         certification cycle it was issued for. The certificate covers the extension of the \
-         information security management system to the processing of personally \
-         identifiable information.",
-    ),
-    (
-        "report-G3mQfT7bXz5KpV8h",
-        "The ISO 9001:2015 certificate records the certification of the AWS quality \
-         management system by an accredited independent registrar. It names the services \
-         and AWS Regions in the scope of the certification and the dates of the \
-         certification cycle it was issued for. Customer teams in regulated industries use \
-         it as evidence of the quality management AWS applies to the services in that \
-         scope.",
-    ),
-    (
-        "report-H8wRnP4cYk2JsL6m",
-        "The FedRAMP Moderate customer package carries the security documentation for the \
-         AWS Regions that hold a FedRAMP Moderate authorization, including the system \
-         security plan summary and the assessment results an agency reviews before it \
-         issues its own authority to operate. It names the services inside the \
-         authorization boundary over the period stated on the package. Access is limited to \
-         the customers the package may be released to.",
-    ),
-    (
-        "report-J5zXkM9dVb3QtR7n",
-        "The IRAP assessment report describes the assessment of the AWS Asia Pacific \
-         Region in its scope against the controls of the Australian Government Information \
-         Security Manual by an endorsed IRAP assessor. It lists the services assessed and \
-         the control set each one was assessed against over the period stated on the \
-         report. Australian government customers use it when accrediting their own systems.",
-    ),
-    (
-        "report-K7bNqS2fWx8LmT4p",
-        "The C5 attestation report records the attestation of the AWS controls against the \
-         Cloud Computing Compliance Controls Catalogue that the German Federal Office for \
-         Information Security publishes. It lists the services and AWS Regions in scope and \
-         the basic and additional criteria each one was attested against over the period \
-         stated on the report. Customer teams in Germany use it to meet their own cloud \
-         assurance requirements.",
-    ),
-    (
-        "report-L4dTvJ8hZn6RkQ9s",
-        "The Consensus Assessments Initiative Questionnaire is the Cloud Security Alliance \
-         questionnaire answered for AWS: it records the AWS response to each control \
-         question of the Cloud Controls Matrix. It covers the services and AWS Regions \
-         named in the questionnaire for the period stated on it. Customer teams use it to \
-         compare the AWS control environment with the CSA control framework.",
-    ),
-    (
-        "report-M2hXsL5bQw9TnF4j",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-N7kDvR3mYt8ZpB6c",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-P5qZmJ8hXc2VtL9d",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-Q8tBnW4fKz6RmS3h",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-R3vYkT9pLd5XnQ7b",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-S6mFqH2xVb8JtZ4n",
-        ACCESSIBILITY_DESCRIPTION,
-    ),
-    (
-        "report-T5xWnQ8dKb3VzL6p",
-        "The ISO/IEC 27001:2022 certificate records the certification of the AWS \
-         information security management system by an accredited independent registrar. It \
-         names the services and AWS Regions in the scope of the certification and the dates \
-         of the certification cycle it was issued for. The certificate is reissued after \
-         each surveillance and recertification audit.",
     ),
 ];
 

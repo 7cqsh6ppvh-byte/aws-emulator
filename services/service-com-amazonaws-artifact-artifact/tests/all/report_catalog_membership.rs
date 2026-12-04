@@ -50,21 +50,14 @@ const PAGE_SIZES: &[Option<i32>] = &[None, Some(1), Some(5), Some(300)];
 /// compliance programme (one report for the programme).
 ///
 /// Source: the `series` member of the catalog rows this emulator publishes
-/// (`harness::CATALOG`, which mirrors `SEED` and `accessibility_reports` in
+/// (`harness::CATALOG`, which mirrors `programme_reports` and `accessibility_reports` in
 /// `src/state.rs`); `ACR` is the series the recorded Artifact catalog names its
 /// accessibility-conformance entries in. Spelled out here so a catalog reseeded without a
 /// whole series fails this suite rather than redefining what it asserts.
 const SERIES: &[(&str, Class)] = &[
     ("AWS Services", Class::Programme),
     ("ACR", Class::PerProduct),
-    ("ISO", Class::Programme),
     ("UAE TDRA IAR", Class::Programme),
-    ("SOC", Class::Programme),
-    ("PCI", Class::Programme),
-    ("FedRAMP", Class::Programme),
-    ("IRAP", Class::Programme),
-    ("C5", Class::Programme),
-    ("CSA", Class::Programme),
 ];
 
 /// Which class of the published inventory a series belongs to.

@@ -285,14 +285,17 @@ async fn term_arn_names_this_service_s_region_and_the_same_term_whatever_was_sig
 async fn one_acceptance_covers_every_version_of_the_single_term_reported() {
     let router = emulator();
 
-    // A report whose acceptanceType requires the explicit acceptance of its term is where
-    // the term ARN is actionable: a client keys its acceptance off it. So for every such
-    // report, the one term ARN reported must be the one term one receipt authorises — at
-    // any version, including a version other than the one accepted through.
-    for expected in CATALOG
-        .iter()
-        .filter(|row| row.requires_explicit_acceptance())
-    {
+    // Every published report's download is served only against the receipt of an
+    // acceptance (`GetReportRequest$termToken` is `@required`, whatever a row's
+    // `acceptanceType` says), so the term ARN is actionable on each of them: a client keys
+    // its acceptance off it. For every published report, the one term ARN reported must be
+    // the one term one receipt authorises — at any version, including a version other than
+    // the one accepted through.
+    assert!(
+        !CATALOG.is_empty(),
+        "the catalog must publish a report for this rule to be observable"
+    );
+    for expected in CATALOG {
         let accepted_through = expected.versions[0];
         let case = format!("{} accepted through v{accepted_through}", expected.id);
         let receipt = accept(&router, &case, expected.id, accepted_through)

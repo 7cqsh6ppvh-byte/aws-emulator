@@ -147,13 +147,18 @@ impl Expected {
     }
 }
 
-/// A catalog row whose download requires the explicit acceptance of its term: the reports
-/// a term grant is the receipt for, which is what a suite asserting that gate names.
-pub fn a_report_requiring_acceptance() -> &'static Expected {
+/// A catalog row a suite drives the download gate through.
+///
+/// Every published report's download needs the receipt of an acceptance:
+/// `GetReportRequest$termToken` is `@required`
+/// (`smithy_query(query="operation",operation="GetReport")`), so the gate is not a property
+/// of a row's `AcceptanceType` — which tells a client whether a click-through is asked of
+/// the person downloading, and is catalog content of the report it is reported for — and any
+/// published row exercises it.
+pub fn a_gated_report() -> &'static Expected {
     CATALOG
-        .iter()
-        .find(|row| row.requires_explicit_acceptance())
-        .expect("the catalog publishes a report requiring explicit acceptance")
+        .first()
+        .expect("the catalog publishes a report")
 }
 
 /// The catalog the emulator serves, in the ascending report-id order `ListReports` uses.
@@ -161,11 +166,10 @@ pub fn a_report_requiring_acceptance() -> &'static Expected {
 /// AWS Artifact has no `CreateReport`: the catalog is service-owned, so these rows are
 /// the published report set. They are spelled out here, independently of the seed in
 /// `src/state.rs`, so a changed or fabricated catalog fails these suites rather than
-/// quietly redefining what they assert. The ids and names AWS publishes are the ones a
-/// recording of a live `ListReports` shows (`report-073F0fUCdVVNKJrF` and
-/// `report-5eevElBv6MyRmQsD`, and `report-7g5j2DTVeNXWx7St`, `report-0QjvdIs6Bsw4uPxb`
-/// and `report-0c1IXmudeXuTlHJJ` of the accessibility-conformance class); every other row
-/// is a report AWS publishes in Artifact under an id this emulator assigns (see `SEED` and
+/// quietly redefining what they assert. Every row is a report whose PUBLISHED IDENTITY a
+/// recording of a live `ListReports` discloses — the id AWS publishes it under and the
+/// title, series and category published for that id — because a row keyed by anything else
+/// is an entry the service does not publish (see `programme_reports` and
 /// `accessibility_reports` in `src/state.rs`).
 ///
 /// A published title is spelled as it is published, punctuation included: the recorded
@@ -173,10 +177,10 @@ pub fn a_report_requiring_acceptance() -> &'static Expected {
 /// "Accessibility Conformance Report (VPAT) - <product>", which `ShortStringAttribute`'s
 /// `@pattern` (a bound on what a REQUEST may send) does not admit.
 ///
-/// The rows differ along everything the rules generalise over: report series, category,
-/// `AcceptanceType`, and how many versions a report has (one, two, three and seven). The
-/// catalog holds both of the classes AWS publishes: one row per compliance programme, and
-/// one row per product evaluated for accessibility conformance (the `ACR` series).
+/// The rows differ along everything the rules generalise over: report series, category and
+/// how many versions a report has (one, two, three and seven). The catalog holds both of
+/// the classes AWS publishes: one row per compliance programme, and one row per product
+/// evaluated for accessibility conformance (the `ACR` series).
 pub const CATALOG: &[Expected] = &[
     Expected {
         id: "report-073F0fUCdVVNKJrF",
@@ -218,158 +222,6 @@ pub const CATALOG: &[Expected] = &[
         category: "Certifications and Attestations",
         acceptance_type: "PASSTHROUGH",
         versions: &[1],
-    },
-    Expected {
-        id: "report-9pQ2mT8xLbV4sZ1c",
-        name: "SOC 2 Type 2 Report",
-        series: "SOC",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-Af3KdN7yRw2HqS5e",
-        name: "PCI DSS Attestation of Compliance",
-        series: "PCI",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-Bq7WmF3xTk9ZpL2a",
-        name: "SOC 1 Report",
-        series: "SOC",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-C4tYhR8nJd6VxQ3b",
-        name: "SOC 3 Report",
-        series: "SOC",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-D9kPzX2mLb7TnR4c",
-        name: "ISO 27017 Certification",
-        series: "ISO",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-E2nVbK6yQw8MsZ5d",
-        name: "ISO 27018 Certification",
-        series: "ISO",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-F6sJdL9xRt3WqN7e",
-        name: "ISO 27701 Certification",
-        series: "ISO",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-G3mQfT7bXz5KpV8h",
-        name: "ISO 9001 Certification",
-        series: "ISO",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-H8wRnP4cYk2JsL6m",
-        name: "FedRAMP Moderate Customer Package",
-        series: "FedRAMP",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-J5zXkM9dVb3QtR7n",
-        name: "IRAP Assessment Report",
-        series: "IRAP",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-K7bNqS2fWx8LmT4p",
-        name: "C5 Attestation Report",
-        series: "C5",
-        category: "Certifications and Attestations",
-        acceptance_type: "EXPLICIT",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-L4dTvJ8hZn6RkQ9s",
-        name: "Cloud Security Alliance CAIQ",
-        series: "CSA",
-        category: "Alignment Documents",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-M2hXsL5bQw9TnF4j",
-        name: "Accessibility Conformance Report (VPAT) - Amazon WorkSpaces",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-N7kDvR3mYt8ZpB6c",
-        name: "Accessibility Conformance Report (VPAT) - Amazon QuickSight",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-P5qZmJ8hXc2VtL9d",
-        name: "Accessibility Conformance Report (VPAT) - Amazon Chime SDK",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2, 3],
-    },
-    Expected {
-        id: "report-Q8tBnW4fKz6RmS3h",
-        name: "Accessibility Conformance Report (VPAT) - AWS CloudShell",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-R3vYkT9pLd5XnQ7b",
-        name: "Accessibility Conformance Report (VPAT) - Amazon SageMaker Studio",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2],
-    },
-    Expected {
-        id: "report-S6mFqH2xVb8JtZ4n",
-        name: "Accessibility Conformance Report (VPAT) - Amazon Lex",
-        series: "ACR",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1],
-    },
-    Expected {
-        id: "report-T5xWnQ8dKb3VzL6p",
-        name: "ISO 27001 2022 Certification",
-        series: "ISO",
-        category: "Certifications and Attestations",
-        acceptance_type: "PASSTHROUGH",
-        versions: &[1, 2, 3],
     },
 ];
 

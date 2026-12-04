@@ -27,7 +27,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{a_report_requiring_acceptance, call, emulator, get};
+use crate::harness::{a_gated_report, call, emulator, get};
 
 /// The endpoint the harness addresses the emulator on, and therefore the endpoint every
 /// URL it is announced resolves at.
@@ -195,11 +195,11 @@ fn unauthorised(param: &str, sibling: &str, token: &str) -> Vec<(String, String)
 async fn published(router: &MultiServiceRouter) -> Vec<Published> {
     let mut rows = Vec::new();
 
-    // The report plane, on a report whose `acceptanceType` requires the explicit
-    // acceptance of its term: that is the report a term grant is the receipt for, so the
-    // authorisation step of the walk is the one being asserted. The rows are its first and
-    // its newest published version.
-    let report = a_report_requiring_acceptance();
+    // The report plane, on a published report: every report's download is served only
+    // against the receipt of an acceptance (`GetReportRequest$termToken` is `@required`),
+    // so the authorisation step of the walk is the one being asserted. The rows are its
+    // first and its newest published version.
+    let report = a_gated_report();
     let mut versions = vec![
         report.versions.first().copied().unwrap_or(1),
         report.latest(),
