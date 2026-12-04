@@ -140,8 +140,12 @@ service_com_amazonaws_apigatewaymanagementapi_apigatewaymanagementapi::state::re
 );
 ```
 
-* A connection exists **only** between `register_connection` and the
-  `DeleteConnection` that removes it. There is deliberately **no auto-registration on
+* A connection exists **only** between `register_connection` and the moment it ENDS:
+  either the `DeleteConnection` that removes it, or the end of the socket carrying it —
+  a connection whose serving task is gone (`state::Connection::has_ended`) stopped
+  existing just as a deleted one did, and all three operations answer `GoneException` for
+  it, since the existence question is answered once in `state::…::connection_at` instead
+  of per handler. There is deliberately **no auto-registration on
   first reference**: that would make `GetConnection` answer `200` for an id that never
   existed, which the real service never does.
 * Only an id of the shape the service issues can be registered, so the shape check above

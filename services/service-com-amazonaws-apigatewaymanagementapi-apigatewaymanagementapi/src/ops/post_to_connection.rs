@@ -9,7 +9,10 @@
 //!
 //! A `ConnectionId` of the shape API Gateway ISSUES whose connection is not open at the
 //! endpoint the request reached answers the modeled `GoneException` (HTTP 410) and delivers
-//! nothing. A delivery to a connection whose client has stopped reading its socket answers the
+//! nothing — including a connection that has ENDED, one whose socket nothing serves any
+//! more, which the state layer reports as gone to this operation and to its two siblings
+//! alike ([`crate::state::Connection::has_ended`]).
+//! A delivery to a connection whose client has stopped reading its socket answers the
 //! modeled `LimitExceededException` (HTTP 429) carrying [`CLIENT_BUFFER_FULL_MESSAGE`]. A
 //! `ConnectionId` that could never have been issued is refused HTTP 400
 //! `BadRequestException` naming the id;
@@ -229,15 +232,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // DELIVER it first, where the connection is carried on a live socket: a post is
         // "sends the provided data to the specified connection", so what the client reads is
-        // the point and the record below is the account of it. Two refusals come out of the
-        // attempt, and both are modelled:
+        // the point and the record below is the account of it. One refusal comes out of the
+        // attempt, and it is modelled: the client is not reading and the connection's queue
+        // is full, which is `LimitExceededException` ("the WebSocket client side buffer is
+        // full", the member's own documentation), and nothing is recorded as delivered.
         //
-        // * the task serving the socket is gone, so the connection no longer exists:
-        //   `GoneException` ("The connection with the provided id no longer exists"), and the
-        //   record goes with it so every later call agrees;
-        // * the client is not reading and the connection's queue is full:
-        //   `LimitExceededException` ("the WebSocket client side buffer is full", the
-        //   member's own documentation), and nothing is recorded as delivered.
+        // A connection whose serving task is gone no longer exists, and that is NOT decided
+        // here: the lookup above already answers `GoneException` for it, the same answer
+        // `GetConnection` and `DeleteConnection` give for the same state
+        // (`crate::state::Connection::has_ended`). The branch below is only the race in
+        // which that task goes away between the lookup and this send; the answer is the
+        // same one.
         //
         // A connection carried on NO socket (the emulator-internal registration seam) is
         // recorded and nothing is written, which is what that seam exists for.

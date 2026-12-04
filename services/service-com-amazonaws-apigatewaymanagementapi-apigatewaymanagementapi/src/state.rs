@@ -63,7 +63,14 @@
 //! The rule, stated once so no handler has to re-decide it:
 //!
 //! * A connection exists **only** after [`register_connection`] registered it, and
-//!   stops existing the moment `DeleteConnection` removes it. There is deliberately
+//!   stops existing the moment it ENDS: either `DeleteConnection` removes it, or the task
+//!   serving the socket it is carried on is gone ([`Connection::has_ended`]) — a connection
+//!   IS its socket, so a client whose socket ended it ended as surely as a delete did, and
+//!   from then on its id names a connection that no longer exists. Both halves are read in
+//!   ONE place,
+//!   [`ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState::connection_at`],
+//!   so all three operations answer the same question the same way and which answer a
+//!   caller gets never depends on which operation it called first. There is deliberately
 //!   NO auto-registration on first reference: auto-registration would make
 //!   `GetConnection` answer 200 for an id that never existed, which is the one
 //!   answer the real service never gives. An id of the shape API Gateway issues that no
@@ -276,6 +283,19 @@ pub const MAX_RETAINED_MESSAGES: usize = 16;
 pub const MAX_RETAINED_BYTES: usize = 1024 * 1024;
 
 impl Connection {
+    /// Whether this connection has ENDED: it is carried on a socket whose serving task is
+    /// gone, so nothing can be written to the client any more.
+    ///
+    /// The liveness half of the existence rule this module's docs state, asked here rather
+    /// than by each handler: a connection that has ended no longer exists, exactly as one
+    /// `DeleteConnection` removed no longer exists, so every operation that addresses it
+    /// answers `GoneException`. `false` for a connection carried on no socket (the
+    /// emulator-internal registration seam, [`register_connection`]), which nothing is
+    /// serving and nothing can therefore have stopped serving.
+    pub fn has_ended(&self) -> bool {
+        self.live.as_ref().is_some_and(Sender::is_closed)
+    }
+
     /// Hand `payload` to the task serving this connection's LIVE socket, or say why it could
     /// not be: the channel is full (the client is not reading), closed (the connection has
     /// ended), or absent (this connection is carried on no socket, so a delivery is recorded
@@ -336,6 +356,13 @@ impl ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState {
     /// The connection `connection_id` names for a request that reached the address
     /// `addressed_at` ([`addressed_at`]), or `None` when it names none there — which is
     /// `GoneException` for each of the three operations.
+    ///
+    /// The ONE place the existence rule this module's docs state is read: a record is a
+    /// connection this request addresses only while it is reached through the endpoint it
+    /// was established at AND has not ended ([`Connection::has_ended`]). A connection whose
+    /// serving task is gone is answered for here rather than re-decided per handler, so a
+    /// `GetConnection`, a `PostToConnection` and a `DeleteConnection` of the same id over
+    /// the same state cannot disagree about whether it exists.
     pub fn connection_at(
         &self,
         connection_id: &str,
@@ -344,32 +371,57 @@ impl ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState {
         let endpoint = self.endpoint_addressed(addressed_at);
         self.connections
             .get(connection_id)
-            .filter(|connection| reachable_at(connection, endpoint))
+            .filter(|connection| addressable(connection, endpoint))
     }
 
     /// [`Self::connection_at`] for a caller that WRITES to the connection it resolved.
+    ///
+    /// Reaching a connection in order to write to it is also where the records of
+    /// connections that have ENDED are dropped ([`Self::forget_ended_connections`]): such a
+    /// connection stopped existing when its socket did, so nothing is kept for it.
     pub fn connection_at_mut(
         &mut self,
         connection_id: &str,
         addressed_at: Option<&str>,
     ) -> Option<&mut Connection> {
+        self.forget_ended_connections();
         let endpoint = self.endpoint_addressed(addressed_at).map(str::to_string);
         self.connections
             .get_mut(connection_id)
-            .filter(|connection| reachable_at(connection, endpoint.as_deref()))
+            .filter(|connection| addressable(connection, endpoint.as_deref()))
     }
 
     /// Forget the connection `connection_id` names at `addressed_at`, answering whether one
     /// was there to forget. The removal is what makes it gone.
+    ///
+    /// A connection that has already ENDED is not one there was to forget: it stopped
+    /// existing when its socket did, so this answers `false` for it — `GoneException`, the
+    /// same answer every other operation gives for it — and its record goes all the same.
     pub fn remove_connection_at(
         &mut self,
         connection_id: &str,
         addressed_at: Option<&str>,
     ) -> bool {
+        self.forget_ended_connections();
         if self.connection_at(connection_id, addressed_at).is_none() {
             return false;
         }
         self.connections.remove(connection_id).is_some()
+    }
+
+    /// Drop the record of every connection that has ENDED, answering how many went.
+    ///
+    /// Not a decision of its own: a connection whose serving task is gone already stopped
+    /// existing ([`Connection::has_ended`]), so every operation already answers
+    /// `GoneException` for it whether or not its record is still held. This is what keeps
+    /// the registry from holding records of connections nothing can reach, and it runs on
+    /// the paths that already take the registry mutably — never on a read, which must not
+    /// change what a later caller sees.
+    pub fn forget_ended_connections(&mut self) -> usize {
+        let held = self.connections.len();
+        self.connections
+            .retain(|_, connection| !connection.has_ended());
+        held.saturating_sub(self.connections.len())
     }
 
     /// The api ENDPOINT the address `addressed_at` is, or `None` when that address is no
@@ -378,6 +430,15 @@ impl ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState {
     fn endpoint_addressed<'a>(&self, addressed_at: Option<&'a str>) -> Option<&'a str> {
         addressed_at.filter(|address| self.endpoints.contains(*address))
     }
+}
+
+/// Whether `connection` is one the request addressing it can reach: it still EXISTS (the
+/// task serving its socket has not gone, [`Connection::has_ended`]) and it is reached
+/// through the api endpoint `endpoint`.
+///
+/// The whole of the existence rule, in one predicate both lookups above apply.
+fn addressable(connection: &Connection, endpoint: Option<&str>) -> bool {
+    !connection.has_ended() && reachable_at(connection, endpoint)
 }
 
 /// Whether `connection` is addressable through the api endpoint `endpoint`: a connection is
@@ -592,7 +653,10 @@ pub fn registry<Eng: Send + Sync + 'static>(
 ///
 /// The read side of the seam: it is how an emulator-internal caller observes what
 /// `PostToConnection` delivered, since the service models no operation that returns
-/// a connection's messages.
+/// a connection's messages. A RAW registry read, deliberately: it answers what is held for
+/// the id, where the three modelled operations answer whether the connection EXISTS
+/// (`ComAmazonawsApigatewaymanagementapiApigatewaymanagementapiState::connection_at`), so
+/// an internal caller can still read the account of a connection that has since ended.
 pub fn connection<Eng: Send + Sync + 'static>(
     engine: &Eng,
     connection_id: &str,

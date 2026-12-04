@@ -8,7 +8,9 @@
 //! flows to the connection.
 //!
 //! A `ConnectionId` of the shape API Gateway ISSUES whose connection is not open at the
-//! endpoint the request reached answers the modeled `GoneException` (HTTP 410), and a
+//! endpoint the request reached answers the modeled `GoneException` (HTTP 410) — including
+//! a connection that has ENDED, one whose socket nothing serves any more, which stopped
+//! existing just as a deleted one did ([`crate::state::Connection::has_ended`]) — and a
 //! `ConnectionId` that could never have been issued is refused HTTP 400
 //! `BadRequestException` naming the id; see [`crate::state`] for the encoding rule, for
 //! the endpoint a connection is addressed through, and for why the two refusals are split.
@@ -170,15 +172,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Clone the record out under the guard and release the guard before building
         // the response. Nothing here writes: a report must not change what a later
-        // caller sees.
+        // caller sees — not even to drop the record of a connection that has ended, which
+        // `connection_at` already reports as gone whether or not it is still held.
         let connection = state
             .lock()
             .connection_at(&input.connection_id, addressed_at.as_deref())
             .cloned();
         let Some(connection) = connection else {
             // No open connection of that id at this endpoint: the id was never issued, it
-            // was deleted, or it belongs to another api — in each case it "no longer exists"
-            // as far as this endpoint is concerned.
+            // was deleted, its socket has ended, or it belongs to another api — in each case
+            // it "no longer exists" as far as this endpoint is concerned. Which of those it
+            // is, is the state layer's one answer, so this report cannot disagree with what
+            // a `PostToConnection` or a `DeleteConnection` of the same id is told.
             return Err(GetConnectionErrorModeled::GoneException(GoneException {}).into());
         };
 

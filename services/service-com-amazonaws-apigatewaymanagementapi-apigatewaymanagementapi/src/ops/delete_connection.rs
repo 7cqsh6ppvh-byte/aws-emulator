@@ -8,7 +8,10 @@
 //! Removal is what makes the connection gone: every later `GetConnection`,
 //! `PostToConnection` and `DeleteConnection` on the same id answers the modeled
 //! `GoneException` (HTTP 410), since a missing entry for an id of the shape API Gateway
-//! issues is this service's single source of truth for that error. A `ConnectionId` that
+//! issues is this service's single source of truth for that error. A connection that has
+//! already ENDED — one whose socket nothing serves any more
+//! ([`crate::state::Connection::has_ended`]) — is one there is nothing left to delete, so
+//! it answers that same 410 rather than the 204. A `ConnectionId` that
 //! could never have been issued names no connection to delete and is refused HTTP 400
 //! `BadRequestException` naming the id instead. See [`crate::state`] for the encoding rule,
 //! for the endpoint a connection is addressed through, and for why the two refusals are
@@ -188,7 +191,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Removing the entry IS the delete: the registry is the only record of the
         // connection, so a second delete of the same id finds nothing. The connection's own
         // live socket is served by the task that holds the other end of its channel, so
-        // dropping the record is also what closes that socket.
+        // dropping the record is also what closes that socket. A connection that already
+        // ENDED is not one this call deletes — it stopped existing when its socket did, so
+        // the removal answers `false` for it and the 410 below is what every operation
+        // addressing it is told (`crate::state`).
         let removed = state
             .lock()
             .remove_connection_at(&input.connection_id, addressed_at.as_deref());
