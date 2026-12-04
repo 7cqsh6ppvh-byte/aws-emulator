@@ -138,8 +138,9 @@ impl ReadMirror {
 /// are held under and the principals whose privileges a read is checked against,
 /// the external schemas a Spectrum read resolves through, the query and load
 /// records its system tables report, the parameters each connection has set, the
-/// counts `PG_LAST_COPY_COUNT()` reports, and the storage each table declared,
-/// which `PG_TABLE_DEF` and `SVV_TABLE_INFO` report. The transactions open on
+/// counts `PG_LAST_COPY_COUNT()` reports, the storage each table declared,
+/// which `PG_TABLE_DEF` and `SVV_TABLE_INFO` report, and the owner of each
+/// relation, which `PG_TABLES` reports. The transactions open on
 /// the committed database do NOT: each runs on a connection of its own holding
 /// work nothing else may read, and a submission whose connection has one open
 /// runs on that connection and never here.
@@ -162,6 +163,7 @@ fn copy_database(
     copy.load_counts = database.load_counts.clone();
     copy.encodings = database.encodings.clone();
     copy.distribution = database.distribution.clone();
+    copy.owners = database.owners.clone();
     Ok(())
 }
 

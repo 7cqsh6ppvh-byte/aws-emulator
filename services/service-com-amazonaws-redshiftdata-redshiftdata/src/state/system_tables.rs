@@ -7,7 +7,8 @@
 //! `STL_QUERY` for the queries a database ran and the label each one carried,
 //! `STL_WLM_QUERY` and `STV_WLM_QUERY_STATE` for the workload-management queue
 //! they were assigned to, `STL_LOAD_ERRORS` for the rows a `COPY` could not load,
-//! `PG_TABLE_DEF` for how each column of each table is declared and stored
+//! `PG_TABLE_DEF` for how each column of each table is declared and stored,
+//! `PG_TABLES` for which tables the database holds and who owns them
 //! — so the record has to be READABLE as tables of the database the queries ran
 //! in, not merely held somewhere.
 //!
@@ -22,8 +23,9 @@
 //! table of a user's schema.
 //!
 //! Every column below, and every column's type, is the one the Amazon Redshift
-//! *System tables and views reference* publishes for that table; nothing is
-//! added to them and nothing is renamed.
+//! *System tables and views reference* publishes for that table — or, for a view
+//! of the PostgreSQL catalog the warehouse publishes, the one that catalog
+//! carries; nothing is added to them and nothing is renamed.
 
 use std::collections::VecDeque;
 use std::time::SystemTime;
@@ -42,7 +44,18 @@ pub const SYSTEM_TABLES: &[&str] = &[
     "stv_blocklist",
     "svv_table_info",
     "pg_table_def",
+    "pg_tables",
 ];
+
+/// The schema the system catalog's tables and views live in, which is the name a
+/// statement may qualify one of them with.
+///
+/// Source: Amazon Redshift is a PostgreSQL-derived server, whose catalog lives
+/// in `pg_catalog` — the schema every database holds from the moment it exists
+/// ([`super::schema_catalogue::STANDARD_SCHEMAS`]) — and whose search path
+/// resolves an unqualified name there too, so `pg_tables` and
+/// `pg_catalog.pg_tables` name one relation.
+const CATALOG_SCHEMA: &str = "pg_catalog";
 
 /// How many queries ONE database's log keeps. The log grows one statement at a
 /// time, so it is bounded here as every other map this service grows on request
@@ -249,7 +262,7 @@ pub fn materialise(
     log: &mut SystemLog,
     database: &str,
     queues: &[super::session_settings::QueueConfig],
-    storage: &DeclaredStorage<'_>,
+    storage: &CatalogueFacts<'_>,
     slices: i64,
     tables: &[&'static str],
 ) -> rusqlite::Result<()> {
@@ -268,25 +281,126 @@ pub fn materialise(
             "pg_table_def" => {
                 materialise_table_def(connection, storage.encodings, storage.distribution)?
             }
+            "pg_tables" => materialise_pg_tables(connection, storage)?,
             _ => {}
         }
+        // Each of these relations belongs to the system catalog's own schema, so
+        // the name a statement qualifies it with reaches it as well as the bare
+        // one does ([`CATALOG_SCHEMA`]).
+        alias_in_catalog(connection, table)?;
     }
     Ok(())
 }
 
-/// What the tables of one database DECLARED about how they are STORED, which is
-/// what the catalogue views report beside the engine's own catalog: the
-/// compression of each column and the distribution and sort key of each table.
+/// Make the materialised system table `table` reachable under the name a
+/// statement that QUALIFIES it with the system catalog's schema addresses.
 ///
-/// Carried together because they are read together — a `CREATE TABLE` declares
-/// both, and `PG_TABLE_DEF` reports both — and because the engine is handed the
-/// statement with all of them stripped.
-pub struct DeclaredStorage<'a> {
+/// A relation of a schema is held under its qualified name in one namespace
+/// ([`super::redshift_sql::engine_table_name`]), so `pg_catalog.<table>`
+/// resolves to that engine name: it is served by a temporary view over the table
+/// just built, which is the same rows under the second name rather than a second
+/// copy of them.
+fn alias_in_catalog(connection: &rusqlite::Connection, table: &str) -> rusqlite::Result<()> {
+    connection.execute_batch(&format!(
+        "DROP VIEW IF EXISTS temp.\"{CATALOG_SCHEMA}.{table}\"; \
+         CREATE TEMP VIEW \"{CATALOG_SCHEMA}.{table}\" AS SELECT * FROM temp.{table};"
+    ))
+}
+
+/// `PG_TABLES`: the catalog view that "provides access to useful information
+/// about each table in the database".
+///
+/// One row per TABLE the database holds, read off the engine's own catalog — so
+/// a table nothing created is in no answer, a table a `DROP` removed is in none
+/// either, and a client counting the rows of a table name learns whether the
+/// database holds it. A VIEW is not a table and is reported here as PostgreSQL
+/// reports it: nowhere.
+///
+/// The columns are the ones the view carries on the PostgreSQL release Amazon
+/// Redshift is based on (8.0.2, the version its own `version()` reports): the
+/// schema the table is in, its name, its owner, the tablespace it is stored in,
+/// and whether it has indexes, rules or triggers.
+///
+/// * `schemaname` / `tablename`: the relation, split back out of the name the
+///   engine holds it under ([`super::split_relation`]).
+/// * `tableowner`: the user whose statement created the table
+///   ([`super::table_owners`]).
+/// * `tablespace`: null, which is what the view reports for a table "in the
+///   database's default tablespace" — where this engine keeps every one of them.
+/// * `hasindexes`, `hasrules`, `hastriggers`: false for every table. Amazon
+///   Redshift supports none of those objects — "Amazon Redshift does not support
+///   indexes" (the *CREATE TABLE* reference, which offers sort keys instead),
+///   and its dialect has no `CREATE RULE` and no `CREATE TRIGGER` — so no table
+///   of this warehouse carries one.
+fn materialise_pg_tables(
+    connection: &rusqlite::Connection,
+    facts: &CatalogueFacts<'_>,
+) -> rusqlite::Result<()> {
+    create(
+        connection,
+        "pg_tables",
+        "schemaname VARCHAR(128), tablename VARCHAR(128), tableowner VARCHAR(128), \
+         tablespace VARCHAR(128), hasindexes BOOLEAN, hasrules BOOLEAN, hastriggers BOOLEAN",
+    )?;
+    // The engine's own catalog: the TABLES this database holds. Its own objects
+    // are not tables of the database, so they are none of this.
+    let mut listing = connection.prepare(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' \
+         ORDER BY name",
+    )?;
+    let held: Vec<String> = listing
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    drop(listing);
+    let mut insert = connection.prepare(
+        "INSERT INTO temp.pg_tables (schemaname, tablename, tableowner, tablespace, \
+         hasindexes, hasrules, hastriggers) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for name in held {
+        let (schema, table) = super::split_relation(&name);
+        insert.execute(rusqlite::params![
+            schema,
+            table,
+            facts.owner_of(&name),
+            rusqlite::types::Null,
+            false,
+            false,
+            false,
+        ])?;
+    }
+    Ok(())
+}
+
+/// What the DATABASE records about its own relations, which is what the
+/// catalogue views report beside the engine's own catalog: the compression of
+/// each column, the distribution and sort key of each table, and who owns each
+/// relation.
+///
+/// Carried together because they are read together, and held by this service
+/// rather than by the engine for one reason: a `CREATE TABLE` declares the
+/// storage and establishes the owner, and the engine is handed that statement
+/// with the storage attributes stripped and has no notion of an owner at all.
+pub struct CatalogueFacts<'a> {
     /// The compression each column declares ([`super::column_encodings`]).
     pub encodings: &'a super::column_encodings::ColumnEncodings,
     /// The distribution and sort key each table declares
     /// ([`super::table_distribution`]).
     pub distribution: &'a super::table_distribution::DeclaredStorage,
+    /// The user that created each relation ([`super::table_owners`]).
+    pub owners: &'a super::table_owners::TableOwners,
+    /// The database user the statement being run is authenticated as, which is
+    /// the owner reported for a relation no statement of this service recorded a
+    /// creator for — every one it creates is recorded as it is created, and this
+    /// column carries no null.
+    pub session_user: &'a str,
+}
+
+impl CatalogueFacts<'_> {
+    /// The owner the catalog reports for the relation the engine holds under
+    /// `name`.
+    fn owner_of(&self, name: &str) -> &str {
+        self.owners.owner(name).unwrap_or(self.session_user)
+    }
 }
 
 /// `PG_TABLE_DEF`: "information about table columns".

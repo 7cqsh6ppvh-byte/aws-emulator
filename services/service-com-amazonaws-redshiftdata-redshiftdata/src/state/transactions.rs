@@ -38,8 +38,8 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    bound_reached, capture, database_principals, redshift_sql::SchemaSet, ConnectionScope,
-    Database, ExecutionFailure, MAX_ENGINE_DEADLINE,
+    bound_reached, capture, database_principals, redshift_sql::SchemaSet, table_owners,
+    ConnectionScope, Database, ExecutionFailure, MAX_ENGINE_DEADLINE,
 };
 
 /// How many transactions may be open on ONE database at once.
@@ -68,19 +68,51 @@ pub(super) struct OpenTransaction {
     /// is the other way round. [`activate`] and [`deactivate`] are the only
     /// things that swap them, and they swap in pairs.
     connection: rusqlite::Connection,
-    /// The schemas the database's catalogue held when the transaction opened,
-    /// which a `ROLLBACK` gives back: a `CREATE SCHEMA` inside a transaction
-    /// that rolled back did not happen either.
-    schemas: SchemaSet,
-    /// The principals it held then, which a `ROLLBACK` gives back for the same
-    /// reason: a `CREATE GROUP` or a `GRANT` inside a transaction that rolled
-    /// back did not happen either.
-    principals: database_principals::Principals,
+    /// The CATALOGUE the committed database held when the transaction opened,
+    /// which a `ROLLBACK` gives back.
+    held: HeldCatalogue,
     /// What had been committed to the database when this transaction opened
     /// ([`Database::committed_writes`]). A commit is refused when anything has
     /// been committed since, because the copy this transaction holds was taken
     /// before that work.
     committed_writes: u64,
+}
+
+/// What the database holds BESIDE its pages — the part of a database the engine
+/// has no notion of — as it stood when a transaction opened.
+///
+/// A transaction that does not land gives all of it back: a `CREATE SCHEMA`, a
+/// `CREATE GROUP`, a `GRANT` and the relation a create made inside a transaction
+/// that rolled back did not happen either, so neither did the schema, the
+/// privilege or the ownership they established.
+#[derive(Debug)]
+struct HeldCatalogue {
+    /// The schemas the database's catalogue held then.
+    schemas: SchemaSet,
+    /// The principals it held then ([`database_principals`]).
+    principals: database_principals::Principals,
+    /// The owner it recorded for each of its relations then
+    /// ([`super::table_owners`]).
+    owners: table_owners::TableOwners,
+}
+
+impl HeldCatalogue {
+    /// What `database` holds beside its pages now.
+    fn of(database: &Database) -> Self {
+        Self {
+            schemas: database.schemas.clone(),
+            principals: database.principals.clone(),
+            owners: database.owners.clone(),
+        }
+    }
+
+    /// Give it back to `database`, which is what ending a transaction that did
+    /// not land does.
+    fn restore(self, database: &mut Database) {
+        database.schemas = self.schemas;
+        database.principals = self.principals;
+        database.owners = self.owners;
+    }
 }
 
 /// Install the connection of the transaction `scope`'s connection has open, if
@@ -179,8 +211,7 @@ pub(super) fn open(
         scope.key().to_string(),
         OpenTransaction {
             connection: committed,
-            schemas: database.schemas.clone(),
-            principals: database.principals.clone(),
+            held: HeldCatalogue::of(database),
             committed_writes: database.committed_writes,
         },
     );
@@ -214,13 +245,11 @@ pub(super) fn close(
     let ended = database.connection.execute_batch(sql);
     let transaction = std::mem::replace(&mut database.connection, open.connection);
     if !commit {
-        database.schemas = open.schemas;
-        database.principals = open.principals;
+        open.held.restore(database);
         return ended.map_err(ExecutionFailure::Engine);
     }
     if let Err(error) = ended {
-        database.schemas = open.schemas;
-        database.principals = open.principals;
+        open.held.restore(database);
         return Err(ExecutionFailure::Engine(error));
     }
     if open.committed_writes != database.committed_writes {
@@ -228,15 +257,13 @@ pub(super) fn close(
         // so the database this transaction holds was copied before that work:
         // landing it would undo what is already committed. Nothing of this
         // transaction lands.
-        database.schemas = open.schemas;
-        database.principals = open.principals;
+        open.held.restore(database);
         return Err(ExecutionFailure::Warehouse(
             CONCURRENT_TRANSACTION_MESSAGE.to_string(),
         ));
     }
     if let Err(unavailable) = copy_over(&transaction, &mut database.connection) {
-        database.schemas = open.schemas;
-        database.principals = open.principals;
+        open.held.restore(database);
         return Err(ExecutionFailure::Warehouse(unavailable.to_string()));
     }
     database.committed_writes = database.committed_writes.saturating_add(1);

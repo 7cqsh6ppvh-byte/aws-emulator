@@ -107,6 +107,10 @@ pub mod column_encodings;
 /// order they are stored, as the catalogue views report it.
 pub mod table_distribution;
 
+/// Who OWNS each relation of a database — the user that created it — which the
+/// system catalog reports.
+pub mod table_owners;
+
 /// `UNLOAD`: the objects an export writes to Amazon S3, and its manifest.
 pub mod unload_export;
 
@@ -1211,6 +1215,10 @@ pub struct Database {
     /// TABLE` declared it ([`table_distribution`]), which `PG_TABLE_DEF` and
     /// `SVV_TABLE_INFO` report.
     distribution: table_distribution::DeclaredStorage,
+    /// Who OWNS each relation it holds: the user whose statement created it
+    /// ([`table_owners`]), which `PG_TABLES` reports and the engine has no
+    /// notion of either.
+    owners: table_owners::TableOwners,
 }
 
 impl Database {
@@ -1313,6 +1321,7 @@ impl Database {
             load_counts: load_counters::SessionLoadCounts::default(),
             encodings: column_encodings::ColumnEncodings::default(),
             distribution: table_distribution::DeclaredStorage::default(),
+            owners: table_owners::TableOwners::default(),
         })
     }
 
@@ -2295,6 +2304,18 @@ fn carry_out(
             database.distribution.retain_relations(&held);
             database.distribution.record(declared);
         }
+        // A statement that CHANGED its database may have CREATED a relation,
+        // and the creator is the relation's owner — which the system catalog
+        // reports and the engine keeps nothing of, so it is recorded here
+        // ([`table_owners`]), by the statement that made it and as the user that
+        // statement ran as.
+        if changes_data && matches!(produced, Ok(Produced::Affected(_))) {
+            table_owners::attribute_created(
+                &database.connection,
+                &mut database.owners,
+                &plane.facts.user,
+            );
+        }
     }
     produced
 }
@@ -2748,9 +2769,11 @@ fn prepare_references(
             &mut database.system,
             &plane.facts.database,
             &queues,
-            &system_tables::DeclaredStorage {
+            &system_tables::CatalogueFacts {
                 encodings: &database.encodings,
                 distribution: &database.distribution,
+                owners: &database.owners,
+                session_user: &plane.facts.user,
             },
             plane.facts.slices,
             &system,
