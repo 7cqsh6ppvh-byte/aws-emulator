@@ -8,13 +8,16 @@
 //! principal its credential speaks for exactly when the emulator's own authenticator verifies
 //! that signature against the credentials THAT emulator holds — the key pair it published and
 //! every credential its operations created, a session `sts:AssumeRole` vended among them — and
-//! a credential it does not accept counts for nothing: such a request is decided as one
-//! presenting none. So on a domain whose fine-grained access control names an IAM role as its
-//! master user, a request signed with a session of that role is the master's and is served,
-//! one signed with a session of a role no mapping binds is refused `403` carrying the security
-//! plugin's own `security_exception`, and one whose signature is not the signature that
-//! credential's secret produces is answered `401` by the cluster's authentication layer — the
-//! three answers a client has to be able to tell apart.
+//! credential material it does not accept admits nobody: such a request is refused by the
+//! layer that owns credentials, `403` with the refusal in a JSON body, while the cluster's
+//! `401` is reserved for a request presenting no credential material at all. So on a domain
+//! whose fine-grained access control names an IAM role as its master user, a request signed
+//! with a session of that role is the master's and is served, one signed with a session of a
+//! role no mapping binds is refused `403` carrying the security plugin's own
+//! `security_exception`, one whose signature is not the signature that credential's secret
+//! produces is refused `403` naming the credential, and one carrying no credential at all is
+//! answered `401` by the cluster's authentication layer — the four answers a client has to be
+//! able to tell apart.
 //!
 //! This is the axis the sibling suites do not cover: [`super::fgac_master_role_probe`] and
 //! [`super::domain_rest_data_plane`] pin the same boundary on a router with request
@@ -352,11 +355,15 @@ async fn published_domain(emulator: &Emulator, domain: &str) -> String {
     }
 }
 
-/// What a request on a domain's published listener was answered: the status, and the body as
-/// the bytes it was served as — a refusal of the authentication layer is plain text, which a
-/// JSON-only reading could only report as absent.
+/// What a request on a domain's published listener was answered: the status, the error class
+/// the answer names where it carries one, and the body as the bytes it was served as — a
+/// refusal of the authentication layer is plain text, which a JSON-only reading could only
+/// report as absent.
 struct Answered {
     status: u16,
+    /// `x-amzn-errortype`, the header a client reads an error class off, where the answer
+    /// carries one.
+    error_class: Option<String>,
     body: String,
 }
 
@@ -399,6 +406,11 @@ async fn on_the_listener(
     let answered = serve_published(&*emulator.engine, domain, &request, Some(&callback)).await;
     Answered {
         status: answered.status().as_u16(),
+        error_class: answered
+            .headers()
+            .get("x-amzn-errortype")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string),
         body: String::from_utf8_lossy(answered.body()).into_owned(),
     }
 }
@@ -476,16 +488,25 @@ async fn a_role_no_mapping_binds_is_refused_the_clusters_security_exception() {
     }
 }
 
-/// RULE: a credential the emulator's own authenticator does not accept counts for nothing on
-/// this address — the request is decided as one presenting none, which a cluster behind
-/// fine-grained access control admits nobody as, so it is answered `401`.
+/// RULE: a credential the emulator's own authenticator does not accept admits nobody on this
+/// address — it is never read as the principal its access key id names — and it is not read as
+/// no credential at all either: the layer that owns credentials refuses it `403`, in the class
+/// and with the fixed sentence AWS words that failure with (the shared statement of that rule,
+/// `service_common::authentication_refusal`), while the cluster's `401` is what a request
+/// presenting no credential material at all is answered.
 ///
-/// The rows span the ways a credential fails to be one: the master's own key id under a
-/// signature its secret did not produce, an id this emulator never minted, and no credential at
-/// all. None of them may be read as the master, whose own session the sibling case above has
-/// served on the very same route.
+/// The rows span the ways a credential fails to be one, and each names the class AWS answers
+/// it in: the master's own key id under a signature its secret did not produce (the signature
+/// class), an id this emulator never minted (the unknown-credential class, which is what sends
+/// an SDK back to its credential chain rather than to its policies), and no credential at all.
+/// None of them may be read as the master, whose own session the sibling case above has served
+/// on the very same route.
 #[tokio::test]
-async fn a_credential_this_emulator_does_not_hold_is_read_as_none() {
+async fn a_credential_this_emulator_does_not_hold_admits_nobody() {
+    use service_common::authentication_refusal::{
+        SIGNATURE_MISMATCH_MESSAGE, UNRESOLVED_CREDENTIAL_MESSAGE,
+    };
+
     let emulator = Emulator::new();
     let domain = "signed-plane-forged-refused";
     let endpoint = published_domain(&emulator, domain).await;
@@ -496,36 +517,88 @@ async fn a_credential_this_emulator_does_not_hold_is_read_as_none() {
         secret_access_key: "0123456789abcdef0123456789abcdef01234567".to_string(),
         session_token: None,
     };
-    let rows: Vec<(&str, Option<Credential>)> = vec![
-        (
-            "the master's key id under another secret's signature",
-            Some(master.with_another_secret()),
-        ),
-        (
-            "an access key id this emulator never minted",
-            Some(never_minted),
-        ),
-        ("no credential at all", None),
+    // What one row states: the credential it presents (`None` for a request presenting
+    // nothing), the status it earns, and the error class and sentence the answer carries — the
+    // `x-amzn-errortype` and `message` of a refused credential, and nothing for the cluster's
+    // own plain-text answer to a request presenting none.
+    struct Row {
+        case: &'static str,
+        credential: Option<Credential>,
+        status: u16,
+        stated: Option<(&'static str, &'static str)>,
+    }
+    let rows: Vec<Row> = vec![
+        Row {
+            case: "the master's key id under another secret's signature",
+            credential: Some(master.with_another_secret()),
+            status: 403,
+            stated: Some(("SignatureDoesNotMatch", SIGNATURE_MISMATCH_MESSAGE)),
+        },
+        Row {
+            case: "an access key id this emulator never minted",
+            credential: Some(never_minted),
+            status: 403,
+            stated: Some(("InvalidClientTokenId", UNRESOLVED_CREDENTIAL_MESSAGE)),
+        },
+        Row {
+            case: "no credential at all",
+            credential: None,
+            status: 401,
+            stated: None,
+        },
     ];
 
-    for (case, credential) in rows {
+    for row in rows {
+        let case = row.case;
         let answered = on_the_listener(
             &emulator,
             domain,
             &endpoint,
-            credential.as_ref(),
+            row.credential.as_ref(),
             "GET",
             "/_cluster/health",
             None,
         )
         .await;
         assert_eq!(
-            (answered.status, answered.body.as_str()),
-            (401, "Unauthorized"),
-            "case {case:?}: expected the cluster to authenticate nobody for it, got {} with {:?}",
-            answered.status,
-            answered.body
+            answered.status, row.status,
+            "case {case:?}: expected HTTP {}, got {} with {:?}",
+            row.status, answered.status, answered.body
         );
+        match row.stated {
+            // A refused CREDENTIAL is the credential layer answering: a JSON body carrying the
+            // sentence AWS words that class with, and the class a client branches on.
+            Some((class, sentence)) => {
+                let answered_class = answered.error_class.clone();
+                let message = serde_json::from_str::<Value>(&answered.body)
+                    .ok()
+                    .and_then(|document| document["message"].as_str().map(str::to_string));
+                assert_eq!(
+                    (answered_class.as_deref(), message.as_deref()),
+                    (Some(class), Some(sentence)),
+                    "case {case:?}: expected the refusal {:?}, got {:?} with {:?}",
+                    (class, sentence),
+                    answered_class,
+                    answered.body
+                );
+                assert!(
+                    !answered.body.contains(domain),
+                    "case {case:?}: expected the refusal to tell a caller nothing of the \
+                     cluster, got {:?}",
+                    answered.body
+                );
+            }
+            // A request presenting NOTHING is the cluster authenticating nobody, which is the
+            // security plugin's own one-word answer.
+            None => assert_eq!(
+                answered.body.as_str(),
+                "Unauthorized",
+                "case {case:?}: expected the cluster to authenticate nobody for it, got {} \
+                 with {:?}",
+                answered.status,
+                answered.body
+            ),
+        }
     }
 }
 

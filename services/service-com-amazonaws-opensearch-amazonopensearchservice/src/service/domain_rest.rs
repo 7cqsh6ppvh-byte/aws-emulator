@@ -70,10 +70,22 @@
 //! requests that are writes — an index create, a document write, a template or a security
 //! record.
 //!
-//! One AUTHENTICATION decision and two authorization decisions, in the order AWS takes
-//! them, and none of them re-implemented here:
+//! One CREDENTIAL decision, one authentication decision and two authorization decisions, in
+//! the order AWS takes them, and none of them re-implemented here:
 //!
-//! 0. The CLUSTER's own authentication, on a domain with fine-grained access control
+//! 0. The CREDENTIAL, in front of the cluster: a request that presents AWS credential material
+//!    this emulator does not accept — a key it never minted, a signature that key's secret did
+//!    not produce, a missing session token — is refused by the layer that owns credentials,
+//!    `403` with the refusal in a JSON body ([`credential_refused`]), and nothing of the domain
+//!    is read for it. A request presenting no credential material at all is refused by nothing
+//!    here: it reaches the cluster, which is what decides a caller that speaks for nobody. That
+//!    ordering is why `401` below is only ever the answer to a request carrying NO credential:
+//!    a client can tell "my credentials are wrong" from "this principal is not permitted" by
+//!    the status alone, as it can on AWS. On the front door this decision is the ROUTER's, for
+//!    every request it names an operation for; on the address a domain publishes it is this
+//!    plane's, because the core hands that socket's requests straight here
+//!    ([`published_credential`]).
+//! 1. The CLUSTER's own authentication, on a domain with fine-grained access control
 //!    switched on: such a cluster admits nobody anonymously, and a request presenting HTTP
 //!    Basic credentials is admitted only as a user its own INTERNAL USER DATABASE holds, at
 //!    that user's password — the one decision [`crate::state::fgac::authentication`] owns.
@@ -81,14 +93,14 @@
 //!    it admits is decided for the user it authenticated AS, which is why the security
 //!    plugin's own records ([`security_records`], [`internal_users`]) are reachable with a
 //!    Basic credential and not only with an AWS one.
-//! 1. IAM, at the service's front door: the principal's identity policies and the domain's
+//! 2. IAM, at the service's front door: the principal's identity policies and the domain's
 //!    own access policy, against the data-plane action the request's METHOD names
 //!    (`es:ESHttpGet`, `es:ESHttpPost`, …) on the domain resource its PATH names — the one
 //!    decision [`crate::state::ingest::iam_decision`] owns. A request the cluster
 //!    authenticated out of its internal user database speaks for an identity that exists
 //!    only inside the cluster, so there is no AWS principal for this decision to be taken
 //!    for and it is not taken.
-//! 2. The CLUSTER: on a domain with fine-grained access control switched on, a principal
+//! 3. The CLUSTER: on a domain with fine-grained access control switched on, a principal
 //!    that is neither the master user nor bound by a role mapping may do nothing, and one
 //!    its mappings DO bind may do only what one of its roles permits — the action groups and
 //!    index patterns that role's own document carries
@@ -606,6 +618,12 @@ const SECURITY_REALM: &str = "OpenSearch Security";
 /// not authenticated. `challenged` is a request that presented no credential at all, which
 /// is the one the plugin tells HOW to present one — the `WWW-Authenticate` challenge; a
 /// credential that was presented and refused is told nothing further.
+///
+/// This is the answer to a request that presents NO usable credential material — none at all,
+/// or an HTTP Basic one the cluster's own user database refuses. AWS credential material this
+/// emulator does not accept is not this answer: the layer that owns credentials refuses that
+/// one ([`credential_refused`]), so a client is never told "you presented nothing" about a
+/// credential it did present.
 fn unauthorized(challenged: bool) -> RtResponse {
     let mut response = RtResponse::new(
         StatusCode::try_from(401).unwrap_or_else(|_| fallback_status()),
@@ -837,7 +855,18 @@ pub fn served<Eng: Send + Sync + 'static>(
             query: uri.query().unwrap_or_default(),
             body: req.body().bytes().unwrap_or_default(),
             presented: presented_credential(authorization),
-            sigv4: presents_sigv4(authorization, req.uri()),
+            // Read by the module that owns the question for both addresses
+            // ([`published_credential`]), never from the scheme a header carries: at this door
+            // the ROUTER is what verifies a credential, and it verifies the credential of
+            // exactly the requests it NAMES AN OPERATION for — which is the request it hands an
+            // operation context. A request that reached this plane with none of its own came
+            // through the routing-error seam, which the router consults BEFORE it authenticates
+            // anything, so nothing verified what it presents.
+            credential: published_credential::presented_at_front_door(
+                authorization,
+                req.uri(),
+                ctx.is_some(),
+            ),
             caller,
             can_notify: ctx.is_some(),
         },
@@ -875,20 +904,19 @@ pub async fn serve_published<Eng: Send + Sync + 'static>(
         .headers()
         .get("authorization")
         .and_then(|value| value.to_str().ok());
-    // The credential this request presents, VERIFIED as the front door verifies it: the core
-    // hands this socket's requests straight to this handler, so the credential check the
+    // What the credential this request presents COUNTS FOR, read as the front door reads it: the
+    // core hands this socket's requests straight to this handler, so the credential check the
     // router performs for a front-door request is performed here
     // ([`published_credential`]) — against the credentials the emulator serving the request
-    // holds, which the handle below is what reaches. A request whose credential did not verify
-    // is read as presenting none, so the cluster and the IAM decision treat it as they treat
-    // an unsigned one rather than as the principal its access key id names.
-    let verified =
-        published_credential::presents_verified_sigv4(req, state::ARN_NAMESPACE, callback);
+    // holds, which the handle below is what reaches. Credential material this emulator does not
+    // accept is refused by the layer that owns credentials, as the front door refuses it, and is
+    // never resolved to the principal its access key id names.
+    let credential = published_credential::presented(req, state::ARN_NAMESPACE, callback);
     // As at the front door: resolved BEFORE this service's store is locked, and from the
     // credential the request presents, read by the emulator's OWN reading of a SigV4
     // `Authorization` header — the one `state::authorization::request_principal_arn` reads at
     // the front door, so the two paths resolve one credential to one principal.
-    let resolved = if verified {
+    let resolved = if credential.admitted() {
         state::authorization::key_principal(engine, &::engine::extract_akid(req.headers()))
     } else {
         state::authorization::KeyPrincipal::default()
@@ -904,7 +932,7 @@ pub async fn serve_published<Eng: Send + Sync + 'static>(
             query: req.uri().query().unwrap_or_default(),
             body: req.body(),
             presented: presented_credential(authorization),
-            sigv4: verified,
+            credential,
             caller: Caller {
                 principal: resolved.arn,
                 identity: resolved.identity,
@@ -976,8 +1004,9 @@ struct Incoming<'r> {
     body: &'r [u8],
     /// The user name and password an HTTP Basic credential presented, if any.
     presented: Option<(String, String)>,
-    /// Whether the request presents an AWS credential.
-    sigv4: bool,
+    /// What the AWS credential this request presents counts for: none, one this emulator
+    /// accepts, or credential material it does not ([`published_credential::Presented`]).
+    credential: published_credential::Presented,
     caller: Caller,
     /// Whether a notification the work this request does owes a channel can be handed over at
     /// all, which needs the operation context only the router builds.
@@ -998,6 +1027,15 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
         ));
     }
     let now = SystemTime::now();
+    // THE CREDENTIAL FIRST, and in front of the cluster: a request presenting AWS credential
+    // material this emulator does not accept is refused by the layer that OWNS credentials —
+    // nothing of the domain is read for it, and the cluster never sees it — in the class and
+    // the words the tree states that failure in ([`credential_refused`]). It is the one answer
+    // that cannot be the cluster's `401`, which states that nobody was authenticated for a
+    // request presenting nothing at all.
+    if let Some(refusal) = incoming.credential.refusal() {
+        return Served::of(credential_refused(refusal));
+    }
     let Some(state) = service_state(engine) else {
         return Served::of(unavailable());
     };
@@ -1018,7 +1056,7 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
                 .presented
                 .as_ref()
                 .map(|(user, password)| (user.as_str(), password.as_str())),
-            incoming.sigv4,
+            incoming.credential.admitted(),
         );
         // A credential the cluster REFUSES is a decision of its REST layer, and the
         // security plugin's audit log has a record of it where the domain's audit
@@ -1087,7 +1125,7 @@ fn answered<Eng: Send + Sync + 'static>(engine: &Eng, incoming: &Incoming<'_>) -
         // plugin holds no user database for it to be checked against — so it cannot move the
         // request off the anonymous path. What such a caller may do is decided for the
         // ANONYMOUS principal ([`Request::deciding_principal`]).
-        anonymous: !incoming.sigv4 && !internal_user,
+        anonymous: !incoming.credential.admitted() && !internal_user,
     };
     let mut store = state.lock();
     // The dictionary files this domain's packages mount, resolved out of the store before
@@ -4049,6 +4087,31 @@ fn write_template(
         },
     );
     ok(&json!({ "acknowledged": true }))
+}
+
+/// The answer AWS gives a data-plane request whose AWS CREDENTIAL the service does not accept:
+/// `403` carrying the refusal in a JSON body, which is the layer that owns credentials
+/// answering — never the cluster's `401`, which states that a request presenting NOTHING
+/// authenticated nobody.
+///
+/// The class and the sentence are stated by the tree's one statement of how a service words an
+/// authentication failure (`service_common::authentication_refusal`, read through
+/// [`published_credential`]): the unknown-credential class and AWS's fixed sentence for a
+/// credential that resolves to nothing, and SigV4's own signature sentence for a signature that
+/// does not verify. The class travels in the header a client reads an error class from, as every
+/// refusal of this service's front door carries it.
+fn credential_refused(refusal: &published_credential::CredentialRefusal) -> RtResponse {
+    let mut response = rendered(403, &json!({ "message": refusal.message }));
+    if let Err(refused) = response
+        .headers_mut()
+        .try_insert("x-amzn-errortype", refusal.code.clone())
+    {
+        ::tracing::warn!(
+            error = %refused,
+            "the data plane's error class cannot be sent on the wire and is left off"
+        );
+    }
+    response
 }
 
 /// The answer AWS's own IAM layer refuses a signed data-plane request with, BEFORE the

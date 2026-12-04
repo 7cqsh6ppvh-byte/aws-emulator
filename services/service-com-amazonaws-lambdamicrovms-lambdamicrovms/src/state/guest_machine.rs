@@ -556,16 +556,38 @@ mod tests {
     fn the_kernels_own_entries_are_published_read_only() {
         let machine = machine();
 
-        // (case, the path, what reading it must contain)
-        let published: Vec<(&str, &str, String)> = vec![
-            ("this boot's id", BOOT_ID_PATH, machine.boot_id.clone()),
-            ("the host name", "/etc/hostname", machine.hostname.clone()),
-            ("the process's accounting", SELF_STAT_PATH, "(node)".to_string()),
-            ("the process's status", "/proc/self/status", "Pid:".to_string()),
-            ("the command line", "/proc/self/cmdline", "server.js".to_string()),
-            ("the machine's uptime", UPTIME_PATH, ".".to_string()),
+        // (case, the path, what reading it must contain, whether the kernel RECOMPUTES the
+        // value on every read — the uptime is the elapsed time since the boot, so two reads of
+        // it differ by however long passed between them and only what it CARRIES is fixed)
+        let published: Vec<(&str, &str, String, bool)> = vec![
+            ("this boot's id", BOOT_ID_PATH, machine.boot_id.clone(), false),
+            (
+                "the host name",
+                "/etc/hostname",
+                machine.hostname.clone(),
+                false,
+            ),
+            (
+                "the process's accounting",
+                SELF_STAT_PATH,
+                "(node)".to_string(),
+                false,
+            ),
+            (
+                "the process's status",
+                "/proc/self/status",
+                "Pid:".to_string(),
+                false,
+            ),
+            (
+                "the command line",
+                "/proc/self/cmdline",
+                "server.js".to_string(),
+                false,
+            ),
+            ("the machine's uptime", UPTIME_PATH, ".".to_string(), true),
         ];
-        for (case, path, expected) in published {
+        for (case, path, expected, recomputed) in published {
             let read = machine.read(path);
             let holds = read
                 .as_deref()
@@ -579,10 +601,22 @@ mod tests {
                 "case {case:?}: a guest's write to {path} must not happen"
             );
             let after = machine.read(path);
-            assert_eq!(
-                after, read,
-                "case {case:?}: {path} must still carry what the kernel published"
-            );
+            if recomputed {
+                // The guest's write did not happen, so the entry still reads as the KERNEL's
+                // own value; it is not the same bytes, because the kernel computes this one
+                // afresh for every read.
+                assert!(
+                    after
+                        .as_deref()
+                        .is_some_and(|text| text.contains(expected.as_str())),
+                    "case {case:?}: {path} must still be the kernel's own value, got {after:?}"
+                );
+            } else {
+                assert_eq!(
+                    after, read,
+                    "case {case:?}: {path} must still carry what the kernel published"
+                );
+            }
         }
 
         for directory in SEEDED_DIRECTORIES {
