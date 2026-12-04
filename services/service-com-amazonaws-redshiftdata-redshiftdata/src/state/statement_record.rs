@@ -76,8 +76,9 @@ pub struct Statement {
     pub redshift_pid: i64,
     /// `RedshiftQueryId`: the identifier the WAREHOUSE generated for the query
     /// this statement ran as, once its execution has reported one. Read through
-    /// [`Statement::redshift_query_id`], which also answers for a query that is
-    /// still running.
+    /// [`Statement::warehouse_query_id`], which also answers for a query that is
+    /// still running, and reported to a caller through
+    /// [`Statement::redshift_query_id`].
     pub(super) redshift_query_id: i64,
     /// Whether the statement produced a result set.
     pub(super) has_result_set: bool,
@@ -233,13 +234,26 @@ impl Statement {
     /// Redshift", which is also "available in the query_id column of the
     /// SYS_QUERY_HISTORY system view".
     ///
-    /// So it is the WAREHOUSE's own identifier for the query, never a number this
-    /// service minted for a submission it accepted: it is read from the execution
-    /// while the query is running and from what that execution reported once it
-    /// has stopped, and a statement the warehouse has recorded no query for
-    /// carries the member's modelled default, 0 — a statement that has not run
-    /// yet, and a BATCH, which is not itself a query (its statements are).
+    /// So it is the identifier the WAREHOUSE gave the query, never a number this
+    /// service minted for a submission it accepted, and it is reported only by a
+    /// warehouse that numbers its queries that way
+    /// ([`ConnectionTarget::reports_warehouse_query_id`]). Everything else
+    /// carries the member's modelled default, 0: a statement run on a warehouse
+    /// that surfaces no such number, a statement that has not run yet, and a
+    /// BATCH, which is not itself a query (its statements are).
     pub fn redshift_query_id(&self) -> i64 {
+        if !self.target.reports_warehouse_query_id() {
+            return NO_WAREHOUSE_QUERY_ID;
+        }
+        self.warehouse_query_id()
+    }
+
+    /// The identifier the warehouse's own query log holds this statement's query
+    /// under, whether or not the Data API surfaces it: read from the execution
+    /// while the query is running and from what that execution reported once it
+    /// has stopped. A statement the warehouse recorded no query for has none,
+    /// and neither has a BATCH, which is not itself a query.
+    fn warehouse_query_id(&self) -> i64 {
         if self.is_batch {
             return NO_WAREHOUSE_QUERY_ID;
         }
@@ -376,7 +390,7 @@ impl Statement {
         // The query the warehouse was running for this statement, kept before the
         // handle onto that execution goes: the reason it stopped names that
         // query, and the record keeps reporting it afterwards.
-        self.redshift_query_id = self.redshift_query_id();
+        self.redshift_query_id = self.warehouse_query_id();
         if let Some(interrupt) = self.interrupt.take() {
             interrupt.now();
         }
@@ -389,7 +403,7 @@ impl Statement {
             self.sub_statements
                 .iter()
                 .find_map(Statement::error)
-                .unwrap_or_else(|| cancelled_message(self.redshift_query_id())),
+                .unwrap_or_else(|| cancelled_message(self.warehouse_query_id())),
         );
         self.due_at = Some(Instant::now());
         self.completed_at = now_wall;
