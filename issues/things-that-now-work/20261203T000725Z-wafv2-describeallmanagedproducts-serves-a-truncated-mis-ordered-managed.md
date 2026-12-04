@@ -47,3 +47,41 @@ Smithy consulted (services/service-com-amazonaws-wafv2-awswaf-20190729/smithy-mo
 2. Fixture wafv2-catalog-describe-all-managed-products, step task#1: call wafv2 DescribeAllManagedProducts with Scope=REGIONAL.
 3. Observe HTTP 200 and compare the ManagedProducts list against the recorded response: the entry at index 4 (Fortinet 'api_gateway', ProductId 207187d3-f718-4301-932f-2ff3bf740899) carries a ProductDescription shortened to a single clause, the entry at index 5 is the AWS AWSManagedRulesCommonRuleSet descriptor instead of the GeoGuard GeoGuard_DB_IP_Fraud_Detection descriptor, and the served list is shorter than the recorded 46-entry list so positions up to index 45 have no counterpart.
 4. Repeat with Scope=CLOUDFRONT (fixture wafv2-catalog-describe-all-managed-products-cloudfront, step task#1) — the same 42 positions diverge, confirming the backing catalog rather than a scope filter is at fault.
+
+## Resolution
+
+FIXED as to the rule, for every listing a source available here states; the catalogue's
+MEMBERSHIP stays limited to those listings.
+
+The rule: every member a `ManagedProductDescriptor` carries is the publishing vendor's published
+value for that one PRODUCT, WHOLE — a `ProductDescription` is "a short description of the managed
+rule group" as that vendor publishes it, so the whole published summary and never an abbreviation
+of it — and a member the catalogue publishes no value of carries the value it publishes in place of
+one rather than a composed stand-in. The rule holds per listing and per SELLER: announcing changes
+is something a seller DOES, not something every seller does, so a seller the catalogue publishes no
+notification topic of at all is catalogued and reported like any other.
+
+Two things in `src/state/managed_products.rs` broke it. The Fortinet API-security listing's summary
+was stored shortened to its first clause, so the describes reported a text its vendor does not
+publish; it now carries the whole published sentence, naming the threat-intelligence source the
+rest of the sentence names. And `MarketplaceSeller` required a notification topic of every seller,
+so a seller the catalogue publishes no topic of could not be catalogued at all — the seller's topic
+is now `Option`, `MarketplaceSeller::notification_topic_arn` answers `None` where the catalogue
+publishes none, and one further listing is catalogued on that basis (the GeoGuard IP-fraud-detection
+product, with the identifier, product-page link, title, summary and both flags the recorded evidence
+states for it). It answers `DescribeManagedProductsByVendor` too, and a rule that runs it is refused
+as the subscription this account lacks.
+
+The report now matches the recording through index 9 (the replay's first divergence moved from
+`$.ManagedProducts[4]` to `$.ManagedProducts[10]`), so the shortened summary and the ordering shift
+at index 5 are gone.
+
+The rest of AWS's 46-entry membership is NOT served, for the reason
+20261118T173405Z-wafv2-describeallmanagedproducts-serves-a-divergent-managed-product-catalog.md and
+20261202T010910Z-wafv2-describeallmanagedproducts-serves-a-truncated-aws-only-managed.md record for
+the same cluster key: those positions are a snapshot of third-party seller inventory — vendor names,
+rule-set names, Marketplace listing codes, vendor-assigned product ids and seller-authored listing
+text — that no rule of the service produces and no source available here states. A listing one of
+whose published members no source states stays absent rather than reported with text nobody
+published, so `$.ManagedProducts[*]` stays red rather than being closed with an invented inventory.
+Adding a seller's listing remains a data change in that one list.

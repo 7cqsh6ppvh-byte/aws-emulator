@@ -106,15 +106,23 @@ pub struct MarketplaceSeller {
     /// `length 1..128`, pattern `\S`).
     pub vendor_name: &'static str,
     /// The topic this seller announces changes to its managed rule groups on, as the
-    /// published catalogue states it.
-    pub notification_topic: VendorNotificationTopic,
+    /// published catalogue states it, and `None` for a seller the catalogue publishes
+    /// no topic of at all.
+    ///
+    /// Announcing changes is something a seller DOES, not something every seller does:
+    /// the published catalogue states a topic for some sellers and
+    /// [`NO_PUBLISHED_NOTIFICATION_TOPIC`] on every listing of others, so a seller that
+    /// announces none is catalogued with none rather than with a topic nobody
+    /// publishes.
+    pub notification_topic: Option<VendorNotificationTopic>,
 }
 
 impl MarketplaceSeller {
     /// The ARN of the topic this seller announces changes to its managed rule
-    /// groups on: the seller's own topic, in the seller's own account.
-    pub fn notification_topic_arn(&self) -> String {
-        self.notification_topic.arn()
+    /// groups on: the seller's own topic, in the seller's own account, and `None`
+    /// where the catalogue publishes no topic of this seller's.
+    pub fn notification_topic_arn(&self) -> Option<String> {
+        self.notification_topic.map(|topic| topic.arn())
     }
 }
 
@@ -239,10 +247,10 @@ impl MarketplaceManagedProduct {
 /// announces changes to them on and the account that topic lives in.
 const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Cyber Security Cloud Inc.",
-    notification_topic: VendorNotificationTopic {
+    notification_topic: Some(VendorNotificationTopic {
         name: "CyberSecurityCloud-ManagedRule",
         account: "343255486711",
-    },
+    }),
 };
 
 /// The seller of the `Fortinet` managed rule groups, with the topic it announces
@@ -253,10 +261,22 @@ const CYBER_SECURITY_CLOUD: MarketplaceSeller = MarketplaceSeller {
 /// per seller rather than per listing.
 const FORTINET: MarketplaceSeller = MarketplaceSeller {
     vendor_name: "Fortinet",
-    notification_topic: VendorNotificationTopic {
+    notification_topic: Some(VendorNotificationTopic {
         name: "Fortinet_OWASP_Top_10_Notifications",
         account: "040422370703",
-    },
+    }),
+};
+
+/// The seller of the `GeoGuard_` managed rule groups, which the catalogue publishes no
+/// notification topic of.
+///
+/// A third seller, and the one that makes the per-VENDOR topic a seller's own fact
+/// rather than every seller's: every listing of this one carries
+/// [`NO_PUBLISHED_NOTIFICATION_TOPIC`], so no topic of its is cited here — composing
+/// one would point a subscriber at a topic this seller does not publish to.
+const GEO_GUARD: MarketplaceSeller = MarketplaceSeller {
+    vendor_name: "GeoGuard",
+    notification_topic: None,
 };
 
 /// The Amazon Web Services Marketplace managed rule groups this catalogue
@@ -331,8 +351,22 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
         Some("207187d3-f718-4301-932f-2ff3bf740899"),
         "Fortinet Managed Rules for AWS WAF - API Security",
         "Fortinet Managed Rules for AWS WAF - API Security provides protection \
-         against API based attacks.",
+         against API based attacks, with rules based on threat intelligence from \
+         FortiGuard Labs, Fortinet threat intelligence and research organization",
         "https://aws.amazon.com/marketplace/pp/prodview-5srxsbffmxeao",
+    ),
+    // A third seller's one listing, published with no topic its changes are announced
+    // on — so the catalogue cites no topic of this seller's at all
+    // ([`GEO_GUARD`]) — and in no named versions a web ACL can pin.
+    unannounced_listing(
+        &GEO_GUARD,
+        "GeoGuard_DB_IP_Fraud_Detection",
+        Some("33e47b25-e83f-4b45-98d5-216803abbd1a"),
+        "IP Advanced Protection - Per Web ACL pricing - GeoGuard",
+        "Geolocation fraud protection against VPNs, smart DNS proxies, \
+         peer-to-peer networks and other methods used to mask IP address data and \
+         spoof IP geolocation.",
+        "http://aws.amazon.com/marketplace/pp/B081Y3BFDB",
     ),
 ];
 
@@ -346,8 +380,10 @@ pub const MARKETPLACE_MANAGED_PRODUCT_CATALOGUE: &[MarketplaceManagedProduct] = 
 /// (`ManagedRuleSetSummary`'s own doc, whose vendors "are Amazon Web Services and
 /// Amazon Web Services Marketplace sellers") — so a listing built here reports its
 /// versioning as supported, which is what tells a subscriber it can pin a version of
-/// it, and reports its seller's topic, which is where that subscriber learns of the
-/// next one. A listing published as neither is built by [`unannounced_listing`].
+/// it, and reports the topic its seller announces on where the catalogue publishes one
+/// ([`MarketplaceSeller::notification_topic`]), which is where that subscriber learns
+/// of the next version. A listing published as neither is built by
+/// [`unannounced_listing`].
 const fn listing(
     seller: &'static MarketplaceSeller,
     managed_rule_set_name: &'static str,
@@ -363,7 +399,7 @@ const fn listing(
         product_title,
         product_description,
         product_link,
-        notification_topic: Some(seller.notification_topic),
+        notification_topic: seller.notification_topic,
         is_versioning_supported: true,
     }
 }
