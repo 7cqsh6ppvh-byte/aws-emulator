@@ -656,25 +656,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::TrainingJob::accepted(arn.clone(), &input, None, now),
             );
 
-            // "Associates a SageMaker job as a trial component with an experiment and
-            // trial" (`ExperimentConfig`'s doc): the configuration does not merely travel
-            // with the job — the service creates the component for it, so a
-            // source-keyed listing of the job's ARN reports one and the named trial holds
-            // it. Recorded through the ONE writer of a job's component, so every
-            // `ExperimentConfig`-carrying create records it alike.
-            tracked_component = input.experiment_config.as_ref().and_then(|config| {
-                store.record_job_trial_component(
-                    &region,
-                    crate::state::TrackedJob {
-                        kind: crate::state::TRAINING_JOB_TRACKING,
-                        name: &input.training_job_name,
-                        arn: &arn,
-                    },
-                    config,
-                    created_by,
-                    now,
-                )
-            });
+            // SageMaker tracks every training job it runs: it creates ONE trial component
+            // for the job, sourced at the job's ARN, so a source-keyed listing of that ARN
+            // reports it — whether or not the request carried an `ExperimentConfig`, which
+            // decides only the trial that holds the component and the name it displays
+            // ("associates a SageMaker job as a trial component with an experiment and
+            // trial"). Recorded through the ONE writer of a job's component, so every create
+            // that runs a tracked job records it alike.
+            tracked_component = store.record_job_trial_component(
+                &region,
+                crate::state::TrackedJob {
+                    kind: crate::state::TRAINING_JOB_TRACKING,
+                    name: &input.training_job_name,
+                    arn: &arn,
+                },
+                input.experiment_config.as_ref(),
+                created_by,
+                now,
+            );
         }
 
         // The image detail every read of the job reports, read ONCE here: the reference the

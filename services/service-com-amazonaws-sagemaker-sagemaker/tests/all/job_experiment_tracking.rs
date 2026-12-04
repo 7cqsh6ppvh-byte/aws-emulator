@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! End-to-end wire tests for the trial component SageMaker records for a JOB submitted
-//! with an `ExperimentConfig`: `CreateTrainingJob` / `CreateProcessingJob` /
-//! `CreateTransformJob` -> `ListTrialComponents` -> `DescribeTrialComponent`.
+//! End-to-end wire tests for the trial component SageMaker records for a JOB it runs:
+//! `CreateTrainingJob` / `CreateProcessingJob` / `CreateTransformJob` ->
+//! `ListTrialComponents` -> `DescribeTrialComponent`.
 //!
 //! Every case goes over the wire (`POST /` with `X-Amz-Target: SageMaker.<Op>`,
 //! `awsJson1_1`) through the same `MultiServiceRouter` the production router uses, so
 //! what these tests exercise is what a real SDK client gets.
 //!
-//! The tests assert RULES over a TABLE of inputs rather than one recorded call: every
-//! job kind whose create carries an `ExperimentConfig` gets a component of its own,
-//! sourced at the job's ARN and attached to the trial the configuration names, so
-//! `ListTrialComponents(SourceArn=...)` and `ListTrialComponents(TrialName=...)` both
-//! report it; a job submitted WITHOUT an `ExperimentConfig` gets none; and a source ARN
-//! no job answers to selects nothing.
+//! The tests assert RULES over a TABLE of inputs rather than one recorded call: every job
+//! kind SageMaker tracks gets ONE component of its own, sourced at the job's ARN, so
+//! `ListTrialComponents(SourceArn=...)` reports it whether or not the create carried an
+//! `ExperimentConfig`; that configuration decides only which trial holds the component and
+//! what name it displays, so `ListTrialComponents(TrialName=...)` reports it for a job that
+//! named a trial and nothing for one that did not; and a source ARN no job answers to
+//! selects nothing.
 
 use serde_json::{json, Value};
 
@@ -349,39 +350,49 @@ async fn a_job_submitted_with_an_experiment_config_gets_its_own_trial_component(
     }
 }
 
-/// RULE: only an `ExperimentConfig` makes the service create a component for a job, so a
-/// job submitted without one has none — and a component `CreateTrialComponent` made
-/// carries no source, so no source-keyed listing reports it.
+/// RULE: SageMaker tracks every job it RUNS, so a job submitted without an
+/// `ExperimentConfig` still has exactly one component of its own — named after the job,
+/// sourced at the job's ARN and displayed under that same name — and it belongs to no
+/// trial, because only an `ExperimentConfig` names one. A component
+/// `CreateTrialComponent` made carries no source, so no source-keyed listing reports it.
 #[tokio::test]
-async fn a_job_submitted_without_an_experiment_config_gets_no_trial_component() {
+async fn a_job_run_without_an_experiment_config_still_gets_its_own_trial_component() {
     let emulator = Emulator::new();
     let region = "us-east-1";
     seed_trial(&emulator, region).await;
     seed_model(&emulator, region, "plain-model").await;
 
-    // Rows: the same three creates, each with no `ExperimentConfig` at all.
-    let rows: Vec<(&str, &str, &str, Value)> = vec![
+    // Rows: the same three creates, each with no `ExperimentConfig` at all, so they differ
+    // along the job KIND alone — which is what decides the component's generated name and
+    // the `SourceType` it reports.
+    let rows: Vec<(&str, &str, &str, &str, &str, Value)> = vec![
         (
             "training",
             "CreateTrainingJob",
             "TrainingJobArn",
+            "plain-training-job-aws-training-job",
+            "SageMakerTrainingJob",
             training_body("plain-training-job", image_specification(), "s3://demo/out/"),
         ),
         (
             "processing",
             "CreateProcessingJob",
             "ProcessingJobArn",
+            "plain-processing-job-aws-processing-job",
+            "SageMakerProcessingJob",
             processing_body("plain-processing-job", &json!({})),
         ),
         (
             "transform",
             "CreateTransformJob",
             "TransformJobArn",
+            "plain-transform-job-aws-transform-job",
+            "SageMakerTransformJob",
             transform_body("plain-transform-job", "plain-model", &json!({})),
         ),
     ];
 
-    for (case, target, arn_member, body) in rows {
+    for (case, target, arn_member, component, source_type, body) in rows {
         let (status, created) = emulator.call_in(region, target, &body).await;
         assert_eq!(
             status, 200,
@@ -390,10 +401,43 @@ async fn a_job_submitted_without_an_experiment_config_gets_no_trial_component() 
         let job_arn = str_field(&created, arn_member);
         assert_eq!(
             listed(&emulator, region, &json!({ "SourceArn": job_arn })).await,
-            Vec::<String>::new(),
-            "case {case}: a job with no ExperimentConfig must have no component"
+            vec![component.to_string()],
+            "case {case}: the job's own component must be reported for its source ARN"
+        );
+        let described = emulator
+            .ok(
+                "DescribeTrialComponent",
+                &json!({ "TrialComponentName": component }),
+            )
+            .await;
+        assert_eq!(
+            described
+                .pointer("/Source/SourceArn")
+                .and_then(Value::as_str),
+            Some(job_arn.as_str()),
+            "case {case}: Source.SourceArn must be the job's ARN, got {described:?}"
+        );
+        assert_eq!(
+            described
+                .pointer("/Source/SourceType")
+                .and_then(Value::as_str),
+            Some(source_type),
+            "case {case}: Source.SourceType, got {described:?}"
+        );
+        assert_eq!(
+            str_field(&described, "DisplayName"),
+            component,
+            "case {case}: a component no configuration named a display name for displays \
+             its own name, got {described:?}"
         );
     }
+    // Only an `ExperimentConfig` attaches a component to a trial, and none of the rows
+    // carried one, so the seeded trial holds nothing.
+    assert_eq!(
+        listed(&emulator, region, &json!({ "TrialName": TRIAL })).await,
+        Vec::<String>::new(),
+        "a component of a job that named no trial belongs to no trial"
+    );
 
     // A component created through the API carries no source of its own.
     let created = emulator

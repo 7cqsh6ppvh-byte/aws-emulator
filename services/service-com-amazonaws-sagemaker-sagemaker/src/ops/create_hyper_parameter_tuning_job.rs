@@ -641,6 +641,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key = crate::state::entity_key(&input.hyper_parameter_tuning_job_name);
 
         let now = ::std::time::SystemTime::now();
+        // The identity behind this call, read before the store is locked: SageMaker makes each
+        // launched job's trial component on this caller's behalf.
+        let created_by = crate::state::caller_user_context(&*self.engine, ctx);
 
         // The store is reached inside a block of its own, so the guard is released before the
         // runs below await: nothing holds this service's state across an await. The block
@@ -652,6 +655,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // order the children are launched and resolved to its digest once the guard is
         // released.
         let child_images: Vec<Option<String>>;
+        // The trial component each launched job was tracked with, filled inside the store block
+        // and recorded once the guard is released: a component is a resource of its own, so it
+        // leaves the same record a caller's own job's component does.
+        let mut tracked_components: Vec<String> = Vec::new();
         let children: Vec<(crate::state::LaunchedTrainingJob, String)> = {
             let mut store = state.lock();
         // The capacity the request asks for, against the account's published quotas on the
@@ -829,9 +836,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     now,
                 ),
             );
+            // A job a tuning job launches is a training job SageMaker runs, so it is tracked
+            // exactly as a caller's own is: one trial component, named after the job and
+            // sourced at its ARN, recorded through the ONE writer of a job's component.
+            if let Some(component_arn) = store.record_job_trial_component(
+                &region,
+                crate::state::TrackedJob {
+                    kind: crate::state::TRAINING_JOB_TRACKING,
+                    name: &child.request.training_job_name,
+                    arn: child_arn,
+                },
+                child.request.experiment_config.as_ref(),
+                created_by.clone(),
+                now,
+            ) {
+                tracked_components.push(component_arn);
+            }
         }
         children
         };
+
+        // Each component the tracking brought into being is a resource of its own, so it
+        // leaves the same record its job does.
+        for component_arn in &tracked_components {
+            crate::state::record_state_change(Self::NAME, component_arn, ctx);
+        }
 
         // The image detail every read of a launched job reports, read ONCE here through the
         // one writer of it, so a child job reports the image it runs exactly as a job a

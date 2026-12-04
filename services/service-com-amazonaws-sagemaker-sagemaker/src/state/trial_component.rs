@@ -265,21 +265,24 @@ impl ComAmazonawsSagemakerSagemakerState {
             .collect()
     }
 
-    /// Record the trial component SageMaker creates for a job submitted with an
-    /// `ExperimentConfig`, and attach it to the trial that configuration names.
+    /// Record the trial component SageMaker creates for a job it RUNS, and attach it to the
+    /// trial an `ExperimentConfig` named.
     ///
-    /// "Associates a SageMaker job as a trial component with an experiment and trial"
-    /// (`ExperimentConfig`'s own doc): the job does not merely remember the configuration
-    /// — the service creates a component FOR the job, sourced at the job's ARN, so
-    /// `ListTrialComponents(SourceArn=<job-arn>)` reports it and the trial the request
-    /// named holds it. This is the ONE place that writes such a component, so every
-    /// `ExperimentConfig`-carrying create records one the same way.
+    /// SageMaker tracks every job of a kind that has a trial component ([`TrackedJobKind`]):
+    /// it creates ONE component for the job, named [`job_trial_component_name`] after the
+    /// job — the `<job-name>-aws-<kind>-job` component a client finds beside its own runs —
+    /// and sourced at the job's ARN, so `ListTrialComponents(SourceArn=<job-arn>)` reports it.
+    /// That happens for every such job and takes no call of the client's: the component
+    /// exists because the job does. `ExperimentConfig` — "associates a SageMaker job as a
+    /// trial component with an experiment and trial" — does not bring the component into
+    /// being; it decides which TRIAL holds it and what DISPLAY NAME it carries, so a job
+    /// submitted without one still has its component, in no trial. This is the ONE place that
+    /// writes such a component, so every create that runs a tracked job records one alike.
     ///
-    /// The component's name is [`job_trial_component_name`] and its display name is the
-    /// configuration's `TrialComponentDisplayName` when it carries one, following the
-    /// "if a display name isn't specified, the name is displayed" rule the rest of this
-    /// service's entities state. `Status`, `StartTime` and `EndTime` stay ABSENT: they
-    /// report what the job's own run did, which nothing here has measured.
+    /// The display name is the configuration's `TrialComponentDisplayName` when it carries
+    /// one, following the "if a display name isn't specified, the name is displayed" rule the
+    /// rest of this service's entities state. `Status`, `StartTime` and `EndTime` stay ABSENT:
+    /// they report what the job's own run did, which nothing here has measured.
     ///
     /// Answers the ARN of the component this call created, and `None` when it created
     /// none: the component is already there (so a repeated create of the same job name
@@ -294,7 +297,7 @@ impl ComAmazonawsSagemakerSagemakerState {
         &mut self,
         region: &str,
         job: TrackedJob<'_>,
-        config: &crate::ops::types::ExperimentConfig,
+        config: Option<&crate::ops::types::ExperimentConfig>,
         created_by: UserContext,
         now: SystemTime,
     ) -> Option<String> {
@@ -324,8 +327,7 @@ impl ComAmazonawsSagemakerSagemakerState {
                 arn: arn.clone(),
                 region: region.to_string(),
                 display_name: config
-                    .trial_component_display_name
-                    .clone()
+                    .and_then(|config| config.trial_component_display_name.clone())
                     .unwrap_or_else(|| name.clone()),
                 // What the job's run did is not reported here: nothing has measured a
                 // status, a start or an end for it.
@@ -355,8 +357,7 @@ impl ComAmazonawsSagemakerSagemakerState {
         // The trial's own stored key, read before the membership index is written so the
         // two borrows do not overlap.
         let trial_key = config
-            .trial_name
-            .as_deref()
+            .and_then(|config| config.trial_name.as_deref())
             .and_then(|trial_name| self.trial(trial_name))
             .map(|trial| entity_key(&trial.name));
         if let Some(trial_key) = trial_key {

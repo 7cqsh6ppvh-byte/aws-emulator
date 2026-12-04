@@ -500,8 +500,13 @@ async fn a_resting_service_job_reads_every_submitted_member_back_unchanged() {
 }
 
 /// RULE: the capacity a later call publishes is what moves a resting job on — raising the
-/// environment's `capacityLimits` makes the next move of a job that now fits due, while an
+/// environment's `capacityLimits` is the instant the placement of a job that now fits falls
+/// due, so the first read after that call reports it placed, while an
 /// `UpdateServiceEnvironment` that publishes capacity still too small leaves it resting.
+///
+/// The placement is owed AT the publication and not a span later, because the unplaced
+/// `RUNNABLE` the job is released from has been observable for the whole time it rested — as
+/// this row reads it, again and again, before the capacity grows.
 #[tokio::test]
 async fn capacity_published_later_is_what_moves_a_resting_service_job_on() {
     let batch = Batch::new();
@@ -572,7 +577,9 @@ async fn capacity_published_later_is_what_moves_a_resting_service_job_on() {
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 
-    // Enough capacity: the placement is owed again, and a span later it has been made.
+    // Enough capacity: the publication itself is when the placement falls due, so the very
+    // next read reports the job placed — the caller that published the capacity needs no
+    // further wait of its own.
     batch
         .ok(
             "/v1/updateserviceenvironment",
@@ -584,9 +591,9 @@ async fn capacity_published_later_is_what_moves_a_resting_service_job_on() {
         .await;
     let straight_after = described(&batch, "straight after the capacity grows", &job_id).await;
     assert!(
-        !is_placed(&batch, &job_id),
-        "case straight after the capacity grows: the owed placement takes a span, so the \
-         unplaced state is still observable, got {straight_after}"
+        is_placed(&batch, &job_id),
+        "case straight after the capacity grows: the placement is owed at the instant the \
+         capacity was published, got {straight_after}"
     );
     polled_until_placed(&batch, "after the capacity grows", &job_id).await;
 }

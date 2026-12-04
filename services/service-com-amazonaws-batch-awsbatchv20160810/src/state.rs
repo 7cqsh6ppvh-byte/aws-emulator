@@ -3203,8 +3203,15 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
     /// `capacityLimits` (`UpdateServiceEnvironment`), one that gives the queue a different
     /// `serviceEnvironmentOrder` (`UpdateJobQueue`), or one that gives back the capacity another
     /// job of the same environment was holding — is what places it, and its work is then owed to
-    /// the downstream service one [`SERVICE_JOB_DISPATCH_MILLIS`] later, measured from the
-    /// instant the capacity was published rather than from when a reader looked.
+    /// the downstream service AT THAT INSTANT rather than a further span later.
+    ///
+    /// No further span, because the span a clock-owed move is given is what keeps the status it
+    /// moves OUT OF observable, and a resting job has been observable in `RUNNABLE` for the
+    /// whole time it was held there: a reader saw it at the front of its share
+    /// ([`Self::runnable_service_jobs_of_queue`]) for as long as the capacity it asked for was
+    /// taken. So the release itself is the instant the placement falls due — the job it frees
+    /// is dispatched with no re-submission and with nothing further to wait for, which is what
+    /// a caller that freed the capacity and then read the job waiting for it observes.
     pub fn rearm_resting_service_jobs(&mut self, now: i64) {
         let resting: Vec<String> = self
             .service_jobs
@@ -3219,7 +3226,7 @@ impl ComAmazonawsBatchAwsbatchv20160810State {
             .collect();
         for id in resting {
             if let Some(job) = self.service_jobs.get_mut(&id) {
-                job.next_phase_due_at = Some(now + SERVICE_JOB_DISPATCH_MILLIS);
+                job.next_phase_due_at = Some(now);
             }
         }
     }

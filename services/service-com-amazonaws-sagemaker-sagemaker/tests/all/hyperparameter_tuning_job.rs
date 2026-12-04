@@ -1482,3 +1482,60 @@ async fn a_state_changing_call_leaves_one_audit_record() {
         "case {name:?}: the settled transition is recorded exactly once, captured {settles:?}"
     );
 }
+
+/// RULE: a training job a tuning job LAUNCHES is a training job SageMaker runs, so it is
+/// tracked like any other — one trial component of its own, named after that job and sourced
+/// at its ARN, which `ListTrialComponents(SourceArn=…)` reports with no call of the client's
+/// and no `ExperimentConfig` anywhere in the request.
+#[tokio::test]
+async fn every_training_job_a_tuning_job_launches_is_tracked_by_its_own_trial_component() {
+    let emulator = Emulator::new();
+    let name = "tracked-tuning-job";
+    emulator
+        .ok("CreateHyperParameterTuningJob", &valid_body(name))
+        .await;
+
+    // The jobs the tuning job launched, read back through the training-job listing: this
+    // emulator holds no other training job, so every one it reports is one of the children.
+    let listed = emulator.ok("ListTrainingJobs", &json!({})).await;
+    let children: Vec<(String, String)> = listed
+        .get("TrainingJobSummaries")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {name:?}: expected TrainingJobSummaries in {listed}"))
+        .iter()
+        .map(|summary| {
+            (
+                str_field(summary, "TrainingJobName"),
+                str_field(summary, "TrainingJobArn"),
+            )
+        })
+        .collect();
+    assert!(
+        !children.is_empty(),
+        "case {name:?}: the tuning job launches training jobs of its own, got {listed}"
+    );
+
+    // Every one of them, not only the first: the tracking is a property of a launched job and
+    // not of how many the search picked.
+    for (child, child_arn) in &children {
+        let components = emulator
+            .ok("ListTrialComponents", &json!({ "SourceArn": child_arn }))
+            .await;
+        let names: Vec<String> = components
+            .get("TrialComponentSummaries")
+            .and_then(Value::as_array)
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .map(|summary| str_field(summary, "TrialComponentName"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(
+            names,
+            vec![format!("{child}-aws-training-job")],
+            "case {name:?}/{child}: a launched training job has its own component, sourced at \
+             its ARN, got {components}"
+        );
+    }
+}

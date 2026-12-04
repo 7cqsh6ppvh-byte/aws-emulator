@@ -868,57 +868,69 @@ async fn each_resource_type_is_searched_against_its_own_store() {
         .await;
 
     // Rows differ along the resource type, so along the record member each match is
-    // carried in and the member that names it.
-    let cases: Vec<(&str, &str, &str, &str)> = vec![
-        ("Experiment", "Experiment", "ExperimentName", "an-experiment"),
-        ("ExperimentTrial", "Trial", "TrialName", "a-trial"),
+    // carried in and the member that names it. The expected names are every resource of
+    // that type this test stored — which, for a trial component, is the one created through
+    // the API BESIDE the one SageMaker creates for the training job it runs.
+    let cases: Vec<(&str, &str, &str, Vec<&str>)> = vec![
+        (
+            "Experiment",
+            "Experiment",
+            "ExperimentName",
+            vec!["an-experiment"],
+        ),
+        ("ExperimentTrial", "Trial", "TrialName", vec!["a-trial"]),
         (
             "ExperimentTrialComponent",
             "TrialComponent",
             "TrialComponentName",
-            "a-component",
+            vec!["a-component", "a-training-job-aws-training-job"],
         ),
-        ("Endpoint", "Endpoint", "EndpointName", "an-endpoint"),
+        ("Endpoint", "Endpoint", "EndpointName", vec!["an-endpoint"]),
         (
             "ModelPackageGroup",
             "ModelPackageGroup",
             "ModelPackageGroupName",
-            "a-group",
+            vec!["a-group"],
         ),
-        ("Pipeline", "Pipeline", "PipelineName", "a-pipeline"),
+        ("Pipeline", "Pipeline", "PipelineName", vec!["a-pipeline"]),
         (
             "FeatureGroup",
             "FeatureGroup",
             "FeatureGroupName",
-            "a-feature-group",
+            vec!["a-feature-group"],
         ),
         (
             "TrainingJob",
             "TrainingJob",
             "TrainingJobName",
-            "a-training-job",
+            vec!["a-training-job"],
         ),
     ];
 
     for (resource, member, names, expected) in cases {
         let answered = search(&emulator, resource, json!({})).await;
         let records = results(&answered);
+        let mut found: Vec<String> = records
+            .iter()
+            .map(|record| {
+                let record = record.get(member).unwrap_or_else(|| {
+                    panic!("case {resource}: expected a {member} record, got {answered}")
+                });
+                str_field(record, names)
+            })
+            .collect();
+        found.sort();
+        let mut wanted: Vec<String> =
+            expected.iter().map(|name| (*name).to_string()).collect();
+        wanted.sort();
         assert_eq!(
-            records.len(),
-            1,
-            "case {resource}: expected exactly the one stored resource, got {answered}"
-        );
-        let record = records[0]
-            .get(member)
-            .unwrap_or_else(|| panic!("case {resource}: expected a {member} record, got {answered}"));
-        assert_eq!(
-            str_field(record, names),
-            expected,
-            "case {resource}: {names}, got {answered}"
+            found, wanted,
+            "case {resource}: expected exactly the resources of this type this test stored, \
+             got {answered}"
         );
         assert_eq!(
             total_hits(&answered),
-            1,
+            i64::try_from(wanted.len()).unwrap_or_default(),
             "case {resource}: TotalHits, got {answered}"
         );
     }
