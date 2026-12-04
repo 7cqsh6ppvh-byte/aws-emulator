@@ -103,6 +103,13 @@ pub use lineage::*;
 mod data_sources;
 pub use data_sources::*;
 
+/// Notebooks: the record one collaborative document of a project keeps, and the create
+/// request a `clientToken` stands for. A concern of its own, so it lives in its own module
+/// beside this one; everything it declares is re-exported here, so a handler reaches it as
+/// `crate::state::…` like the rest of the store.
+mod notebooks;
+pub use notebooks::*;
+
 /// The span the emulator takes to finish a domain lifecycle step AWS reports as
 /// in-progress (`CREATING` -> `AVAILABLE`, `DELETING` -> gone).
 ///
@@ -439,6 +446,13 @@ pub struct Domain {
     /// listing iterates in one stable order and a pagination token can resume from a key.
     /// Bounded by [`MAX_DATA_SOURCES_PER_DOMAIN`].
     pub data_sources: BTreeMap<String, DataSource>,
+    /// The notebooks created in this domain, keyed by their `NotebookId` — the identifier
+    /// `GetNotebook` addresses one by, which names no project, so the notebooks of every
+    /// project in the domain share one namespace and each record carries the project that
+    /// owns it ([`Notebook::owning_project_id`]). A `BTreeMap` so every listing iterates in
+    /// one stable order and a pagination token can resume from a key. Bounded by
+    /// [`MAX_NOTEBOOKS_PER_DOMAIN`].
+    pub notebooks: BTreeMap<String, Notebook>,
 }
 
 impl Domain {
@@ -2692,6 +2706,7 @@ pub enum IdempotentResource {
     MetadataGenerationRun,
     LineageEvent,
     DataSource,
+    Notebook,
 }
 
 /// The key one remembered `@idempotencyToken` is filed under.
@@ -2797,6 +2812,17 @@ impl IdempotencyKey {
     pub fn data_source(domain_id: &str, token: &str) -> Self {
         Self {
             kind: IdempotentResource::DataSource,
+            domain_id: domain_id.to_string(),
+            token: token.to_string(),
+        }
+    }
+
+    /// The key a `CreateNotebook` token is filed under, scoped the same way: a notebook
+    /// is created IN a domain, so the same token against another domain creates that
+    /// domain's own notebook and leaves this record alone.
+    pub fn notebook(domain_id: &str, token: &str) -> Self {
+        Self {
+            kind: IdempotentResource::Notebook,
             domain_id: domain_id.to_string(),
             token: token.to_string(),
         }
@@ -2943,6 +2969,18 @@ impl ComAmazonawsDatazoneDatazoneState {
             .get(&record.resource_id)
     }
 
+    /// The notebook a `clientToken` already created in `domain_id`, if it is still
+    /// stored. Scoped to the domain the same way a glossary token is.
+    pub fn idempotent_notebook(&self, domain_id: &str, token: &str) -> Option<&Notebook> {
+        let record = self
+            .idempotency
+            .get(&IdempotencyKey::notebook(domain_id, token))?;
+        self.domains
+            .get(domain_id)?
+            .notebooks
+            .get(&record.resource_id)
+    }
+
     /// Whether a remembered token still resolves to something this store holds. One
     /// lookup per level, because the key carries the owning domain.
     fn record_resolves(&self, key: &IdempotencyKey, record: &IdempotencyRecord) -> bool {
@@ -2986,6 +3024,10 @@ impl ComAmazonawsDatazoneDatazoneState {
                 .domains
                 .get(&key.domain_id)
                 .is_some_and(|domain| domain.data_sources.contains_key(&record.resource_id)),
+            IdempotentResource::Notebook => self
+                .domains
+                .get(&key.domain_id)
+                .is_some_and(|domain| domain.notebooks.contains_key(&record.resource_id)),
         }
     }
 
@@ -3693,6 +3735,7 @@ pub enum ResourceKind {
     Subscription,
     MetadataGenerationRun,
     LineageEvent,
+    Notebook,
 }
 
 impl ResourceKind {
@@ -3717,6 +3760,7 @@ impl ResourceKind {
             Self::Subscription => "Subscription",
             Self::MetadataGenerationRun => "Metadata generation run",
             Self::LineageEvent => "Lineage event",
+            Self::Notebook => "Notebook",
         }
     }
 
@@ -3827,6 +3871,18 @@ pub fn not_permitted_or_absent_message(operation: &str) -> String {
         not_permitted_message(operation)
     )
 }
+
+/// The `ConflictException` message DataZone answers a request whose `@idempotencyToken`
+/// already stands for a DIFFERENT request.
+///
+/// An `@idempotencyToken` identifies ONE request, so a repeat carrying a token that is
+/// taken by another request is a second request claiming an identity that is taken, and
+/// the service says only that the two requests are not the same. Recorded behaviour, and
+/// fixed text: nothing the caller sent appears in it, so the answer is the same for every
+/// request it refuses. Shared by every operation that takes such a token
+/// (`PostTimeSeriesDataPoints`, `CreateNotebook`), so the wording cannot drift between
+/// them.
+pub const NOT_FULLY_IDENTICAL_REQUEST_MESSAGE: &str = "Not fully identical request";
 
 /// The `ConflictException` message `CreateDomain` answers when the account already has
 /// a domain with the requested name. The requirement is the 409 refusal and the code;

@@ -373,6 +373,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A data source is created by `CreateDataSource`; a freshly created domain
             // holds none.
             data_sources: std::collections::BTreeMap::new(),
+            // A notebook is created by `CreateNotebook`; a freshly created domain holds
+            // none.
+            notebooks: std::collections::BTreeMap::new(),
             id: id.clone(),
         };
         // The `rootDomainUnitId` this response reports names a unit that exists from

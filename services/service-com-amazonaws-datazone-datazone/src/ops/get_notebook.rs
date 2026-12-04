@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetNotebook
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetNotebook`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetNotebook::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports one notebook of a domain from the STORED record `CreateNotebook` left, so what
+//! this answers is what that create persisted, and a notebook its domain no longer holds
+//! is not found.
+//!
+//! A read: it reports the notebook and writes nothing of its own beyond the lifecycle
+//! steps the clock already owed the store.
 //!
 //! ## Shape of an operation
 //!
@@ -175,18 +173,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetNotebook` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetNotebookErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetNotebook"))
+        use crate::state::{now_ms, ResourceKind};
+        let _ = ctx;
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            GetNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        store.settle_clock(now_ms());
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(GetNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        let notebook = store
+            .live_domain(&input.domain_identifier)
+            .ok_or_else(|| {
+                GetNotebookErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: ResourceKind::Domain.not_found_message(),
+                })
+            })?
+            .notebooks
+            .get(&input.identifier)
+            .ok_or_else(|| {
+                GetNotebookErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                    message: ResourceKind::Notebook.not_found_message(),
+                })
+            })?;
+
+        // Every member is read off the stored record, so this read and the create that
+        // persisted it cannot describe one notebook differently. The members a notebook
+        // only has once something else acts on it stay absent while nothing has: no
+        // compute is attached (`computeId`, `environmentConfiguration`), nobody holds a
+        // lock (`lockedBy`, `lockedAt`, `lockExpiresAt`), nothing has synced it to Git
+        // (`gitMetadata`) and nothing has failed (`error`). Each becomes reportable with
+        // the operation that produces it (`StartNotebookSync`, `UpdateNotebook`), which
+        // are scaffolds with issues of their own.
+        Ok(GetNotebookOutput {
+            id: notebook.id.clone(),
+            domain_id: notebook.domain_id.clone(),
+            owning_project_id: notebook.owning_project_id.clone(),
+            name: notebook.name.clone(),
+            description: notebook.description.clone(),
+            r#type: notebook.notebook_type.clone(),
+            cell_order: notebook.cell_order(),
+            status: notebook.status.clone(),
+            metadata: notebook.metadata_output(),
+            parameters: notebook.parameters_output(),
+            created_at: Some(notebook.created_at()),
+            created_by: Some(notebook.created_by.clone()),
+            updated_at: notebook.updated_at(),
+            updated_by: notebook.updated_by.clone(),
+            locked_by: None,
+            locked_at: None,
+            lock_expires_at: None,
+            compute_id: None,
+            environment_configuration: None,
+            error: None,
+            git_metadata: None,
+        })
     }
 }

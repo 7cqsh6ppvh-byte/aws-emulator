@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateNotebook
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateNotebook`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateNotebook::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints a notebook in a PERSISTED, available domain, owned by a project of that domain,
+//! and stores it there — so `GetNotebook` answers from the stored record and the notebook
+//! disappears with its domain.
+//!
+//! The prerequisites are enforced against the store, not assumed: the domain must exist
+//! and be available, and the owning project must exist in it.
+//!
+//! `clientToken` is the operation's `@idempotencyToken`: a repeat carrying the same token
+//! and the same request answers with the notebook the first call created, while the same
+//! token carrying a DIFFERENT request conflicts with the one that token already stands
+//! for.
+//!
+//! No `NotebookStatus` member is a creation step (smithy_query shape="NotebookStatus"), so
+//! a created notebook is settled at once and owes the clock no transition.
 //!
 //! ## Shape of an operation
 //!
@@ -195,18 +201,226 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateNotebook` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateNotebookErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateNotebook"))
+        use crate::state::{
+            caller_user_id, created_notebook, now_ms, stored_notebook_map, IdempotencyKey,
+            NotebookRequest, ResourceKind, DOMAIN_STATUS_AVAILABLE, MAX_NOTEBOOKS_PER_DOMAIN,
+            NOT_FULLY_IDENTICAL_REQUEST_MESSAGE,
+        };
+        let _ = ctx;
+
+        // `type` targets an enum SHAPE, whose member set the request walk does not check,
+        // so the members the model declares are checked here rather than taken: a type no
+        // notebook can be is bad input, and this operation models `ValidationException`
+        // for exactly that.
+        if let Some(named) = input.r#type.as_deref() {
+            if !NOTEBOOK_TYPE_VALUES.contains(&named) {
+                return Err(CreateNotebookErrorModeled::ValidationException(
+                    ValidationException {
+                        message: format!(
+                            "type must be one of {}",
+                            NOTEBOOK_TYPE_VALUES.join(", ")
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
+        // What this call asks for, read off the request once: the identity its
+        // `clientToken` stands for and the record a create stores.
+        let requested = NotebookRequest {
+            owning_project_id: input.owning_project_identifier.clone(),
+            name: input.name.clone(),
+            description: input.description.clone(),
+            notebook_type: input.r#type.clone(),
+            metadata: stored_notebook_map(input.metadata.clone()),
+            parameters: stored_notebook_map(input.parameters.clone()),
+        };
+
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            CreateNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store is unavailable".to_string(),
+            })
+        })?;
+        let mut store = state.lock();
+        let now = now_ms();
+        store.settle_clock(now);
+
+        // Authorization comes FIRST: a DataZone permission is held on a domain, so a
+        // caller holds none on an identifier this store serves no domain for, and the
+        // request is denied before any resource lookup — the idempotency replay below
+        // included — rather than reported as a miss.
+        if !store.authorizes_domain(&input.domain_identifier) {
+            return Err(CreateNotebookErrorModeled::AccessDeniedException(
+                AccessDeniedException {
+                    message: crate::state::not_permitted_message(Self::NAME),
+                },
+            )
+            .into());
+        }
+
+        // The `@idempotencyToken`: a repeat of the SAME request answers with the notebook
+        // the first one created, so a retry never leaves two behind; the same token
+        // carrying a DIFFERENT request is a second request claiming an identity that is
+        // taken, which conflicts with the notebook the token already stands for.
+        if let Some(token) = input.client_token.as_deref() {
+            if let Some(already) = store.idempotent_notebook(&input.domain_identifier, token) {
+                if !already.records(&requested) {
+                    return Err(CreateNotebookErrorModeled::ConflictException(
+                        ConflictException {
+                            message: NOT_FULLY_IDENTICAL_REQUEST_MESSAGE.to_string(),
+                        },
+                    )
+                    .into());
+                }
+                return Ok(notebook_output(already));
+            }
+        }
+
+        // The check above read this same store under this same lock, so the domain is
+        // there; the status it carries is what decides whether it can take a notebook.
+        let domain = store.domains.get(&input.domain_identifier).ok_or_else(|| {
+            CreateNotebookErrorModeled::InternalServerException(InternalServerException {
+                message: "the DataZone store lost the domain mid-request".to_string(),
+            })
+        })?;
+        // A domain still being created, or already being deleted, cannot take one: the
+        // request conflicts with the domain's current state.
+        if domain.status != DOMAIN_STATUS_AVAILABLE {
+            return Err(CreateNotebookErrorModeled::ConflictException(
+                ConflictException {
+                    message: format!(
+                        "Domain {} is {}, so it cannot accept a notebook",
+                        input.domain_identifier, domain.status
+                    ),
+                },
+            )
+            .into());
+        }
+        // A notebook is a document WITHIN a project of that domain; a project that is not
+        // there cannot own one.
+        if !domain.projects.contains_key(&input.owning_project_identifier) {
+            return Err(CreateNotebookErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: ResourceKind::Project.not_found_message(),
+                },
+            )
+            .into());
+        }
+        // The store is bounded, so a create loop cannot grow the emulator's heap without
+        // limit; the refusal is an error the operation already models.
+        if domain.notebooks.len() >= MAX_NOTEBOOKS_PER_DOMAIN {
+            return Err(
+                CreateNotebookErrorModeled::ServiceQuotaExceededException(
+                    ServiceQuotaExceededException {
+                        message: format!(
+                            "this emulator stores at most {MAX_NOTEBOOKS_PER_DOMAIN} notebooks in one domain"
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        let id = store.mint_id(now);
+        let notebook = created_notebook(
+            id.clone(),
+            input.domain_identifier.clone(),
+            requested,
+            caller_user_id(),
+            input.client_token.clone(),
+            now,
+        );
+
+        // The domain was proved present above, but the lookup is answered rather than
+        // assumed: the response is built from the record that was actually inserted, so a
+        // 201 can never report a notebook this call did not persist.
+        let Some(domain) = store.domains.get_mut(&input.domain_identifier) else {
+            return Err(CreateNotebookErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!(
+                        "Domain {} is no longer in the DataZone store",
+                        input.domain_identifier
+                    ),
+                },
+            )
+            .into());
+        };
+        // `mint_id` never repeats within one process, so this slot is vacant; were it ever
+        // not, inserting would silently replace a stored notebook, so that is refused
+        // loudly instead.
+        if domain.notebooks.contains_key(&id) {
+            return Err(CreateNotebookErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: format!("the minted notebook id {id} is already in use"),
+                },
+            )
+            .into());
+        }
+        domain.notebooks.insert(id.clone(), notebook);
+        // Read back what was stored rather than rendering the value that was inserted: the
+        // response is built from the record this call actually persisted, so a 201 can
+        // never report a notebook the store does not hold.
+        let output = match domain.notebooks.get(&id) {
+            Some(stored) => notebook_output(stored),
+            None => {
+                return Err(CreateNotebookErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: format!("the notebook {id} was not stored"),
+                    },
+                )
+                .into())
+            }
+        };
+        // Recorded AFTER the notebook is stored: the bound this applies releases a token
+        // whose resource is not in the store.
+        if let Some(token) = input.client_token {
+            store.record_idempotency(
+                IdempotencyKey::notebook(&input.domain_identifier, &token),
+                id,
+                now,
+            );
+        }
+        Ok(output)
+    }
+}
+
+/// The stored notebook, as this operation reports it.
+///
+/// Every member is read off the stored record, so the response a retry gets (through the
+/// idempotency token) is the response the first call got, and it describes the same
+/// notebook `GetNotebook` reports.
+///
+/// The members a notebook only has once something else acts on it are absent on a freshly
+/// created one, and a stored record carries none of them: a notebook nobody has opened has
+/// no compute attached (`computeId`) and no environment of one
+/// (`environmentConfiguration`), one nobody is editing is not locked (`lockedBy`,
+/// `lockedAt`, `lockExpiresAt`), one nothing has synced to Git has no `gitMetadata`, and
+/// one whose create succeeded has no `error`. Each becomes reportable with the operation
+/// that produces it (`StartNotebookSync`, `UpdateNotebook`), which are scaffolds with
+/// issues of their own.
+fn notebook_output(notebook: &crate::state::Notebook) -> CreateNotebookOutput {
+    CreateNotebookOutput {
+        id: notebook.id.clone(),
+        domain_id: notebook.domain_id.clone(),
+        owning_project_id: notebook.owning_project_id.clone(),
+        name: notebook.name.clone(),
+        description: notebook.description.clone(),
+        r#type: notebook.notebook_type.clone(),
+        cell_order: notebook.cell_order(),
+        status: notebook.status.clone(),
+        metadata: notebook.metadata_output(),
+        parameters: notebook.parameters_output(),
+        created_at: Some(notebook.created_at()),
+        created_by: Some(notebook.created_by.clone()),
+        updated_at: notebook.updated_at(),
+        updated_by: notebook.updated_by.clone(),
+        locked_by: None,
+        locked_at: None,
+        lock_expires_at: None,
+        compute_id: None,
+        environment_configuration: None,
+        error: None,
+        git_metadata: None,
     }
 }

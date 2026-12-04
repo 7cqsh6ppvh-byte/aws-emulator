@@ -265,14 +265,6 @@ pub fn latest_data_point_forms(
     (!latest.is_empty()).then_some(latest)
 }
 
-/// The `ConflictException` message a post is refused with when its `clientToken` already
-/// stands for a DIFFERENT post.
-///
-/// An `@idempotencyToken` identifies ONE request, so the same token carrying other forms
-/// is a second request claiming an identity that is taken. Recorded behaviour, and fixed
-/// text: nothing the caller sent appears in it.
-pub const NOT_FULLY_IDENTICAL_REQUEST_MESSAGE: &str = "Not fully identical request";
-
 /// The `ResourceNotFoundException` message a time series call is refused with when the
 /// domain holds no entity the request addresses — one never created, or one a delete has
 /// removed.
