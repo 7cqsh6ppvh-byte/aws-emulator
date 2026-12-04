@@ -201,7 +201,7 @@ fn served_apis() -> Vec<(ApiKey, i16, i16)> {
     );
     serve(
         ApiKey::ListOffsets,
-        carried::<ListOffsetsRequest, ListOffsetsResponse>(0, 7),
+        carried_whole::<ListOffsetsRequest, ListOffsetsResponse>(),
     );
     serve(
         ApiKey::Metadata,
@@ -209,7 +209,7 @@ fn served_apis() -> Vec<(ApiKey, i16, i16)> {
     );
     serve(
         ApiKey::FindCoordinator,
-        carried::<FindCoordinatorRequest, FindCoordinatorResponse>(0, 4),
+        carried_whole::<FindCoordinatorRequest, FindCoordinatorResponse>(),
     );
     serve(
         ApiKey::SaslHandshake,
@@ -276,29 +276,33 @@ fn served_apis() -> Vec<(ApiKey, i16, i16)> {
             ::kafka_protocol::messages::TxnOffsetCommitResponse,
         >(0, 3),
     );
+    // The group coordinator's own APIs, each over the WHOLE range it can carry
+    // ([`carried_whole`]): a consuming client drives every one of them, and the one it
+    // sends is the one its own release defines rather than the one this endpoint would
+    // prefer.
     serve(
         ApiKey::JoinGroup,
-        carried::<JoinGroupRequest, ::kafka_protocol::messages::JoinGroupResponse>(0, 7),
+        carried_whole::<JoinGroupRequest, ::kafka_protocol::messages::JoinGroupResponse>(),
     );
     serve(
         ApiKey::SyncGroup,
-        carried::<SyncGroupRequest, ::kafka_protocol::messages::SyncGroupResponse>(0, 5),
+        carried_whole::<SyncGroupRequest, ::kafka_protocol::messages::SyncGroupResponse>(),
     );
     serve(
         ApiKey::Heartbeat,
-        carried::<HeartbeatRequest, ::kafka_protocol::messages::HeartbeatResponse>(0, 4),
+        carried_whole::<HeartbeatRequest, ::kafka_protocol::messages::HeartbeatResponse>(),
     );
     serve(
         ApiKey::LeaveGroup,
-        carried::<LeaveGroupRequest, ::kafka_protocol::messages::LeaveGroupResponse>(0, 4),
+        carried_whole::<LeaveGroupRequest, ::kafka_protocol::messages::LeaveGroupResponse>(),
     );
     serve(
         ApiKey::OffsetCommit,
-        carried::<OffsetCommitRequest, ::kafka_protocol::messages::OffsetCommitResponse>(0, 7),
+        carried_whole::<OffsetCommitRequest, ::kafka_protocol::messages::OffsetCommitResponse>(),
     );
     serve(
         ApiKey::OffsetFetch,
-        carried::<OffsetFetchRequest, ::kafka_protocol::messages::OffsetFetchResponse>(0, 7),
+        carried_whole::<OffsetFetchRequest, ::kafka_protocol::messages::OffsetFetchResponse>(),
     );
     serve(
         ApiKey::CreateTopics,
@@ -370,6 +374,27 @@ fn carried<Request: Message, Response: Message>(min: i16, max: i16) -> Option<(i
     let min = min.max(Request::VERSIONS.min).max(Response::VERSIONS.min);
     let max = max.min(Request::VERSIONS.max).min(Response::VERSIONS.max);
     (min <= max).then_some((min, max))
+}
+
+/// The WHOLE range of one API this endpoint serves: every version both its request and
+/// its response can be carried in, with no ceiling of this endpoint's own
+/// ([`Message::VERSIONS`], which are the API's own message definitions).
+///
+/// What a client sends is not always what it negotiated. Every Apache Kafka client lets
+/// its caller STATE the broker release it is talking to, and a client told one sends, for
+/// each API, the newest version that release defines without reading this endpoint's
+/// advertisement at all. A version this endpoint cannot read is a connection it closes,
+/// which is what Apache Kafka does with one — so an API capped below the newest version
+/// it could answer leaves such a client disconnected on every attempt, with no error code
+/// to report: a consumer whose `OffsetCommit` or `OffsetFetch` is one version above the
+/// ceiling reconnects to its coordinator without end instead of committing or resuming.
+///
+/// So an API whose newer forms this endpoint answers exactly as it answers the older ones
+/// is served over its whole range. The ones whose newer versions carry something else —
+/// a topic named by id, a list of transactions — keep the ceiling their own entry states,
+/// because past it the request no longer says what this endpoint would read from it.
+fn carried_whole<Request: Message, Response: Message>() -> Option<(i16, i16)> {
+    carried::<Request, Response>(0, i16::MAX)
 }
 
 /// WHICH broker one endpoint IS: the cluster whose brokers it serves, the Region that
@@ -848,23 +873,7 @@ impl Broker {
             }
             ApiKey::OffsetFetch => {
                 let request = OffsetFetchRequest::decode(&mut body, api_version).ok()?;
-                // A group nobody has joined has committed nothing, which is what the
-                // protocol's "no committed offset" answers — reading it registers no
-                // group. A refusal is reported in BOTH fields this response can carry one
-                // in, because which of them a client reads is the negotiated version's
-                // ([`groups::refused_offsets`]).
-                let response = match self.group_allowed(
-                    session,
-                    &request.group_id.0.to_string(),
-                    iam_access::ACTION_DESCRIBE_GROUP,
-                ) {
-                    false => groups::refused_offsets(&request, group_authorization_failed()),
-                    true => self
-                        .group(&request.group_id.0, false, |group| {
-                            group.fetch_offsets(&request)
-                        })
-                        .unwrap_or_else(|| groups::uncommitted_offsets(&request)),
-                };
+                let response = self.offset_fetch(&request, session, api_version);
                 self.encode(key, api_version, &header, &response)
             }
             ApiKey::CreateAcls => {
@@ -2286,6 +2295,56 @@ impl Broker {
             .with_node_id(BrokerId(node_id))
             .with_host(StrBytes::from_string(host))
             .with_port(port)
+    }
+
+    /// `OffsetFetch`: the positions each group the request asks about has committed.
+    ///
+    /// Read and answered in the shape the NEGOTIATED version has
+    /// ([`groups::asked_groups`], [`groups::offsets_answer`]): one group named in the
+    /// request's own members up to version 7, and from version 8 on the per-group list,
+    /// which is the only place those versions carry the groups and partitions a client
+    /// asks about — so a client of either reads the positions of what it asked for.
+    ///
+    /// A group nobody has joined has committed nothing, which is what the protocol's "no
+    /// committed offset" answers — reading it registers no group. Reading a group's
+    /// position is a DESCRIBE of that group, so each group of the request is decided
+    /// against its own scope on an IAM-authenticated connection, and a group this
+    /// connection may not describe is refused on its own rather than withholding the
+    /// others.
+    fn offset_fetch(
+        &self,
+        request: &OffsetFetchRequest,
+        session: &Session,
+        api_version: i16,
+    ) -> ::kafka_protocol::messages::OffsetFetchResponse {
+        let answered: Vec<groups::AnsweredGroup> = groups::asked_groups(request, api_version)
+            .into_iter()
+            .map(|asked| {
+                let allowed = self.group_allowed(
+                    session,
+                    &asked.group_id.to_string(),
+                    iam_access::ACTION_DESCRIBE_GROUP,
+                );
+                if !allowed {
+                    return groups::AnsweredGroup {
+                        positions: groups::nothing_committed(asked.partitions.as_deref()),
+                        group_id: asked.group_id,
+                        error_code: group_authorization_failed(),
+                    };
+                }
+                let positions = self
+                    .group(&asked.group_id, false, |group| {
+                        group.committed_positions(asked.partitions.as_deref())
+                    })
+                    .unwrap_or_else(|| groups::nothing_committed(asked.partitions.as_deref()));
+                groups::AnsweredGroup {
+                    positions,
+                    group_id: asked.group_id,
+                    error_code: 0,
+                }
+            })
+            .collect();
+        groups::offsets_answer(&answered, api_version)
     }
 }
 

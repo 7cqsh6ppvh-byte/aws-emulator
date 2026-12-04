@@ -120,33 +120,181 @@ const NO_ERROR: i16 = 0;
 /// code `code` — the shape both answers above are built from, so a refusal names exactly
 /// the partitions a read of the same request would name.
 fn offsets_reported_with(request: &OffsetFetchRequest, code: i16) -> OffsetFetchResponse {
-    let topics = request
-        .topics
-        .as_ref()
-        .map(|topics| {
+    let asked = asked_groups(request, PRE_GROUP_LIST_OFFSET_FETCH);
+    let answered: Vec<AnsweredGroup> = asked
+        .into_iter()
+        .map(|group| AnsweredGroup {
+            positions: nothing_committed(group.partitions.as_deref()),
+            group_id: group.group_id,
+            error_code: code,
+        })
+        .collect();
+    offsets_answer(&answered, PRE_GROUP_LIST_OFFSET_FETCH)
+}
+
+/// The first `OffsetFetch` version that carries the groups it asks about, and their
+/// partitions, in a PER-GROUP LIST instead of in the request's own members (Apache
+/// Kafka's `OffsetFetchRequest`/`OffsetFetchResponse`: `groups` from version 8, where
+/// one request asks about more than one group at a time).
+pub const GROUP_LIST_OFFSET_FETCH: i16 = 8;
+
+/// A version below [`GROUP_LIST_OFFSET_FETCH`], for the reading and the rendering of an
+/// `OffsetFetch` that names ONE group in the request's own members.
+const PRE_GROUP_LIST_OFFSET_FETCH: i16 = GROUP_LIST_OFFSET_FETCH - 1;
+
+/// The most groups one `OffsetFetch` is answered about. CHOSEN as a process-safety
+/// bound, not an Apache Kafka limit: the list comes from the request, so without a
+/// ceiling one frame would size both the work and the response.
+pub const MAX_GROUPS_PER_REQUEST: usize = 64;
+
+/// One group an `OffsetFetch` asks the committed positions of.
+#[derive(Debug, Clone)]
+pub struct AskedGroup {
+    /// The group the positions are asked for.
+    pub group_id: StrBytes,
+    /// The partitions asked about, by topic — `None` when the request names none at all,
+    /// which asks for every partition the group has committed.
+    pub partitions: Option<Vec<(String, Vec<i32>)>>,
+}
+
+/// The positions one group is ANSWERED with: the group it is about, the code the answer
+/// carries (`0` for one that is reported rather than refused), and the committed offset
+/// of each partition reported.
+#[derive(Debug, Clone)]
+pub struct AnsweredGroup {
+    /// See [`AskedGroup::group_id`].
+    pub group_id: StrBytes,
+    /// The refusal this group's answer carries, or `0`.
+    pub error_code: i16,
+    /// The committed offset of each partition, by topic.
+    pub positions: Vec<(String, Vec<(i32, i64)>)>,
+}
+
+/// Which groups one `OffsetFetch` asks about, and which of their partitions, read out of
+/// whichever form the NEGOTIATED version carries it in: the request's own members up to
+/// version 7, and the per-group list from [`GROUP_LIST_OFFSET_FETCH`] on, which is the
+/// only place those versions carry it — a request read in the wrong form names no group
+/// and no partition, so a client of either is answered about what it actually asked.
+#[must_use]
+pub fn asked_groups(request: &OffsetFetchRequest, api_version: i16) -> Vec<AskedGroup> {
+    if api_version >= GROUP_LIST_OFFSET_FETCH {
+        return request
+            .groups
+            .iter()
+            .take(MAX_GROUPS_PER_REQUEST)
+            .map(|group| AskedGroup {
+                group_id: group.group_id.0.clone(),
+                partitions: group.topics.as_ref().map(|topics| {
+                    topics
+                        .iter()
+                        .map(|topic| (topic.name.0.to_string(), topic.partition_indexes.clone()))
+                        .collect()
+                }),
+            })
+            .collect();
+    }
+    vec![AskedGroup {
+        group_id: request.group_id.0.clone(),
+        partitions: request.topics.as_ref().map(|topics| {
             topics
                 .iter()
-                .map(|topic| {
-                    OffsetFetchResponseTopic::default()
-                        .with_name(topic.name.clone())
-                        .with_partitions(
-                            topic
-                                .partition_indexes
+                .map(|topic| (topic.name.0.to_string(), topic.partition_indexes.clone()))
+                .collect()
+        }),
+    }]
+}
+
+/// The positions to report for a group that has committed NOTHING the request asks
+/// about: every partition it named, with no committed offset. A request that named none
+/// reports none, since there is nothing committed to enumerate.
+#[must_use]
+pub fn nothing_committed(asked: Option<&[(String, Vec<i32>)]>) -> Vec<(String, Vec<(i32, i64)>)> {
+    asked
+        .unwrap_or_default()
+        .iter()
+        .map(|(topic, partitions)| {
+            (
+                topic.clone(),
+                partitions
+                    .iter()
+                    .take(MAX_COMMITTED_PARTITIONS_PER_GROUP)
+                    .map(|partition| (*partition, NO_COMMITTED_OFFSET))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The `OffsetFetch` answer for the groups `answered` reports, in the form the NEGOTIATED
+/// version carries: the per-group list from [`GROUP_LIST_OFFSET_FETCH`] on, where each
+/// group carries its own code, and before that the request's own members, which name one
+/// group — so the refusal of that one group is reported both at the top level and on
+/// every partition, since which of the two a client reads is its version's.
+#[must_use]
+pub fn offsets_answer(answered: &[AnsweredGroup], api_version: i16) -> OffsetFetchResponse {
+    if api_version >= GROUP_LIST_OFFSET_FETCH {
+        use ::kafka_protocol::messages::offset_fetch_response::{
+            OffsetFetchResponseGroup, OffsetFetchResponsePartitions, OffsetFetchResponseTopics,
+        };
+
+        return OffsetFetchResponse::default().with_groups(
+            answered
+                .iter()
+                .map(|group| {
+                    OffsetFetchResponseGroup::default()
+                        .with_group_id(::kafka_protocol::messages::GroupId(group.group_id.clone()))
+                        .with_error_code(group.error_code)
+                        .with_topics(
+                            group
+                                .positions
                                 .iter()
-                                .take(MAX_COMMITTED_PARTITIONS_PER_GROUP)
-                                .map(|partition| {
-                                    OffsetFetchResponsePartition::default()
-                                        .with_partition_index(*partition)
-                                        .with_committed_offset(NO_COMMITTED_OFFSET)
-                                        .with_error_code(code)
+                                .map(|(topic, partitions)| {
+                                    OffsetFetchResponseTopics::default()
+                                        .with_name(TopicName(StrBytes::from_string(topic.clone())))
+                                        .with_partitions(
+                                            partitions
+                                                .iter()
+                                                .map(|(partition, committed)| {
+                                                    OffsetFetchResponsePartitions::default()
+                                                        .with_partition_index(*partition)
+                                                        .with_committed_offset(*committed)
+                                                        .with_error_code(group.error_code)
+                                                })
+                                                .collect(),
+                                        )
                                 })
                                 .collect(),
                         )
                 })
-                .collect()
-        })
-        .unwrap_or_default();
-    OffsetFetchResponse::default().with_topics(topics)
+                .collect(),
+        );
+    }
+    let Some(group) = answered.first() else {
+        return OffsetFetchResponse::default();
+    };
+    OffsetFetchResponse::default()
+        .with_error_code(group.error_code)
+        .with_topics(
+            group
+                .positions
+                .iter()
+                .map(|(topic, partitions)| {
+                    OffsetFetchResponseTopic::default()
+                        .with_name(TopicName(StrBytes::from_string(topic.clone())))
+                        .with_partitions(
+                            partitions
+                                .iter()
+                                .map(|(partition, committed)| {
+                                    OffsetFetchResponsePartition::default()
+                                        .with_partition_index(*partition)
+                                        .with_committed_offset(*committed)
+                                        .with_error_code(group.error_code)
+                                })
+                                .collect(),
+                        )
+                })
+                .collect(),
+        )
 }
 
 /// Where one group is in the protocol: what a call about it is answered depends on it,
@@ -790,17 +938,38 @@ impl ConsumerGroup {
     /// `OffsetFetch`: the offsets the group committed for the partitions the request
     /// names, or for every partition it has committed when it names none — at most
     /// [`MAX_COMMITTED_PARTITIONS_PER_GROUP`] of them, which is what the group can hold.
+    ///
+    /// The answer for a request that names ONE group in its own members, which is the
+    /// form every version below [`GROUP_LIST_OFFSET_FETCH`] carries; a client on a newer
+    /// version is answered the same positions in its own form
+    /// ([`Self::committed_positions`] and [`offsets_answer`]).
     pub fn fetch_offsets(&self, request: &OffsetFetchRequest) -> OffsetFetchResponse {
-        let wanted: Vec<(String, Vec<i32>)> = match request.topics.as_ref() {
-            Some(topics) => topics
-                .iter()
-                .map(|topic| {
-                    (
-                        topic.name.0.to_string(),
-                        topic.partition_indexes.clone(),
-                    )
-                })
-                .collect(),
+        let asked = asked_groups(request, PRE_GROUP_LIST_OFFSET_FETCH);
+        let answered: Vec<AnsweredGroup> = asked
+            .into_iter()
+            .map(|group| AnsweredGroup {
+                positions: self.committed_positions(group.partitions.as_deref()),
+                group_id: group.group_id,
+                error_code: NO_ERROR,
+            })
+            .collect();
+        offsets_answer(&answered, PRE_GROUP_LIST_OFFSET_FETCH)
+    }
+
+    /// The offsets the group has committed for the partitions `asked` names, or for every
+    /// partition it has committed when `asked` is `None` — at most
+    /// [`MAX_COMMITTED_PARTITIONS_PER_GROUP`] per topic, which is what the group can hold.
+    ///
+    /// The one reading of a group's committed positions, which every form of the
+    /// `OffsetFetch` answer is rendered from ([`offsets_answer`]), so two clients on two
+    /// versions of the API cannot be told two different positions.
+    #[must_use]
+    pub fn committed_positions(
+        &self,
+        asked: Option<&[(String, Vec<i32>)]>,
+    ) -> Vec<(String, Vec<(i32, i64)>)> {
+        let wanted: Vec<(String, Vec<i32>)> = match asked {
+            Some(topics) => topics.to_vec(),
             None => {
                 let mut every: BTreeMap<String, Vec<i32>> = BTreeMap::new();
                 for (topic, partition) in self.offsets.keys() {
@@ -809,7 +978,7 @@ impl ConsumerGroup {
                 every.into_iter().collect()
             }
         };
-        let topics = wanted
+        wanted
             .into_iter()
             .map(|(name, partitions)| {
                 let reported = partitions
@@ -821,17 +990,12 @@ impl ConsumerGroup {
                             .get(&(name.clone(), partition))
                             .copied()
                             .unwrap_or(NO_COMMITTED_OFFSET);
-                        OffsetFetchResponsePartition::default()
-                            .with_partition_index(partition)
-                            .with_committed_offset(committed)
+                        (partition, committed)
                     })
                     .collect();
-                OffsetFetchResponseTopic::default()
-                    .with_name(TopicName(StrBytes::from_string(name)))
-                    .with_partitions(reported)
+                (name, reported)
             })
-            .collect();
-        OffsetFetchResponse::default().with_topics(topics)
+            .collect()
     }
 
     /// Store the offset `offset` as the group's committed position in one partition at `now`,

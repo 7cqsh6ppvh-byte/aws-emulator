@@ -3712,13 +3712,29 @@ async fn call_at(
                 .map(drop)
         }
         ApiKey::OffsetFetch => {
-            let request = wire::OffsetFetchRequest::default()
-                .with_group_id(group.clone())
-                .with_topics(Some(vec![
-                    wire::offset_fetch_request::OffsetFetchRequestTopic::default()
-                        .with_name(topic_name.clone())
-                        .with_partition_indexes(vec![0]),
-                ]));
+            // From version 8 on a client carries the groups and partitions it asks about
+            // in the per-group list, which is the only place those versions have for them
+            // — so the request is built in the form the swept version carries.
+            let request = match version
+                >= ::service_com_amazonaws_kafka_kafka::state::broker_plane::groups::GROUP_LIST_OFFSET_FETCH
+            {
+                true => wire::OffsetFetchRequest::default().with_groups(vec![
+                    wire::offset_fetch_request::OffsetFetchRequestGroup::default()
+                        .with_group_id(group.clone())
+                        .with_topics(Some(vec![
+                            wire::offset_fetch_request::OffsetFetchRequestTopics::default()
+                                .with_name(topic_name.clone())
+                                .with_partition_indexes(vec![0]),
+                        ])),
+                ]),
+                false => wire::OffsetFetchRequest::default()
+                    .with_group_id(group.clone())
+                    .with_topics(Some(vec![
+                        wire::offset_fetch_request::OffsetFetchRequestTopic::default()
+                            .with_name(topic_name.clone())
+                            .with_partition_indexes(vec![0]),
+                    ])),
+            };
             client
                 .exchange::<_, wire::OffsetFetchResponse>(key, version, &request)
                 .await

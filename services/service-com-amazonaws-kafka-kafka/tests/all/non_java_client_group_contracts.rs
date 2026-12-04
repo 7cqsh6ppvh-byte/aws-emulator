@@ -45,7 +45,8 @@ use ::kafka_protocol::messages::{
     leave_group_request::MemberIdentity,
     list_offsets_request::{ListOffsetsPartition, ListOffsetsTopic},
     offset_commit_request::{OffsetCommitRequestPartition, OffsetCommitRequestTopic},
-    offset_fetch_request::OffsetFetchRequestTopic,
+    offset_fetch_request::{OffsetFetchRequestGroup, OffsetFetchRequestTopic,
+        OffsetFetchRequestTopics},
     produce_request::{PartitionProduceData, TopicProduceData},
     fetch_request::{FetchPartition, FetchTopic},
     sync_group_request::SyncGroupRequestAssignment,
@@ -100,6 +101,13 @@ const NO_COMMITTED_OFFSET: i64 = -1;
 /// Kafka's `OffsetFetchResponse`: the `ErrorCode` field is `2+`). Below it a refusal of the
 /// whole request is reported on each partition the request named.
 const OFFSET_FETCH_TOP_LEVEL_ERROR_FROM: i16 = 2;
+
+/// The version of `OffsetFetch` that first carries the groups it asks about, and answers
+/// about, in a PER-GROUP LIST (Apache Kafka's `OffsetFetchRequest`/`OffsetFetchResponse`:
+/// the `Groups` field is `8+`, where one request asks about more than one group). From
+/// there on a group's refusal is the group entry's own, which is where a client of those
+/// versions reads it.
+const OFFSET_FETCH_PER_GROUP_FROM: i16 = 8;
 
 /// The `kafka-cluster` actions a policy below grants.
 pub(crate) const CONNECT: &str = "kafka-cluster:Connect";
@@ -300,29 +308,26 @@ async fn a_group_refusal_is_reported_in_the_field_the_negotiated_version_carries
             let version =
                 negotiated.version::<OffsetFetchRequest, OffsetFetchResponse>(&probe, ApiKey::OffsetFetch);
             let fetched = fetch_committed(&mut client, &negotiated, &probe, group).await;
-            let partition = fetched
-                .topics
-                .first()
-                .and_then(|topic| topic.partitions.first())
-                .unwrap_or_else(|| panic!("case {probe:?}: OffsetFetch reported no partition"));
+            let read = reported(&fetched, version, &probe);
             assert_eq!(
-                partition.error_code, *offsets,
+                read.partition, *offsets,
                 "case {probe:?}: expected OffsetFetch v{version} to report {offsets} on the \
                  partition it was asked about, got {}",
-                partition.error_code
+                read.partition
             );
-            // And from the version that HAS a top-level error code, there too — while a
-            // version that has none reports it on the partition alone, which is the field
-            // it does carry.
-            let expected_top_level = match version >= OFFSET_FETCH_TOP_LEVEL_ERROR_FROM {
+            // And from the version that HAS a code for the whole answer, there too — the
+            // response's own up to version 7 and the group entry's from version 8 on, while
+            // a version that has neither reports it on the partition alone, which is the
+            // field it does carry.
+            let expected_whole = match version >= OFFSET_FETCH_TOP_LEVEL_ERROR_FROM {
                 true => *offsets,
                 false => 0,
             };
             assert_eq!(
-                fetched.error_code, expected_top_level,
-                "case {probe:?}: expected OffsetFetch v{version} to report {expected_top_level} \
-                 at the top level, got {}",
-                fetched.error_code
+                read.whole, expected_whole,
+                "case {probe:?}: expected OffsetFetch v{version} to report {expected_whole} for \
+                 the whole answer, got {}",
+                read.whole
             );
         }
 
@@ -1350,7 +1355,8 @@ async fn commit_offset(
         .unwrap_or_else(|| panic!("case {case:?}: OffsetCommit v{version} reported no partition"))
 }
 
-/// `OffsetFetch` for the suite's partition, as the coordinator answers it.
+/// `OffsetFetch` for the suite's partition, as the coordinator answers it — asked in
+/// whichever form the negotiated version carries its groups in.
 async fn fetch_committed(
     client: &mut Client,
     negotiated: &Negotiated,
@@ -1359,18 +1365,68 @@ async fn fetch_committed(
 ) -> OffsetFetchResponse {
     let version =
         negotiated.version::<OffsetFetchRequest, OffsetFetchResponse>(case, ApiKey::OffsetFetch);
-    client
-        .call(
-            case,
-            ApiKey::OffsetFetch,
-            version,
-            &OffsetFetchRequest::default()
-                .with_group_id(GroupId(StrBytes::from_string(group.to_string())))
-                .with_topics(Some(vec![OffsetFetchRequestTopic::default()
+    let group_id = GroupId(StrBytes::from_string(group.to_string()));
+    let request = match version >= OFFSET_FETCH_PER_GROUP_FROM {
+        true => OffsetFetchRequest::default().with_groups(vec![
+            OffsetFetchRequestGroup::default()
+                .with_group_id(group_id)
+                .with_topics(Some(vec![OffsetFetchRequestTopics::default()
                     .with_name(TopicName(StrBytes::from_static_str(TOPIC)))
                     .with_partition_indexes(vec![PARTITION])])),
-        )
+        ]),
+        false => OffsetFetchRequest::default()
+            .with_group_id(group_id)
+            .with_topics(Some(vec![OffsetFetchRequestTopic::default()
+                .with_name(TopicName(StrBytes::from_static_str(TOPIC)))
+                .with_partition_indexes(vec![PARTITION])])),
+    };
+    client
+        .call(case, ApiKey::OffsetFetch, version, &request)
         .await
+}
+
+/// What one `OffsetFetch` answer says about the group it was asked about, read out of the
+/// fields the negotiated version HAS: the code the whole answer for that group carries
+/// (the response's own up to version 7, and the group entry's from
+/// [`OFFSET_FETCH_PER_GROUP_FROM`] on), the code on the partition the request named, and
+/// the offset reported for it.
+struct Reported {
+    whole: i16,
+    partition: i16,
+    committed: i64,
+}
+
+/// See [`Reported`]: one reading of the answer, so every row of this suite reads the same
+/// fields of the same version.
+fn reported(answered: &OffsetFetchResponse, version: i16, case: &str) -> Reported {
+    if version >= OFFSET_FETCH_PER_GROUP_FROM {
+        let group = answered
+            .groups
+            .first()
+            .unwrap_or_else(|| panic!("case {case:?}: OffsetFetch v{version} answered no group"));
+        let partition = group
+            .topics
+            .first()
+            .and_then(|topic| topic.partitions.first())
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: OffsetFetch v{version} reported no partition")
+            });
+        return Reported {
+            whole: group.error_code,
+            partition: partition.error_code,
+            committed: partition.committed_offset,
+        };
+    }
+    let partition = answered
+        .topics
+        .first()
+        .and_then(|topic| topic.partitions.first())
+        .unwrap_or_else(|| panic!("case {case:?}: OffsetFetch v{version} reported no partition"));
+    Reported {
+        whole: answered.error_code,
+        partition: partition.error_code,
+        committed: partition.committed_offset,
+    }
 }
 
 /// The committed next-offset the coordinator holds for `group` in the suite's partition.
@@ -1380,22 +1436,19 @@ async fn committed_offset(
     case: &str,
     group: &str,
 ) -> i64 {
+    let version =
+        negotiated.version::<OffsetFetchRequest, OffsetFetchResponse>(case, ApiKey::OffsetFetch);
     let answered = fetch_committed(client, negotiated, case, group).await;
+    let read = reported(&answered, version, case);
     assert_eq!(
-        answered.error_code, 0,
+        read.whole, 0,
         "case {case:?}: OffsetFetch must be answered, got error {}",
-        answered.error_code
+        read.whole
     );
-    let partition = answered
-        .topics
-        .first()
-        .and_then(|topic| topic.partitions.first())
-        .unwrap_or_else(|| panic!("case {case:?}: OffsetFetch reported no partition"))
-        .clone();
     assert_eq!(
-        partition.error_code, 0,
+        read.partition, 0,
         "case {case:?}: OffsetFetch must report the partition, got error {}",
-        partition.error_code
+        read.partition
     );
-    partition.committed_offset
+    read.committed
 }
