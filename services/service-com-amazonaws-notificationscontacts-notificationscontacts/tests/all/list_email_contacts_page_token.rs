@@ -402,6 +402,90 @@ async fn an_issued_token_is_the_issuing_stores_own_authenticated_cursor() {
 }
 
 #[tokio::test]
+async fn a_token_names_the_last_arn_its_page_reported_and_the_next_page_starts_beyond_it() {
+    // The rule: the position a `nextToken` carries is where the page that CUT it stopped
+    // — the last ARN that page reported — and the next call reports only the contacts
+    // strictly beyond that position, so the walk reports every contact exactly once and
+    // no contact is dropped at a page boundary.
+    //
+    // Rows differ along where the cuts fall: at every contact (page size 1), at a size
+    // that divides the total exactly, at one that leaves a short last page, at one
+    // larger than the remainder, and at the modelled maximum, which cuts nothing.
+    let cases: Vec<(&str, usize, i32)> = vec![
+        ("three contacts, page size 1", 3, 1),
+        ("four contacts, page size 2, dividing the total", 4, 2),
+        ("five contacts, page size 2, a short last page", 5, 2),
+        ("six contacts, page size 4", 6, 4),
+        ("two contacts, page size at the modelled maximum", 2, 100),
+    ];
+
+    for (case, total, page_size) in cases {
+        let em = emulator();
+        let arns = stock(&em, total).await;
+        let key = store_key(&em);
+
+        let mut walked: Vec<String> = Vec::new();
+        // The token the previous page cut, beside the position it names.
+        let mut carried: Option<(String, String)> = None;
+        // A page reports at least one contact, so a walk of `total` contacts takes at
+        // most `total` pages; the extra turn is what proves it stops on its own.
+        for _ in 0..=total {
+            let query = match &carried {
+                Some((token, _)) => format!("maxResults={page_size}&nextToken={token}"),
+                None => format!("maxResults={page_size}"),
+            };
+            let (reported, cut) = page(&em, case, &query).await;
+            let first = reported.first().cloned().unwrap_or_else(|| {
+                panic!("case {case:?}: a page the walk reached must report contacts")
+            });
+            if let Some((token, position)) = &carried {
+                // Strictly beyond the position the token names: the contact the store
+                // holds immediately after it, never the one the token names itself.
+                let expected = arns.iter().find(|arn| *arn > position);
+                assert_eq!(
+                    Some(&first),
+                    expected,
+                    "case {case:?}: the page resumed from {token:?} must start at the \
+                     contact immediately beyond the position it names ({position:?}), \
+                     expected {expected:?}, got {first:?}"
+                );
+            }
+            walked.extend(reported.iter().cloned());
+
+            let Some(token) = cut else {
+                carried = None;
+                break;
+            };
+            let stopped_at = reported
+                .last()
+                .cloned()
+                .unwrap_or_else(|| panic!("case {case:?}: the page reported contacts"));
+            let bytes = hex::decode(&token).unwrap_or_else(|error| {
+                panic!("case {case:?}: an issued token is hex, got {token:?} ({error})")
+            });
+            let named = key.cursor_of(&bytes);
+            assert_eq!(
+                named.as_deref(),
+                Some(stopped_at.as_str()),
+                "case {case:?}: the token a page cuts must name the LAST arn that page \
+                 reported, expected {stopped_at:?}, got {named:?}"
+            );
+            carried = Some((token, stopped_at));
+        }
+
+        assert!(
+            carried.is_none(),
+            "case {case:?}: the walk must terminate, still holding {carried:?}"
+        );
+        assert_eq!(
+            walked, arns,
+            "case {case:?}: resuming beyond each token's position must report every \
+             contact exactly once, in walk order, got {walked:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_token_this_listing_issued_resumes_even_after_its_contact_is_deleted() {
     // A token names a POSITION, not a record, so deleting the contact it names does not
     // turn an issued token into one this listing never issued: the next page is still

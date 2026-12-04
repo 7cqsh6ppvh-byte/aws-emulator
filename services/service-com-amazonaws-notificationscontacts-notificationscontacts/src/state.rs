@@ -6,8 +6,9 @@
 //! exactly once, keyed by its own ARN — the value `CreateEmailContact` hands back and
 //! every other operation takes as its `@httpLabel` — so each operation reads and
 //! writes the one record. The map is ordered, which is what lets
-//! `ListEmailContacts` walk a stable total order and name the next page's first ARN
-//! in its opaque `nextToken`.
+//! `ListEmailContacts` walk a stable total order and name, in its opaque `nextToken`,
+//! the position the page that cut it STOPPED at — the last ARN that page reported, which
+//! the next page resumes strictly beyond.
 //!
 //! The tags a create stores live on the record, so the
 //! `TagResource`/`UntagResource`/`ListTagsForResource` slice reads and writes the
@@ -586,7 +587,8 @@ impl EmailContactRecord {
 #[derive(Debug, Default)]
 pub struct ComAmazonawsNotificationscontactsNotificationscontactsState {
     /// Every email contact, keyed by its ARN. A `BTreeMap` so `ListEmailContacts`
-    /// walks a stable, total order and a page token can name the next ARN.
+    /// walks a stable, total order and a page token can name the last ARN the page that
+    /// cut it reported, the position the next page resumes strictly beyond.
     pub contacts: BTreeMap<String, EmailContactRecord>,
     /// Mixed into each generated id and activation code so two calls in the same
     /// nanosecond differ.
