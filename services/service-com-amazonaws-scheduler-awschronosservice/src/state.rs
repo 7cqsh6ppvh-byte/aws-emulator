@@ -34,6 +34,11 @@
 //! `Target$Input`'s service maximum, which the model does not state — is
 //! [`target_input`].
 //!
+//! The resolution the instants this service reads off the host clock are REPORTED at —
+//! the millisecond a schedule's and a group's timestamp members carry on the wire — is
+//! [`reported_timestamps`], whose [`to_wire_timestamp`] every reader of one of those
+//! members goes through.
+//!
 //! What a client can see of the invocations a store has MADE, beside the effect each
 //! had on its target — the counts EventBridge Scheduler publishes about its own
 //! deliveries, their failures and their dead-letter route — is [`schedule_metrics`].
@@ -55,6 +60,7 @@ mod ecs_target;
 mod event_bridge_target;
 mod kms_key;
 mod occurrence;
+mod reported_timestamps;
 mod sagemaker_pipeline;
 mod schedule_definition;
 mod server_defaults;
@@ -76,6 +82,7 @@ pub(crate) use event_bridge_target::unapplied_source_violations;
 pub use invocation::{drive_invocation_clock, Invocations};
 pub use kms_key::{kms_key_refusal, kms_key_violation};
 pub use occurrence::Occurrences;
+pub use reported_timestamps::to_wire_timestamp;
 pub use schedule_definition::*;
 pub use schedule_metrics::ScheduleMetrics;
 pub use server_defaults::{
@@ -307,7 +314,8 @@ pub fn tag_keys_after<'a>(held: &'a [Tag], incoming: &'a [Tag]) -> BTreeSet<&'a 
 /// service holds it ([`to_millisecond_precision`]), so a `GetSchedule` hands back
 /// the instant `CreateSchedule` was given;
 /// `creation_date`/`last_modification_date` are server clock readings, so they
-/// are `SystemTime` and can be compared.
+/// are `SystemTime` and can be compared; a reader reports them at the resolution
+/// this service serves ([`to_wire_timestamp`]).
 #[derive(Debug, Clone)]
 pub struct ScheduleRecord {
     pub name: String,
@@ -622,11 +630,6 @@ pub fn effective_group_name(group_name: Option<&str>) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or(DEFAULT_SCHEDULE_GROUP)
         .to_string()
-}
-
-/// A server clock reading as the wire `DateTime` the timestamp members carry.
-pub fn to_wire_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
-    ::aws_smithy_types::DateTime::from(at)
 }
 
 /// The IAM service principal EventBridge Scheduler assumes a schedule's

@@ -549,6 +549,12 @@ const NANOS_PER_SECOND: u32 = 1_000_000_000;
 /// was accepted. That error is a fraction of a microsecond — orders of magnitude
 /// below the millisecond the instant is held at — so the nearest millisecond is the
 /// one the request stated.
+///
+/// This is the rule for an instant a REQUEST stated. An instant the service read off
+/// its own CLOCK makes no such transit, so it is reported by
+/// [`super::to_wire_timestamp`], which takes the millisecond the
+/// reading falls in: the two kinds of instant reach the same resolution, and which of
+/// the two a value is decides which of these it goes through.
 pub fn to_millisecond_precision(at: DateTime) -> DateTime {
     let whole_milliseconds = at
         .subsec_nanos()
