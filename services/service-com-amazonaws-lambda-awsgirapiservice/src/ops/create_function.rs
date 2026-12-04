@@ -652,6 +652,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(message));
         }
 
+        // Configuring that key also makes Lambda take a GRANT on it, which a key whose own key
+        // state admits no operation on the key could not serve: such a request is refused here
+        // too, before anything is stored, and relays the key service's answer the same way (see
+        // [`crate::state::unusable_environment_key_refusal`], including why a DISABLED key is
+        // configurable and has its invocations refused instead).
+        if let Some(message) = crate::state::unusable_environment_key_refusal(
+            ctx.callback(),
+            &region,
+            input.kms_key_arn.as_deref(),
+        )
+        .await
+        {
+            return Err(invalid_parameter(message));
+        }
+
         // "Environment variables that are accessible from function code during execution",
         // under the same quota every operation that accepts a set of them applies. Read ONCE
         // here, so the encryption below and the record built further down hold the same set;
@@ -692,6 +707,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // [`crate::state::unsymmetric_durable_key_refusal`], including every answer that
         // establishes nothing about the key and refuses nothing).
         if let Some(message) = crate::state::unsymmetric_durable_key_refusal(
+            &*self.engine,
+            &region,
+            durable_key.as_deref(),
+        ) {
+            return Err(invalid_parameter(message));
+        }
+
+        // Stating that configuration PERFORMS the wrap, so the key also has to be one the key
+        // service reports as able to serve a cryptographic operation right now: a disabled key,
+        // and a key awaiting deletion, are keys the payload could not be sealed under at this
+        // moment and the function is never created (see
+        // [`crate::state::unusable_durable_key_refusal`]).
+        if let Some(message) = crate::state::unusable_durable_key_refusal(
             &*self.engine,
             &region,
             durable_key.as_deref(),

@@ -399,6 +399,68 @@ pub async fn absent_environment_key_refusal(
     Some(report_message(ENCRYPT_NOT_FOUND_MESSAGE, &answer))
 }
 
+/// The sentence a request that CONFIGURES a function's environment key is refused with when
+/// the key's own key state admits nothing Lambda has to do to the key to configure it.
+///
+/// Configuring the key makes Lambda take a GRANT on it — the permission it later decrypts the
+/// variables with — and the operation Lambda could not perform is what AWS names in this
+/// refusal, before relaying the key service's own answer.
+/// The sentence a request that CONFIGURES a function's environment key is refused with when
+/// the key's own key state admits nothing Lambda has to do to the key to configure it.
+///
+/// Configuring the key makes Lambda take a GRANT on it — the permission it later decrypts the
+/// variables with — and the operation Lambda could not perform is what AWS names in this
+/// refusal, before relaying the key service's own answer.
+const CONFIGURE_GRANT_MESSAGE: &str = "Lambda was unable to configure your environment \
+                                       variables because the KMS key is invalid for \
+                                       CreateGrant. Please check your KMS key settings.";
+
+/// Why a request that configures `kms_key_arn` as a function's environment key cannot be
+/// applied because of the STATE that key is in, or `None` when its state says nothing against
+/// it.
+///
+/// Configuring the key is itself work on the key: Lambda takes a grant on it, which is a KEY
+/// MANAGEMENT operation rather than a cryptographic one. Which operations a key admits is
+/// decided by its key state, and the two divide:
+///
+/// * a DISABLED key still admits the management of the key — so configuring it is served, and
+///   it is the cryptographic use of it that is refused, at the invocation
+///   ([`environment_key_fault`]) and at the read of the variables
+///   ([`report_environment_key_fault`]). That is what makes enabling the key restore the
+///   function with nothing else to do.
+/// * a key whose state is one of those a key passes THROUGH, or ends in — being created,
+///   awaiting imported key material, awaiting deletion, unavailable — admits neither, so the
+///   grant Lambda needs could not be taken and the request is refused before anything is
+///   written, with the function left exactly as it was. This is the class the key service
+///   states as [`KMS_INVALID_STATE_CODE`], the one reading of its answer every key member of
+///   this service shares ([`relayed_key_answer`]).
+///
+/// An answer that establishes nothing about the key — the key service is not mounted beside
+/// this one, it was not reached, it refused the question, or it holds no record of the key
+/// (which is [`absent_environment_key_refusal`]'s own refusal) — refuses nothing.
+pub async fn unusable_environment_key_refusal(
+    callback: &smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    kms_key_arn: Option<&str>,
+) -> Option<String> {
+    // `KMSKeyArn`'s own pattern admits the empty string, which names no key and asks for
+    // none ([`named_key`]).
+    let key_arn = named_key(kms_key_arn)?;
+    // Boxed for the reason [`environment_key_fault`] states.
+    let answer = Box::pin(relayed_key_answer(callback, region, key_arn)).await?;
+    if !matches!(answer.class, FaultClass::InvalidState) {
+        return None;
+    }
+    // Lambda states its own sentence for the key management it could not perform and then
+    // RELAYS the key service's answer, with the class and that service's sentence run
+    // together exactly as AWS words this refusal — and with no envelope of one call's own,
+    // because what is stated is the configuration this call could not apply.
+    Some(format!(
+        "{CONFIGURE_GRANT_MESSAGE}{clause}",
+        clause = relay_clause(&answer, "")
+    ))
+}
+
 /// The encryption algorithm Lambda's own encryption of a function's environment variables
 /// is performed under: the DEFAULT one, which is the only algorithm a request that names
 /// none encrypts with ("This parameter is required only for asymmetric KMS keys. The default
@@ -680,6 +742,28 @@ pub async fn durable_data_key_fault(
         answer.class,
         report_message(durable_data_sentence(answer.class), &answer),
     ))
+}
+
+/// The refusal a read of a durable execution's DATA gets when the authorities over the key
+/// that data is encrypted under withhold the decrypt from the CALLER of the read.
+///
+/// The three readings this service makes of a key are deliberately separate: what the key IS
+/// ([`super::super::durable_config_key`]), what STATE it is in ([`durable_data_key_fault`]),
+/// and whether the authorities in force let this caller use it — which is the key service's
+/// own decision over the key's policy, the caller's identity-based policies and the grants on
+/// the key ([`super::super::durable_config_key::durable_data_decrypt_denial`]). `reason` is
+/// the sentence that decision came back with, which this refusal RELAYS inside Lambda's own
+/// sentence for the data it could not access, in the form every control-plane statement of
+/// this failure takes ([`report_message`]).
+#[must_use]
+pub fn durable_data_access_denial(reason: &str) -> EnvironmentKeyFault {
+    let class = FaultClass::AccessDenied;
+    let answer = RelayedKeyAnswer {
+        class,
+        code: default_code(class).to_string(),
+        reason: Some(reason.to_string()),
+    };
+    key_fault(class, report_message(durable_data_sentence(class), &answer))
 }
 
 /// Whether `error` is the key service saying this caller may not use the key.

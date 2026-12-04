@@ -403,10 +403,50 @@ def _interval_after(strategy, attempt):
     return seconds if seconds > 0.0 else 0.0
 
 
+def _typed(value):
+    """`value` as ONE node of the durable SDK's typed-value form.
+
+    A step's result travels through the execution's history, where it is read back by a client
+    or by the SDK itself, so the SDK writes it as a tree of TYPED nodes rather than as plain
+    JSON: each node is `{"t": <tag>, "v": <value>}`, where the tag says what the value is and a
+    container's value carries typed nodes of its own. A reader that walks `t`/`v` therefore
+    recovers the value the handler returned with its types intact, which plain JSON cannot say
+    (a mapping of strings and a mapping of numbers read the same).
+
+    The tags are the SDK's own: `m` a mapping, keyed by its own keys as text; `l` a sequence;
+    `s` text; `i` a whole number; `d` a number with a fraction; `b` a boolean; `n` nothing;
+    `y` bytes, which JSON carries no form for, as base64 text. Booleans are weighed before
+    whole numbers, because a Python boolean IS one.
+    """
+    if value is None:
+        return {"t": "n", "v": None}
+    if isinstance(value, bool):
+        return {"t": "b", "v": value}
+    if isinstance(value, int):
+        return {"t": "i", "v": value}
+    if isinstance(value, float):
+        return {"t": "d", "v": value}
+    if isinstance(value, str):
+        return {"t": "s", "v": value}
+    if isinstance(value, (bytes, bytearray)):
+        return {"t": "y", "v": _base64.b64encode(bytes(value)).decode("ascii")}
+    if isinstance(value, dict):
+        return {"t": "m", "v": {str(key): _typed(held) for key, held in value.items()}}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return {"t": "l", "v": [_typed(held) for held in value]}
+    # Anything else is whatever JSON makes of it, typed as what that rendering IS: a value the
+    # SDK has no tag of its own for still reaches the history as the document it serialises to.
+    return _typed(_json.loads(_json.dumps(value)))
+
+
 def _result_payload(value):
-    """The JSON a step's result is checkpointed as, and no payload for one that is not JSON."""
+    """The JSON a step's result is checkpointed as, and no payload for one that is not JSON.
+
+    The payload is the TYPED form of the result ([`_typed`]), which is what the history carries
+    and what a reader of the history decodes.
+    """
     try:
-        return _json.dumps(value)
+        return _json.dumps(_typed(value))
     except BaseException:
         return None
 

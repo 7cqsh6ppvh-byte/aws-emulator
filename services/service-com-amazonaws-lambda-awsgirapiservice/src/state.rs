@@ -488,12 +488,14 @@ pub use recursion::{
 /// module.
 pub mod execution;
 pub use execution::{
-    absent_environment_key_refusal, absent_source_key_refusal, durable_data_key_fault, engine_for,
+    absent_environment_key_refusal, absent_source_key_refusal, durable_data_access_denial,
+    durable_data_key_fault, engine_for,
     environment_key_fault,
     function_sdk_access, function_sdk_access_in_vpc,
     invocation_trace_context, layer_archives, layer_version_arns, log_target, mint_request_id,
     report_environment_key_fault, run_invocation, runs_handler, supplied_event_source_links,
-    supplied_trace_header, unencryptable_environment_refusal, AwsAccess, Engine,
+    supplied_trace_header, unencryptable_environment_refusal, unusable_environment_key_refusal,
+    AwsAccess, Engine,
     EnvironmentKeyFault, EventSourceTraceLinks,
     Invocation, Invoked, LogTarget, Unrunnable, FUNCTION_ERROR_UNHANDLED,
 };
@@ -3086,8 +3088,9 @@ pub use filter_criteria_key::{
 /// module's own header.
 pub mod durable_config_key;
 pub use durable_config_key::{
-    probe_durable_key, unsymmetric_durable_key_message, unsymmetric_durable_key_refusal,
-    DURABLE_ENCRYPTION_CONTEXT_NAME,
+    durable_data_decrypt_denial, effective_durable_key, probe_durable_key,
+    unsymmetric_durable_key_message, unsymmetric_durable_key_refusal,
+    unusable_durable_key_message, unusable_durable_key_refusal, DURABLE_ENCRYPTION_CONTEXT_NAME,
 };
 
 /// WHICH destinations such a mapping may hand a record of a failed batch to lives in
@@ -4000,7 +4003,9 @@ pub const DEFAULT_DURABLE_RETENTION_PERIOD_DAYS: i32 = 14;
 ///
 /// What is RECORDED is the default and a partial update that reads both members back
 /// afterwards; no recorded answer shows a member being CLEARED by omission, so an update
-/// changes what it names rather than replacing the whole configuration.
+/// changes what it names rather than replacing the whole configuration. The one member that
+/// CAN be cleared is the key, whose own pattern admits the empty value that names no key
+/// ([`effective_durable_key`]).
 #[must_use]
 pub fn effective_durable_config(
     previous: Option<&DurableConfig>,
@@ -4010,10 +4015,10 @@ pub fn effective_durable_config(
         return previous.cloned();
     };
     Some(DurableConfig {
-        kms_key_arn: requested
-            .kms_key_arn
-            .clone()
-            .or_else(|| previous.and_then(|held| held.kms_key_arn.clone())),
+        kms_key_arn: effective_durable_key(
+            previous.and_then(|held| held.kms_key_arn.as_deref()),
+            requested.kms_key_arn.as_deref(),
+        ),
         retention_period_in_days: requested
             .retention_period_in_days
             .or_else(|| previous.and_then(|held| held.retention_period_in_days))

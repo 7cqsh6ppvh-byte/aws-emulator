@@ -521,6 +521,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             {
                 return Err(invalid_parameter(message));
             }
+            // Putting that key on the function also makes Lambda take a GRANT on it, which a
+            // key whose own key state admits no operation on the key could not serve: such an
+            // update is refused with the function left exactly as it was (see
+            // [`crate::state::unusable_environment_key_refusal`], including why a DISABLED key
+            // is configurable and has its invocations refused instead).
+            if let Some(message) = crate::state::unusable_environment_key_refusal(
+                ctx.callback(),
+                &region,
+                Some(kms_key_arn),
+            )
+            .await
+            {
+                return Err(invalid_parameter(message));
+            }
             // The key this update puts on the function has to be able to PERFORM that
             // encryption, not merely exist: applying it re-encrypts the variables the function
             // will hold — the ones this request states, or the ones already stored when it
@@ -576,6 +590,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(not_found(&region, &reference.name));
             }
             if let Some(message) = crate::state::unsymmetric_durable_key_refusal(
+                &*self.engine,
+                &region,
+                durable_key.as_deref(),
+            ) {
+                return Err(invalid_parameter(message));
+            }
+            // Stating that configuration PERFORMS the wrap, so the key also has to be one the
+            // key service reports as able to serve a cryptographic operation right now: a
+            // disabled key, and a key awaiting deletion, are keys the payload could not be
+            // sealed under at this moment and the update is refused with the function's
+            // `DurableConfig` left exactly as it was — the same reading `CreateFunction` makes
+            // of a key named at creation (see
+            // [`crate::state::unusable_durable_key_refusal`]).
+            if let Some(message) = crate::state::unusable_durable_key_refusal(
                 &*self.engine,
                 &region,
                 durable_key.as_deref(),

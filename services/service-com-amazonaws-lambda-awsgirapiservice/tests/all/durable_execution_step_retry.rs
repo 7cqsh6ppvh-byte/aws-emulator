@@ -587,11 +587,13 @@ async fn a_step_checkpoint_carries_at_most_the_payload_a_step_may() {
     // reads a checkpoint inside (`state::durable_steps::MAX_STEP_PAYLOAD_BYTES`).
     let ceiling = MAX_STEP_PAYLOAD_BYTES;
     // (case, the result's size in bytes, the payload length the history must report, whether
-    // the event must report it truncated). The payload is the JSON text of the string, so it
-    // carries the two quotes around it.
+    // the event must report it truncated). The payload is the TYPED node the durable SDK
+    // checkpoints a result as — `{"t": "s", "v": "<the string>"}` — so it carries 19 bytes of
+    // envelope around the string's own JSON text.
+    let envelope = 19;
     let rows: [(&str, usize, usize, bool); 3] = [
-        ("a result well inside the ceiling", 1_024, 1_026, false),
-        ("a result at the ceiling", ceiling - 2, ceiling, false),
+        ("a result well inside the ceiling", 1_024, 1_024 + envelope, false),
+        ("a result at the ceiling", ceiling - envelope, ceiling, false),
         ("a result past the ceiling", ceiling + 1_024, ceiling, true),
     ];
 

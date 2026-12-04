@@ -27,9 +27,19 @@
 //!   configuration time is the whole point: a function left configured against such a key
 //!   would fail at its first execution instead, which is a failure the caller cannot see
 //!   from the call that caused it.
+//! * a key of the right spec whose own KEY STATE admits no cryptographic operation at that
+//!   moment — a disabled key, a key awaiting deletion — is refused there too
+//!   ([`unusable_durable_key_refusal`]): stating the configuration performs the wrap, so a
+//!   key that cannot serve it is a configuration that cannot be stated.
 //! * a key it CAN use is probed with the two operations it will perform under it
 //!   ([`probe_durable_key`]), and those two calls are what the account's event history
 //!   records against the key.
+//!
+//! Reading an execution's data back is the OTHER leg of that encryption, performed for the
+//! caller that asked for it — so whether the authorities over the key let THAT caller decrypt
+//! is asked at the read ([`durable_data_decrypt_denial`]), and is the key service's own
+//! decision over the key's policy, the caller's identity-based policies and the grants on the
+//! key.
 //!
 //! # Whose calls the probe is, and what the record says
 //!
@@ -60,13 +70,15 @@
 //! call driven over a client would be recorded twice, once here and once by the serving
 //! service's own wrapper, which is two events for one call.
 //!
-//! The key's POLICY is deliberately NOT one of those checks, and this is the one place in this
-//! service where a key is used without asking it: the recorded behaviour this probe reproduces
-//! is a probe of a key created with the DEFAULT key policy, which names the account root alone
-//! and so names this service's principal nothing — a reading over that document would record no
-//! probe for the very key AWS probes. Where a key policy IS the authority over this service's
-//! use of a key, it is read ([`super::filter_criteria_key`]), because there the recorded
-//! behaviour refuses.
+//! The key's POLICY is deliberately NOT one of the PROBE's checks, and the probe is the one
+//! place in this service where a key is used without asking it: the recorded behaviour this
+//! probe reproduces is a probe of a key created with the DEFAULT key policy, which names the
+//! account root alone and so names this service's principal nothing — a reading over that
+//! document would record no probe for the very key AWS probes. Where a key policy IS the
+//! authority over a use of the key, it is read: over this service's own principal for a
+//! mapping's criteria ([`super::filter_criteria_key`]), and over the CALLER for a read of an
+//! execution's data ([`durable_data_decrypt_denial`]), because there the recorded behaviour
+//! refuses.
 //!
 //! # What establishes nothing
 //!
@@ -79,6 +91,7 @@
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_kms_trentservice::state as kms_store;
+use ::service_com_amazonaws_kms_trentservice::state::authorization as kms_authorization;
 use ::service_common::management_events::AuditedResource;
 use ::service_common::on_behalf_of_calls::{
     record_on_behalf_of, CalledServiceRefusal, OnBehalfOfCall,
@@ -97,6 +110,11 @@ const DURABLE_KEY_MEMBER: &str = "DurableConfig.KMSKeyArn";
 /// with no key service mounted leaves behind
 /// ([`super::kms_key_lookup::mounted_key_store`]).
 const DURABLE_KEY_LOOKUP: &str = "what kind of key a durable configuration names";
+
+/// See [`DURABLE_KEY_LOOKUP`]: whether the caller of a read of a durable execution's data may
+/// decrypt it under the key the function's configuration names.
+const DURABLE_DATA_DECRYPT_LOOKUP: &str = "whether a caller may decrypt a durable execution's \
+                                           data";
 
 /// The `eventSource` of the service the probe's calls are made TO, in CloudTrail's
 /// `<endpoint-prefix>.amazonaws.com` form.
@@ -182,10 +200,9 @@ pub fn unsymmetric_durable_key_message(kms_key_arn: &str, key_spec: &str) -> Str
 /// A key the key service reports under any spec but a symmetric ENCRYPTION one is a key no
 /// data key could ever be wrapped with, so the configuration is refused with nothing written
 /// (see the module docs, including every answer that establishes nothing and refuses
-/// nothing). The key's STATE is deliberately no part of this, exactly as it is no part of
-/// the environment key's configure-time refusal
-/// ([`super::absent_environment_key_refusal`]): a disabled key becomes usable again when its
-/// owner enables it, while a key of the wrong spec never does.
+/// nothing). The key's STATE is no part of this question — what a key IS and what it can do
+/// right now are two different answers, and a key of the wrong spec is refused whatever state
+/// it is in — and it is asked separately, by [`unusable_durable_key_refusal`].
 ///
 /// A READ of the key store: it decides, and writes nothing — in the key service or here.
 #[must_use]
@@ -198,6 +215,152 @@ pub fn unsymmetric_durable_key_refusal<Eng: Send + Sync + 'static>(
     let key = resolved_key(engine, request_region, key_arn)?;
     (!key.symmetric_encryption)
         .then(|| unsymmetric_durable_key_message(key_arn, &key.key_spec))
+}
+
+/// The key a function's durable configuration HOLDS once a request is applied to it: the one
+/// the request states, the one the configuration already carried where the request states
+/// none, and NO key at all where the request states the empty value.
+///
+/// `DurableConfig$KMSKeyArn` is "an OPTIONAL ARN" of a customer managed key, and its own
+/// pattern admits the empty string beside an ARN ([`named_key`]): a request carrying that
+/// value names no customer managed key, which is what asks for the key to be CLEARED — the
+/// function goes back to the Amazon Web Services owned key its payload data is encrypted
+/// under by default, and a read of the configuration afterwards reports no `KMSKeyArn` member
+/// at all, because the configuration holds none. A request that OMITS the member asks for no
+/// change to the key, the same reading every other member of that configuration gets
+/// ([`super::effective_durable_config`]).
+///
+/// Storing the empty string instead would leave the configuration claiming a key whose ARN is
+/// the empty string: a client could not tell such a function from one on a customer managed
+/// key, and could not tell that the key it used to name is no longer in use.
+#[must_use]
+pub fn effective_durable_key(previous: Option<&str>, requested: Option<&str>) -> Option<String> {
+    match requested {
+        Some(stated) => named_key(Some(stated)).map(str::to_string),
+        None => previous.map(str::to_string),
+    }
+}
+
+/// How Lambda words the refusal of a durable configuration naming a key whose own key state
+/// admits no cryptographic operation at the moment the configuration is stated: the member,
+/// the value the REQUEST carried for it, the state the key service reports the key in, and
+/// what such a configuration requires instead.
+///
+/// Worded as AWS words the OTHER refusal of this member — the member, its value and the fact
+/// about the key the key service reported, then the requirement
+/// ([`unsymmetric_durable_key_message`]) — because both refuse the same member for the same
+/// reason: the key could not wrap a data key. The fixed text is the class's; the variable
+/// parts are the caller's own value and the key state the key service reports, spelled as that
+/// service's own `KeyState` value — never a state this service assumed for the key.
+#[must_use]
+pub fn unusable_durable_key_message(kms_key_arn: &str, key_state: &str) -> String {
+    format!(
+        "The {DURABLE_KEY_MEMBER} value {kms_key_arn} is not enabled (key state: \
+         {key_state}). Durable Functions require an enabled KMS key."
+    )
+}
+
+/// Why the key `kms_key_arn` cannot be the key a durable execution's payload data is encrypted
+/// under BECAUSE OF THE STATE it is in, or `None` when its state says nothing against it.
+///
+/// Stating such a configuration is itself a CRYPTOGRAPHIC use of the key: Lambda wraps a data
+/// key with it there and then ([`probe_durable_key`]), which is why the probe is made at all.
+/// A key the key service reports as unable to serve a cryptographic operation right now
+/// ([`kms_store::Cmk::is_usable`]) is therefore a configuration that could not be stated, so
+/// the request is refused with nothing written and the function left with the durable
+/// configuration it already had.
+///
+/// That is a different question from what the key IS
+/// ([`unsymmetric_durable_key_refusal`]), and from the one the function's ENVIRONMENT key is
+/// asked at configuration time ([`super::unusable_environment_key_refusal`]): configuring an
+/// environment key takes a GRANT on it, which a disabled key still admits, while wrapping a
+/// data key is the cryptographic use no disabled key admits.
+///
+/// A READ of the key store: it decides, and writes nothing — in the key service or here. Every
+/// answer the module docs record as establishing nothing refuses nothing.
+#[must_use]
+pub fn unusable_durable_key_refusal<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    request_region: &str,
+    kms_key_arn: Option<&str>,
+) -> Option<String> {
+    let key_arn = named_key(kms_key_arn)?;
+    let key = resolved_key(engine, request_region, key_arn)?;
+    (!key.usable).then(|| unusable_durable_key_message(key_arn, &key.key_state))
+}
+
+/// Why the CALLER of a read of a durable execution's data may not decrypt it under the key the
+/// function's `DurableConfig` names, or `None` when the authorities in force let the read
+/// through.
+///
+/// Reporting an execution's input, result or error DECRYPTS that data under the key, and the
+/// decrypt is performed for the caller that asked for it — so the caller's own authority over
+/// the key decides the read, exactly as it would decide a `Decrypt` the caller made itself.
+/// A caller the key's authorities do not grant that use is refused and no payload is reported.
+///
+/// The decision is the key service's OWN ([`kms_authorization::authorize_use`]) over the key
+/// record that service's handlers wrote — the key's policy, the caller's identity-based
+/// policies and the grants on the key — so `PutKeyPolicy`, `CreateGrant` and a policy IAM
+/// holds move it with nothing else changed, and the two services cannot disagree about what a
+/// key admits. The use is one Lambda performs ON THE CALLER'S BEHALF, so it is judged as
+/// arriving THROUGH this service ([`kms_authorization::RequestedUse::through_service`]), which
+/// is what a key policy scoped by `kms:ViaService` is written against, and under the one
+/// encryption-context entry every call Lambda makes on a durable key carries
+/// ([`DURABLE_ENCRYPTION_CONTEXT_NAME`]), which is what an authority scoped to one function's
+/// data is claimed by.
+///
+/// `function_arn` is the function the data belongs to, as that entry names it.
+///
+/// Each of these establishes nothing and lets the read through: a configuration naming no key
+/// at all; an engine carrying no key service beside this one; an identifier that service holds
+/// no key for, which may name a key of another account or Region; a key the account does not
+/// manage itself, whose policy AWS manages for the service that owns it; and a key that can
+/// serve no cryptographic operation at all, which is the different failure
+/// [`super::durable_data_key_fault`] answers.
+///
+/// A READ of the key store: it decides, and writes nothing — in the key service or here.
+#[must_use]
+pub fn durable_data_decrypt_denial<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
+    request_region: &str,
+    kms_key_arn: Option<&str>,
+    function_arn: &str,
+) -> Option<crate::state::EnvironmentKeyFault> {
+    let key_arn = named_key(kms_key_arn)?;
+    let kms = super::kms_key_lookup::mounted_key_store(engine, DURABLE_DATA_DECRYPT_LOOKUP)?;
+    // The Region the key lives in, read as this service reads every key identifier
+    // ([`super::kms_key_lookup::key_region`]).
+    let key_region = super::kms_key_lookup::key_region(request_region, key_arn);
+    // The caller is resolved BEFORE the key store is locked: the STS and IAM stores it reads
+    // are never reached while another service's guard is held.
+    let caller = kms_authorization::caller(engine, ctx);
+    let via_service = super::filter_criteria_key::regional_service_principal(request_region);
+    let context = ::std::collections::HashMap::from([(
+        DURABLE_ENCRYPTION_CONTEXT_NAME.to_string(),
+        function_arn.to_string(),
+    )]);
+    let store = kms.lock();
+    let kms_store::KeyRef::Found(key) = store.resolve(key_region, key_arn) else {
+        return None;
+    };
+    if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER || !key.is_usable() {
+        return None;
+    }
+    kms_authorization::authorize_use(
+        &caller,
+        &store,
+        key_region,
+        key,
+        kms_authorization::RequestedUse::through_service(DECRYPT_OPERATION, &via_service),
+        Some(&context),
+        // The authority a grant carries is weighed by the decision itself; no grant token is
+        // presented here, because the caller asked Lambda for the execution rather than
+        // asking the key service for a decrypt.
+        None,
+    )
+    .err()
+    .map(|why| crate::state::durable_data_access_denial(&why))
 }
 
 /// Probe the key `kms_key_arn` with the two operations Lambda performs under it, and record
@@ -324,6 +487,9 @@ struct DurableKey {
     arn: String,
     /// The `KeySpec` it reports the key under, which a refusal names.
     key_spec: String,
+    /// The `KeyState` it reports the key under, which a refusal of an unusable key names
+    /// ([`kms_store::Cmk::reported_key_state`]).
+    key_state: String,
     /// Whether it is a symmetric ENCRYPTION key: the one kind a data key can be wrapped
     /// with ([`kms_store::Cmk::is_symmetric_encryption`]).
     symmetric_encryption: bool,
@@ -350,6 +516,7 @@ fn resolved_key<Eng: Send + Sync + 'static>(
     Some(DurableKey {
         arn: key.arn.clone(),
         key_spec: key.key_spec.clone(),
+        key_state: key.reported_key_state().to_string(),
         symmetric_encryption: key.is_symmetric_encryption(),
         usable: key.is_usable(),
     })
@@ -386,6 +553,101 @@ mod tests {
             assert_eq!(
                 stated, expected,
                 "case {key_spec:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the refusal of an unusable key names the member, the value the request carried
+    /// and the key state the key service reports — one row per `KeyState` a key can be
+    /// reported under that admits no cryptographic operation (source: the key service's
+    /// `KeyState` enum, `smithy_query(query="shape",shape="KeyState")`), so no state needs a
+    /// sentence of its own.
+    #[test]
+    fn the_refusal_names_the_member_the_value_and_the_reported_state() {
+        let key_arn = "arn:aws:kms:eu-west-1:000000000000:key/3f2b";
+        let rows = [
+            "Disabled",
+            "Creating",
+            "PendingDeletion",
+            "PendingImport",
+            "PendingReplicaDeletion",
+            "Unavailable",
+        ];
+        for key_state in rows {
+            let stated = unusable_durable_key_message(key_arn, key_state);
+            let expected = format!(
+                "The DurableConfig.KMSKeyArn value {key_arn} is not enabled (key state: \
+                 {key_state}). Durable Functions require an enabled KMS key."
+            );
+            assert_eq!(
+                stated, expected,
+                "case {key_state:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
+    }
+
+    /// RULE: the key a durable configuration holds after a request is the one the request
+    /// STATES, the one already held where it states none, and none at all where it states the
+    /// empty value its own pattern admits. The rows differ along both halves of that pair —
+    /// what the configuration held and what the request stated.
+    #[test]
+    fn an_empty_key_clears_the_key_and_an_omitted_one_keeps_it() {
+        let held = "arn:aws:kms:eu-west-1:000000000000:key/3f2b";
+        let named = "arn:aws:kms:eu-west-1:000000000000:key/9c01";
+        /// One row: what the configuration held, what the request stated and the key the
+        /// configuration holds afterwards.
+        struct Row {
+            case: &'static str,
+            previous: Option<&'static str>,
+            requested: Option<&'static str>,
+            expected: Option<&'static str>,
+        }
+        let rows = [
+            Row {
+                case: "a key stated over a key",
+                previous: Some(held),
+                requested: Some(named),
+                expected: Some(named),
+            },
+            Row {
+                case: "a key stated over none",
+                previous: None,
+                requested: Some(named),
+                expected: Some(named),
+            },
+            Row {
+                case: "no member, over a key",
+                previous: Some(held),
+                requested: None,
+                expected: Some(held),
+            },
+            Row {
+                case: "no member, over none",
+                previous: None,
+                requested: None,
+                expected: None,
+            },
+            Row {
+                case: "the empty value over a key",
+                previous: Some(held),
+                requested: Some(""),
+                expected: None,
+            },
+            Row {
+                case: "the empty value over none",
+                previous: None,
+                requested: Some(""),
+                expected: None,
+            },
+        ];
+        for row in &rows {
+            let effective = effective_durable_key(row.previous, row.requested);
+            assert_eq!(
+                effective.as_deref(),
+                row.expected,
+                "case {:?}: expected {:?}, got {effective:?}",
+                row.case,
+                row.expected
             );
         }
     }

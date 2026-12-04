@@ -211,7 +211,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // point of use, with no store guard held (see
         // [`crate::state::durable_data_key_fault`]). A request that asks for no data
         // decrypts nothing and asks about nothing: an event itself is metadata.
-        let data_key = include_execution_data
+        let encrypted = include_execution_data
             .then(|| {
                 let mut store = state.lock();
                 crate::state::resolve_durable_execution(
@@ -222,18 +222,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .ok()
                 .and_then(|(record, name)| {
+                    // The function the data belongs to, which is what the encryption context
+                    // every call on a durable key carries names.
+                    let function_arn = record.arn.clone();
                     record
                         .durable_executions
                         .get(&name)
                         .and_then(|execution| execution.kms_key_arn.clone())
+                        .map(|key_arn| (key_arn, function_arn))
                 })
             })
             .flatten();
+        let data_key = encrypted.as_ref().map(|(key_arn, _)| key_arn.clone());
         if let Some(fault) =
             crate::state::durable_data_key_fault(ctx.callback(), &region, data_key.as_deref())
                 .await
         {
             return Err(kms_refusal(fault));
+        }
+        // The decrypt is performed FOR THIS CALLER, so the caller's own authority over that
+        // key decides the read: a caller the key's authorities do not grant `kms:Decrypt` on
+        // it is refused and no payload is reported (see
+        // [`crate::state::durable_data_decrypt_denial`], including every answer that
+        // establishes nothing and refuses nothing).
+        if let Some((key_arn, function_arn)) = encrypted.as_ref() {
+            if let Some(fault) = crate::state::durable_data_decrypt_denial(
+                &*self.engine,
+                ctx,
+                &region,
+                Some(key_arn),
+                function_arn,
+            ) {
+                return Err(kms_refusal(fault));
+            }
         }
 
         let mut store = state.lock();
