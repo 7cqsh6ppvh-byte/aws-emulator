@@ -7,8 +7,10 @@
 //! a Grafana Labs account, and the instant a free trial ends — so every later read of the
 //! workspace reports it. A workspace holds at most one licence, so an association replaces
 //! whatever it held, and associating exactly what it already holds writes nothing. The
-//! upgrade is accepted rather than finished, so the workspace reports `UPGRADING`
-//! ("Workspace is being upgraded to enterprise") until the clock owes it `ACTIVE`.
+//! upgrade is accepted rather than finished, so a workspace resting in a settled status
+//! reports `UPGRADING` ("Workspace is being upgraded to enterprise") until the clock owes
+//! it `ACTIVE`; a workspace whose own lifecycle is still in flight keeps the status and the
+//! transition that lifecycle owes it.
 //!
 //! ## Shape of an operation
 //!
@@ -254,10 +256,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // it — and `WorkspaceStatus` names the work it starts: `UPGRADING`, "Workspace
             // is being upgraded to enterprise", until the clock owes it `ACTIVE` again.
             //
-            // A workspace whose DELETION is already in flight keeps the status and the
-            // removal that deletion owes it: this call puts a licence on the workspace, it
-            // does not take its place in the lifecycle.
-            if !workspace.deletion_in_flight() {
+            // A workspace whose lifecycle is ALREADY in flight keeps the status it reports
+            // and the change the clock owes it: this call puts a licence on the workspace,
+            // it does not take its place in the lifecycle, so the work an earlier accepted
+            // call started still reaches the status and the instant that call owed it.
+            if !workspace.lifecycle_in_flight() {
                 workspace.status = crate::state::WORKSPACE_UPGRADING.to_string();
                 workspace.pending = Some(crate::state::PendingTransition {
                     due: now + crate::state::LIFECYCLE_TRANSITION,

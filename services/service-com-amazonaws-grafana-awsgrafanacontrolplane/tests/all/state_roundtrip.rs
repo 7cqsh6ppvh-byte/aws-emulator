@@ -44,6 +44,15 @@ mod workspace_license;
 #[path = "state_roundtrip/workspace_in_flight_status.rs"]
 mod workspace_in_flight_status;
 
+/// The same contract where a licence call meets a lifecycle the service has ALREADY
+/// accepted: the licence record is written and the status the workspace reports, with the
+/// change the clock owes it, is left exactly where that earlier call put it.
+///
+/// A CHILD module of this suite for the reason [`permissions`] is one: this crate still
+/// declares each suite by hand in `tests/all.rs`, which a fix may not edit.
+#[path = "state_roundtrip/license_lifecycle.rs"]
+mod license_lifecycle;
+
 /// A probe type owned by this test. `state::<T>()` is keyed by TYPE, so a test can use
 /// its own without touching `ComAmazonawsGrafanaAwsgrafanacontrolplaneState`.
 #[derive(Default)]

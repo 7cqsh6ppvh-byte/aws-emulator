@@ -607,6 +607,20 @@ impl Workspace {
             .is_some_and(|pending| pending.owed == OwedChange::Removal)
     }
 
+    /// Whether SOME change this service already accepted for this workspace is
+    /// still in flight: the workspace reports one of
+    /// [`IN_FLIGHT_WORKSPACE_STATUSES`], out of which the clock still owes it a
+    /// further change.
+    ///
+    /// This is the whole in-flight set, so a create, an update, a version move, a
+    /// licence upgrade and a deletion are all in flight by it — the one reading
+    /// [`workspace_in_flight`] refuses a conflicting change on, and the one a call
+    /// that writes to the workspace WITHOUT taking its place in the lifecycle
+    /// consults before writing a status and a transition of its own.
+    pub fn lifecycle_in_flight(&self) -> bool {
+        IN_FLIGHT_WORKSPACE_STATUSES.contains(&self.status.as_str())
+    }
+
     /// Whether the removal an accepted deletion owes this workspace has fallen
     /// due by `now`, so the record is gone from that instant on.
     fn removal_due(&self, now: SystemTime) -> bool {
@@ -1331,8 +1345,8 @@ pub fn service_account_name_taken(
 /// the answer that tells the caller what it is waiting for; the status is read off
 /// the stored record.
 pub fn workspace_in_flight(workspace: &Workspace) -> Option<ConflictException> {
-    IN_FLIGHT_WORKSPACE_STATUSES
-        .contains(&workspace.status.as_str())
+    workspace
+        .lifecycle_in_flight()
         .then(|| ConflictException {
             message: format!(
                 "Workspace operation failed. Workspace is currently in the {} state.",

@@ -5,8 +5,9 @@
 //! names, and reports that workspace. The licence lives on the stored workspace record in
 //! [`crate::state`], so the next `DescribeWorkspace` reports the workspace without it; a
 //! workspace holding no licence of the named type keeps every member it had. The removal
-//! is accepted rather than finished, so the workspace reports `UPDATING` until the clock
-//! owes it `ACTIVE` again.
+//! is accepted rather than finished, so a workspace resting in a settled status reports
+//! `UPDATING` until the clock owes it `ACTIVE` again; a workspace whose own lifecycle is
+//! still in flight keeps the status and the transition that lifecycle owes it.
 //!
 //! ## Shape of an operation
 //!
@@ -195,10 +196,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // workspace carries the progressive value for a change in flight, `UPDATING`
             // ("Workspace is being updated"), until the clock owes it `ACTIVE` again.
             //
-            // A workspace whose DELETION is already in flight keeps the status and the
-            // removal that deletion owes it: this call takes the workspace's licence, not
-            // its place in the lifecycle.
-            if !workspace.deletion_in_flight() {
+            // A workspace whose lifecycle is ALREADY in flight keeps the status it reports
+            // and the change the clock owes it: this call takes the workspace's licence,
+            // not its place in the lifecycle, so the work an earlier accepted call started
+            // still reaches the status and the instant that call owed it.
+            if !workspace.lifecycle_in_flight() {
                 workspace.status = crate::state::WORKSPACE_UPDATING.to_string();
                 workspace.pending = Some(crate::state::PendingTransition {
                     due: now + crate::state::LIFECYCLE_TRANSITION,
