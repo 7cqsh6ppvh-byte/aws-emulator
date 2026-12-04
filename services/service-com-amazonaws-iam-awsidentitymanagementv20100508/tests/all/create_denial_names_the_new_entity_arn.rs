@@ -48,7 +48,11 @@ struct Row {
 }
 
 /// The ARN of an IAM entity of `resource_type` at `path` named `name`.
-fn entity_arn(resource_type: &str, path: &str, name: &str) -> String {
+///
+/// `pub(crate)` for the sibling suite that drives the same creates as a role SESSION
+/// (`tests/all/session_scoped_create_refusal_detail_pointer.rs`), so the ARN a refused create
+/// names is spelled in one place.
+pub(crate) fn entity_arn(resource_type: &str, path: &str, name: &str) -> String {
     format!(
         "arn:aws:iam::{}:{resource_type}{path}{name}",
         account_id()
