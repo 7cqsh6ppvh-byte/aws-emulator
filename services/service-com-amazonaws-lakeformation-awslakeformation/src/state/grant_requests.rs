@@ -181,6 +181,7 @@ pub fn read_grant_request(
 /// against a handler that takes them in the other order.
 pub fn plan_grant<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     catalog_id: &str,
     request: &GrantRequest,
     resource: Option<&Resource>,
@@ -208,7 +209,7 @@ pub fn plan_grant<Eng: Send + Sync + 'static>(
 
     // Lake Formation grants permissions ON a resource, so one the emulator does not hold
     // names nothing and is refused with nothing persisted.
-    if let Some(missing) = missing_grant_entity(engine, resource, catalog_id) {
+    if let Some(missing) = missing_grant_entity(engine, region, resource, catalog_id) {
         return Err(missing);
     }
 

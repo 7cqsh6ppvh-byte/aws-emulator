@@ -819,7 +819,7 @@ async fn a_delete_takes_the_tables_partition_indexes_with_it() {
             let state = engine.state::<ComAmazonawsGlueAwsglueState>();
             let store = state.lock();
             let table = store
-                .database(ACCOUNT_ID, "dropped_db")
+                .database_in_any_region(ACCOUNT_ID, "dropped_db")
                 .and_then(|database| database.tables.get(&fold_name("events")))
                 .unwrap_or_else(|| panic!("case {case}: the table was created"));
             TableIndexKey::of(table)
@@ -968,7 +968,7 @@ async fn the_status_an_index_reports_is_the_one_its_due_instant_says() {
             let state = engine.state::<ComAmazonawsGlueAwsglueState>();
             let store = state.lock();
             let table = store
-                .database(ACCOUNT_ID, "settled_db")
+                .database_in_any_region(ACCOUNT_ID, "settled_db")
                 .and_then(|database| database.tables.get(&fold_name("events")))
                 .unwrap_or_else(|| panic!("case {case}: the table was created"));
             TableIndexKey::of(table)

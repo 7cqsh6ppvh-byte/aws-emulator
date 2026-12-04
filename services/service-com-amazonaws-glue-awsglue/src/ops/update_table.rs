@@ -356,7 +356,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolved, so a request naming a database or table that does not exist still
         // gets the precise `EntityNotFoundException`.
         let store_can_archive_another_version = store.can_archive_table_version();
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(UpdateTableErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::database_not_found(

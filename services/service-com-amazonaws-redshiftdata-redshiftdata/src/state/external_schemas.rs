@@ -162,7 +162,7 @@ fn external_database(plane: &DataPlane, database: &str) -> CatalogAnswer {
         return CatalogAnswer::Unresolvable;
     };
     let store = catalog.lock();
-    match store.database(&catalog_id(), database) {
+    match store.database_in_any_region(&catalog_id(), database) {
         Some(_) => CatalogAnswer::Holds,
         None => CatalogAnswer::Absent,
     }
@@ -202,12 +202,15 @@ fn create_external_database(plane: &DataPlane, database: &str) -> Result<(), Str
         ::std::time::SystemTime::now(),
     );
     let folded = ::service_com_amazonaws_glue_awsglue::state::fold_name(database);
-    let Some(held) = store.catalog_mut_for_create(&catalog_id) else {
+    let Some(held) = store
+        .catalog_mut_for_create(&catalog_id)
+        .and_then(::service_com_amazonaws_glue_awsglue::state::Catalog::databases_in_any_region_mut)
+    else {
         return Err(format!(
             "ERROR: the AWS Glue Data Catalog would not take the external database \"{database}\""
         ));
     };
-    held.databases.insert(folded, entry);
+    held.insert(folded, entry);
     Ok(())
 }
 
@@ -238,7 +241,8 @@ pub fn create_table(
     };
     let catalog_id = catalog_id();
     let mut store = catalog.lock();
-    let Some(database) = store.database_mut(&catalog_id, &binding.catalog_database) else {
+    let Some(database) = store.database_in_any_region_mut(&catalog_id, &binding.catalog_database)
+    else {
         return Err(format!(
             "ERROR: External database \"{}\" does not exist in the data catalog",
             binding.catalog_database
@@ -545,7 +549,7 @@ fn catalog_tables(
     };
     let store = catalog.lock();
     store
-        .database(&catalog_id(), &binding.catalog_database)
+        .database_in_any_region(&catalog_id(), &binding.catalog_database)
         .map(|database| {
             database
                 .tables_ordered()
@@ -640,7 +644,7 @@ fn catalog_table(
     let catalog = plane.catalog.as_ref()?;
     let store = catalog.lock();
     let held = store
-        .database(&catalog_id(), &binding.catalog_database)?
+        .database_in_any_region(&catalog_id(), &binding.catalog_database)?
         .tables
         .values()
         .find(|held| held.name.eq_ignore_ascii_case(table))?;

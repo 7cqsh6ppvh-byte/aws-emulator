@@ -291,8 +291,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // lake settings, so it is read out of this store first and the guard dropped
         // again, leaving neither lock held while the other is taken.
         let settings = state.lock().data_lake_settings_for(&catalog_id);
+        let region = crate::state::request_region(ctx.parts());
         let default_grants = crate::state::default_database_grants(
             &*self.engine,
+            &region,
             &catalog_id,
             resource_filter.as_ref(),
             &settings,
@@ -306,7 +308,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // grant carries, which selects none of them (`crate::state::resource_types` maps
         // both a table and a table-with-columns resource to `TABLE`).
         let table_grants = if resource_type.is_none_or(|wanted| wanted == "TABLE") {
-            crate::state::created_table_grants(&*self.engine, &catalog_id, resource_filter.as_ref())
+            crate::state::created_table_grants(
+                &*self.engine,
+                &region,
+                &catalog_id,
+                resource_filter.as_ref(),
+            )
         } else {
             Vec::new()
         };

@@ -160,7 +160,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(
@@ -177,11 +177,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `CatalogId` of another account resolves to no catalog here and the delete is the
         // catalog's own miss below.
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // Every addressing member is `@required` with `length 1..255`, so reaching here the
         // only question is what the catalog holds under those names.
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(not_found(crate::state::messages::database_not_found(
                 &input.database_name,
             )));

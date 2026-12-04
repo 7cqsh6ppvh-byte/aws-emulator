@@ -194,7 +194,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The catalog keys a database by its folded name and folds a requested name the
         // same way, so a database is reachable by any casing the client sends — the one
         // resolution every metadata read here takes.
-        let Some(database) = catalog.database(&catalog_id, &input.database_name) else {
+        let Some(database) = catalog.database_in_any_region(&catalog_id, &input.database_name)
+        else {
             return Err(metadata_exception(crate::state::database_not_found(
                 &input.database_name,
             )));

@@ -220,6 +220,10 @@ pub struct CrawlPlan {
     pub role: String,
     /// The catalog the crawler writes its output to (`Crawler$CatalogId`).
     pub catalog_id: String,
+    /// The REGION the crawl was started in, which is the Region of the catalog it writes
+    /// into ([`Catalog::databases_in`]): a crawler's `CatalogId` says WHOSE catalog takes
+    /// its output, and the endpoint the crawl was started through says which Region's.
+    pub region: String,
     /// "The name of the database in which the crawler's output is stored"
     /// (`Crawler$DatabaseName`), or `None` when the crawler names none.
     pub database_name: Option<String>,
@@ -258,8 +262,8 @@ pub struct CrawlPlan {
 }
 
 impl CrawlPlan {
-    /// The plan the stored `crawler`'s definition states.
-    pub fn of(crawler: &CrawlerEntry) -> Self {
+    /// The plan the stored `crawler`'s definition states, for a crawl started in `region`.
+    pub fn of(crawler: &CrawlerEntry, region: &str) -> Self {
         // The policy IN FORCE on the crawler, which is the one a read of it reports: the
         // behaviours its write stated, each one it did not at the service's own default.
         let policy = stated_schema_change_policy(crawler.schema_change_policy.as_ref());
@@ -280,6 +284,7 @@ impl CrawlPlan {
             crawler_name: crawler.name.clone(),
             role: crawler.role.clone(),
             catalog_id: crawler.catalog_id.clone(),
+            region: region.to_string(),
             database_name: crawler
                 .database_name
                 .clone()
@@ -736,7 +741,7 @@ impl ComAmazonawsGlueAwsglueState {
         let Some(database_name) = plan.database_name.as_deref() else {
             return Err(CRAWL_WITHOUT_TARGET_DATABASE.to_string());
         };
-        let Some(database) = self.database(&plan.catalog_id, database_name) else {
+        let Some(database) = self.database(&plan.region, &plan.catalog_id, database_name) else {
             return Err(messages::database_not_found(database_name));
         };
         let stored_database_name = database.name.clone();
@@ -758,7 +763,8 @@ impl ComAmazonawsGlueAwsglueState {
             // past it.
             let store_has_table_room = self.can_store_table();
             let store_has_partition_room = self.can_store_partition();
-            let Some(database) = self.database_mut(&plan.catalog_id, database_name) else {
+            let Some(database) = self.database_mut(&plan.region, &plan.catalog_id, database_name)
+            else {
                 // The database was dropped while the data was being walked: there is
                 // nothing to write the discovery into.
                 return Err(messages::database_not_found(database_name));
@@ -828,7 +834,8 @@ impl ComAmazonawsGlueAwsglueState {
         if !plan.reports_on_every_dataset() {
             return Ok(counts);
         }
-        let Some(database) = self.database_mut(&plan.catalog_id, database_name) else {
+        let Some(database) = self.database_mut(&plan.region, &plan.catalog_id, database_name)
+        else {
             return Err(messages::database_not_found(database_name));
         };
         let abandoned: Vec<String> = database

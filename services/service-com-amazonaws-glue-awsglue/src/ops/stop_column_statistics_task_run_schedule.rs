@@ -217,6 +217,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // request names, so whether there is a schedule to stop at all is resolved FIRST,
         // through the resolution this operation shares with the start.
         if let Some(message) = store.column_statistics_task_run_schedule_miss(
+            &region,
             &catalog_id,
             &input.database_name,
             &input.table_name,
@@ -224,6 +225,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(message));
         }
         let Some(settings) = store.column_statistics_task_settings_mut(
+            &region,
             &catalog_id,
             &input.database_name,
             &input.table_name,

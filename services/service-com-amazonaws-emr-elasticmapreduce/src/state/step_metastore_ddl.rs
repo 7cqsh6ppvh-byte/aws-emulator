@@ -439,7 +439,7 @@ fn table_entry<'c>(
         message: table_not_found_message(table),
     };
     catalog
-        .database_mut(catalog_id, &table.database)
+        .database_in_any_region_mut(catalog_id, &table.database)
         .ok_or_else(not_found)?
         .tables
         .get_mut(&glue_state::fold_name(&table.name))

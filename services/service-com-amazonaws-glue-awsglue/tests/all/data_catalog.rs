@@ -1466,7 +1466,10 @@ fn seed(engine: &Arc<engine::InMemoryEngine>, databases: usize, tables_each: usi
                 ),
             );
         }
-        catalog.databases.insert(database_name, entry);
+        catalog
+            .databases_in_any_region_mut()
+            .expect("the catalog takes this Region's databases")
+            .insert(database_name, entry);
     }
 }
 

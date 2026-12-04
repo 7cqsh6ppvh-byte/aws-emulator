@@ -354,7 +354,9 @@ impl DataQualityResultEntry {
                 return false;
             };
             let catalog_id = resolve_catalog_id(table.catalog_id.as_ref());
-            if !EvaluatedTable::of(&table, &catalog_id).addresses_same_table(wanted) {
+            if !EvaluatedTable::of(&table, &catalog_id, &wanted.region)
+                .addresses_same_table(wanted)
+            {
                 return false;
             }
         }

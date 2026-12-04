@@ -165,7 +165,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported
@@ -265,13 +265,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         };
 
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
         // The named resource has to exist: an ARN of a connection, a database or a table
         // this endpoint does not hold — including one of another account — names nothing
         // here. The `TableName` is "the table to be replicated" and is NOT required to
         // exist in the catalog: the replication these properties configure is what writes
         // it.
-        if !store.holds_integration_table_resource(&resource) {
+        if !store.holds_integration_table_resource(&region, &resource) {
             return Err(
                 CreateIntegrationTablePropertiesErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {

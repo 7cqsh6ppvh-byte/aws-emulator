@@ -236,7 +236,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // addresses, so it names neither of the two names that addressed it.
         if state
             .lock()
-            .column_statistics_task_settings(&catalog_id, &input.database_name, &input.table_name)
+            .column_statistics_task_settings(
+                &region,
+                &catalog_id,
+                &input.database_name,
+                &input.table_name,
+            )
             .is_none()
         {
             return Err(settings_not_found());
@@ -277,6 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         let Some(settings) = store.column_statistics_task_settings_mut(
+            &region,
             &catalog_id,
             &input.database_name,
             &input.table_name,

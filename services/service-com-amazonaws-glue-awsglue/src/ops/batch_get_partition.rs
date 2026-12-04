@@ -260,7 +260,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them.
         let (partitions, encryptions) = {
             let store = state.lock();
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 return Err(BatchGetPartitionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::database_not_found(

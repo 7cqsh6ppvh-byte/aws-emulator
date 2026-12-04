@@ -100,6 +100,96 @@ impl Default for PageTokenKey {
     }
 }
 
+/// How many bytes of nonce [`PageTokenKey::seal`] puts ahead of the sealed cursor: the
+/// nonce width the sealing algorithm takes, one per cursor.
+const NONCE_BYTES: usize = ::ring::aead::NONCE_LEN;
+
+impl PageTokenKey {
+    /// The bytes a `NextToken` carries for `cursor` when the cursor itself must not be
+    /// READABLE in the token: the nonce this cursor seals under, then the cursor sealed
+    /// under this key.
+    ///
+    /// [`Self::mint`] authenticates a cursor that travels in the clear, which is all a
+    /// continuation token needs where the position is a number or an instant. Where the
+    /// position is the NAME of a stored record, a token that carries it in the clear
+    /// discloses stored content to everyone who sees a paging cursor — a client log, a
+    /// request trace — so the cursor is sealed instead: the service reads its own position
+    /// back and nobody else reads anything out of the token, and the seal authenticates it
+    /// as [`Self::mint`] does, so a value this key did not produce still names no position.
+    ///
+    /// The sealing is AEAD from the cryptography library this workspace already uses, under
+    /// the same secret the store drew for this key. The nonce is DERIVED from the cursor
+    /// under that same secret ([`Self::mint`]'s authenticator), not drawn afresh per call, so
+    /// one position of one listing always travels as the same token — a read repeated
+    /// answers the same way, which is what a reporting operation owes a client — while two
+    /// different positions never seal under one nonce. Nothing is derived from the request
+    /// and nothing is read off the host.
+    pub fn seal(&self, cursor: &str) -> Vec<u8> {
+        let authenticator = hmac::sign(&self.key(), cursor.as_bytes());
+        let mut nonce = [0_u8; NONCE_BYTES];
+        nonce.copy_from_slice(&authenticator.as_ref()[..NONCE_BYTES]);
+        let mut sealed = cursor.as_bytes().to_vec();
+        self.sealing_key()
+            .seal_in_place_append_tag(
+                ::ring::aead::Nonce::assume_unique_for_key(nonce),
+                ::ring::aead::Aad::empty(),
+                &mut sealed,
+            )
+            .expect("sealing a page-token cursor");
+        let mut token = Vec::with_capacity(NONCE_BYTES + sealed.len());
+        token.extend_from_slice(&nonce);
+        token.append(&mut sealed);
+        token
+    }
+
+    /// The cursor `token` seals, or `None` for any value THIS key did not seal: one too
+    /// short to carry a nonce and a tag, one whose tag does not match the bytes it travels
+    /// with, and one whose sealed cursor is not UTF-8.
+    pub fn unseal(&self, token: &[u8]) -> Option<String> {
+        if token.len() < NONCE_BYTES + ::ring::aead::CHACHA20_POLY1305.tag_len() {
+            return None;
+        }
+        let (nonce, sealed) = token.split_at(NONCE_BYTES);
+        let mut opened = sealed.to_vec();
+        let cursor = self
+            .sealing_key()
+            .open_in_place(
+                ::ring::aead::Nonce::try_assume_unique_for_key(nonce).ok()?,
+                ::ring::aead::Aad::empty(),
+                &mut opened,
+            )
+            .ok()?;
+        String::from_utf8(cursor.to_vec()).ok()
+    }
+
+    /// This key as the sealing algorithm's own key type, built per call for the reason
+    /// [`Self::key`] is built per call.
+    fn sealing_key(&self) -> ::ring::aead::LessSafeKey {
+        ::ring::aead::LessSafeKey::new(
+            ::ring::aead::UnboundKey::new(&::ring::aead::CHACHA20_POLY1305, &self.0)
+                .expect("a page-token key is the sealing algorithm's key width"),
+        )
+    }
+}
+
+/// The `NextToken` a listing hands back to resume at a cursor it must not DISCLOSE,
+/// rendered base64: the cursor sealed under the issuing store's key ([`PageTokenKey::seal`]).
+///
+/// Opaque in both senses the AWS services' tokens are: the caller hands it back verbatim,
+/// and nothing of the record the position names can be read out of it — so a cursor spelled
+/// as a stored name still puts no stored name on the wire.
+pub fn sealed_page_token(key: &PageTokenKey, cursor: &str) -> String {
+    ::aws_smithy_types::base64::encode(key.seal(cursor))
+}
+
+/// The cursor a token minted by [`sealed_page_token`] resumes at, or `None` for any value
+/// that key did not seal: one that is not base64, one whose seal does not open, and one
+/// sealed under another store's key.
+pub fn sealed_page_cursor(key: &PageTokenKey, token: &str) -> Option<String> {
+    let bytes = ::aws_smithy_types::base64::decode(token).ok()?;
+    key.unseal(&bytes)
+}
+
 /// The `NextToken` a listing hands back to resume at `cursor`, rendered base64.
 ///
 /// Opaque: the caller reads no position out of it and hands it back verbatim. Authenticated
@@ -235,6 +325,106 @@ mod tests {
                 key.cursor_of(&token),
                 None,
                 "case {case:?}: expected no cursor"
+            );
+        }
+    }
+
+    /// A sealed cursor round-trips under the key that sealed it, discloses nothing of
+    /// itself, and names no position under any other key or for any value a caller could
+    /// assemble.
+    #[test]
+    fn a_sealed_cursor_round_trips_and_discloses_nothing() {
+        /// How many characters a value has to be before finding it inside base64 text says
+        /// anything: a short run of base64 characters occurs in any rendering by chance,
+        /// while a word does not.
+        const MEANINGFUL_DISCLOSURE: usize = 4;
+
+        let key = PageTokenKey::new();
+        let other = PageTokenKey::new();
+        // Cursors spanning the forms a paginated read carries, as above, plus the names a
+        // catalog listing resumes at — the case the sealing exists for.
+        for cursor in [
+            "",
+            "A",
+            "cloudfront_access_logs",
+            "GetTables\u{1f}000000000000\u{1e}orders",
+            "1761000000000\u{1f}task-1\u{1f}completed",
+        ] {
+            let token = sealed_page_token(&key, cursor);
+            assert_eq!(
+                sealed_page_cursor(&key, &token).as_deref(),
+                Some(cursor),
+                "cursor {cursor:?}: did not round-trip"
+            );
+            assert_eq!(
+                sealed_page_cursor(&other, &token),
+                None,
+                "cursor {cursor:?}: must not open under another key"
+            );
+            // Nothing of the cursor is readable in the token, in its own rendering or in
+            // the bytes it renders.
+            let bytes = ::aws_smithy_types::base64::decode(&token)
+                .unwrap_or_else(|error| panic!("cursor {cursor:?}: token is base64 ({error})"));
+            if !cursor.is_empty() {
+                // A word of several characters cannot appear in the rendering by chance,
+                // where a single character can, so the rendering is checked for the words
+                // and the BYTES for every cursor.
+                assert!(
+                    cursor.len() < MEANINGFUL_DISCLOSURE || !token.contains(cursor),
+                    "cursor {cursor:?}: must not be readable in {token:?}"
+                );
+                assert!(
+                    !bytes
+                        .windows(cursor.len())
+                        .any(|window| window == cursor.as_bytes()),
+                    "cursor {cursor:?}: must not be readable in the token's bytes"
+                );
+            }
+            // One position of one listing always travels as the same token, so a read
+            // repeated answers the same way.
+            assert_eq!(
+                sealed_page_token(&key, cursor),
+                token,
+                "cursor {cursor:?}: one position seals as one token"
+            );
+
+            // Every single-byte change to a sealed token, plus one truncated and one
+            // extended, names no position.
+            for index in 0..bytes.len() {
+                let mut tampered = bytes.clone();
+                tampered[index] ^= 0x01;
+                assert_eq!(
+                    key.unseal(&tampered),
+                    None,
+                    "cursor {cursor:?}: byte {index} changed must not open"
+                );
+            }
+            assert_eq!(
+                key.unseal(&bytes[..bytes.len() - 1]),
+                None,
+                "cursor {cursor:?}: a token with its last byte dropped must not open"
+            );
+            assert_eq!(
+                key.unseal(&[bytes.as_slice(), b"x"].concat()),
+                None,
+                "cursor {cursor:?}: a token with a byte appended must not open"
+            );
+        }
+
+        // Values a caller could assemble, none of which this store sealed.
+        for (case, forged) in [
+            ("a plain name", "cloudfront_access_logs".to_string()),
+            ("empty", String::new()),
+            ("not base64", "!!!!".to_string()),
+            (
+                "the shape of a token, all zero",
+                ::aws_smithy_types::base64::encode(vec![0_u8; NONCE_BYTES + 32]),
+            ),
+        ] {
+            assert_eq!(
+                sealed_page_cursor(&key, &forged),
+                None,
+                "case {case}: a value this store did not seal must name no position"
             );
         }
     }

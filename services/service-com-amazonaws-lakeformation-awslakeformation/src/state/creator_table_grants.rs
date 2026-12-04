@@ -97,6 +97,7 @@ pub const MAX_IMPLICIT_TABLE_GRANTS: usize = 10_000;
 /// keys here the ones a revoke records a revoked grant under.
 pub fn created_table_grants<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     catalog_id: &str,
     resource_filter: Option<&Resource>,
 ) -> Vec<(String, PermissionGrant)> {
@@ -144,11 +145,11 @@ pub fn created_table_grants<Eng: Send + Sync + 'static>(
             return Vec::new();
         };
         let databases: Vec<&glue_state::DatabaseEntry> = match &named_database {
-            Some(name) => match held.databases.get(&glue_state::fold_name(name)) {
+            Some(name) => match held.databases_in(region).get(&glue_state::fold_name(name)) {
                 Some(database) => vec![database],
                 None => return Vec::new(),
             },
-            None => held.databases.values().collect(),
+            None => held.databases_in(region).values().collect(),
         };
         let mut created: Vec<CreatedDatabase> = Vec::new();
         // What the collected tables and defaults can render, kept under the ceiling as the

@@ -209,7 +209,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         };
         let catalog_id = crate::state::resolve_catalog_id(table.catalog_id.as_ref());
-        let primary_table = crate::state::EvaluatedTable::of(&table, &catalog_id);
+        let region = crate::state::request_region(ctx.parts());
+        let primary_table = crate::state::EvaluatedTable::of(&table, &catalog_id, &region);
 
         // The additional data sources are a MAP, which carries no order of its own, so they
         // are read in the order of the reference strings they arrived under: that way the
@@ -233,11 +234,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             additional_tables.push(crate::state::EvaluatedTable::of(
                 &additional_table,
                 &additional_catalog,
+                &region,
             ));
         }
 
         let now = ::std::time::SystemTime::now();
-        let region = crate::state::request_region(ctx.parts());
         // What the run has to evaluate is resolved under the store's guard, in a scope of
         // its own, and the guard is released before the data source is read: nothing is
         // awaited while the store is held, and the run evaluates the rulesets and the table
@@ -288,6 +289,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // resolved in the order the run records them.
             for evaluated in ::std::iter::once(&primary_table).chain(additional_tables.iter()) {
                 if let Some(miss) = store.catalog_table_miss(
+                    &evaluated.region,
                     &evaluated.catalog_id,
                     &evaluated.database_name,
                     &evaluated.table_name,
@@ -307,7 +309,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // The rules are evaluated against the rows behind the data source's table, so
             // where those rows live is read off the STORED table rather than off the request.
             let Some(table) = store
-                .database(&primary_table.catalog_id, &primary_table.database_name)
+                .database(
+                    &primary_table.region,
+                    &primary_table.catalog_id,
+                    &primary_table.database_name,
+                )
                 .and_then(|database| {
                     database
                         .tables

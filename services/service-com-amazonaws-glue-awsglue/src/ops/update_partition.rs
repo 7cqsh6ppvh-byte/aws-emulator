@@ -220,7 +220,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             };
 
         let mut store = state.lock();
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(UpdatePartitionErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::database_not_found(

@@ -229,10 +229,11 @@ fn entries_limit_message(columns: usize, sinks: usize) -> String {
 /// this operation has none of.
 fn catalog_table<'store>(
     store: &'store crate::state::ComAmazonawsGlueAwsglueState,
+    region: &str,
     catalog_id: &str,
     entry: &CatalogEntry,
 ) -> Result<&'store crate::state::TableEntry, GetMappingError> {
-    let Some(database) = store.database(catalog_id, &entry.database_name) else {
+    let Some(database) = store.database(region, catalog_id, &entry.database_name) else {
         return Err(GetMappingErrorModeled::EntityNotFoundException(
             EntityNotFoundException {
                 message: Some(crate::state::messages::database_not_found(
@@ -390,13 +391,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let catalog_id = crate::state::resolve_catalog_id(None);
+        let region = crate::state::request_region(ctx.parts());
 
         // Everything the proposal is computed FROM is read in one critical section, scoped
         // to the lookups and bounded above by the two bounds below; the guard is dropped
         // before the answer is built.
         let (source_table, source_columns, targets) = {
             let store = state.lock();
-            let source = catalog_table(&store, &catalog_id, &input.source)?;
+            let source = catalog_table(&store, &region, &catalog_id, &input.source)?;
             let declared = data_columns(source);
             // The answer carries one entry per target per source field, so the PRODUCT is
             // what the request can make this operation allocate; it is bounded before
@@ -429,7 +431,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .collect();
             let mut targets: Vec<Target> = Vec::new();
             for sink in sinks {
-                let target_table = catalog_table(&store, &catalog_id, sink)?;
+                let target_table = catalog_table(&store, &region, &catalog_id, sink)?;
                 let mut columns: ::std::collections::HashMap<String, Column> =
                     ::std::collections::HashMap::new();
                 for held in data_columns(target_table) {

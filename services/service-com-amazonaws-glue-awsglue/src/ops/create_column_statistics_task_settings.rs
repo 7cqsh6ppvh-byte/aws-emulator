@@ -288,7 +288,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // and `SampleSize`'s `range 0..100` is refused at the boundary — so reaching
             // here, the only questions are whether the catalog holds that table, whether a
             // statistics run of it is in flight and whether it already carries settings.
-            let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
                 return Err(not_found(crate::state::messages::database_not_found(
                     &input.database_name,
                 )));
@@ -400,7 +400,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the catalog holds. The settings this create wrote are stored either way, so
             // the create is served.
             let run = store
-                .database(&catalog_id, &input.database_name)
+                .database(&region, &catalog_id, &input.database_name)
                 .and_then(|database| {
                     database
                         .tables
@@ -411,6 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         configuration,
                         table,
                         &catalog_id,
+                        &region,
                         crate::state::new_column_statistics_task_run_id(),
                         started_at,
                         outcome,

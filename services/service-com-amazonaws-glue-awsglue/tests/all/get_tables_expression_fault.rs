@@ -72,7 +72,7 @@ async fn an_expression_that_is_no_pattern_is_refused_with_the_fault_placed_in_it
     catalog(&router).await;
 
     // (case, the Expression sent, the whole Message the refusal carries)
-    let cases: [(&str, &str, &str); 11] = [
+    let cases: [(&str, &str, &str); 12] = [
         (
             "a character range whose bounds run backwards",
             "t[b-a]",
@@ -99,6 +99,14 @@ async fn an_expression_that_is_no_pattern_is_refused_with_the_fault_placed_in_it
             "a group the expression never closes",
             "(events",
             "Unclosed group near index 7\n(events",
+        ),
+        (
+            // The same class of fault with the group opened INSIDE the expression and the
+            // index therefore past a longer prefix: the recorded wording for an unclosed
+            // group places the index at the expression's length.
+            "a group opened inside the expression and never closed",
+            "andes_3_0_(data",
+            "Unclosed group near index 15\nandes_3_0_(data",
         ),
         (
             "a closing parenthesis nothing opened",

@@ -267,7 +267,7 @@ fn absent_from_catalog<Eng: Send + Sync + 'static>(
     let store = state.lock();
     targets.iter().any(|(database, table)| {
         !store
-            .database(catalog_id, database)
+            .database_in_any_region(catalog_id, database)
             .is_some_and(|database| database.tables.contains_key(table))
     })
 }

@@ -244,7 +244,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // as one in flight.
             store.settle_due_column_statistics_task_runs(now);
 
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 return Err(not_found(crate::state::messages::database_not_found(
                     &input.database_name,
                 )));
@@ -312,7 +312,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The catalog is re-read under the guard the run is recorded under: a drop or
         // another start that landed while the data was being read decides this start.
         let (run_id, run) = {
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 return Err(not_found(crate::state::messages::database_not_found(
                     &input.database_name,
                 )));
@@ -347,6 +347,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::ColumnStatisticsRunConfiguration::of_start_request(&input, table),
                 table,
                 &catalog_id,
+                &region,
                 run_id.clone(),
                 started_at,
                 outcome,

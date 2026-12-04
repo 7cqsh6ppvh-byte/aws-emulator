@@ -245,7 +245,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is asked anything: the key material travels out with the answer.
         let (table_version, encryption) = {
             let store = state.lock();
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 return Err(GetTableVersionErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::database_not_found(

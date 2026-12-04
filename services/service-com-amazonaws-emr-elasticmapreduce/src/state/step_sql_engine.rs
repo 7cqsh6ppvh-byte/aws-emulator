@@ -577,7 +577,7 @@ fn planned_relation(
     let not_found =
         || SqlFault::driver(TABLE_NOT_FOUND_REASON, table_not_found_message(reference));
     let table = catalog
-        .database(catalog_id, &reference.database)
+        .database_in_any_region(catalog_id, &reference.database)
         .ok_or_else(not_found)?
         .tables
         .get(&glue_state::fold_name(&reference.name))

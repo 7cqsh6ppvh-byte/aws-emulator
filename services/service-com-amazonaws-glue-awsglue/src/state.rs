@@ -1582,10 +1582,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// and the next writes the tables, because a run and the table it covers are reached
     /// through the same store.
     pub fn settle_due_column_statistics_task_runs(&mut self, now: SystemTime) {
-        let mut generated: Vec<(String, String, String, SettledColumnStatistics)> = Vec::new();
+        let mut generated: Vec<(String, String, String, String, SettledColumnStatistics)> =
+            Vec::new();
         for run in &mut self.column_statistics_task_runs {
             if let Some(settled) = run.settle_if_due(now) {
                 generated.push((
+                    run.region.clone(),
                     run.catalog_id.clone(),
                     run.database_name.clone(),
                     run.table_name.clone(),
@@ -1593,10 +1595,11 @@ impl ComAmazonawsGlueAwsglueState {
                 ));
             }
         }
-        for (catalog_id, database_name, table_name, settled) in generated {
+        for (region, catalog_id, database_name, table_name, settled) in generated {
             // A table dropped while its run was in flight is a table there is nothing to
             // publish onto: the run still reports the status it reached.
-            let Some(table) = self.table_mut(&catalog_id, &database_name, &table_name) else {
+            let Some(table) = self.table_mut(&region, &catalog_id, &database_name, &table_name)
+            else {
                 continue;
             };
             for computed in &settled.statistics {
@@ -1698,11 +1701,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// `table_name` are matched folded, the way the catalog stores them.
     pub fn column_statistics_task_settings(
         &self,
+        region: &str,
         catalog_id: &str,
         database_name: &str,
         table_name: &str,
     ) -> Option<&ColumnStatisticsTaskSettingsEntry> {
-        self.database(catalog_id, database_name)
+        self.database(region, catalog_id, database_name)
             .and_then(|database| database.tables.get(&fold_name(table_name)))
             .and_then(|table| table.column_statistics_task_settings.as_ref())
     }
@@ -1713,11 +1717,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// write rewrites is exactly the entry a read reports.
     pub fn column_statistics_task_settings_mut(
         &mut self,
+        region: &str,
         catalog_id: &str,
         database_name: &str,
         table_name: &str,
     ) -> Option<&mut ColumnStatisticsTaskSettingsEntry> {
-        self.database_mut(catalog_id, database_name)
+        self.database_mut(region, catalog_id, database_name)
             .and_then(|database| database.tables.get_mut(&fold_name(table_name)))
             .and_then(|table| table.column_statistics_task_settings.as_mut())
     }
@@ -1747,12 +1752,13 @@ impl ComAmazonawsGlueAwsglueState {
     /// there, the thing these operations act on is not.
     pub fn column_statistics_task_run_schedule_miss(
         &self,
+        region: &str,
         catalog_id: &str,
         database_name: &str,
         table_name: &str,
     ) -> Option<String> {
         let Some(settings) =
-            self.column_statistics_task_settings(catalog_id, database_name, table_name)
+            self.column_statistics_task_settings(region, catalog_id, database_name, table_name)
         else {
             return Some(messages::column_statistics_task_settings_key_not_found(
                 catalog_id,
@@ -1798,13 +1804,16 @@ impl ComAmazonawsGlueAwsglueState {
         &self,
         run: &DataQualityRuleRecommendationRunEntry,
     ) -> RecommendationRunOutcome {
-        if let Some(reason) =
-            self.catalog_table_miss(&run.catalog_id, &run.database_name, &run.table_name)
-        {
+        if let Some(reason) = self.catalog_table_miss(
+            &run.region,
+            &run.catalog_id,
+            &run.database_name,
+            &run.table_name,
+        ) {
             return RecommendationRunOutcome::NothingToAnalyse(reason);
         }
         let columns = self
-            .database(&run.catalog_id, &run.database_name)
+            .database(&run.region, &run.catalog_id, &run.database_name)
             .and_then(|database| database.tables.get(&fold_name(&run.table_name)))
             .map(table_column_names)
             .unwrap_or_default();
@@ -1820,11 +1829,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// worded here once rather than once per kind of run.
     pub fn catalog_table_miss(
         &self,
+        region: &str,
         catalog_id: &str,
         database_name: &str,
         table_name: &str,
     ) -> Option<String> {
-        let Some(database) = self.database(catalog_id, database_name) else {
+        let Some(database) = self.database(region, catalog_id, database_name) else {
             return Some(messages::database_not_found(database_name));
         };
         if database.tables.contains_key(&fold_name(table_name)) {
@@ -1975,7 +1985,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// or `None` when it holds every one of them.
     fn evaluated_tables_miss(&self, run: &DataQualityRulesetEvaluationRunEntry) -> Option<String> {
         run.evaluated_tables().find_map(|table| {
-            self.catalog_table_miss(&table.catalog_id, &table.database_name, &table.table_name)
+            self.catalog_table_miss(
+                &table.region,
+                &table.catalog_id,
+                &table.database_name,
+                &table.table_name,
+            )
         })
     }
 
@@ -2032,30 +2047,78 @@ impl ComAmazonawsGlueAwsglueState {
         }
     }
 
-    /// The stored database, or `None` when either the catalog or the database is absent.
-    pub fn database(&self, catalog_id: &str, name: &str) -> Option<&DatabaseEntry> {
+    /// The stored database of `region`'s catalog, or `None` when either the catalog or the
+    /// database is absent there.
+    ///
+    /// The Data Catalog is REGIONAL ([`Catalog::databases_in`]), so the Region the request
+    /// was served in is part of every database's address: a database created through one
+    /// Region's endpoint is absent from a read served through another's.
+    pub fn database(&self, region: &str, catalog_id: &str, name: &str) -> Option<&DatabaseEntry> {
         self.catalogs
             .get(catalog_id)
-            .and_then(|catalog| catalog.databases.get(&fold_name(name)))
+            .and_then(|catalog| catalog.databases_in(region).get(&fold_name(name)))
     }
 
-    /// The stored database, mutably.
-    pub fn database_mut(&mut self, catalog_id: &str, name: &str) -> Option<&mut DatabaseEntry> {
+    /// The stored database, mutably, resolved exactly as [`Self::database`] resolves it.
+    ///
+    /// Materialises nothing for a database `region`'s catalog does not hold
+    /// ([`Catalog::database_in_region_mut`]), so a write that will not land leaves no record
+    /// of the Region it was addressed in.
+    pub fn database_mut(
+        &mut self,
+        region: &str,
+        catalog_id: &str,
+        name: &str,
+    ) -> Option<&mut DatabaseEntry> {
         self.catalogs
             .get_mut(catalog_id)
-            .and_then(|catalog| catalog.databases.get_mut(&fold_name(name)))
+            .and_then(|catalog| catalog.database_in_region_mut(region, name))
     }
 
-    /// The stored table, mutably: `None` when the catalog, the database or the table is
-    /// absent. Names are matched folded, the way the catalog stores them.
-    pub fn table_mut(
+    /// The stored database of ANY Region this store holds it in, for an in-process reader
+    /// that addresses the catalog by no Region at all
+    /// ([`Catalog::databases_in_any_region`]).
+    pub fn database_in_any_region(&self, catalog_id: &str, name: &str) -> Option<&DatabaseEntry> {
+        self.catalogs
+            .get(catalog_id)
+            .and_then(|catalog| catalog.database_in_any_region(name))
+    }
+
+    /// The same database, mutably.
+    pub fn database_in_any_region_mut(
+        &mut self,
+        catalog_id: &str,
+        name: &str,
+    ) -> Option<&mut DatabaseEntry> {
+        self.catalogs
+            .get_mut(catalog_id)
+            .and_then(|catalog| catalog.database_in_any_region_mut(name))
+    }
+
+    /// The stored table of any Region, for such a reader: [`Self::table_mut`]'s unscoped
+    /// counterpart.
+    pub fn table_in_any_region_mut(
         &mut self,
         catalog_id: &str,
         database_name: &str,
         table_name: &str,
     ) -> Option<&mut TableEntry> {
         let table = fold_name(table_name);
-        self.database_mut(catalog_id, database_name)
+        self.database_in_any_region_mut(catalog_id, database_name)
+            .and_then(|database| database.tables.get_mut(&table))
+    }
+
+    /// The stored table, mutably: `None` when the catalog, the database or the table is
+    /// absent in `region`. Names are matched folded, the way the catalog stores them.
+    pub fn table_mut(
+        &mut self,
+        region: &str,
+        catalog_id: &str,
+        database_name: &str,
+        table_name: &str,
+    ) -> Option<&mut TableEntry> {
+        let table = fold_name(table_name);
+        self.database_mut(region, catalog_id, database_name)
             .and_then(|database| database.tables.get_mut(&table))
     }
 
@@ -2109,8 +2172,7 @@ impl ComAmazonawsGlueAwsglueState {
     pub fn stored_tables(&self) -> usize {
         self.stored_in_catalogs(|catalog| {
             catalog
-                .databases
-                .values()
+                .databases_everywhere()
                 .map(|database| database.tables.len())
                 .sum()
         })
@@ -2127,8 +2189,7 @@ impl ComAmazonawsGlueAwsglueState {
     pub fn stored_archived_table_versions(&self) -> usize {
         self.stored_in_catalogs(|catalog| {
             catalog
-                .databases
-                .values()
+                .databases_everywhere()
                 .map(|database| {
                     database
                         .tables
@@ -2151,8 +2212,7 @@ impl ComAmazonawsGlueAwsglueState {
     pub fn stored_partitions(&self) -> usize {
         self.stored_in_catalogs(|catalog| {
             catalog
-                .databases
-                .values()
+                .databases_everywhere()
                 .map(|database| {
                     database
                         .tables
@@ -2178,7 +2238,7 @@ impl ComAmazonawsGlueAwsglueState {
     /// How many databases the whole store holds, across every catalog. Bounded by
     /// [`MAX_CATALOGS`] times [`MAX_DATABASES_PER_CATALOG`], so this walk is bounded.
     pub fn stored_databases(&self) -> usize {
-        self.stored_in_catalogs(|catalog| catalog.databases.len())
+        self.stored_in_catalogs(|catalog| catalog.databases_everywhere().count())
     }
 
     /// Whether the store as a whole can hold another database, i.e. is below
@@ -3938,8 +3998,12 @@ impl ComAmazonawsGlueAwsglueState {
     /// The properties belong to that resource, so it is the resource that has to exist —
     /// for a connection or a database this is the same question a tagging call asks
     /// ([`Self::resource_tags`]), and for a table ARN it is the table itself, inside the
-    /// database its ARN names.
-    pub fn holds_integration_table_resource(&self, resource: &IntegrationTableResource) -> bool {
+    /// database its ARN names, in `region`'s catalog.
+    pub fn holds_integration_table_resource(
+        &self,
+        region: &str,
+        resource: &IntegrationTableResource,
+    ) -> bool {
         match resource {
             IntegrationTableResource::Tagged(tagged) => self.resource_tags(tagged).is_some(),
             IntegrationTableResource::Table {
@@ -3947,7 +4011,7 @@ impl ComAmazonawsGlueAwsglueState {
                 database,
                 table,
             } => self
-                .database(account_id, database)
+                .database(region, account_id, database)
                 .is_some_and(|database| database.tables.contains_key(table)),
         }
     }
@@ -4028,10 +4092,10 @@ impl ComAmazonawsGlueAwsglueState {
     /// nothing, the way a run over an absent table recommends nothing rather than being
     /// refused. Capped at [`MAX_TRANSFORM_SCHEMA_COLUMNS`], which is the modelled length of
     /// the member.
-    pub fn ml_transform_schema(&self, tables: &[GlueTable]) -> Vec<SchemaColumn> {
+    pub fn ml_transform_schema(&self, region: &str, tables: &[GlueTable]) -> Vec<SchemaColumn> {
         let mut schema: Vec<SchemaColumn> = Vec::new();
         for table in tables {
-            let Some(stored) = self.ml_transform_input_table(table) else {
+            let Some(stored) = self.ml_transform_input_table(region, table) else {
                 continue;
             };
             for column in stored
@@ -4067,8 +4131,9 @@ impl ComAmazonawsGlueAwsglueState {
     /// database and the table folded the way the catalog stores them — so the schema a
     /// create resolves and the width it is measured at can never disagree about which
     /// table a request addressed.
-    fn ml_transform_input_table(&self, table: &GlueTable) -> Option<&TableEntry> {
+    fn ml_transform_input_table(&self, region: &str, table: &GlueTable) -> Option<&TableEntry> {
         self.database(
+            region,
             &resolve_catalog_id(table.catalog_id.as_ref()),
             &table.database_name,
         )
@@ -4085,11 +4150,11 @@ impl ComAmazonawsGlueAwsglueState {
     /// an input record table is an ADDRESS and not an existence claim, so a request naming
     /// only tables this catalog does not hold describes a schema the store knows nothing
     /// about, and nothing is measured.
-    pub fn ml_transform_schema_is_too_narrow(&self, tables: &[GlueTable]) -> bool {
+    pub fn ml_transform_schema_is_too_narrow(&self, region: &str, tables: &[GlueTable]) -> bool {
         tables
             .iter()
-            .any(|table| self.ml_transform_input_table(table).is_some())
-            && self.ml_transform_schema(tables).len() < MIN_FIND_MATCHES_SCHEMA_COLUMNS
+            .any(|table| self.ml_transform_input_table(region, table).is_some())
+            && self.ml_transform_schema(region, tables).len() < MIN_FIND_MATCHES_SCHEMA_COLUMNS
     }
 
     /// Whether the store can hold another form type, i.e. is below [`MAX_FORM_TYPES`].

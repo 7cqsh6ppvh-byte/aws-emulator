@@ -153,7 +153,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetPartitionIndexesErrorModeled::InternalServiceException(
@@ -175,6 +175,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // Which TABLE the request addressed. The indexes are a resource of that table, so the
         // table is resolved under the catalog's guard and the guard released before its index
         // records are read: the records are keyed by the stored table itself
@@ -182,7 +183,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // created under a recycled name from reading an earlier table's indexes.
         let indexed_table = {
             let store = state.lock();
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 return Err(GetPartitionIndexesErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::database_not_found(

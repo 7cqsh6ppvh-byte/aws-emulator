@@ -236,7 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A SQL application reads from ONE streaming source, so the application that
         // already has one is not a valid argument to add another to — and this is also
         // what bounds the input list a caller can grow by calling this operation: the
-        // stored application accepts at most `MAX_STREAMING_SOURCES` of them.
+        // stored application accepts at most `MAX_STREAMING_SOURCES` of them, which the
+        // store itself holds to as well
+        // (`crate::state::MAX_STREAMING_SOURCES_PER_APPLICATION`).
         if stored_inputs >= MAX_STREAMING_SOURCES {
             return Err(AddApplicationInputErrorModeled::InvalidArgumentException(
                 InvalidArgumentException {
@@ -278,4 +280,4 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// streaming source either with the `CreateApplication` or the `AddApplicationInput`
 /// operation" and an application has one of them, which is why the model gives this
 /// operation a single `Input` member rather than a list.
-const MAX_STREAMING_SOURCES: usize = 1;
+const MAX_STREAMING_SOURCES: usize = crate::state::MAX_STREAMING_SOURCES_PER_APPLICATION;

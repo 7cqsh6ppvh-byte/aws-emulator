@@ -181,8 +181,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // business catalog indexes as an asset under its own ARN
         // (`crate::state::ComAmazonawsGlueAwsglueState::asset_as_read`), so a catalog table
         // is readable as the asset it is.
+        let region = crate::state::request_region(ctx.parts());
         let store = state.lock();
-        let Some(entry) = store.asset_as_read(&input.identifier) else {
+        let Some(entry) = store.asset_as_read(&region, &input.identifier) else {
             return Err(GetAssetErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     // The one wording this surface refuses an identifier it holds no asset

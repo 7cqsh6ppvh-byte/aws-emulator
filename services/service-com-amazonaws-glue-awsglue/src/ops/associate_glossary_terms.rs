@@ -239,6 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => {}
         }
 
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // The asset the association targets has to be one this catalog holds — a stored
@@ -249,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // refused naming the asset. The question is asked under the lock the merge happens
         // under, so the record the refusal was decided against is the record the merge writes
         // to.
-        if !store.holds_asset(&input.asset_identifier) {
+        if !store.holds_asset(&region, &input.asset_identifier) {
             return Err(AssociateGlossaryTermsErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     // The same miss the asset's own reader answers, worded the one way the
@@ -307,7 +308,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // to: whichever record OWNS the terms — a stored asset's own set, or the Data Catalog
         // entity's — is reached once, mutably, under the lock the merge happens under.
         let Some(associated) = store
-            .associate_asset_glossary_terms(&input.asset_identifier, &input.glossary_term_identifiers)
+            .associate_asset_glossary_terms(
+                &region,
+                &input.asset_identifier,
+                &input.glossary_term_identifiers,
+            )
         else {
             // The list that reports an asset's terms is bounded by the model, so an asset
             // cannot come to hold more than that many: the association is refused with the

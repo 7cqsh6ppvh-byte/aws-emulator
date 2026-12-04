@@ -282,7 +282,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let Some(entry) = catalog.databases.get_mut(&addressed) else {
+        let Some(entry) = catalog.database_in_region_mut(&region, &addressed) else {
             return Err(UpdateDatabaseErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::database_not_found(&input.name)),

@@ -495,7 +495,7 @@ fn load_relation<Eng: Send + Sync + 'static>(
     let held = {
         let store = catalog.lock();
         store
-            .database(crate::state::caller_account_id(), &plan.database)
+            .database_in_any_region(crate::state::caller_account_id(), &plan.database)
             .and_then(|database| {
                 database
                     .tables

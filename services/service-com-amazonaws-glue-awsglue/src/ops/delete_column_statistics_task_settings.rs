@@ -151,7 +151,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models no server fault, so an unreachable store is reported
@@ -167,6 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // `DatabaseName` and `TableName` are `@required` with `length 1..255`, so reaching
@@ -176,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // does not hold, or a stored table no create has written settings for — is the one
         // miss, in the one fixed wording: the refusal is about the settings entry, so it
         // names neither the database nor the table.
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(not_found(
                 crate::state::messages::COLUMN_STATISTICS_TASK_SETTINGS_NOT_FOUND.to_string(),
             ));

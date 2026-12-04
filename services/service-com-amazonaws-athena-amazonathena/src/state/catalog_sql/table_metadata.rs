@@ -281,7 +281,7 @@ fn stored_table<'s>(
     catalog_id: &str,
     target: &Relation,
 ) -> Result<&'s glue_state::TableEntry, Failure> {
-    let Some(database) = store.database(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &target.database) else {
         // A database the catalog SERVES without holding a record of it holds no table for
         // these statements to report, exactly as it holds none for `SHOW PARTITIONS`.
         if super::served_without_record(&target.database) {

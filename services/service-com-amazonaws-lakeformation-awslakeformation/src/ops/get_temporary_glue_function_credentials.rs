@@ -203,6 +203,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // service's own lock is taken, since that resolution takes Glue's.
         if let Some(missing) = crate::state::missing_grant_entity(
             &*self.engine,
+            &crate::state::request_region(ctx.parts()),
             &function.resource(),
             &function.catalog_id,
         ) {

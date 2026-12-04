@@ -226,6 +226,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )?;
                     let plan = crate::state::plan_revoke(
                         &*self.engine,
+                        &crate::state::request_region(ctx.parts()),
                         &catalog_id,
                         &request,
                         entry.resource.as_ref(),

@@ -19,8 +19,20 @@
 //! The authenticator over the cursor is the workspace's one reading of a page token
 //! ([`::service_common::page_tokens::PageTokenKey`]), under a secret this store draws from
 //! the system's randomness when it is created and never reveals. This module adds only what
-//! is this service's own: the SCOPE a token is bound to, and the hexadecimal spelling the
-//! authenticated bytes travel as.
+//! is this service's own: the SCOPE a token is bound to.
+//!
+//! The cursor and that scope travel SEALED under the store's key
+//! ([`::service_common::page_tokens::sealed_page_token`]), so a name, an id or a Region
+//! inside a cursor is readable by the store that minted it and by nobody else: a paging
+//! cursor a client logs, compares or passes on carries no catalog identity at all.
+//!
+//! What that sealed cursor travels AS is the form this service's continuation tokens are
+//! recorded in: base64 over a JSON document ([`CURSOR_MEMBER`]). Glue's own paginated reads
+//! hand out a token of exactly that form — the corpus records one whose base64 decodes to a
+//! JSON document opening `{"expiration":{` — so a client that budgets, redacts or stores a
+//! Glue continuation token sees the alphabet and the length class it sees against the
+//! service. The document's content is the service's own and is read by nothing but this
+//! module.
 
 pub use ::service_common::page_tokens::PageTokenKey;
 
@@ -50,24 +62,37 @@ pub fn listing_scope(operation: &str, within: &[&str]) -> String {
     scope
 }
 
+/// The member of a token's document that carries the sealed position: the only thing one of
+/// this store's tokens says, and nothing a client reads.
+const CURSOR_MEMBER: &str = "cursor";
+
 /// The `NextToken` a listing in `scope` hands back for `cursor`, the position the next page
 /// resumes from.
 ///
-/// Hexadecimal, so the token is one word of URL- and log-safe text whatever bytes the
-/// authenticator holds.
+/// Base64 over a JSON document carrying the SEALED scope and cursor: the recorded form of
+/// this service's continuation tokens, and one word of URL- and log-safe text that discloses
+/// neither the resource being paged nor the record the page stopped at.
 #[must_use]
 pub fn encode_page_token(key: &PageTokenKey, scope: &str, cursor: &str) -> String {
-    ::hex::encode(key.mint(&format!("{scope}{CURSOR_SEPARATOR}{cursor}")))
+    let sealed = ::service_common::page_tokens::sealed_page_token(
+        key,
+        &format!("{scope}{CURSOR_SEPARATOR}{cursor}"),
+    );
+    ::aws_smithy_types::base64::encode(
+        ::serde_json::json!({ CURSOR_MEMBER: sealed }).to_string(),
+    )
 }
 
 /// The position `token` names for a listing in `scope`, or `None` for any value this store
-/// did not mint for that scope: a value that is not the hexadecimal of a minted token, one
-/// whose authenticator does not match the cursor it travels with, and one minted for
-/// another listing or another resource.
+/// did not mint for that scope: a value that is not base64 over one of this store's token
+/// documents, one whose seal this store's key does not open, and one minted for another
+/// listing or another resource.
 #[must_use]
 pub fn decode_page_token(key: &PageTokenKey, scope: &str, token: &str) -> Option<String> {
-    let bytes = ::hex::decode(token).ok()?;
-    let minted = key.cursor_of(&bytes)?;
+    let document = ::aws_smithy_types::base64::decode(token).ok()?;
+    let document: ::serde_json::Value = ::serde_json::from_slice(&document).ok()?;
+    let sealed = document.get(CURSOR_MEMBER)?.as_str()?;
+    let minted = ::service_common::page_tokens::sealed_page_cursor(key, sealed)?;
     let (minted_scope, cursor) = minted.split_once(CURSOR_SEPARATOR)?;
     (minted_scope == scope).then(|| cursor.to_string())
 }
@@ -119,17 +144,17 @@ mod tests {
         for (case, forged) in [
             ("a plain name", "cloudfront_access_logs".to_string()),
             ("empty", String::new()),
-            ("not hexadecimal", "zzzz".to_string()),
+            ("not base64", "!!!!".to_string()),
             (
-                "a minted token with its last byte dropped",
+                "a minted token with its last character dropped",
                 {
                     let token = encode_page_token(&key, &scope, "a");
-                    token[..token.len() - 2].to_string()
+                    token[..token.len() - 1].to_string()
                 },
             ),
             (
                 "the shape of a token, all zero",
-                ::hex::encode(vec![
+                ::aws_smithy_types::base64::encode(vec![
                     0_u8;
                     ::service_common::page_tokens::AUTHENTICATOR_BYTES + 4
                 ]),
@@ -140,6 +165,56 @@ mod tests {
                 None,
                 "case {case}: a value this store did not mint must name no position"
             );
+        }
+    }
+
+    /// A token is BASE64 over a JSON document — the recorded form of this service's
+    /// continuation tokens — and discloses neither the resource being paged nor the position
+    /// it stopped at, in its own rendering or in the bytes it renders.
+    #[test]
+    fn a_token_is_base64_over_a_document_that_discloses_nothing() {
+        /// How many characters a value has to be before finding it inside base64 text says
+        /// anything: a short run of base64 characters occurs in any rendering by chance,
+        /// while a word does not.
+        const MEANINGFUL_DISCLOSURE: usize = 4;
+
+        let key = PageTokenKey::new();
+        // The parts a catalog listing's scope and cursor are built from: the catalog id,
+        // the database, and the table a page stopped at.
+        let catalog_id = "000000000000";
+        let database = "sales_warehouse";
+        let scope = listing_scope("GetTables", &[catalog_id, database]);
+
+        for cursor in ["", "a", "cloudfront_access_logs", "orders_2026"] {
+            let token = encode_page_token(&key, &scope, cursor);
+            let bytes = ::aws_smithy_types::base64::decode(&token).unwrap_or_else(|error| {
+                panic!("case {cursor:?}: a token must be base64, got {token:?} ({error})")
+            });
+            let document: ::serde_json::Value = ::serde_json::from_slice(&bytes)
+                .unwrap_or_else(|error| {
+                    panic!("case {cursor:?}: a token's bytes must be a JSON document ({error})")
+                });
+            assert!(
+                document.get(CURSOR_MEMBER).and_then(::serde_json::Value::as_str).is_some(),
+                "case {cursor:?}: the document carries the sealed position, got {document}"
+            );
+            for secret in ["GetTables", catalog_id, database, cursor] {
+                // A word of several characters cannot appear in the rendering or in the
+                // document by chance, where a single character can.
+                if secret.len() < MEANINGFUL_DISCLOSURE {
+                    continue;
+                }
+                assert!(
+                    !token.contains(secret),
+                    "case {cursor:?}: a token must not disclose {secret:?}, got {token:?}"
+                );
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()),
+                    "case {cursor:?}: a token's bytes must not disclose {secret:?}"
+                );
+            }
         }
     }
 }

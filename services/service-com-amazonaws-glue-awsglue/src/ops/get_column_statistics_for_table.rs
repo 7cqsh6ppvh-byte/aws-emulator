@@ -164,7 +164,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(GetColumnStatisticsForTableErrorModeled::InternalServiceException(
@@ -179,6 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Data Catalog of the account it serves — so a `CatalogId` of another account
         // resolves to no catalog here and the read is the catalog's own miss below.
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The only write a read makes: the run statuses the clock had already made due,
@@ -188,7 +189,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `DatabaseName`, `TableName` and `ColumnNames` are `@required`, and the list's
         // `length 0..100` is refused at the boundary — so reaching here, the only question
         // is what the catalog holds under those names.
-        let Some(database) = store.database(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
             return Err(not_found(crate::state::messages::database_not_found(
                 &input.database_name,
             )));

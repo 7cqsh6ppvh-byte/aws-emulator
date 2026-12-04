@@ -6,11 +6,53 @@
 
 use super::*;
 
+/// How many REGIONS' databases one Data Catalog holds at most.
+///
+/// The Region a record is stored under comes from the request's own credential scope, so the
+/// number of per-Region maps a catalog holds is a count a caller drives — and every count
+/// this store keeps is capped ([`MAX_DATABASES_PER_CATALOG`], [`MAX_CATALOGS`]). More Regions
+/// than AWS publishes, so no client of this emulator can reach it by addressing real
+/// endpoints; past it, a write served in a further Region is refused with the operation's own
+/// limit error rather than growing the store.
+pub const MAX_REGIONS_PER_CATALOG: usize = 64;
+
+/// The Region an UNSCOPED reach into this Data Catalog writes under: the one an unsigned
+/// request is served in ([`DEFAULT_REGION`]).
+///
+/// A service that reads or writes this catalog IN PROCESS — a query engine running a DDL
+/// statement, a delivery stream registering the table it writes — addresses it by catalog id
+/// and name alone, because its own surface carries the Region no further than its handler.
+/// Such a write lands in ONE Region's catalog, so what one unscoped write stored the next
+/// unscoped read finds; an unscoped READ looks in every Region
+/// ([`Catalog::databases_in_any_region`]), so it also finds what Glue's own regional surface
+/// stored.
+pub const UNSCOPED_REGION: &str = DEFAULT_REGION;
+
 /// One Data Catalog: the databases stored under a single `CatalogId`.
 #[derive(Debug, Default)]
 pub struct Catalog {
-    /// Databases keyed by their folded (lowercased) name.
-    pub databases: HashMap<String, DatabaseEntry>,
+    /// Databases keyed by the REGION the create was served in and then by their folded
+    /// (lowercased) name.
+    ///
+    /// The Glue Data Catalog is REGIONAL: "the ID of the Data Catalog" addresses the
+    /// catalog of one account through one Region's endpoint, and the databases a create
+    /// writes into it — with the tables, partitions and statistics they hold — are records of
+    /// THAT Region's catalog. So a database is reachable only through the endpoint that
+    /// created it, the same namespace rule a job follows
+    /// ([`ComAmazonawsGlueAwsglueState::jobs`]), and one name is free in every other Region.
+    /// Reached only through [`Self::databases_in`] and [`Self::databases_in_mut`], which is
+    /// what keeps that scoping in one place.
+    databases: HashMap<String, HashMap<String, DatabaseEntry>>,
+    /// What a Region's database map starts from: the databases this catalog HAS in every
+    /// Region before any create writes one — the `default` database of an account's own Data
+    /// Catalog ([`CATALOG_DEFAULT_DATABASE`]), and nothing at all for a catalog a
+    /// `CreateCatalog` registered.
+    ///
+    /// Kept beside the per-Region maps rather than copied into each of them when the store
+    /// is materialised, because the Regions a request may arrive from are not known then: a
+    /// read of a Region nothing has written sees exactly this, and the first write in a
+    /// Region starts that Region's map from it.
+    initial_databases: HashMap<String, DatabaseEntry>,
     /// Connection definitions keyed by `ConnectionInput$Name`, in name order.
     pub connections: BTreeMap<String, ConnectionEntry>,
     /// The security configuration `PutDataCatalogEncryptionSettings` last set on this
@@ -54,19 +96,167 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// The stored databases ordered by folded name — the deterministic order
+    /// A catalog holding `databases` in `region` and nothing anywhere else: the record a
+    /// store is materialised with, and what a test seeding one region's catalog writes.
+    pub fn with_initial_databases(initial_databases: HashMap<String, DatabaseEntry>) -> Self {
+        Self {
+            initial_databases,
+            ..Self::default()
+        }
+    }
+
+    /// The databases this catalog holds in `region`, keyed by folded name.
+    ///
+    /// A Region no create has written yet holds exactly what the catalog HAS
+    /// ([`Self::initial_databases`]), so a read is answered without writing anything.
+    pub fn databases_in(&self, region: &str) -> &HashMap<String, DatabaseEntry> {
+        self.databases
+            .get(region)
+            .unwrap_or(&self.initial_databases)
+    }
+
+    /// The same databases, mutably, for a write that is about to be served: a Region
+    /// nothing has written yet starts from what the catalog HAS, so the first write in a
+    /// Region sees the same records a read of it does.
+    ///
+    /// `None` once this catalog holds [`MAX_REGIONS_PER_CATALOG`] Regions and `region` is a
+    /// further one: the Region comes from the request's own credential scope, so the number
+    /// of per-Region maps one catalog holds is a caller-driven growth and is capped like
+    /// every other count this store keeps. Call it only where a write is going to happen —
+    /// a MISS resolves through [`Self::databases_in`], which materialises nothing — so a
+    /// request that stores nothing leaves no Region behind.
+    pub fn databases_in_mut(
+        &mut self,
+        region: &str,
+    ) -> Option<&mut HashMap<String, DatabaseEntry>> {
+        if !self.databases.contains_key(region) {
+            if self.databases.len() >= MAX_REGIONS_PER_CATALOG {
+                return None;
+            }
+            let initial = self.initial_databases.clone();
+            self.databases.insert(region.to_string(), initial);
+        }
+        self.databases.get_mut(region)
+    }
+
+    /// Whether a write served in `region` can reach this catalog's databases at all, i.e.
+    /// whether the Region is one it already holds or there is room for another
+    /// ([`MAX_REGIONS_PER_CATALOG`]).
+    pub fn can_take_region(&self, region: &str) -> bool {
+        self.databases.contains_key(region) || self.databases.len() < MAX_REGIONS_PER_CATALOG
+    }
+
+    /// The database `name` of `region`'s catalog, resolved exactly as
+    /// [`Self::databases_in`] resolves it.
+    pub fn database_in_region(&self, region: &str, name: &str) -> Option<&DatabaseEntry> {
+        self.databases_in(region).get(&fold_name(name))
+    }
+
+    /// The same database, mutably: `None` — and no Region materialised — when `region`'s
+    /// catalog holds no such database, so a write that will not land stores nothing.
+    pub fn database_in_region_mut(
+        &mut self,
+        region: &str,
+        name: &str,
+    ) -> Option<&mut DatabaseEntry> {
+        let folded = fold_name(name);
+        if !self.databases_in(region).contains_key(&folded) {
+            return None;
+        }
+        self.databases_in_mut(region)?.get_mut(&folded)
+    }
+
+    /// Every database this catalog holds, in every Region: what a store-wide count walks.
+    pub fn databases_everywhere(&self) -> impl Iterator<Item = &DatabaseEntry> {
+        self.databases.values().flat_map(HashMap::values)
+    }
+
+    /// The databases this catalog holds for a surface that addresses it by NO Region: the
+    /// ones of every Region it holds any in, in Region order, else what the catalog HAS.
+    ///
+    /// The seam for the services that read this Data Catalog IN PROCESS — a query engine
+    /// resolving a relation, a delivery stream resolving its destination table — whose own
+    /// surfaces do not carry the Region of the catalog they address down to the lookup. Glue's
+    /// own operations never read through this: they address one Region's catalog
+    /// ([`Self::databases_in`]), which is what makes a database belong to the endpoint that
+    /// created it.
+    pub fn databases_in_any_region(&self) -> Vec<&DatabaseEntry> {
+        if self.databases.is_empty() {
+            return self.initial_databases.values().collect();
+        }
+        self.databases.values().flat_map(HashMap::values).collect()
+    }
+
+    /// The database `name` of any Region this catalog holds it in ([`Self::databases_in_any_region`]).
+    pub fn database_in_any_region(&self, name: &str) -> Option<&DatabaseEntry> {
+        let folded = fold_name(name);
+        self.databases
+            .values()
+            .find_map(|databases| databases.get(&folded))
+            .or_else(|| self.initial_databases.get(&folded))
+    }
+
+    /// The same database, mutably.
+    pub fn database_in_any_region_mut(&mut self, name: &str) -> Option<&mut DatabaseEntry> {
+        let folded = fold_name(name);
+        if self.databases.values().any(|held| held.contains_key(&folded)) {
+            return self
+                .databases
+                .values_mut()
+                .find_map(|databases| databases.get_mut(&folded));
+        }
+        if !self.initial_databases.contains_key(&folded) {
+            return None;
+        }
+        self.databases_in_any_region_mut()?.get_mut(&folded)
+    }
+
+    /// The databases an UNSCOPED write lands among: those of the Region this catalog has
+    /// been addressed through, where it has been addressed through exactly one, and those of
+    /// [`UNSCOPED_REGION`] otherwise.
+    ///
+    /// The write counterpart of [`Self::databases_in_any_region`], for an in-process caller
+    /// that has no Region to write under — a `CREATE DATABASE` run through a query engine,
+    /// say. ONE Region for every such write, so what one of them wrote the next one reads;
+    /// and the Region a catalog is actually being served through where that is not in doubt,
+    /// so an unscoped write and the Region's own operations reach one record rather than two.
+    /// `None` for the reason [`Self::databases_in_mut`] answers `None`.
+    pub fn databases_in_any_region_mut(
+        &mut self,
+    ) -> Option<&mut HashMap<String, DatabaseEntry>> {
+        let region = match self.databases.keys().next() {
+            Some(region) if self.databases.len() == 1 => region.clone(),
+            _ => UNSCOPED_REGION.to_string(),
+        };
+        self.databases_in_mut(&region)
+    }
+
+    /// The databases stored in `region` ordered by folded name — the deterministic order
     /// `GetDatabases` pages over, the same order [`DatabaseEntry::tables_ordered`] gives
     /// the tables of one database.
-    pub fn databases_ordered(&self) -> Vec<&DatabaseEntry> {
-        let mut databases: Vec<&DatabaseEntry> = self.databases.values().collect();
+    pub fn databases_ordered(&self, region: &str) -> Vec<&DatabaseEntry> {
+        let mut databases: Vec<&DatabaseEntry> = self.databases_in(region).values().collect();
         databases.sort_by(|left, right| left.name.cmp(&right.name));
         databases
     }
 
-    /// Whether this catalog can hold another database, i.e. is below
+    /// The same order over the databases of any Region
+    /// ([`Self::databases_in_any_region`]).
+    pub fn databases_ordered_in_any_region(&self) -> Vec<&DatabaseEntry> {
+        let mut databases = self.databases_in_any_region();
+        databases.sort_by(|left, right| left.name.cmp(&right.name));
+        databases
+    }
+
+    /// Whether this catalog can hold another database in `region`, i.e. is below
     /// [`MAX_DATABASES_PER_CATALOG`].
-    pub fn can_store_database(&self) -> bool {
-        self.databases.len() < MAX_DATABASES_PER_CATALOG
+    pub fn can_store_database(&self, region: &str) -> bool {
+        self.databases_in(region).len() < MAX_DATABASES_PER_CATALOG
+    }
+
+    /// The same question for an unscoped write ([`Self::databases_in_any_region_mut`]).
+    pub fn can_store_database_unscoped(&self) -> bool {
+        self.can_store_database(UNSCOPED_REGION)
     }
 
     /// Whether this catalog can hold another connection, i.e. is below
@@ -85,16 +275,16 @@ pub const CATALOG_DEFAULT_DATABASE: &str = "default";
 /// The Data Catalogs this store holds, keyed by `CatalogId` — the account's own already
 /// holding its [`CATALOG_DEFAULT_DATABASE`] database.
 ///
-/// That database is part of the store's INITIAL state rather than something a request
-/// brings into existence: a Data Catalog HAS it, so it is written when the store is
-/// materialised — the way the store's own migration stamp takes its instant then
-/// ([`CatalogStatusStamp`]) — and by no operation afterwards, so no read has to write
-/// anything to answer for it and every reader sees the same record. It is a stored
-/// [`DatabaseEntry`] like any other database's, which is what keeps one catalog ONE
+/// That database is part of what a Data Catalog IS rather than something a request brings
+/// into existence: a Data Catalog HAS it, in every Region it is addressed through, so it is
+/// written when the store is materialised — the way the store's own migration stamp takes
+/// its instant then ([`CatalogStatusStamp`]) — and by no operation afterwards, so no read
+/// has to write anything to answer for it and every reader sees the same record. It is a
+/// stored [`DatabaseEntry`] like any other database's, which is what keeps one catalog ONE
 /// record: the reads report it, a `CreateTable` may write a table into it, a delete
-/// removes it, and it occupies one of the catalog's database slots
-/// ([`Catalog::can_store_database`]) — no path has to know that this database came from
-/// anywhere else.
+/// removes it (in the Region the delete was served in), and it occupies one of the
+/// catalog's database slots ([`Catalog::can_store_database`]) — no path has to know that
+/// this database came from anywhere else.
 #[derive(Debug)]
 pub struct Catalogs(HashMap<String, Catalog>);
 
@@ -110,10 +300,10 @@ impl Default for Catalogs {
             None,
             SystemTime::now(),
         );
-        let catalog = Catalog {
-            databases: HashMap::from([(fold_name(CATALOG_DEFAULT_DATABASE), entry)]),
-            ..Catalog::default()
-        };
+        let catalog = Catalog::with_initial_databases(HashMap::from([(
+            fold_name(CATALOG_DEFAULT_DATABASE),
+            entry,
+        )]));
         Self(HashMap::from([(catalog_id, catalog)]))
     }
 }

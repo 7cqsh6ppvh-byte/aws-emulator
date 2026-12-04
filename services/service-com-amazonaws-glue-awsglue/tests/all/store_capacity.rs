@@ -59,7 +59,10 @@ fn seed_catalogs(
         admitted += 1;
         for index in 0..per_catalog {
             let name = format!("database-{catalog}-{index}");
-            entry.databases.insert(name.clone(), database(&name));
+            entry
+                .databases_in_any_region_mut()
+                .expect("the catalog takes this Region's databases")
+                .insert(name.clone(), database(&name));
         }
     }
     admitted
@@ -137,7 +140,8 @@ fn the_stored_database_count_is_bounded_across_catalogs() {
         .catalogs
         .get_mut("catalog-0")
         .expect("the seeded catalog")
-        .databases
+        .databases_in_any_region_mut()
+        .expect("the catalog takes this Region's databases")
         .remove("database-0-0");
     assert!(
         store.can_store_database(),

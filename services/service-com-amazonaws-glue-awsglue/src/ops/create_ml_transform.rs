@@ -268,9 +268,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // The guard is scoped so the store is not held across the role question below.
         if input.parameters.transform_type == crate::state::TRANSFORM_TYPE_FIND_MATCHES {
-            let too_narrow = state
-                .lock()
-                .ml_transform_schema_is_too_narrow(&input.input_record_tables);
+            let too_narrow = state.lock().ml_transform_schema_is_too_narrow(
+                &crate::state::request_region(ctx.parts()),
+                &input.input_record_tables,
+            );
             if too_narrow {
                 return Err(CreateMLTransformErrorModeled::InvalidInputException(
                     InvalidInputException {
@@ -347,7 +348,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // catalog. A transform is NOT refused for an input table the catalog does not
         // hold — the model makes `InputRecordTables` an address list, not an existence
         // claim — it simply contributes no column.
-        let schema = store.ml_transform_schema(&input.input_record_tables);
+        let schema = store.ml_transform_schema(&region, &input.input_record_tables);
         // The id is minted only once the request is going to be served, so a refusal above
         // hands out none. The name the create chose is free, which is what the refusal
         // above establishes: a transform is ADDRESSED by this id and never by its name,

@@ -230,6 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         Some(unresolved) => Err(unresolved),
                         None => crate::state::plan_grant(
                             &*self.engine,
+                            &crate::state::request_region(ctx.parts()),
                             &catalog_id,
                             &request,
                             entry.resource.as_ref(),

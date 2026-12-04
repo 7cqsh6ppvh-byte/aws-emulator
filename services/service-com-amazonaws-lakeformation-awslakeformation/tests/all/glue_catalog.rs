@@ -37,7 +37,8 @@ pub fn emulator() -> MultiServiceRouter {
         let catalog_id = service_com_amazonaws_glue_awsglue::state::resolve_catalog_id(None);
         if let Some(catalog) = store.catalogs.get_mut(&catalog_id) {
             catalog
-                .databases
+                .databases_in_any_region_mut()
+                .expect("the catalog takes this Region's databases")
                 .remove(service_com_amazonaws_glue_awsglue::state::CATALOG_DEFAULT_DATABASE);
         }
     }

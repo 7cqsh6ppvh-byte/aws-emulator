@@ -247,7 +247,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        let databases = removed.databases.len();
+        let databases = removed.databases_everywhere().count();
         // The PARTITION INDEXES of every table under this catalog go with it: an index is a
         // resource OF its table (`crate::service::partition_indexes`), so a table the catalog
         // no longer holds leaves no records behind. Written while the catalog store's guard is
@@ -257,8 +257,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         {
             records.lock().forget_tables(
                 removed
-                    .databases
-                    .values()
+                    .databases_everywhere()
                     .flat_map(|database| database.tables.values()),
             );
         }

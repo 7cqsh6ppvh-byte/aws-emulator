@@ -179,7 +179,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ));
                 };
                 let catalog_id = crate::state::resolve_catalog_id(table.catalog_id.as_ref());
-                Some((filter, crate::state::EvaluatedTable::of(&table, &catalog_id)))
+                Some((
+                    filter,
+                    crate::state::EvaluatedTable::of(
+                        &table,
+                        &catalog_id,
+                        &crate::state::request_region(ctx.parts()),
+                    ),
+                ))
             }
             None => None,
         };

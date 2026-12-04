@@ -573,11 +573,12 @@ pub fn tag_limit_exceeded_message(would_hold: usize) -> String {
 /// kind is resolved in a single place and the read and the write of one ARN can never reach
 /// two different records.
 ///
-/// `get` is the map accessor (`get` or `get_mut`), `option` the one for a record held in an
-/// `Option` (`as_ref` or `as_mut`), and the trailing tokens the borrow the accessor hands
-/// back (`&` or `&mut`).
+/// `get` is the map accessor (`get` or `get_mut`), `database_in` the catalog's per-Region
+/// database accessor (`database_in_region` or `database_in_region_mut`), `option` the one for
+/// a record held in an `Option` (`as_ref` or `as_mut`), and the trailing tokens the borrow
+/// the accessor hands back (`&` or `&mut`).
 macro_rules! tag_set_of {
-    ($store:expr, $resource:expr, $get:ident, $option:ident, $($borrow:tt)*) => {{
+    ($store:expr, $resource:expr, $get:ident, $database_in:ident, $option:ident, $($borrow:tt)*) => {{
         let resource = $resource;
         // A resource that lives BESIDE the catalog tree is held in one per-account
         // namespace, so the ARN's account segment is what decides whether this emulator
@@ -588,7 +589,7 @@ macro_rules! tag_set_of {
             TaggedResourceKind::Database => $store
                 .catalogs
                 .$get(&resource.account_id)
-                .and_then(|catalog| catalog.databases.$get(&resource.name))
+                .and_then(|catalog| catalog.$database_in(&resource.region, &resource.name))
                 .map(|database| $($borrow)* database.tags),
             TaggedResourceKind::Connection => $store
                 .catalogs
@@ -679,7 +680,7 @@ impl ComAmazonawsGlueAwsglueState {
     /// whichever operation — this service's own `GetTags`, or the account-wide tagging
     /// API that projects this store — resolved it.
     pub fn resource_tags(&self, resource: &TaggedResource) -> Option<&HashMap<String, String>> {
-        tag_set_of!(self, resource, get, as_ref, &)
+        tag_set_of!(self, resource, get, database_in_region, as_ref, &)
     }
 
     /// Whether this store holds the resource `resource` names — one of a kind that carries
@@ -698,7 +699,7 @@ impl ComAmazonawsGlueAwsglueState {
                 table,
                 ..
             } => self
-                .database(catalog_id, database)
+                .database(resource.region(), catalog_id, database)
                 .is_some_and(|database| database.tables.contains_key(&fold_name(table))),
         }
     }
@@ -710,7 +711,7 @@ impl ComAmazonawsGlueAwsglueState {
         &mut self,
         resource: &TaggedResource,
     ) -> Option<&mut HashMap<String, String>> {
-        tag_set_of!(self, resource, get_mut, as_mut, &mut)
+        tag_set_of!(self, resource, get_mut, database_in_region_mut, as_mut, &mut)
     }
 
     /// Every resource of the account `account_id` this store holds a tag set for, as
@@ -736,7 +737,7 @@ impl ComAmazonawsGlueAwsglueState {
     ) -> Vec<(String, HashMap<String, String>)> {
         let mut found: Vec<(String, HashMap<String, String>)> = Vec::new();
         if let Some(catalog) = self.catalogs.get(account_id) {
-            for database in catalog.databases.values() {
+            for database in catalog.databases_in(region).values() {
                 push_row(
                     &mut found,
                     TaggedResourceKind::Database,

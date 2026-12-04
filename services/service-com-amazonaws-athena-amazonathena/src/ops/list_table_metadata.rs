@@ -295,7 +295,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let catalog = catalog.lock();
         // A database the catalog does not hold is the METASTORE's answer, so it is
         // reported as such and not as a bad request.
-        let Some(database) = catalog.database(&catalog_id, &input.database_name) else {
+        let Some(database) = catalog.database_in_any_region(&catalog_id, &input.database_name)
+        else {
             return Err(metadata_exception(crate::state::database_not_found(
                 &input.database_name,
             )));

@@ -139,7 +139,7 @@ fn indexed_table(
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let store = state.lock();
     let stored = store
-        .database(ACCOUNT_ID, database)
+        .database_in_any_region(ACCOUNT_ID, database)
         .and_then(|database| database.tables.get(&fold_name(table)))
         .unwrap_or_else(|| panic!("case {case}: the table was created"));
     TableIndexKey::of(stored)

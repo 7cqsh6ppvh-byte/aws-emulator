@@ -22,6 +22,10 @@ pub struct ColumnStatisticsTaskRunEntry {
     pub id: String,
     /// The catalog the covered table lives in, as [`resolve_catalog_id`] resolved it.
     pub catalog_id: String,
+    /// The REGION the run was started in, which is the Region whose catalog holds the
+    /// covered table ([`Catalog::databases_in`]): a run publishes its statistics onto the
+    /// table of that Region's catalog, whatever endpoint reads the run back.
+    pub region: String,
     /// The covered database's name, folded the way the catalog stores it.
     pub database_name: String,
     /// The covered table's name, folded the way the catalog stores it.
@@ -68,11 +72,13 @@ impl ColumnStatisticsTaskRunEntry {
     /// [`COLUMN_STATISTICS_TASK_RUN_SETTLES_AFTER`] out.
     ///
     /// `table` is the stored table the run covers, which is where the covered database and
-    /// table names come from, and `catalog_id` the catalog it was resolved in.
+    /// table names come from, `catalog_id` the catalog it was resolved in and `region` the
+    /// Region whose catalog holds it.
     pub fn start(
         configuration: ColumnStatisticsRunConfiguration,
         table: &TableEntry,
         catalog_id: &str,
+        region: &str,
         id: String,
         now: SystemTime,
         outcome: ColumnStatisticsRunOutcome,
@@ -80,6 +86,7 @@ impl ColumnStatisticsTaskRunEntry {
         Self {
             id,
             catalog_id: catalog_id.to_string(),
+            region: region.to_string(),
             database_name: table.database_name.clone(),
             table_name: table.name.clone(),
             // The columns the run covers, resolved ONCE

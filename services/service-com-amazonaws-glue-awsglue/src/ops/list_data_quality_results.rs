@@ -177,7 +177,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }) {
             Some(Some(table)) => {
                 let catalog_id = crate::state::resolve_catalog_id(table.catalog_id.as_ref());
-                Some(crate::state::EvaluatedTable::of(&table, &catalog_id))
+                Some(crate::state::EvaluatedTable::of(
+                    &table,
+                    &catalog_id,
+                    &crate::state::request_region(ctx.parts()),
+                ))
             }
             Some(None) => {
                 return Err(invalid_input(

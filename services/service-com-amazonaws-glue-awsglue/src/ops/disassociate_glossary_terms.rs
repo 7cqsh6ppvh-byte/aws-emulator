@@ -227,12 +227,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             _ => {}
         }
 
+        let region = crate::state::request_region(ctx.parts());
         let mut store = state.lock();
 
         // The asset the disassociation targets has to be one this catalog holds, asked under
         // the lock the removal happens under — so the record the refusal was decided against
         // is the record the removal writes to.
-        if !store.holds_asset(&input.asset_identifier) {
+        if !store.holds_asset(&region, &input.asset_identifier) {
             return Err(
                 DisassociateGlossaryTermsErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
@@ -266,6 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let remaining = store.disassociate_asset_glossary_terms(
+            &region,
             &input.asset_identifier,
             &input.glossary_term_identifiers,
         );

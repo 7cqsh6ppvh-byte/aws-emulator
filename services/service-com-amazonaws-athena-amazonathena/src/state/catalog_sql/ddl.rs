@@ -171,7 +171,7 @@ pub fn create_database(
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
     let database = &statement.target.database;
-    if store.database(catalog_id, database).is_some() {
+    if store.database_in_any_region(catalog_id, database).is_some() {
         if statement.if_not_exists {
             return Ok(StoredResultSet::default());
         }
@@ -180,7 +180,7 @@ pub fn create_database(
     let catalog_can_hold_another = store
         .catalogs
         .get(catalog_id)
-        .is_none_or(glue_state::Catalog::can_store_database);
+        .is_none_or(glue_state::Catalog::can_store_database_unscoped);
     if !store.can_store_database() || !catalog_can_hold_another {
         return Err(Failure::emulator(format!(
             "the Data Catalog already holds the maximum of {} databases, so {database} \
@@ -214,9 +214,13 @@ pub fn create_database(
              {database} cannot be registered"
         )));
     };
-    catalog
-        .databases
-        .insert(glue_state::fold_name(database), entry);
+    let Some(databases) = catalog.databases_in_any_region_mut() else {
+        return Err(Failure::emulator(format!(
+            "the Data Catalog {catalog_id} holds databases in the maximum number of Regions, \
+             so {database} cannot be registered"
+        )));
+    };
+    databases.insert(glue_state::fold_name(database), entry);
     Ok(StoredResultSet::default())
 }
 
@@ -237,7 +241,7 @@ pub fn drop_database(
     if_exists: bool,
     cascade: bool,
 ) -> Result<Vec<glue_state::TableEntry>, Failure> {
-    let Some(database) = store.database(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &target.database) else {
         if if_exists {
             return Ok(Vec::new());
         }
@@ -253,7 +257,7 @@ pub fn drop_database(
     // which is the cascade the catalog's own delete performs.
     let removed = store.catalogs.get_mut(catalog_id).and_then(|catalog| {
         catalog
-            .databases
+            .databases_in_any_region_mut()?
             .remove(&glue_state::fold_name(&target.database))
     });
     Ok(removed
@@ -282,7 +286,7 @@ pub fn drop_table(
     target: &Relation,
     if_exists: bool,
 ) -> Result<Vec<glue_state::TableEntry>, Failure> {
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         if if_exists {
             return Ok(Vec::new());
         }
@@ -319,7 +323,7 @@ pub fn show_databases(
     let names = store
         .catalogs
         .get(catalog_id)
-        .map(glue_state::Catalog::databases_ordered)
+        .map(glue_state::Catalog::databases_ordered_in_any_region)
         .unwrap_or_default()
         .into_iter()
         .filter(|database| {
@@ -348,14 +352,14 @@ fn registered_in<'s>(
     database: &str,
     now: SystemTime,
 ) -> Option<&'s mut glue_state::DatabaseEntry> {
-    if store.database(catalog_id, database).is_none() {
+    if store.database_in_any_region(catalog_id, database).is_none() {
         if !super::served_without_record(database) {
             return None;
         }
         let catalog_can_hold_another = store
             .catalogs
             .get(catalog_id)
-            .is_none_or(glue_state::Catalog::can_store_database);
+            .is_none_or(glue_state::Catalog::can_store_database_unscoped);
         if !store.can_store_database() || !catalog_can_hold_another {
             return None;
         }
@@ -366,10 +370,10 @@ fn registered_in<'s>(
         let entry = glue_state::DatabaseEntry::from_input(&input, catalog_id, None, now);
         store
             .catalog_mut_for_create(catalog_id)?
-            .databases
+            .databases_in_any_region_mut()?
             .insert(glue_state::fold_name(database), entry);
     }
-    store.database_mut(catalog_id, database)
+    store.database_in_any_region_mut(catalog_id, database)
 }
 
 /// Register the table a `CREATE EXTERNAL TABLE` defines in the Data Catalog.
@@ -641,7 +645,7 @@ pub fn add_partitions(
 ) -> Result<StoredResultSet, Failure> {
     let target = &change.target;
     let store_has_room = store.can_store_partition();
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         // The statement is one the Hive DDL engine performs, so a database it cannot resolve
         // is that engine's own semantic error.
         return Err(Failure::hive_database_not_found(&target.database));
@@ -837,7 +841,7 @@ fn view_columns(
 ) -> Result<Vec<DeclaredColumn>, Failure> {
     let mut source_columns: Vec<DeclaredColumn> = Vec::new();
     for source in &view.sources {
-        let Some(database) = store.database(catalog_id, &source.database) else {
+        let Some(database) = store.database_in_any_region(catalog_id, &source.database) else {
             // A database the catalog serves without holding a record of it holds no
             // relation, so the source is the relation that is not there.
             if super::served_without_record(&source.database) {
@@ -1015,7 +1019,7 @@ pub fn drop_view(
     target: &Relation,
     if_exists: bool,
 ) -> Result<StoredResultSet, Failure> {
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         if if_exists {
             return Ok(StoredResultSet::default());
         }
@@ -1046,7 +1050,7 @@ pub fn show_create_view(
     catalog_id: &str,
     target: &Relation,
 ) -> Result<StoredResultSet, Failure> {
-    let Some(database) = store.database(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &target.database) else {
         // As in [`drop_view`]: a database the catalog serves without holding a record of it
         // holds no view for this statement to report.
         if super::served_without_record(&target.database) {
@@ -1132,7 +1136,7 @@ pub fn show_relations(
         None => None,
         Some(filter) => Some(name_matcher(filter)?),
     };
-    let Some(database) = store.database(catalog_id, &schema.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &schema.database) else {
         // A database the catalog serves without holding a record of it holds no relation,
         // so the listing is empty rather than refused.
         if super::served_without_record(&schema.database) {
@@ -1228,7 +1232,7 @@ pub fn show_partitions(
     catalog_id: &str,
     target: &Relation,
 ) -> Result<StoredResultSet, Failure> {
-    let Some(database) = store.database(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &target.database) else {
         if super::served_without_record(&target.database) {
             return Err(Failure::table_not_found(target));
         }
@@ -1282,7 +1286,7 @@ pub fn register_partitions(
         return Ok(());
     }
     let store_has_room = store.can_store_partition();
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         return Err(Failure::hive_database_not_found(&target.database));
     };
     let Some(table) = database.tables.get_mut(&target.table) else {
@@ -1346,7 +1350,7 @@ pub fn change_table_columns(
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
     let target = &change.target;
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         // The statement is one the Hive DDL engine performs, so a database it cannot
         // resolve is that engine's own semantic error.
         return Err(Failure::hive_database_not_found(&target.database));
@@ -1409,7 +1413,7 @@ pub fn change_table_properties(
     properties: &[(String, String)],
     now: SystemTime,
 ) -> Result<StoredResultSet, Failure> {
-    let Some(database) = store.database_mut(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region_mut(catalog_id, &target.database) else {
         return Err(Failure::hive_database_not_found(&target.database));
     };
     let Some(table) = database.tables.get_mut(&target.table) else {
@@ -1437,7 +1441,7 @@ pub fn partitioned_location(
     catalog_id: &str,
     target: &Relation,
 ) -> Result<Option<(String, Vec<String>)>, Failure> {
-    let Some(database) = store.database(catalog_id, &target.database) else {
+    let Some(database) = store.database_in_any_region(catalog_id, &target.database) else {
         return Err(Failure::hive_database_not_found(&target.database));
     };
     let Some(table) = database.tables.get(&target.table) else {

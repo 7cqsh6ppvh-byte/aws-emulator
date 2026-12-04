@@ -230,7 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &catalog_id,
             )));
         };
-        let stored = held.databases_ordered();
+        let stored = held.databases_ordered_in_any_region();
 
         // The token is the last name of the previous page, so the page resumes at the
         // first stored name strictly after it — which stays correct across databases

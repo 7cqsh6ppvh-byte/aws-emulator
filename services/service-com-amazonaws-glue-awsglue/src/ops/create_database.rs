@@ -250,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // create must leave nothing behind, and inserting the container first would
         // store a catalog no successful call created.
         let existing = store.catalogs.get(&catalog_id);
-        if existing.is_some_and(|catalog| catalog.databases.contains_key(&folded)) {
+        if existing.is_some_and(|catalog| catalog.databases_in(&region).contains_key(&folded)) {
             return Err(CreateDatabaseErrorModeled::AlreadyExistsException(
                 AlreadyExistsException {
                     message: Some(crate::state::messages::DATABASE_ALREADY_EXISTS.to_string()),
@@ -261,7 +261,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The store is resident memory and this create is reachable by any caller, so
         // the number of records one process will hold is bounded. Past the ceiling the
         // request is refused with the operation's own modelled limit error.
-        if existing.is_some_and(|catalog| !catalog.can_store_database()) {
+        if existing.is_some_and(|catalog| !catalog.can_store_database(&region)) {
             return Err(
                 CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
                     ResourceNumberLimitExceededException {
@@ -317,10 +317,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
-        catalog.databases.insert(folded.clone(), entry);
+        // ... and the Region's own databases are materialised here, only if there is room
+        // for another Region: the number of per-Region maps one catalog holds is bounded
+        // like every other count this store keeps ([`MAX_REGIONS_PER_CATALOG`]).
+        let Some(databases) = catalog.databases_in_mut(&region) else {
+            return Err(
+                CreateDatabaseErrorModeled::ResourceNumberLimitExceededException(
+                    ResourceNumberLimitExceededException {
+                        message: Some(format!(
+                            "Catalog {catalog_id} already holds databases in the maximum of \
+                             {} Regions",
+                            crate::state::MAX_REGIONS_PER_CATALOG
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        databases.insert(folded.clone(), entry);
         ::tracing::info!(
             operation = "CreateDatabase",
             catalog_id = %catalog_id,
+            region = %region,
             database = %folded,
             "created a Data Catalog database"
         );

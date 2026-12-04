@@ -167,6 +167,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // Whether IAM lets the CALLER remove this table's partitions is decided here, on the
         // table they belong to — which is the resource a Data Catalog partition call is taken
         // on — before anything is looked up or removed
@@ -176,7 +177,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ctx,
             Self::NAME,
             &crate::state::table_arn(
-                &crate::state::request_region(ctx.parts()),
+                &region,
                 &catalog_id,
                 &input.database_name,
                 &input.table_name,
@@ -194,7 +195,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read: this operation models no encryption failure at all, unlike the partition
         // create and update that store a definition.
         let mut store = state.lock();
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(BatchDeletePartitionErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::database_not_found(

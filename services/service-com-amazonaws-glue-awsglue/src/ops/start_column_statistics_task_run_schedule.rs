@@ -219,6 +219,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // expression have no schedule to put in force either — the expression is what a
         // schedule IS, and this call carries none of its own.
         if let Some(message) = store.column_statistics_task_run_schedule_miss(
+            &region,
             &catalog_id,
             &input.database_name,
             &input.table_name,
@@ -226,6 +227,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_found(message));
         }
         let Some(settings) = store.column_statistics_task_settings_mut(
+            &region,
             &catalog_id,
             &input.database_name,
             &input.table_name,

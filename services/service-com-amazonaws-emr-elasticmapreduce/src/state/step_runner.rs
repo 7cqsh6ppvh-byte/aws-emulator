@@ -811,7 +811,7 @@ fn holds_table(
     reference: &TableReference,
 ) -> bool {
     catalog
-        .database(catalog_id, &reference.database)
+        .database_in_any_region(catalog_id, &reference.database)
         .is_some_and(|database| {
             database
                 .tables

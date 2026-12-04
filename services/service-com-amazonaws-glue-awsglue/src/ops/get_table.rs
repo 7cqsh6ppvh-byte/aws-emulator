@@ -371,7 +371,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is asked anything: the key material travels out with the answer.
         let (table, encryption) = {
             let store = state.lock();
-            let Some(database) = store.database(&catalog_id, &input.database_name) else {
+            let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
                 // This read words BOTH its misses the same way: the recorded refusal for a
                 // table this read cannot resolve names neither the table nor the database
                 // ([`crate::state::messages::TABLE_ENTITY_NOT_FOUND`]), and an absent

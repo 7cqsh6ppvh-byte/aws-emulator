@@ -5,9 +5,10 @@
 //! RULE: a listing's `NextToken` is an OPAQUE value the service itself minted for that
 //! request's scope — it carries no stored name — and it is honoured only when this store
 //! minted it for THIS listing of THIS resource; any other value names no position and is
-//! refused with the operation's own invalid-token error. A page holds at most `MaxResults`
-//! entries and carries a `NextToken` exactly while entries remain, and a `MaxResults`
-//! larger than the biggest page the service admits is refused at the request boundary.
+//! refused with the operation's own invalid-token error. A page holds the next `MaxResults`
+//! entries of what the request SELECTS and carries a `NextToken` exactly while selected
+//! entries remain, and a `MaxResults` larger than the biggest page the service admits is
+//! refused at the request boundary.
 //!
 //! Every call goes over the wire through the shared [`crate::wire`] harness, so what is
 //! asserted is HTTP behaviour and not a direct call into a handler.
@@ -138,16 +139,16 @@ struct PageWalk {
     expected: &'static [&'static str],
 }
 
-/// `GetTables` pages the tables of one database: `MaxResults` bounds the tables ONE
-/// response examines, in the catalog's own name order, and the page holds those of them the
-/// request selects — so a filtered listing serves short pages, an empty one included, and
-/// goes on being continued while stored tables are left. Every token it hands out is an
-/// opaque cursor this store minted for this database's listing, never a table name.
+/// `GetTables` pages its SELECTION: `MaxResults` is "the maximum number of tables to
+/// return in a single response", so a page holds that many of the tables the request
+/// selects, in the catalog's own name order — a filtered listing serves full pages of
+/// matches, and only the LAST page of a listing is short or empty. Every token it hands out
+/// is an opaque cursor this store minted for this database's listing, never a table name.
 ///
 /// The rows differ along what the rule generalises over: how many tables are stored, the
-/// page size asked for (one, a size that divides the store, one that does not, one past it,
-/// none at all), and whether an `Expression` narrows the selection — including a filter that
-/// selects nothing at all.
+/// page size asked for (one, a size that divides the selection, one that does not, one past
+/// it, none at all), and whether an `Expression` narrows the selection — including a filter
+/// that selects nothing at all, and one whose matches are spread among non-matching tables.
 #[tokio::test]
 async fn get_tables_pages_its_selection_behind_opaque_tokens() {
     let rows: &[PageWalk] = &[
@@ -197,7 +198,7 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             expected: &["cloudfront_access_logs", "elb_logs"],
         },
         PageWalk {
-            case: "a filtered selection, one table examined per page",
+            case: "a filtered selection, one match per page",
             stored: &[
                 "elb_logs",
                 "cloudfront_access_logs",
@@ -209,7 +210,7 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             expected: &["cloudfront_access_logs", "elb_logs", "vpc_flow_logs"],
         },
         PageWalk {
-            case: "a filtered selection, two tables examined per page",
+            case: "a filtered selection, two matches per page",
             stored: &[
                 "elb_logs",
                 "cloudfront_access_logs",
@@ -219,6 +220,22 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             page_size: Some(2),
             expression: Some("*_logs"),
             expected: &["cloudfront_access_logs", "elb_logs", "vpc_flow_logs"],
+        },
+        PageWalk {
+            // The matches are separated by tables the filter leaves out, so a page cut on
+            // the stored tables would serve a page of one and a page of none where the
+            // service serves one page of two.
+            case: "a filtered selection whose matches are spread apart",
+            stored: &[
+                "alpha_logs",
+                "beta_sales",
+                "delta_sales",
+                "gamma_logs",
+                "omega_sales",
+            ],
+            page_size: Some(2),
+            expression: Some("*_logs"),
+            expected: &["alpha_logs", "gamma_logs"],
         },
         PageWalk {
             case: "a filter that selects nothing",
@@ -244,15 +261,15 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             create_table(&router, "logs_db", table).await;
         }
 
-        // The order the catalog keeps the tables in, which is the order a page examines.
-        let mut order: Vec<&str> = stored.to_vec();
-        order.sort_unstable();
-        // The tables one response examines: the size asked for, else the page a request
-        // that names none is served (the largest the model declares for the member).
+        // The selection the listing pages, in the order the catalog keeps the tables in,
+        // which is the order the pages are cut out of.
+        let selection: Vec<&str> = expected.to_vec();
+        // The tables one response returns: the size asked for, else the page a request that
+        // names none is served (the largest the model declares for the member).
         let window = usize::try_from(page_size.unwrap_or(100)).expect("a positive page size");
 
         let mut collected: Vec<String> = Vec::new();
-        let mut examined = 0_usize;
+        let mut served = 0_usize;
         let mut pages = 0_usize;
         let mut token: Option<String> = None;
         loop {
@@ -272,18 +289,16 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             let names = table_names(&page);
             pages += 1;
 
-            // The page is exactly what the request selects among the tables this response
-            // examined — at most as many as it asked for, and no table it did not reach.
-            let examined_to = examined.saturating_add(window).min(order.len());
-            let expected_page: Vec<String> = order[examined..examined_to]
+            // The page is the next `MaxResults` tables of the selection: a full page while
+            // matches are left, and the remainder on the last one.
+            let served_to = served.saturating_add(window).min(selection.len());
+            let expected_page: Vec<String> = selection[served..served_to]
                 .iter()
-                .filter(|name| expected.contains(name))
                 .map(|name| (*name).to_string())
                 .collect();
             assert_eq!(
                 names, expected_page,
-                "case {case}: expected the selection among the tables this page examined, \
-                 got {page}"
+                "case {case}: expected the next {window} tables of the selection, got {page}"
             );
             collected.extend(names.iter().cloned());
 
@@ -293,27 +308,27 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
                 .map(str::to_string);
             assert_eq!(
                 token.is_some(),
-                examined_to < order.len(),
-                "case {case}: a NextToken is returned exactly while stored tables are left, \
-                 got {page}"
+                served_to < selection.len(),
+                "case {case}: a NextToken is returned exactly while selected tables are \
+                 left, got {page}"
             );
             if let Some(cursor) = &token {
                 // The token is opaque, and it is this store's: it decodes only under the
                 // key this store minted it with and the scope of THIS database's listing,
-                // to the last table the page examined.
+                // to the last table the page served.
                 assert_discloses_nothing(case, cursor, stored);
                 assert_eq!(
                     decode_page_token(&key, &table_scope("logs_db"), cursor).as_deref(),
-                    Some(order[examined_to - 1]),
-                    "case {case}: the token must carry the position the page examined up to"
+                    Some(selection[served_to - 1]),
+                    "case {case}: the token must carry the position the page served up to"
                 );
             }
-            examined = examined_to;
+            served = served_to;
             if token.is_none() {
                 break;
             }
             assert!(
-                pages <= order.len() + 1,
+                pages <= selection.len() + 1,
                 "case {case}: paging must terminate, but it produced {pages} pages"
             );
         }
@@ -322,16 +337,16 @@ async fn get_tables_pages_its_selection_behind_opaque_tokens() {
             collected, *expected,
             "case {case}: the pages must concatenate to the whole selection, in order"
         );
-        let expected_pages = if order.is_empty() {
+        let expected_pages = if selection.is_empty() {
             1
         } else {
-            order.len().div_ceil(window)
+            selection.len().div_ceil(window)
         };
         assert_eq!(
             pages, expected_pages,
-            "case {case}: expected {expected_pages} pages over {} stored tables examined \
+            "case {case}: expected {expected_pages} pages over {} selected tables served \
              {window} at a time, got {pages}",
-            order.len()
+            selection.len()
         );
     }
 }

@@ -28,7 +28,7 @@ use smithy_server_runtime::MultiServiceRouter;
 // The run lifecycle's clock helpers live with the suite that owns that lifecycle, so this
 // suite moves the clock through the same ones.
 use crate::column_statistics_task_runs::{already_past, far_future, set_due_instant};
-use crate::wire::{emulator_on, ok, string_list, ACCOUNT_ID};
+use crate::wire::{emulator_on, ok, string_list, ACCOUNT_ID, REGION};
 use service_com_amazonaws_glue_awsglue::state::{
     ColumnStatisticsRunOutcome, ColumnStatisticsTaskRunEntry, ComAmazonawsGlueAwsglueState,
     COLUMN_STATISTICS_TASK_RUN_STATE_STARTING, COLUMN_STATISTICS_TASK_RUN_STATE_STOPPED,
@@ -293,6 +293,7 @@ fn seeded_run(index: usize) -> ColumnStatisticsTaskRunEntry {
     ColumnStatisticsTaskRunEntry {
         id: format!("seeded-run-{index:04}"),
         catalog_id: catalog_id.to_string(),
+        region: REGION.to_string(),
         database_name: DATABASE.to_string(),
         table_name: TABLE.to_string(),
         column_name_list: vec!["a".to_string()],

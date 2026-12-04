@@ -170,13 +170,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // Whether the caller may address this catalog at all is decided BEFORE the
         // entity lookup: a `CatalogId` of another account is reachable only through that
         // catalog's own resource policy (see `crate::state::catalog_refusal`).
         let catalog_refusal = crate::state::catalog_refusal(
             &state.lock(),
             &catalog_id,
-            &crate::state::request_region(ctx.parts()),
+            &region,
             Self::NAME,
         );
         match catalog_refusal {
@@ -215,11 +216,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::database_arn(
-                &crate::state::request_region(ctx.parts()),
-                &catalog_id,
-                &input.name,
-            ),
+            &crate::state::database_arn(&region, &catalog_id, &input.name),
         ) {
             return Err(DeleteDatabaseErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -232,11 +229,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let mut store = state.lock();
         // Removing the `DatabaseEntry` removes the tables it owns with it: they are
-        // stored inside it, which is the cascade the model describes.
-        let removed = store
-            .catalogs
-            .get_mut(&catalog_id)
-            .and_then(|catalog| catalog.databases.remove(&folded));
+        // stored inside it, which is the cascade the model describes. The Region's
+        // databases are materialised only once this Region is known to hold the one being
+        // deleted, so a delete that removes nothing stores nothing either.
+        let removed = store.catalogs.get_mut(&catalog_id).and_then(|catalog| {
+            if !catalog.databases_in(&region).contains_key(&folded) {
+                return None;
+            }
+            catalog.databases_in_mut(&region)?.remove(&folded)
+        });
         let Some(removed) = removed else {
             return Err(DeleteDatabaseErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {

@@ -462,7 +462,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let matching: Vec<&crate::state::DatabaseEntry> = store
                 .catalogs
                 .get(&catalog_id)
-                .map(|catalog| catalog.databases_ordered())
+                .map(|catalog| catalog.databases_ordered(&region))
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|database| share.admits(database))

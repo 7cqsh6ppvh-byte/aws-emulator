@@ -709,6 +709,9 @@ pub struct DataQualityRuleRecommendationRunEntry {
     /// The catalog the covered table was resolved in, as [`resolve_catalog_id`] resolved
     /// it.
     pub catalog_id: String,
+    /// The REGION the run was started in, which is the Region of the catalog its data
+    /// source resolves in ([`Catalog::databases_in`]).
+    pub region: String,
     /// The covered database's name, folded the way the catalog stores it.
     pub database_name: String,
     /// The covered table's name, folded the way the catalog stores it.
@@ -757,12 +760,13 @@ impl DataQualityRuleRecommendationRunEntry {
     /// names, in [`DATA_QUALITY_RUN_STATE_STARTING`] with its next status due
     /// [`DATA_QUALITY_RULE_RECOMMENDATION_RUN_SETTLES_AFTER`] out.
     ///
-    /// `catalog_id` is the catalog the data source resolved in, and `table` the address it
-    /// carried.
+    /// `catalog_id` is the catalog the data source resolved in, `region` the Region whose
+    /// catalog that is, and `table` the address it carried.
     pub fn start(
         input: &StartDataQualityRuleRecommendationRunInput,
         table: &DataSourceTable,
         catalog_id: &str,
+        region: &str,
         id: String,
         now: SystemTime,
     ) -> Self {
@@ -770,6 +774,7 @@ impl DataQualityRuleRecommendationRunEntry {
             id,
             data_source: input.data_source.clone(),
             catalog_id: catalog_id.to_string(),
+            region: region.to_string(),
             database_name: fold_name(&table.database_name),
             table_name: fold_name(&table.table_name),
             role: input.role.clone(),
@@ -927,6 +932,7 @@ impl DataQualityRuleRecommendationRunEntry {
     ) -> bool {
         let covered = EvaluatedTable {
             catalog_id: self.catalog_id.clone(),
+            region: self.region.clone(),
             database_name: self.database_name.clone(),
             table_name: self.table_name.clone(),
         };
@@ -1019,6 +1025,8 @@ pub fn new_data_quality_ruleset_evaluation_run_id() -> String {
 pub struct EvaluatedTable {
     /// The catalog the table was resolved in, as [`resolve_catalog_id`] resolved it.
     pub catalog_id: String,
+    /// The REGION whose catalog that is ([`Catalog::databases_in`]).
+    pub region: String,
     /// The database's name, as the request spelled it.
     pub database_name: String,
     /// The table's name, as the request spelled it.
@@ -1026,10 +1034,11 @@ pub struct EvaluatedTable {
 }
 
 impl EvaluatedTable {
-    /// The address `table` names inside `catalog_id`.
-    pub fn of(table: &DataSourceTable, catalog_id: &str) -> Self {
+    /// The address `table` names inside `catalog_id`, as served in `region`.
+    pub fn of(table: &DataSourceTable, catalog_id: &str, region: &str) -> Self {
         Self {
             catalog_id: catalog_id.to_string(),
+            region: region.to_string(),
             database_name: table.database_name.clone(),
             table_name: table.table_name.clone(),
         }

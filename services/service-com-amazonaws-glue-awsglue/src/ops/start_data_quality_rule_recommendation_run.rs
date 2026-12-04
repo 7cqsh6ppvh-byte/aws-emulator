@@ -213,6 +213,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
         let catalog_id = crate::state::resolve_catalog_id(table.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
 
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
@@ -264,6 +265,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input,
             &table,
             &catalog_id,
+            &region,
             run_id.clone(),
             now,
         );

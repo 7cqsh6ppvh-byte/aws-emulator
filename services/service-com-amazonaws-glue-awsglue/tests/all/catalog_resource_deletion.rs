@@ -582,13 +582,16 @@ async fn a_catalog_delete_removes_what_was_stored_under_it() {
                 name: database.to_string(),
                 ..DatabaseInput::default()
             };
-            catalog.databases.insert(
-                database.to_string(),
-                DatabaseEntry::from_input(&input, &key, None, SystemTime::now()),
-            );
+            catalog
+                .databases_in_any_region_mut()
+                .expect("the catalog takes this Region's databases")
+                .insert(
+                    database.to_string(),
+                    DatabaseEntry::from_input(&input, &key, None, SystemTime::now()),
+                );
         }
         assert_eq!(
-            catalog.databases.len(),
+            catalog.databases_in_any_region().len(),
             2,
             "case the seeded catalog: the databases must be stored before the delete"
         );

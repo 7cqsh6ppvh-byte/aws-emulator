@@ -188,13 +188,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // Whether the caller may address this catalog at all is decided BEFORE the entity
         // lookup: a `CatalogId` of another account is reachable only through that
         // catalog's own resource policy (see `crate::state::catalog_refusal`).
         let catalog_refusal = crate::state::catalog_refusal(
             &state.lock(),
             &catalog_id,
-            &crate::state::request_region(ctx.parts()),
+            &region,
             Self::NAME,
         );
         match catalog_refusal {
@@ -228,7 +229,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let mut store = state.lock();
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(BatchDeleteTableVersionErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::database_not_found(

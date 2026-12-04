@@ -1391,10 +1391,10 @@ impl ComAmazonawsGlueAwsglueState {
     ///
     /// The identifier is resolved by [`catalog_table_reference`], which is also what keeps an
     /// ARN naming another account's table from reaching this store.
-    pub fn catalog_entity_asset(&self, identifier: &str) -> Option<AssetEntry> {
+    pub fn catalog_entity_asset(&self, region: &str, identifier: &str) -> Option<AssetEntry> {
         let (database, table) = catalog_table_reference(identifier)?;
         let stored = self
-            .database(::engine::emulator_account_id(), &database)?
+            .database(region, ::engine::emulator_account_id(), &database)?
             .tables
             .get(&table)?;
         let mut projected = AssetEntry::new(
@@ -1419,10 +1419,10 @@ impl ComAmazonawsGlueAwsglueState {
     /// An owned record rather than a borrow, because a projected asset is computed and not
     /// held. A stored asset wins: an identifier a put stored an asset under is that asset,
     /// whatever else the identifier could name.
-    pub fn asset_as_read(&self, identifier: &str) -> Option<AssetEntry> {
+    pub fn asset_as_read(&self, region: &str, identifier: &str) -> Option<AssetEntry> {
         self.asset(identifier)
             .cloned()
-            .or_else(|| self.catalog_entity_asset(identifier))
+            .or_else(|| self.catalog_entity_asset(region, identifier))
     }
 
     /// Whether this catalog holds anything the asset identifier `identifier` addresses: a
@@ -1430,8 +1430,8 @@ impl ComAmazonawsGlueAwsglueState {
     ///
     /// The one question every operation that addresses an asset asks before it acts, so a
     /// read and an association agree about which identifiers resolve.
-    pub fn holds_asset(&self, identifier: &str) -> bool {
-        self.asset(identifier).is_some() || self.catalog_entity_asset(identifier).is_some()
+    pub fn holds_asset(&self, region: &str, identifier: &str) -> bool {
+        self.asset(identifier).is_some() || self.catalog_entity_asset(region, identifier).is_some()
     }
 
     /// Merge `identifiers` into the glossary term set of the asset `identifier` addresses,
@@ -1449,6 +1449,7 @@ impl ComAmazonawsGlueAwsglueState {
     /// no record here either.
     pub fn associate_asset_glossary_terms(
         &mut self,
+        region: &str,
         identifier: &str,
         identifiers: &[String],
     ) -> Option<Vec<String>> {
@@ -1456,7 +1457,7 @@ impl ComAmazonawsGlueAwsglueState {
             return asset.associate_glossary_terms(identifiers);
         }
         let (database, table) = catalog_table_reference(identifier)?;
-        let stored = self.table_mut(::engine::emulator_account_id(), &database, &table)?;
+        let stored = self.table_mut(region, ::engine::emulator_account_id(), &database, &table)?;
         stored.glossary_terms = merged_glossary_terms(&stored.glossary_terms, identifiers)?;
         Some(stored.glossary_terms.clone())
     }
@@ -1473,6 +1474,7 @@ impl ComAmazonawsGlueAwsglueState {
     /// ([`catalog_table_reference`]).
     pub fn disassociate_asset_glossary_terms(
         &mut self,
+        region: &str,
         identifier: &str,
         identifiers: &[String],
     ) -> Option<Vec<String>> {
@@ -1480,7 +1482,7 @@ impl ComAmazonawsGlueAwsglueState {
             return Some(asset.disassociate_glossary_terms(identifiers));
         }
         let (database, table) = catalog_table_reference(identifier)?;
-        let stored = self.table_mut(::engine::emulator_account_id(), &database, &table)?;
+        let stored = self.table_mut(region, ::engine::emulator_account_id(), &database, &table)?;
         stored
             .glossary_terms
             .retain(|held| !identifiers.iter().any(|removed| removed == held));

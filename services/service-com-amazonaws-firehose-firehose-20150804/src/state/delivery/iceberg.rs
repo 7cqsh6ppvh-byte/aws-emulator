@@ -511,7 +511,7 @@ fn catalog_table<Eng: Send + Sync + 'static>(
     let state = ::service_com_amazonaws_glue_awsglue::state::service_state(engine)?;
     let store = state.lock();
     let entry = store
-        .database(&catalog_id, &binding.database)?
+        .database_in_any_region(&catalog_id, &binding.database)?
         .tables
         .get(&::service_com_amazonaws_glue_awsglue::state::fold_name(
             &binding.table,
@@ -934,7 +934,7 @@ pub(super) fn advance_catalog<Eng: Send + Sync + 'static>(
         );
         let folded = ::service_com_amazonaws_glue_awsglue::state::fold_name(&advance.table);
         let Some(entry) = store
-            .database_mut(&catalog_id, &advance.database)
+            .database_in_any_region_mut(&catalog_id, &advance.database)
             .and_then(|database| database.tables.get_mut(&folded))
         else {
             continue;

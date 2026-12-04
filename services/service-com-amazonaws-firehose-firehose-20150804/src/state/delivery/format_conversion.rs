@@ -530,7 +530,7 @@ fn table_columns<Eng: Send + Sync + 'static>(
     let state = ::service_com_amazonaws_glue_awsglue::state::service_state(engine)?;
     let store = state.lock();
     let table = store
-        .database(&catalog_id, &schema.database_name)?
+        .database_in_any_region(&catalog_id, &schema.database_name)?
         .tables
         .get(&::service_com_amazonaws_glue_awsglue::state::fold_name(
             &schema.table_name,

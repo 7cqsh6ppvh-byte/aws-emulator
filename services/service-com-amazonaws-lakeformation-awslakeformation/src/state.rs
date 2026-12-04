@@ -1128,14 +1128,17 @@ pub fn default_database_grant(
 /// [`default_database_grant`] — because a revoke is refused by what the grantee holds.)
 ///
 /// The databases belong to GLUE, so they are read from Glue's own store in the shared
-/// engine, the same seam [`missing_grant_entity`] uses. Call this BEFORE locking this
-/// service's store: it takes Glue's lock itself, and never holds the two at the same time.
+/// engine, the same seam [`missing_grant_entity`] uses, under the REGION the listing is
+/// served in — Glue's Data Catalog is regional, so a database belongs to the catalog of one
+/// Region. Call this BEFORE locking this service's store: it takes Glue's lock itself, and
+/// never holds the two at the same time.
 ///
 /// `resource_filter`, when present, must already be [`normalize_resource`]d, so the name
 /// is the one the catalog stores and the catalog id is filled in — that is what makes the
 /// key here the one `RevokePermissions` records a revoked default under.
 pub fn default_database_grants<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     catalog_id: &str,
     resource_filter: Option<&Resource>,
     settings: &DataLakeSettings,
@@ -1167,13 +1170,13 @@ pub fn default_database_grants<Eng: Send + Sync + 'static>(
         match named {
             Some(name) => {
                 let stored = glue_state::fold_name(&name);
-                match held.databases.get(&stored) {
+                match held.databases_in(region).get(&stored) {
                     Some(database) => vec![(stored, database.create_time)],
                     None => return Vec::new(),
                 }
             }
             None => held
-                .databases
+                .databases_in(region)
                 .values()
                 .map(|database| (database.name.clone(), database.create_time))
                 .collect(),
@@ -2285,6 +2288,7 @@ pub fn scoped_grant_records(
 /// always know its columns.
 pub fn missing_grant_entity<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     resource: &Resource,
     default_catalog: &str,
 ) -> Option<String> {
@@ -2343,7 +2347,7 @@ pub fn missing_grant_entity<Eng: Send + Sync + 'static>(
     // `InMemoryEngine` at all, where no store can be reached and nothing is known.
     let catalog = glue_state::service_state(engine)?;
     let catalog = catalog.lock();
-    let Some(database) = catalog.database(&catalog_id, &database_name) else {
+    let Some(database) = catalog.database(region, &catalog_id, &database_name) else {
         return Some(DATABASE_NOT_FOUND.to_string());
     };
     let table_name = table_name?;

@@ -262,10 +262,11 @@ fn declared_types(table: &crate::state::TableEntry) -> HashMap<String, String> {
 /// the Hive-folded name every other read of one table resolves by.
 fn resolve(
     store: &crate::state::ComAmazonawsGlueAwsglueState,
+    region: &str,
     catalog_id: &str,
     entry: &CatalogEntry,
 ) -> Result<Resolved, GetPlanError> {
-    let Some(database) = store.database(catalog_id, &entry.database_name) else {
+    let Some(database) = store.database(region, catalog_id, &entry.database_name) else {
         return Err(invalid_input(crate::state::messages::database_not_found(
             &entry.database_name,
         )));
@@ -930,15 +931,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let catalog_id = crate::state::resolve_catalog_id(None);
+        let region = crate::state::request_region(ctx.parts());
 
         // Everything the plan is computed FROM is read in one critical section, and the
         // guard is dropped before the script is generated.
         let (source, resolved_sinks) = {
             let store = state.lock();
-            let source = resolve(&store, &catalog_id, &input.source)?;
+            let source = resolve(&store, &region, &catalog_id, &input.source)?;
             let mut resolved_sinks: Vec<Resolved> = Vec::with_capacity(sinks.len());
             for sink in sinks {
-                resolved_sinks.push(resolve(&store, &catalog_id, sink)?);
+                resolved_sinks.push(resolve(&store, &region, &catalog_id, sink)?);
             }
             (source, resolved_sinks)
         };

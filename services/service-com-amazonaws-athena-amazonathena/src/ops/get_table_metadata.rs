@@ -247,7 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // answers either absence with its fixed entity sentence rather than with the
         // templated database miss the operations that address a DATABASE by name answer
         // ([`crate::state::table_not_found`]).
-        let Some(database) = catalog.database(&catalog_id, &input.database_name) else {
+        let Some(database) = catalog.database_in_any_region(&catalog_id, &input.database_name)
+        else {
             return Err(metadata_exception(crate::state::table_not_found()));
         };
         // The catalog keys a table by its folded name, and folds a requested name the

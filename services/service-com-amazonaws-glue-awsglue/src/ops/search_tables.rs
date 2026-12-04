@@ -864,6 +864,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // An id that is no Data Catalog id at all is refused on its spelling, ahead of the
         // authorization decision below (see `crate::state::invalid_data_catalog_id`).
         if let Some(message) = crate::state::invalid_data_catalog_id(&catalog_id) {
@@ -873,11 +874,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // read out of it: a `CatalogId` of another account is reachable only through that
         // catalog's own resource policy (see `crate::state::foreign_catalog_refusal`), so
         // a cross-account search is refused rather than answered with an empty page.
-        if let Some(message) = crate::state::foreign_catalog_refusal(
-            &catalog_id,
-            &crate::state::request_region(ctx.parts()),
-            Self::NAME,
-        ) {
+        if let Some(message) =
+            crate::state::foreign_catalog_refusal(&catalog_id, &region, Self::NAME)
+        {
             return Err(SearchTablesErrorModeled::AccessDeniedException(
                 AccessDeniedException {
                     message: Some(message),
@@ -893,7 +892,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let databases = store
             .catalogs
             .get(&catalog_id)
-            .map(|catalog| catalog.databases.values().collect::<Vec<&DatabaseEntry>>())
+            .map(|catalog| {
+                catalog
+                    .databases_in(&region)
+                    .values()
+                    .collect::<Vec<&DatabaseEntry>>()
+            })
             .unwrap_or_default();
 
         // The search walks EVERY database of the catalog, not one named database: that

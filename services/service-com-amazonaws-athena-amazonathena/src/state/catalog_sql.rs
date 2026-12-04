@@ -1389,7 +1389,7 @@ fn write_target<Eng: Send + Sync + 'static>(
         return Err(Failure::emulator(CATALOG_UNREACHABLE));
     };
     let store = state.lock();
-    let database = match store.database(&catalog_id, &target.database) {
+    let database = match store.database_in_any_region(&catalog_id, &target.database) {
         Some(database) => database,
         // A database the catalog SERVES without holding a record of it holds no relation at
         // all, so what the statement named is the relation that is not there.
@@ -1814,7 +1814,7 @@ pub(crate) fn rewrites_an_iceberg_table<Eng: Send + Sync + 'static>(
     };
     let store = state.lock();
     store
-        .database(&catalog_id, &target.database)
+        .database_in_any_region(&catalog_id, &target.database)
         .and_then(|database| database.tables.get(&target.table))
         .and_then(|table| data::iceberg_metadata(table).ok().flatten())
         .is_some()
@@ -2057,7 +2057,7 @@ fn held_table<Eng: Send + Sync + 'static>(
     };
     let store = state.lock();
     Ok(store
-        .database(catalog_id, &target.database)
+        .database_in_any_region(catalog_id, &target.database)
         .is_some_and(|database| database.tables.contains_key(&target.table)))
 }
 
@@ -2596,7 +2596,7 @@ fn drops_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
         return false;
     };
     let store = state.lock();
-    store.database(&catalog_id, &target.database).is_none()
+    store.database_in_any_region(&catalog_id, &target.database).is_none()
 }
 
 /// Whether `writing` is a `CREATE TABLE … AS <query>` that declares no location in a
@@ -2634,7 +2634,7 @@ fn defines_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
     };
     let store = state.lock();
     store
-        .database(&catalog_id, &table.target.database)
+        .database_in_any_region(&catalog_id, &table.target.database)
         .is_none()
 }
 
@@ -2666,7 +2666,7 @@ fn inserts_into_a_table_of_the_engines_own<Eng: Send + Sync + 'static>(
     let recorded = {
         let store = state.lock();
         store
-            .database(&catalog_id, &insert.target.database)
+            .database_in_any_region(&catalog_id, &insert.target.database)
             .map(|database| database.tables.contains_key(&insert.target.table))
     };
     // The catalog holding the table settles it: the rows go into that table's own data.
@@ -3181,7 +3181,7 @@ fn resolve<Eng: Send + Sync + 'static>(
             if relation.is_information_schema() {
                 Held::ReportingTable(reporting_table(&store, &catalog_id, relation, budget)?)
             } else {
-                match store.database(&catalog_id, &relation.database) {
+                match store.database_in_any_region(&catalog_id, &relation.database) {
                     // A database the catalog serves without holding a record of it holds no
                     // relation at all, so what the statement named is the relation that is
                     // not there ([`served_without_record`]).
@@ -3426,7 +3426,9 @@ fn reporting_table(
 ) -> Result<LocalTable, Failure> {
     let catalog = relation.catalog.to_ascii_lowercase();
     let held = store.catalogs.get(catalog_id);
-    let databases = held.map(glue_state::Catalog::databases_ordered).unwrap_or_default();
+    let databases = held
+        .map(glue_state::Catalog::databases_ordered_in_any_region)
+        .unwrap_or_default();
     let mut rows: Vec<Vec<::rusqlite::types::Value>> = Vec::new();
     let columns: Vec<&str> = match relation.table.as_str() {
         "schemata" => {

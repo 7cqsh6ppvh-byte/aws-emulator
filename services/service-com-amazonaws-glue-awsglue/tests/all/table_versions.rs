@@ -564,7 +564,7 @@ fn seed_archived_versions(engine: &Arc<engine::InMemoryEngine>, database: &str, 
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let mut store = state.lock();
     let table = store
-        .database_mut(ACCOUNT_ID, database)
+        .database_in_any_region_mut(ACCOUNT_ID, database)
         .expect("the seeded database was created")
         .tables
         .get_mut(TABLE)

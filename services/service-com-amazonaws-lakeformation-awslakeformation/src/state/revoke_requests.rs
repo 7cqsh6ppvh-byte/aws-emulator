@@ -138,6 +138,7 @@ pub fn read_revoke_request(
 /// Glue's lock itself.
 pub fn plan_revoke<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     catalog_id: &str,
     request: &RevokeRequest,
     resource: Option<&Resource>,
@@ -162,7 +163,7 @@ pub fn plan_revoke<Eng: Send + Sync + 'static>(
     // path resolves it ([`missing_grant_entity`]), and before the permissions are weighed,
     // so a revoke on an absent entity is refused for the entity rather than for the
     // permissions nothing could hold there.
-    if let Some(missing) = missing_grant_entity(engine, resource, catalog_id) {
+    if let Some(missing) = missing_grant_entity(engine, region, resource, catalog_id) {
         return Err(missing);
     }
 
@@ -179,7 +180,7 @@ pub fn plan_revoke<Eng: Send + Sync + 'static>(
     // a condition-scoped request addresses a different grant.
     let table_grants: Vec<(String, PermissionGrant)> = match &request.condition {
         Some(_) => Vec::new(),
-        None => created_table_grants(engine, catalog_id, Some(&normalized))
+        None => created_table_grants(engine, region, catalog_id, Some(&normalized))
             .into_iter()
             .filter(|(_, grant)| grant.principal == request.principal)
             .collect(),

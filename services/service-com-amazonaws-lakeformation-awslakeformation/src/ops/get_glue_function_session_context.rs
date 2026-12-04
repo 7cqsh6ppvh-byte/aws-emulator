@@ -202,6 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         for function in &functions {
             if let Some(missing) = crate::state::missing_grant_entity(
                 &*self.engine,
+                &crate::state::request_region(ctx.parts()),
                 &function.resource(),
                 &function.catalog_id,
             ) {

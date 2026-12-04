@@ -236,8 +236,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holding nothing on it. Read BEFORE this service's store is locked: the resolution
         // takes Glue's lock, and holding both at once is what would deadlock against a
         // handler that takes them in the other order.
+        let region = crate::state::request_region(ctx.parts());
         if let Some(missing) =
-            crate::state::missing_grant_entity(&*self.engine, &resource, &catalog_id)
+            crate::state::missing_grant_entity(&*self.engine, &region, &resource, &catalog_id)
         {
             return Err(
                 AnalyzeAccessErrorModeled::EntityNotFoundException(EntityNotFoundException {
@@ -264,16 +265,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // this store's guard dropped, for the reason above.
         let mut created_grants = crate::state::default_database_grants(
             &*self.engine,
+            &region,
             &catalog_id,
             Some(&resource),
             &settings,
         );
         created_grants.extend(crate::state::created_table_grants(
             &*self.engine,
+            &region,
             &catalog_id,
             Some(&resource),
         ));
-        let table_columns = crate::state::catalog_table_columns(&*self.engine, &resource);
+        let table_columns =
+            crate::state::catalog_table_columns(&*self.engine, &region, &resource);
 
         let request = crate::state::AnalyzedAccessRequest {
             principal: principal.to_string(),

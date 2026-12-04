@@ -304,6 +304,20 @@ impl Application {
             .map_or(0, Vec::len)
     }
 
+    /// How many streaming sources this application's stored SQL configuration already
+    /// describes — the count `AddApplicationInput` holds to
+    /// [`MAX_STREAMING_SOURCES_PER_APPLICATION`], and 0 for an application carrying no SQL
+    /// configuration at all.
+    ///
+    /// Read off the STORED description, for the reason [`Self::described_outputs`] is.
+    pub fn described_inputs(&self) -> usize {
+        self.configuration
+            .as_ref()
+            .and_then(|cfg| cfg.sql_application_configuration_description.as_ref())
+            .and_then(|sql| sql.input_descriptions.as_ref())
+            .map_or(0, Vec::len)
+    }
+
     /// The `ApplicationDetail` `CreateApplication` and `DescribeApplication` return.
     pub fn detail(&self) -> ApplicationDetail {
         ApplicationDetail {
@@ -900,6 +914,17 @@ pub const MAX_SNAPSHOTS_PER_APPLICATION: usize = 1_000;
 /// emulator's own.
 pub const MAX_RETAINED_VERSIONS: usize = 1_000;
 
+/// How many streaming sources ONE SQL-based application reads from.
+///
+/// `AddApplicationInput` "adds a streaming source to your SQL-based Kinesis Data Analytics
+/// application", and a SQL-based application reads from one such source — which is also what
+/// bounds the input list a caller can grow by repeating the operation: every accepted add
+/// appends one description to the stored application and to each version retained of it, so
+/// without a ceiling a caller repeating the operation grows one application's configuration
+/// without limit. REFUSED rather than trimmed, for the reason
+/// [`MAX_OUTPUTS_PER_APPLICATION`] is.
+pub const MAX_STREAMING_SOURCES_PER_APPLICATION: usize = 1;
+
 /// How many external destinations ONE SQL-based application writes to.
 ///
 /// `AddApplicationOutput` documents that "you can configure one or more outputs for your
@@ -1179,13 +1204,21 @@ impl ComAmazonawsKinesisanalyticsv2Kinesisanalytics20180523State {
     /// The whole accepted mutation of `AddApplicationInput`, in one place beside the other
     /// writers of this store: the description (with the id and in-app stream names the
     /// service assigns), the version advance, and the answer read back out of what was
-    /// stored. `None` when no application is stored under `application`.
+    /// stored. `None` when no application is stored under `application`, and when the one
+    /// stored already reads from [`MAX_STREAMING_SOURCES_PER_APPLICATION`] sources — the
+    /// second line of defence behind the handler's own check, so no writer can grow one
+    /// application's configuration past it. Nothing is written and no version is consumed on
+    /// either.
     pub fn add_input(
         &mut self,
         application: &str,
         input: &Input,
         now: DateTime,
     ) -> Option<(i64, Vec<InputDescription>)> {
+        let stored = self.applications.get(application)?;
+        if stored.described_inputs() >= MAX_STREAMING_SOURCES_PER_APPLICATION {
+            return None;
+        }
         let description = self.describe_input(input);
         // The detail of the version this add LEAVES: read before the input is stored, so
         // the record kept for it describes the application as that version ran.
@@ -2743,7 +2776,10 @@ pub fn catalog_database_refusal<Eng: Send + Sync + 'static>(
         return Some(cross_region_catalog_database_message(region, &named_region));
     }
     let state = ::service_com_amazonaws_glue_awsglue::state::service_state(engine)?;
-    let held = state.lock().database(&catalog_id, &database).is_some();
+    let held = state
+        .lock()
+        .database_in_any_region(&catalog_id, &database)
+        .is_some();
     (!held).then(|| missing_catalog_database_message(&database))
 }
 

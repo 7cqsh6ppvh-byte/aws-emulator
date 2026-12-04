@@ -231,7 +231,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is asked anything: the key material travels out with the answer.
         let (database, encryption) = {
             let store = state.lock();
-            let Some(entry) = store.database(&catalog_id, &input.name) else {
+            let Some(entry) = store.database(&region, &catalog_id, &input.name) else {
                 return Err(GetDatabaseErrorModeled::EntityNotFoundException(
                     EntityNotFoundException {
                         message: Some(crate::state::messages::database_not_found(&input.name)),

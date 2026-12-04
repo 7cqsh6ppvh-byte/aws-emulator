@@ -117,7 +117,7 @@ fn table_location<Eng: Send + Sync + 'static>(
     let catalog_id = glue::resolve_catalog_id(source.catalog_id.as_ref());
     let catalog = catalog.lock();
     let table = catalog
-        .database(&catalog_id, &source.database_name)?
+        .database_in_any_region(&catalog_id, &source.database_name)?
         .tables
         // The catalog keys a table by its folded name and folds a requested name the same
         // way, so the table is reached by the casing the dataset names.

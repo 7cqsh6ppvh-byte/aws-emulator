@@ -202,7 +202,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The optimizer's table is resolved through the Data Catalog, so a database or a
         // table that resolves to nothing is the catalog's own read miss, reported as this
         // surface reports it (`crate::state::messages::table_optimizer_entity_not_found`).
-        let Some(database) = store.database_mut(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database_mut(&region, &catalog_id, &input.database_name) else {
             return Err(DeleteTableOptimizerErrorModeled::EntityNotFoundException(
                 EntityNotFoundException {
                     message: Some(crate::state::messages::table_optimizer_entity_not_found()),

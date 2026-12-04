@@ -218,7 +218,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(store_unavailable());
@@ -230,6 +230,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_ref());
+        let region = crate::state::request_region(ctx.parts());
         // The instant this registration is served, which the record dates its build from.
         let registered_at = ::std::time::SystemTime::now();
 
@@ -238,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in — so no reader can resolve the table between the index being accepted and the
         // record being written.
         let store = state.lock();
-        let Some(database) = store.database(&catalog_id, &input.database_name) else {
+        let Some(database) = store.database(&region, &catalog_id, &input.database_name) else {
             return Err(refused(
                 &input,
                 &catalog_id,

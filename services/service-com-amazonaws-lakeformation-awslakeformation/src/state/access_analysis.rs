@@ -278,6 +278,7 @@ pub struct AnalyzedTable {
 /// Glue's lock itself, and never holds the two at the same time.
 pub fn catalog_table_columns<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    region: &str,
     resource: &Resource,
 ) -> Vec<String> {
     let Some(table) = analyzed_table(resource) else {
@@ -287,7 +288,7 @@ pub fn catalog_table_columns<Eng: Send + Sync + 'static>(
         return Vec::new();
     };
     let catalog = catalog.lock();
-    let Some(database) = catalog.database(&table.catalog_id, &table.database_name) else {
+    let Some(database) = catalog.database(region, &table.catalog_id, &table.database_name) else {
         return Vec::new();
     };
     let Some(stored) = database.tables.get(&glue_state::fold_name(&table.name)) else {

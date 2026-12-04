@@ -179,7 +179,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if crawler.crawl_in_progress() {
                 return Err(already_running(&input.name));
             }
-            crate::state::CrawlPlan::of(crawler)
+            crate::state::CrawlPlan::of(crawler, &region)
         };
 
         // A target of a kind whose data store this crawl reads is what it needs: an Amazon S3

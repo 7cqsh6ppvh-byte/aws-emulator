@@ -263,6 +263,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // them in the other order.
         let records = crate::state::plan_grant(
             &*self.engine,
+            &crate::state::request_region(ctx.parts()),
             &catalog_id,
             &request,
             Some(&input.resource),

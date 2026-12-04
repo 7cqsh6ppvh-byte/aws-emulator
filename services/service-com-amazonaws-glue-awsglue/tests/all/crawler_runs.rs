@@ -291,7 +291,7 @@ fn stored_partitions(
     let state = engine.state::<ComAmazonawsGlueAwsglueState>();
     let store = state.lock();
     store
-        .database(ACCOUNT_ID, database)
+        .database_in_any_region(ACCOUNT_ID, database)
         .and_then(|database| database.tables.get(&fold_name(table)))
         .map(|table| table.partitions.keys().cloned().collect())
         .unwrap_or_default()

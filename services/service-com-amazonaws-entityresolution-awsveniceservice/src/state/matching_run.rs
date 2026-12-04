@@ -596,7 +596,8 @@ pub(super) fn input_tables<Eng: ::std::marker::Send + ::std::marker::Sync + 'sta
     let catalog = catalog.lock();
     let mut tables: Vec<TableRead> = Vec::new();
     for source in sources {
-        let Some(database) = catalog.database(&source.catalog_id, &source.database) else {
+        let Some(database) = catalog.database_in_any_region(&source.catalog_id, &source.database)
+        else {
             return Err(table_not_found(&source.input_source_arn));
         };
         // The catalog keys a table by its folded name and folds a requested name the
