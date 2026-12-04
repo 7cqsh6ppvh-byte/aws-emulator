@@ -83,7 +83,7 @@ const CATALOG_ROWS: &[CatalogRow] = &[
         platform_name: "Tomcat",
         branch_name: "Tomcat 7 with Java 7 running on 64bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 10000,
+        branch_order: 9800,
         both_tiers: true,
     },
     CatalogRow {

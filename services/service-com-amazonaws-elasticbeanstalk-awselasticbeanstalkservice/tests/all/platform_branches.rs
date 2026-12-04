@@ -159,6 +159,12 @@ pub(crate) fn filter_params(
 /// ordinals of every platform run in hundreds (…, 11200, 11100, 11000, …).
 pub(crate) const BRANCH_ORDER_STEP: i32 = 100;
 
+/// The prefix the LEGACY container type of a generation carries — the first
+/// Elastic Beanstalk stacks of a platform, published before the branch naming
+/// the runtime version took over. Shared by the catalog suites, so each of them
+/// recognises such a branch the one way.
+pub(crate) const LEGACY_PREFIX: &str = "Legacy - ";
+
 /// One row of a published-inventory table: a branch of the catalog and what the
 /// catalog states about it. Shared by the suites that pin catalog entries, so
 /// each of them spells that expectation the one way.

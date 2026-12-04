@@ -37,17 +37,12 @@ use std::collections::BTreeMap;
 use crate::lifecycle::Emulator;
 use crate::platform_branches::{
     branches, filter_params, full_catalog, list, of_platform, Branch, CatalogRow,
-    BRANCH_ORDER_STEP,
+    BRANCH_ORDER_STEP, LEGACY_PREFIX,
 };
 
 /// The widest step a platform's ordinals take: one BAND, which is what a new
 /// generation or variant family opens below the one above it.
 const BRANCH_ORDER_BAND: i32 = 10 * BRANCH_ORDER_STEP;
-
-/// The prefix the legacy container type of a generation carries — the first
-/// Elastic Beanstalk stacks of a platform, published before the branch naming
-/// the runtime version took over.
-const LEGACY_PREFIX: &str = "Legacy - ";
 
 /// Branches of the deepest generations the five runtime platforms publish, one
 /// row per shape of band: a generation's own branches, the second architecture

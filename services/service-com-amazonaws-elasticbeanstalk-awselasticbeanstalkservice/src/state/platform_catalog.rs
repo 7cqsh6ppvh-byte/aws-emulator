@@ -2138,65 +2138,121 @@ pub(super) const MANAGED_PLATFORM_BRANCHES: &[(&str, &str, &str, i32, &[&str])] 
         11200,
         BOTH_TIERS,
     ),
+    // The generation paired its OLDEST servlet container with the same two
+    // Corretto distributions, so the pairing continues this band rather than
+    // being dropped: the generation published `Tomcat 7`, `Tomcat 8.5` and
+    // `Tomcat 9` each with Corretto 8 and Corretto 11.
+    (
+        "Tomcat",
+        "Tomcat 7 with Corretto 11 running on 64bit Amazon Linux 2",
+        RETIRED,
+        11100,
+        BOTH_TIERS,
+    ),
+    (
+        "Tomcat",
+        "Tomcat 7 with Corretto 8 running on 64bit Amazon Linux 2",
+        RETIRED,
+        11000,
+        BOTH_TIERS,
+    ),
     // The Amazon Linux generation, whose branches name the Java version rather
     // than the Corretto distribution, on both architectures that generation
-    // ran on: its 64-bit branches, then the 32-bit branch of each pairing that
-    // generation published on 32 bits.
+    // ran on. The band opens one THOUSAND below the lowest ordinal of the
+    // Amazon Linux 2 band above it and runs servlet container by servlet
+    // container, newest first, each container's 64-bit JDK pairings ahead of
+    // the 32-bit ones it also published.
     (
         "Tomcat",
         "Tomcat 8.5 with Java 8 running on 64bit Amazon Linux",
-        RETIRED,
-        10200,
-        BOTH_TIERS,
-    ),
-    (
-        "Tomcat",
-        "Tomcat 8 with Java 8 running on 64bit Amazon Linux",
-        RETIRED,
-        10100,
-        BOTH_TIERS,
-    ),
-    (
-        "Tomcat",
-        "Tomcat 7 with Java 7 running on 64bit Amazon Linux",
         RETIRED,
         10000,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
-        "Tomcat 7 with Java 6 running on 64bit Amazon Linux",
+        "Tomcat 8 with Java 8 running on 64bit Amazon Linux",
         RETIRED,
         9900,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
-        "Tomcat 6 with Java 6 running on 64bit Amazon Linux",
+        "Tomcat 7 with Java 7 running on 64bit Amazon Linux",
         RETIRED,
         9800,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
-        "Tomcat 7 with Java 7 running on 32bit Amazon Linux",
+        "Tomcat 7 with Java 6 running on 64bit Amazon Linux",
         RETIRED,
         9700,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
-        "Tomcat 7 with Java 6 running on 32bit Amazon Linux",
+        "Tomcat 7 with Java 7 running on 32bit Amazon Linux",
         RETIRED,
         9600,
         BOTH_TIERS,
     ),
     (
         "Tomcat",
-        "Tomcat 6 with Java 6 running on 32bit Amazon Linux",
+        "Tomcat 7 with Java 6 running on 32bit Amazon Linux",
         RETIRED,
         9500,
         BOTH_TIERS,
+    ),
+    // The OLDEST servlet container of the generation, published on both
+    // architectures at once and so carrying consecutive ordinals.
+    (
+        "Tomcat",
+        "Tomcat 6 with Java 6 running on 64bit Amazon Linux",
+        RETIRED,
+        9400,
+        BOTH_TIERS,
+    ),
+    (
+        "Tomcat",
+        "Tomcat 6 with Java 6 running on 32bit Amazon Linux",
+        RETIRED,
+        9300,
+        BOTH_TIERS,
+    ),
+    // The LEGACY container types of the same generation: the first Elastic
+    // Beanstalk Tomcat stacks, published under a `Legacy - ` branch name that
+    // distinguishes them from the branch of the same container and JDK above,
+    // and serving the web server tier only — the worker tier postdates them.
+    // Both of them ran the JDK that generation shipped with, and they continue
+    // the generation's ordinals, so they sit directly below its oldest branch.
+    (
+        "Tomcat",
+        "Legacy - Tomcat 7 with Java 6 running on 64bit Amazon Linux",
+        RETIRED,
+        9200,
+        WEB_SERVER_ONLY,
+    ),
+    (
+        "Tomcat",
+        "Legacy - Tomcat 7 with Java 6 running on 32bit Amazon Linux",
+        RETIRED,
+        9100,
+        WEB_SERVER_ONLY,
+    ),
+    (
+        "Tomcat",
+        "Legacy - Tomcat 6 with Java 6 running on 64bit Amazon Linux",
+        RETIRED,
+        9000,
+        WEB_SERVER_ONLY,
+    ),
+    (
+        "Tomcat",
+        "Legacy - Tomcat 6 with Java 6 running on 32bit Amazon Linux",
+        RETIRED,
+        8900,
+        WEB_SERVER_ONLY,
     ),
     // Windows: the legacy IIS-on-Windows-Server branches, published under a
     // platform name of their own rather than under ".NET on Windows Server" —

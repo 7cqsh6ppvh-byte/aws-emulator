@@ -43,7 +43,7 @@
 use std::collections::BTreeSet;
 
 use crate::lifecycle::Emulator;
-use crate::platform_branches::{of_platform, Branch, CatalogRow};
+use crate::platform_branches::{of_platform, Branch, CatalogRow, LEGACY_PREFIX};
 
 /// Branches of the published inventory, spanning the generations behind each
 /// platform's current branches. Rows marked "cited" are the few a divergence
@@ -140,7 +140,7 @@ const INVENTORY_ROWS: &[CatalogRow] = &[
         platform_name: "Tomcat",
         branch_name: "Tomcat 6 with Java 6 running on 32bit Amazon Linux",
         lifecycle_state: "Retired",
-        branch_order: 9500,
+        branch_order: 9300,
         both_tiers: true,
     },
 ];
@@ -333,10 +333,13 @@ async fn a_tomcat_branch_pairs_a_servlet_container_with_the_jdk_of_its_generatio
     );
 
     // Every published Tomcat branch is a case, so the rule spans each
-    // generation the platform has published.
+    // generation the platform has published. A preview branch and a LEGACY
+    // container type carry a prefix ahead of the pairing; the pairing itself is
+    // what the rule is about, so the prefix is stripped before reading it.
     for branch in &reported {
         let case = branch.branch_name.as_str();
         let name = case.strip_prefix("(BETA) ").unwrap_or(case);
+        let name = name.strip_prefix(LEGACY_PREFIX).unwrap_or(name);
         let container = name
             .strip_prefix("Tomcat ")
             .and_then(|rest| rest.split_once(" with "))
