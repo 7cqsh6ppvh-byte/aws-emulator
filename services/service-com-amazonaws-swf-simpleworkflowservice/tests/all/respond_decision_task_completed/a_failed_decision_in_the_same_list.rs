@@ -17,11 +17,14 @@
 //! the run closes.
 //!
 //! The rows vary what the rule generalises over: which kind of decision fails first
-//! (an unknown timer, an unknown activity task, an activity type the domain does not
-//! hold, an unknown external run to signal or to cancel, a workflow type no child can be
-//! started from, an id already in use by a decision of the same list), how many decisions
-//! precede the close, and which of the four closing decisions follows — plus the control
-//! rows where nothing failed.
+//! (an unknown timer, an unknown activity task, an unknown external run to signal or to
+//! cancel), how many decisions precede the close, and which of the four closing decisions
+//! follows — plus the control rows where nothing failed.
+//!
+//! Only decisions that give the run NO new work appear in front of a close here: a list
+//! that batches a close with a decision that schedules new work is refused whole and
+//! synchronously, before any decision is applied, which is the sibling module
+//! `a_close_batched_with_new_work`'s rule.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_swf_simpleworkflowservice::ops::types::{
@@ -41,10 +44,6 @@ use crate::workflow_execution_lifecycle::{i64_at, string_at, whole_history, Emul
 /// (`smithy_query(query="shape",shape="CompleteWorkflowExecutionFailedCause")` and its
 /// three siblings).
 const UNHANDLED_DECISION: &str = "UNHANDLED_DECISION";
-
-/// How long a timer a row starts waits before firing: long enough that no case sees it
-/// fire, so the only unhandled event in a history is the one the row put there.
-const LONG_TIMER: &str = "3600";
 
 /// One workflow-closing decision: what it is called, the attributes member its own type
 /// names, the attributes it carries, the `*Failed` event it records when it cannot be
@@ -122,9 +121,9 @@ struct Prefix {
     failed_event: Option<&'static str>,
 }
 
-/// A decision of each kind that cannot be applied to a freshly started run, plus one
-/// two-decision prefix whose SECOND decision fails on what its first one did — so the
-/// walk is shown to re-read the run after every decision, not only after the first.
+/// A decision of each kind that cannot be applied to a freshly started run and gives the
+/// run no new work, plus one two-decision prefix — so the walk is shown to carry the
+/// failures of every decision of the list in front of the close, not only the first one's.
 fn failing_prefixes() -> Vec<Prefix> {
     vec![
         Prefix {
@@ -144,18 +143,6 @@ fn failing_prefixes() -> Vec<Prefix> {
                 },
             })],
             failed_event: Some("RequestCancelActivityTaskFailed"),
-        },
-        Prefix {
-            case: "schedule a task of an activity type the domain does not hold",
-            decisions: vec![json!({
-                "decisionType": "ScheduleActivityTask",
-                "scheduleActivityTaskDecisionAttributes": {
-                    "activityId": "task-1",
-                    "activityType": { "name": "nowhere-registered", "version": "9.9" },
-                    "taskList": { "name": "workers" },
-                },
-            })],
-            failed_event: Some("ScheduleActivityTaskFailed"),
         },
         Prefix {
             case: "signal a run the domain does not hold",
@@ -179,35 +166,23 @@ fn failing_prefixes() -> Vec<Prefix> {
             failed_event: Some("RequestCancelExternalWorkflowExecutionFailed"),
         },
         Prefix {
-            case: "start a child of a workflow type the domain does not hold",
-            decisions: vec![json!({
-                "decisionType": "StartChildWorkflowExecution",
-                "startChildWorkflowExecutionDecisionAttributes": {
-                    "workflowId": "orphan",
-                    "workflowType": { "name": "nowhere-registered", "version": "9.9" },
-                },
-            })],
-            failed_event: Some("StartChildWorkflowExecutionFailed"),
-        },
-        Prefix {
-            case: "start two timers under one id, so the second decision fails on the first",
+            case: "signal one unknown run and then cancel another, so two decisions fail",
             decisions: vec![
                 json!({
-                    "decisionType": "StartTimer",
-                    "startTimerDecisionAttributes": {
-                        "timerId": "shared",
-                        "startToFireTimeout": LONG_TIMER,
+                    "decisionType": "SignalExternalWorkflowExecution",
+                    "signalExternalWorkflowExecutionDecisionAttributes": {
+                        "workflowId": "no-such-run",
+                        "signalName": "ping",
                     },
                 }),
                 json!({
-                    "decisionType": "StartTimer",
-                    "startTimerDecisionAttributes": {
-                        "timerId": "shared",
-                        "startToFireTimeout": LONG_TIMER,
+                    "decisionType": "RequestCancelActivityTask",
+                    "requestCancelActivityTaskDecisionAttributes": {
+                        "activityId": "never-scheduled",
                     },
                 }),
             ],
-            failed_event: Some("StartTimerFailed"),
+            failed_event: Some("RequestCancelActivityTaskFailed"),
         },
     ]
 }
@@ -230,7 +205,7 @@ fn applied_prefixes() -> Vec<Prefix> {
             failed_event: None,
         },
         Prefix {
-            case: "a marker and a timer before the close",
+            case: "two markers before the close",
             decisions: vec![
                 json!({
                     "decisionType": "RecordMarker",
@@ -240,11 +215,8 @@ fn applied_prefixes() -> Vec<Prefix> {
                     },
                 }),
                 json!({
-                    "decisionType": "StartTimer",
-                    "startTimerDecisionAttributes": {
-                        "timerId": "later",
-                        "startToFireTimeout": LONG_TIMER,
-                    },
+                    "decisionType": "RecordMarker",
+                    "recordMarkerDecisionAttributes": { "markerName": "the-last-one" },
                 }),
             ],
             failed_event: None,

@@ -344,6 +344,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             validate_decision(index, decision)
                 .map_err(crate::scaffolded::Scaffolded::validation)?;
         }
+        // A list that closes the run AND schedules new work in it is refused WHOLE, before
+        // the token is looked at: none of its decisions is applied, the decision task is
+        // left outstanding for its own start-to-close timeout to expire, and the run stays
+        // as the decider found it.
+        if let Some(decision_type) = decision_incompatible_with_close(&decisions) {
+            return Err(crate::scaffolded::Scaffolded::validation(format!(
+                "Specified decision is incompatible with close decision: {decision_type}"
+            )));
+        }
 
         let now = crate::state::now();
         let region = crate::state::request_region(ctx);
@@ -545,6 +554,50 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(RespondDecisionTaskCompletedOutput)
     }
+}
+
+/// The decisions that close the run they are taken on: "a workflow execution may be closed
+/// by the decider by returning one of the following decisions when completing a decision
+/// task: `CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`
+/// and `ContinueAsNewWorkflowExecution`" (`smithy_query(query="doc",shape="Decision")`).
+/// Each is one of [`crate::ops::types::DECISION_TYPE_VALUES`].
+const CLOSE_DECISION_TYPES: &[&str] = &[
+    "CompleteWorkflowExecution",
+    "FailWorkflowExecution",
+    "CancelWorkflowExecution",
+    "ContinueAsNewWorkflowExecution",
+];
+
+/// The decisions that give the run new work to wait on — an activity task, a Lambda task,
+/// a timer, a child run — as the `Decision` doc describes each of them ("schedules an
+/// activity task", "starts a timer for this workflow execution", "requests that a child
+/// workflow execution be started"). Each is one of
+/// [`crate::ops::types::DECISION_TYPE_VALUES`]; the rest of the catalogue either annotates
+/// the history or cancels work the run already has, and so survives the run closing.
+const WORK_SCHEDULING_DECISION_TYPES: &[&str] = &[
+    "ScheduleActivityTask",
+    "ScheduleLambdaFunction",
+    "StartTimer",
+    "StartChildWorkflowExecution",
+];
+
+/// Refuse the whole call when one decision list both closes the run and gives it new work
+/// to wait on: the close would leave the scheduled work with no run to report back to, so
+/// the pairing is rejected before anything is applied rather than acted on half way.
+///
+/// Returns the `decisionType` of the first work-scheduling decision of such a list, in the
+/// order the decider sent them, which is what the refusal names.
+fn decision_incompatible_with_close(decisions: &[Decision]) -> Option<&str> {
+    let closes = decisions
+        .iter()
+        .any(|decision| CLOSE_DECISION_TYPES.contains(&decision.decision_type.as_str()));
+    if !closes {
+        return None;
+    }
+    decisions
+        .iter()
+        .map(|decision| decision.decision_type.as_str())
+        .find(|decision_type| WORK_SCHEDULING_DECISION_TYPES.contains(decision_type))
 }
 
 /// Refuse a decision this service cannot read as one: a `decisionType` outside the

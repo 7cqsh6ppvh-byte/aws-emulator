@@ -49,6 +49,12 @@ mod a_failed_decision_in_the_same_list;
 #[path = "respond_decision_task_completed/unpermitted_decisions.rs"]
 mod unpermitted_decisions;
 
+/// The lists that batch a workflow-closing decision with a decision that gives the run new
+/// work to wait on, which this operation refuses whole and synchronously instead of
+/// applying — a module of THIS suite for the same reason the two above are.
+#[path = "respond_decision_task_completed/a_close_batched_with_new_work.rs"]
+mod a_close_batched_with_new_work;
+
 /// The workflow type every run in this suite is started with.
 const WORKFLOW_TYPE: (&str, &str) = ("decider-wf", "1.0");
 
