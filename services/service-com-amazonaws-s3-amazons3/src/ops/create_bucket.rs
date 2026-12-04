@@ -1202,13 +1202,13 @@ fn requested_grants(
     if grants.is_empty() {
         return Ok(None);
     }
-    crate::state::validate_acl_grants(&grants, region).map_err(|rejection| {
-        crate::scaffolded::Scaffolded::unmodeled(
-            crate::state::MALFORMED_ACL_CODE,
-            crate::state::INVALID_ARGUMENT_STATUS,
-            rejection.message(),
-        )
-    })?;
+    // The store reports WHICH published rule the ACL breaks and owns the code, status and
+    // sentence each one is answered with, rendered through the one seam every ACL-judging
+    // operation of this service renders it through
+    // ([`crate::scaffolded::Scaffolded::acl_rejection`]), so a grant header refused here is
+    // refused exactly as `PutBucketAcl` refuses the same header.
+    crate::state::validate_acl_grants(&grants, region)
+        .map_err(crate::scaffolded::Scaffolded::acl_rejection)?;
     Ok(Some(grants))
 }
 

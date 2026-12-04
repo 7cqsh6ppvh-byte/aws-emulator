@@ -1101,15 +1101,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> PutObject<Eng> {
             ) {
                 return Err(refusal);
             }
-            crate::state::validate_acl_grants(grants, &bucket_record.region).map_err(
-                |rejection| {
-                    crate::scaffolded::Scaffolded::unmodeled(
-                        rejection.code(),
-                        rejection.status(),
-                        rejection.to_string(),
-                    )
-                },
-            )?;
+            // The store reports WHICH published rule the ACL breaks and owns the code, status
+            // and sentence each one is answered with, rendered through the one seam every
+            // ACL-judging operation of this service renders it through
+            // ([`crate::scaffolded::Scaffolded::acl_rejection`]), so the ACL this write names
+            // is refused exactly as `PutObjectAcl` refuses the same one.
+            crate::state::validate_acl_grants(grants, &bucket_record.region)
+                .map_err(crate::scaffolded::Scaffolded::acl_rejection)?;
             // Block Public Access: with `BlockPublicAcls` on, "PUT Object calls fail if the
             // request includes a public ACL" (Amazon S3 User Guide, Block Public Access) —
             // the same guardrail `PutObjectAcl` answers for a later ACL write, refused with

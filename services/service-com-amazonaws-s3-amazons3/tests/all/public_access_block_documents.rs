@@ -357,7 +357,7 @@ fn public_acl_forms() -> Vec<AclForm> {
             "an AccessControlPolicy body granting the AllUsers group",
             vec![],
             access_control_policy(
-                None,
+                Some(&canonical_user_id()),
                 &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
             ),
         ),
@@ -517,7 +517,7 @@ async fn an_acl_the_guardrail_does_not_deny_is_answered_about_object_ownership()
         (
             "an AccessControlPolicy body granting the owner alone",
             vec![],
-            access_control_policy(None, &[GrantXml::user(&owner, PERMISSION_READ)]),
+            access_control_policy(Some(&owner), &[GrantXml::user(&owner, PERMISSION_READ)]),
         ),
     ]
     .into_iter()

@@ -377,17 +377,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     }
 }
 
-/// The wire code and status S3 answers one broken published grant rule with.
+/// The wire code, status, sentence and named argument S3 answers one broken published grant
+/// rule with.
 ///
-/// The store reports WHICH rule a grant breaks ([`crate::state::AclRejection`]) and owns
-/// the code and status each one carries, the way `PutBucketAcl` renders the very same
-/// rejection; this turns that answer into this operation's error channel.
+/// The store reports WHICH rule a grant breaks ([`crate::state::AclRejection`]) and owns the
+/// answer each one carries, rendered through the one seam every ACL-judging operation of this
+/// service renders it through ([`crate::scaffolded::Scaffolded::acl_rejection`]) — the very
+/// same answer `PutBucketAcl` gives that grant in a bucket's ACL; this turns it into this
+/// operation's error channel.
 fn refusal(rejection: crate::state::AclRejection) -> PutBucketLoggingError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        rejection.code(),
-        rejection.status(),
-        rejection.message(),
-    )
+    crate::scaffolded::Scaffolded::acl_rejection(rejection)
 }
 
 /// The HTTP status AWS answers `MalformedXML` with: 400, the status S3's error-responses

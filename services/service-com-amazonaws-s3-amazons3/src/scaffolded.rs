@@ -1912,6 +1912,27 @@ impl<E> Scaffolded<E> {
         }
     }
 
+    /// The refusal every operation that judges an ACL answers one broken published ACL rule
+    /// with: the code and status that rejection carries, the sentence S3 words for that code,
+    /// and — where the document is the `InvalidArgument` one — the `<ArgumentName>` /
+    /// `<ArgumentValue>` pair naming the grantee the caller must change
+    /// ([`crate::state::AclRejection::argument`]).
+    ///
+    /// ONE place, so every ACL this service judges is refused alike: a bucket's, an object's,
+    /// the one a create names in its grant headers and the target grants of a logging status
+    /// are answered with the same code and the same sentence for the same broken rule, whether
+    /// the ACL arrived in a document, in the `x-amz-grant-*` headers or as a canned ACL.
+    pub fn acl_rejection(rejection: crate::state::AclRejection) -> Self {
+        let refusal = Self::unmodeled(rejection.code(), rejection.status(), rejection.message());
+        match rejection.argument() {
+            Some((name, value)) => refusal.naming(ErrorDetail::Argument {
+                name: name.to_string(),
+                value: Some(value),
+            }),
+            None => refusal,
+        }
+    }
+
     /// The refusal a READ of an object stored under a customer-provided key answers a request
     /// that does not present the key it was stored with
     /// ([`crate::state::sse_customer::read_refusal`] decides which it is).

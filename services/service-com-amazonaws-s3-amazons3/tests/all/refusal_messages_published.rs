@@ -50,8 +50,9 @@
 //!   that operation publishes, whether or not the address named a version id.
 
 use service_com_amazonaws_s3_amazons3::state::{
-    ALL_USERS_GROUP_URI, MAX_BUCKET_POLICY_BYTES, MAX_CORS_RULES, MAX_TAGS_PER_BUCKET,
-    MAX_TAGS_PER_OBJECT, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS, PERMISSION_READ,
+    canonical_user_id, ALL_USERS_GROUP_URI, MAX_BUCKET_POLICY_BYTES, MAX_CORS_RULES,
+    MAX_TAGS_PER_BUCKET, MAX_TAGS_PER_OBJECT, MAX_TAG_KEY_CHARS, MAX_TAG_VALUE_CHARS,
+    PERMISSION_READ,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -901,7 +902,7 @@ async fn an_acl_body_beside_an_acl_header_is_content_the_call_does_not_take() {
     );
 
     let body = access_control_policy(
-        None,
+        Some(&canonical_user_id()),
         &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
     );
     let grant = format!("uri={ALL_USERS_GROUP_URI}");

@@ -1490,6 +1490,35 @@ pub const EMAIL_GRANTEE_DISCONTINUED_REGIONS: [&str; 8] = [
 /// ACL past it is refused rather than recorded.
 pub const MAX_ACL_GRANTS: usize = 100;
 
+/// How many hexadecimal digits a canonical user id is written with.
+///
+/// "A 64-digit hexadecimal encoded, 256-bit value" (AWS General Reference, *AWS account
+/// identifiers*) — the form of `Grantee$ID`, "the canonical user ID of the grantee"
+/// (`smithy_query(query="shape",shape="Grantee")`), and of the id this emulator's one account
+/// is reported by ([`canonical_user_id`], which derives one of exactly this shape).
+pub const CANONICAL_USER_ID_DIGITS: usize = 64;
+
+/// Whether `id` names an account the way a canonical user id does: exactly
+/// [`CANONICAL_USER_ID_DIGITS`] hexadecimal digits and nothing else.
+///
+/// The FORM alone, which is all that can be judged of an id naming an account this emulator
+/// does not serve: S3 resolves a canonical user id against the account namespace, and a value
+/// that is not written this way names no account in any namespace.
+pub fn is_canonical_user_id(id: &str) -> bool {
+    id.len() == CANONICAL_USER_ID_DIGITS && id.bytes().all(|digit| digit.is_ascii_hexdigit())
+}
+
+/// The `<ArgumentName>` S3 names a `Group` grantee's own identity by: the grantee's `Type`
+/// and the `Grantee` member that type is named by ([`GRANTEE_GROUP`] / `URI`).
+///
+/// The sentence of such a refusal states the RULE alone, so this pair — with the value as the
+/// request spelled it — is the only part of it that says WHICH grantee the caller must change.
+pub const GROUP_URI_ARGUMENT: &str = "Group/URI";
+
+/// The `<ArgumentName>` S3 names a `CanonicalUser` grantee's own identity by, read the way
+/// [`GROUP_URI_ARGUMENT`] is: [`GRANTEE_CANONICAL_USER`] / `ID`.
+pub const CANONICAL_USER_ID_ARGUMENT: &str = "CanonicalUser/ID";
+
 /// Who an ACL grant gives its permission to: the `Grantee` of one `Grant`.
 ///
 /// Which member carries the grantee depends on [`Self::grantee_type`], exactly as the
@@ -1699,6 +1728,12 @@ pub enum AclRejection {
     },
     /// A `Group` grantee names a URI that is not one of [`PREDEFINED_GROUP_URIS`].
     UnknownGroupUri { uri: String },
+    /// A `CanonicalUser` grantee names an `ID` that is not written the way a canonical user
+    /// id is ([`is_canonical_user_id`]), so it names no account at all.
+    MalformedCanonicalUserId { id: String },
+    /// An `AccessControlPolicy` document that names no `Owner`: the container the published
+    /// ACL schema names the resource's owner in, beside its list of grants.
+    PolicyOwnerMissing,
     /// An `AmazonCustomerByEmail` grantee in a Region where S3 has discontinued Email
     /// Grantee ACLs ([`EMAIL_GRANTEE_DISCONTINUED_REGIONS`]).
     EmailGranteeDiscontinued { region: String },
@@ -1740,6 +1775,16 @@ impl std::fmt::Display for AclRejection {
                 "Grant.Grantee.URI must be one of the predefined group URIs \
                  {PREDEFINED_GROUP_URIS:?}, got {uri:?}"
             ),
+            Self::MalformedCanonicalUserId { id } => write!(
+                f,
+                "Grant.Grantee.ID must be the {CANONICAL_USER_ID_DIGITS} hexadecimal digits a \
+                 canonical user id is written with, got {id:?}"
+            ),
+            Self::PolicyOwnerMissing => write!(
+                f,
+                "an AccessControlPolicy names the resource's owner in its Owner container, \
+                 which this document does not carry"
+            ),
             Self::EmailGranteeDiscontinued { region } => write!(
                 f,
                 "Email Grantee ACLs are no longer supported in {region}; name the grantee \
@@ -1754,29 +1799,54 @@ impl std::fmt::Display for AclRejection {
 }
 
 impl AclRejection {
-    /// The `<Message>` S3 sends for this broken rule.
+    /// The `<Message>` S3 sends for this broken rule: the FIXED text the code this rejection
+    /// carries publishes, with nothing of the request interpolated into it.
     ///
-    /// The four rules S3 answers [`MALFORMED_ACL_CODE`] with share that code's own FIXED
-    /// published sentence ([`MALFORMED_ACL_MESSAGE`]): the code says the ACL did not validate
-    /// against the schema the API publishes for one, and that schema is the same whichever of
-    /// its rules the document broke, so nothing of the request is interpolated into it — the
-    /// modelled member path the value travelled on least of all, which is a Smithy name no S3
-    /// client has. The other three codes each publish a sentence about the GRANTEE the request
-    /// named, which is the one this rejection states.
+    /// The rules S3 answers [`MALFORMED_ACL_CODE`] with share that code's own published
+    /// sentence ([`MALFORMED_ACL_MESSAGE`]): the code says the ACL did not validate against the
+    /// schema the API publishes for one, and that schema is the same whichever of its rules the
+    /// document broke — so neither the count, nor the value, nor the modelled member path the
+    /// value travelled on (a Smithy name no S3 client has) belongs in it. Each other code
+    /// publishes a sentence of its own about the grantee, equally fixed: what the request named
+    /// travels in the `<ArgumentName>` / `<ArgumentValue>` pair beside it ([`Self::argument`]),
+    /// never in the sentence.
     ///
     /// ONE sentence per code for every ACL S3 holds, beside the one code [`Self::code`] gives
     /// it: the body form, the `x-amz-grant-*` header form and a canned ACL are answered alike,
-    /// and so are a bucket's ACL and an object's. EXHAUSTIVE, as [`Self::code`] is, so a rule
-    /// added to this enum has to state its own sentence rather than inheriting the diagnostic.
+    /// and so are a bucket's ACL, an object's, a create's and a logging status's target grants.
+    /// EXHAUSTIVE, as [`Self::code`] is, so a rule added to this enum has to state which
+    /// published sentence it is answered with rather than inheriting the diagnostic
+    /// [`std::fmt::Display`] writes.
     pub fn message(&self) -> String {
         match self {
             Self::TooManyGrants { .. }
             | Self::UnknownPermission { .. }
             | Self::UnknownGranteeType { .. }
-            | Self::GranteeMemberMissing { .. } => MALFORMED_ACL_MESSAGE.to_string(),
-            Self::UnknownGroupUri { .. }
-            | Self::EmailGranteeDiscontinued { .. }
-            | Self::EmailGranteeUnresolvable { .. } => self.to_string(),
+            | Self::GranteeMemberMissing { .. }
+            | Self::PolicyOwnerMissing => MALFORMED_ACL_MESSAGE.to_string(),
+            Self::UnknownGroupUri { .. } => INVALID_GROUP_URI_MESSAGE.to_string(),
+            Self::MalformedCanonicalUserId { .. } => INVALID_GRANTEE_ID_MESSAGE.to_string(),
+            Self::EmailGranteeDiscontinued { .. } => METHOD_NOT_ALLOWED_MESSAGE.to_string(),
+            Self::EmailGranteeUnresolvable { .. } => {
+                UNRESOLVABLE_GRANT_BY_EMAIL_MESSAGE.to_string()
+            }
+        }
+    }
+
+    /// The `<ArgumentName>` / `<ArgumentValue>` pair S3's `InvalidArgument` document names the
+    /// refused GRANTEE by, and `None` for a rejection whose document carries no such pair.
+    ///
+    /// The two codes whose sentence is about the grantee's own identity are the two that name
+    /// it: the pair is the grantee's `Type` and the `Grantee` member that type is named by
+    /// ([`GROUP_URI_ARGUMENT`], [`CANONICAL_USER_ID_ARGUMENT`]), beside the value as the
+    /// request spelled it — which is the whole of what those fixed sentences leave unsaid.
+    pub fn argument(&self) -> Option<(&'static str, String)> {
+        match self {
+            Self::UnknownGroupUri { uri } => Some((GROUP_URI_ARGUMENT, uri.clone())),
+            Self::MalformedCanonicalUserId { id } => {
+                Some((CANONICAL_USER_ID_ARGUMENT, id.clone()))
+            }
+            _ => None,
         }
     }
 
@@ -1790,7 +1860,9 @@ impl AclRejection {
         match self {
             // The grantee's own identity is the parameter that is not valid, which is what
             // `InvalidArgument` reports ("Invalid Argument", HTTP 400).
-            Self::UnknownGroupUri { .. } => INVALID_ARGUMENT_CODE,
+            Self::UnknownGroupUri { .. } | Self::MalformedCanonicalUserId { .. } => {
+                INVALID_ARGUMENT_CODE
+            }
             // "As of October 1, 2025, Amazon S3 has discontinued support for Email Grantee
             // Access Control Lists … the request will receive an HTTP 405 (Method Not
             // Allowed) error", in the Regions that change affects.
@@ -1805,7 +1877,8 @@ impl AclRejection {
             Self::TooManyGrants { .. }
             | Self::UnknownPermission { .. }
             | Self::UnknownGranteeType { .. }
-            | Self::GranteeMemberMissing { .. } => MALFORMED_ACL_CODE,
+            | Self::GranteeMemberMissing { .. }
+            | Self::PolicyOwnerMissing => MALFORMED_ACL_CODE,
         }
     }
 
@@ -1832,7 +1905,9 @@ pub const ACL_REFUSAL_STATUS: u16 = 400;
 /// enormous list is refused for what it is rather than for whichever grant happens to come
 /// first, and each grant is then judged on its `Permission` and on whether its grantee's
 /// `Type` and members agree — the agreement the wire shape leaves open, because `Grantee`
-/// makes only `Type` required and every id-carrying member optional.
+/// makes only `Type` required and every id-carrying member optional — and then on whether the
+/// member that type is named by names a grantee at all ([`is_canonical_user_id`],
+/// [`PREDEFINED_GROUP_URIS`]).
 ///
 /// `region` decides only how an email grantee is refused: see
 /// [`EMAIL_GRANTEE_DISCONTINUED_REGIONS`].
@@ -1856,14 +1931,19 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
         };
         match grantee.grantee_type.as_str() {
             GRANTEE_CANONICAL_USER => {
-                // The id is recorded as given: S3 resolves a canonical user id against
-                // the account namespace, which an emulator serving one account cannot do,
-                // so it refuses only an id that is not there at all.
-                if named(grantee.id.as_ref()).is_none() {
+                // "The canonical user ID of the grantee" (`Grantee$ID`): S3 resolves that id
+                // against the account namespace, which an emulator serving one account cannot
+                // do, so what is judged is the FORM the id is published in
+                // ([`is_canonical_user_id`]) — a value outside it names no account in any
+                // namespace, whichever account the request meant.
+                let Some(id) = named(grantee.id.as_ref()) else {
                     return Err(AclRejection::GranteeMemberMissing {
                         grantee_type: grantee.grantee_type.clone(),
                         member: "ID",
                     });
+                };
+                if !is_canonical_user_id(&id) {
+                    return Err(AclRejection::MalformedCanonicalUserId { id });
                 }
             }
             GRANTEE_GROUP => {
@@ -1899,6 +1979,27 @@ pub fn validate_acl_grants(grants: &[AclGrant], region: &str) -> Result<(), AclR
         }
     }
     Ok(())
+}
+
+/// Whether the `AccessControlPolicy` document a request carries names the OWNER the published
+/// ACL schema requires of one, given the `Owner$ID` it carried — `None` for a document that
+/// names no `Owner` container at all.
+///
+/// "Contains the elements that set the ACL permissions for an object per grantee"
+/// (`AccessControlPolicy`): the document S3's API reference prints for one carries the `<Owner>`
+/// container, naming the account the ACL belongs to, beside the `<AccessControlList>` of
+/// grants. The model makes every member of it optional
+/// (`smithy_query(query="shape",shape="AccessControlPolicy")`), so the schema's own requirement
+/// is judged here rather than by the request walk — a policy naming no owner is a document that
+/// does not validate against the published schema, whichever resource's ACL it was sent for.
+///
+/// The same rule for every ACL a BODY names, so a bucket's ACL and an object's are answered
+/// alike; a canned ACL and the `x-amz-grant-*` headers carry no document and name no owner.
+pub fn validate_acl_policy_owner(owner_id: Option<&str>) -> Result<(), AclRejection> {
+    match owner_id.map(str::trim) {
+        Some(id) if !id.is_empty() => Ok(()),
+        _ => Err(AclRejection::PolicyOwnerMissing),
+    }
 }
 
 /// The grantee one `type=value` pair of an `x-amz-grant-*` header names, or `None` when
@@ -1999,6 +2100,23 @@ pub const ACL_NOT_SUPPORTED_MESSAGE: &str = "The bucket does not allow ACLs";
 /// account: "UnresolvableGrantByEmailAddress - The email address that you provided does
 /// not match any account on record", HTTP 400 (same list).
 pub const UNRESOLVABLE_GRANT_BY_EMAIL_CODE: &str = "UnresolvableGrantByEmailAddress";
+/// The `<Message>` S3 sends with [`UNRESOLVABLE_GRANT_BY_EMAIL_CODE`]: the fixed text of that
+/// same list entry, which names no address — the one the request carried travels in the
+/// `<ArgumentValue>` of the document instead.
+pub const UNRESOLVABLE_GRANT_BY_EMAIL_MESSAGE: &str =
+    "The email address you provided does not match any account on record";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a `Group` grantee naming a URI
+/// outside [`PREDEFINED_GROUP_URIS`]: fixed text about the KIND of value that is not valid,
+/// which is the same sentence for every URI that is not a predefined group's — the URI the
+/// request carried travels in the `<ArgumentValue>` beside it ([`GROUP_URI_ARGUMENT`]).
+pub const INVALID_GROUP_URI_MESSAGE: &str = "Invalid group uri";
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for a `CanonicalUser` grantee whose
+/// `ID` names no account ([`is_canonical_user_id`]), read the way [`INVALID_GROUP_URI_MESSAGE`]
+/// is: fixed text, with the id as sent in the `<ArgumentValue>` beside it
+/// ([`CANONICAL_USER_ID_ARGUMENT`]).
+pub const INVALID_GRANTEE_ID_MESSAGE: &str = "Invalid id";
 
 /// The code S3 answers a request the resource does not allow at all: "MethodNotAllowed -
 /// The specified method is not allowed against this resource", HTTP 405 (same list) — what

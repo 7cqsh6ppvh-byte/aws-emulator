@@ -546,7 +546,13 @@ async fn an_acl_grant_outside_its_published_vocabulary_is_refused_as_an_acl() {
             },
         ),
     ] {
-        let refused = put_acl(&router, name, &[], &access_control_policy(None, &[grant])).await;
+        let refused = put_acl(
+            &router,
+            name,
+            &[],
+            &access_control_policy(Some(&owner), &[grant]),
+        )
+        .await;
         assert_eq!(
             refused.status, 400,
             "case {case:?}: expected HTTP 400, got {} with body {:?}",

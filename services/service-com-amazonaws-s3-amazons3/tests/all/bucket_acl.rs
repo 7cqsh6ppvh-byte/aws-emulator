@@ -421,9 +421,12 @@ fn round_trip_rows() -> Vec<AclRow> {
             ],
         ),
         (
-            "an AccessControlPolicy body naming no owner and one grant",
+            "an AccessControlPolicy body naming the owner and one group grant",
             vec![],
-            access_control_policy(None, &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)]),
+            access_control_policy(
+                Some(&owner),
+                &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
+            ),
             vec![group_grant(ALL_USERS_GROUP_URI, PERMISSION_READ)],
         ),
     ];
@@ -439,7 +442,10 @@ fn round_trip_rows() -> Vec<AclRow> {
         rows.push((
             "a body grant naming one published Permission",
             vec![],
-            access_control_policy(None, &[GrantXml::group(ALL_USERS_GROUP_URI, permission)]),
+            access_control_policy(
+                Some(&owner),
+                &[GrantXml::group(ALL_USERS_GROUP_URI, permission)],
+            ),
             vec![group_grant(ALL_USERS_GROUP_URI, permission)],
         ));
     }
@@ -617,7 +623,7 @@ async fn a_refused_acl_changes_nothing() {
     );
 
     let one_grant_body = access_control_policy(
-        None,
+        Some(&owner),
         &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
     );
     let too_many: Vec<GrantXml<'_>> = std::iter::repeat_n(
@@ -688,7 +694,7 @@ async fn a_refused_acl_changes_nothing() {
             "a body Grant carrying no Permission",
             vec![],
             access_control_policy(
-                None,
+                Some(&owner),
                 &[GrantXml {
                     grantee_type: GRANTEE_GROUP,
                     named_by: Some(("URI", ALL_USERS_GROUP_URI)),
@@ -701,7 +707,7 @@ async fn a_refused_acl_changes_nothing() {
             "a body Grantee of type Group that names no URI",
             vec![],
             access_control_policy(
-                None,
+                Some(&owner),
                 &[GrantXml {
                     grantee_type: GRANTEE_GROUP,
                     named_by: None,
@@ -714,7 +720,7 @@ async fn a_refused_acl_changes_nothing() {
             "a body Grantee of type CanonicalUser that names a URI instead of an ID",
             vec![],
             access_control_policy(
-                None,
+                Some(&owner),
                 &[GrantXml {
                     grantee_type: GRANTEE_CANONICAL_USER,
                     named_by: Some(("URI", ALL_USERS_GROUP_URI)),
@@ -724,9 +730,30 @@ async fn a_refused_acl_changes_nothing() {
             "MalformedACLError",
         ),
         (
+            // The id is the 64 hexadecimal digits a canonical user id is written with
+            // (`crate::state::is_canonical_user_id`), so a value of any other form names no
+            // account: the grantee's own identity is the argument that is not valid.
+            "a body Grantee of type CanonicalUser whose ID is no canonical user id",
+            vec![],
+            access_control_policy(
+                Some(&owner),
+                &[GrantXml::user("not-a-canonical-user-id", PERMISSION_READ)],
+            ),
+            "InvalidArgument",
+        ),
+        (
+            "a body that names no Owner at all",
+            vec![],
+            access_control_policy(
+                None,
+                &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
+            ),
+            "MalformedACLError",
+        ),
+        (
             "one grant past the number of grants an ACL may hold",
             vec![],
-            access_control_policy(None, &too_many),
+            access_control_policy(Some(&owner), &too_many),
             "MalformedACLError",
         ),
         (
@@ -888,7 +915,7 @@ async fn an_email_grantee_is_refused_by_region() {
                 "an AccessControlPolicy body",
                 vec![],
                 access_control_policy(
-                    None,
+                    Some(&canonical_user_id()),
                     &[GrantXml {
                         grantee_type: GRANTEE_BY_EMAIL,
                         named_by: Some(("EmailAddress", "grantee@example.com")),
@@ -955,7 +982,7 @@ async fn a_bucket_whose_object_ownership_disables_acls_refuses_the_put_and_still
             "an AccessControlPolicy body",
             vec![],
             access_control_policy(
-                None,
+                Some(&canonical_user_id()),
                 &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)],
             ),
         ),
@@ -1076,7 +1103,7 @@ async fn the_grantee_type_travels_as_the_xml_attribute_the_api_publishes() {
         ),
     ] {
         let body = access_control_policy(
-            None,
+            Some(&owner),
             &[GrantXml {
                 grantee_type,
                 named_by: Some((element, &value)),

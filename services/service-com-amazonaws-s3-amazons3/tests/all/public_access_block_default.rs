@@ -36,6 +36,7 @@ use super::bucket_public_access_block::{
     allow_public_access, get_public_access_block, reported_flags,
 };
 use super::object_and_tagging_roundtrip::{put_object, text};
+use service_com_amazonaws_s3_amazons3::state::canonical_user_id;
 
 /// The XML namespace botocore puts on an S3 request payload.
 const XMLNS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -80,13 +81,18 @@ fn policy_for(bucket: &str, principal: &str, action: &str) -> String {
 }
 
 /// An `AccessControlPolicy` body granting `permission` to the predefined group `uri`.
+///
+/// The document names its `<Owner>`, which the published ACL schema requires of one: a policy
+/// that omits it is refused as a document that does not validate, whatever it grants.
 fn group_policy_body(uri: &str, permission: &str) -> String {
     format!(
-        "<AccessControlPolicy xmlns=\"{XMLNS}\"><AccessControlList><Grant>\
+        "<AccessControlPolicy xmlns=\"{XMLNS}\"><Owner><ID>{}</ID></Owner>\
+         <AccessControlList><Grant>\
          <Grantee xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" \
          xsi:type=\"Group\"><URI>{uri}</URI></Grantee>\
          <Permission>{permission}</Permission></Grant></AccessControlList>\
-         </AccessControlPolicy>"
+         </AccessControlPolicy>",
+        canonical_user_id()
     )
 }
 

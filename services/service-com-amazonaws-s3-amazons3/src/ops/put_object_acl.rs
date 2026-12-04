@@ -553,6 +553,14 @@ fn requested_grants(
     }
 
     if let Some(policy) = policy {
+        // The published ACL schema names the resource's OWNER in the document beside its
+        // grants, and the model leaves `AccessControlPolicy$Owner` optional, so a body that
+        // omits it is a document that does not validate — the store owns that rule
+        // ([`crate::state::validate_acl_policy_owner`]), the same rule `PutBucketAcl` judges
+        // a bucket's ACL document by, and the object's ACL is left exactly as it was.
+        let owner_id = policy.owner.as_ref().and_then(|owner| owner.id.as_deref());
+        crate::state::validate_acl_policy_owner(owner_id).map_err(refusal)?;
+
         // An ACL grants permissions; it does not transfer the object. The owner a reader
         // reports is always the one account this emulator serves, so a policy naming a
         // DIFFERENT owner is refused rather than applied with its own owner quietly
@@ -654,18 +662,16 @@ fn requested_grants(
     ))
 }
 
-/// The wire code and status S3 answers one broken published ACL rule with.
+/// The wire code, status, sentence and named argument S3 answers one broken published ACL
+/// rule with.
 ///
 /// The store reports WHICH rule an ACL breaks ([`crate::state::AclRejection`]) and owns the
-/// code and status each one carries ([`crate::state::AclRejection::code`]), the same answer
-/// `PutBucketAcl` renders for a bucket's ACL; this turns it into this operation's error
-/// channel.
+/// answer each one carries, rendered through the one seam every ACL-judging operation of this
+/// service renders it through ([`crate::scaffolded::Scaffolded::acl_rejection`]) — the same
+/// answer `PutBucketAcl` gives the very same grant in a bucket's ACL; this turns it into this
+/// operation's error channel.
 fn refusal(rejection: crate::state::AclRejection) -> PutObjectAclError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        rejection.code(),
-        rejection.status(),
-        rejection.message(),
-    )
+    crate::scaffolded::Scaffolded::acl_rejection(rejection)
 }
 
 /// The HTTP status the ACL refusals above that are not one of

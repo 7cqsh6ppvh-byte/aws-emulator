@@ -433,6 +433,14 @@ fn requested_grants(
     }
 
     if let Some(policy) = policy {
+        // The published ACL schema names the resource's OWNER in the document beside its
+        // grants, and the model leaves `AccessControlPolicy$Owner` optional, so a body that
+        // omits it is a document that does not validate — the store owns that rule
+        // ([`crate::state::validate_acl_policy_owner`]), as it owns every other rule an ACL
+        // is judged by, and the bucket's ACL is left exactly as it was.
+        let owner_id = policy.owner.as_ref().and_then(|owner| owner.id.as_deref());
+        crate::state::validate_acl_policy_owner(owner_id).map_err(refusal)?;
+
         // An ACL grants permissions; it does not transfer the bucket. The owner a reader
         // reports is always the account that created it, so a policy naming a DIFFERENT
         // owner is refused rather than applied with its own owner quietly dropped.
@@ -534,19 +542,17 @@ fn requested_grants(
     ))
 }
 
-/// The wire code and status S3 answers one broken published ACL rule with.
+/// The wire code, status, sentence and named argument S3 answers one broken published ACL
+/// rule with.
 ///
 /// The store reports WHICH rule an ACL breaks ([`crate::state::AclRejection`]) and owns the
-/// code and status each one carries ([`crate::state::AclRejection::code`]), so the code a
-/// client branches on is the same for the body form and the header form of the same
-/// request, and the same for a bucket's ACL and an object's; this turns that answer into
-/// this operation's error channel.
+/// answer each one carries, which every ACL-judging operation of this service renders through
+/// the one seam ([`crate::scaffolded::Scaffolded::acl_rejection`]), so the code a client
+/// branches on and the sentence it renders are the same for the body form and the header form
+/// of the same request, and the same for a bucket's ACL and an object's; this turns that answer
+/// into this operation's error channel.
 fn refusal(rejection: crate::state::AclRejection) -> PutBucketAclError {
-    crate::scaffolded::Scaffolded::unmodeled(
-        rejection.code(),
-        rejection.status(),
-        rejection.message(),
-    )
+    crate::scaffolded::Scaffolded::acl_rejection(rejection)
 }
 
 /// The HTTP status every ACL refusal of this operation that is not one of

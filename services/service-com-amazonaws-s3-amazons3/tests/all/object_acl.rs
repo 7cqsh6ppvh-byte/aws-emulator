@@ -306,9 +306,12 @@ fn round_trip_rows() -> Vec<AclRow> {
             ],
         ),
         (
-            "an AccessControlPolicy body naming no owner and one grant",
+            "an AccessControlPolicy body naming the owner and one group grant",
             vec![],
-            access_control_policy(None, &[GrantXml::group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE)]),
+            access_control_policy(
+                Some(&owner),
+                &[GrantXml::group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE)],
+            ),
             vec![group_grant(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE)],
         ),
     ];
@@ -324,7 +327,7 @@ fn round_trip_rows() -> Vec<AclRow> {
         rows.push((
             "a body grant naming one published Permission",
             vec![],
-            access_control_policy(None, &[GrantXml::user(&owner, permission)]),
+            access_control_policy(Some(&owner), &[GrantXml::user(&owner, permission)]),
             vec![user_grant(&owner, permission)],
         ));
     }
@@ -661,7 +664,7 @@ async fn disabling_acls_hides_the_stored_grants_and_enabling_them_again_restores
                 "an AccessControlPolicy body",
                 vec![],
                 access_control_policy(
-                    None,
+                    Some(&canonical_user_id()),
                     &[GrantXml::user(&canonical_user_id(), PERMISSION_FULL_CONTROL)],
                 ),
             ),
@@ -755,7 +758,7 @@ async fn block_public_acls_refuses_a_public_object_acl_and_keeps_the_stored_acl(
             "a body granting AuthenticatedUsers WRITE",
             vec![],
             access_control_policy(
-                None,
+                Some(&canonical_user_id()),
                 &[GrantXml::group(AUTHENTICATED_USERS_GROUP_URI, PERMISSION_WRITE)],
             ),
         ),
@@ -813,7 +816,7 @@ async fn block_public_acls_refuses_a_public_object_acl_and_keeps_the_stored_acl(
             "a body granting LogDelivery WRITE",
             vec![],
             access_control_policy(
-                None,
+                Some(&canonical_user_id()),
                 &[GrantXml::group(LOG_DELIVERY_GROUP_URI, PERMISSION_WRITE)],
             ),
         ),
@@ -878,7 +881,7 @@ async fn a_refused_object_acl_changes_nothing() {
     );
 
     let one_grant_body =
-        access_control_policy(None, &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)]);
+        access_control_policy(Some(&owner), &[GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ)]);
     let too_many: Vec<GrantXml<'_>> = std::iter::repeat_n(
         GrantXml::group(ALL_USERS_GROUP_URI, PERMISSION_READ),
         MAX_ACL_GRANTS + 1,
@@ -940,7 +943,7 @@ async fn a_refused_object_acl_changes_nothing() {
             "a body Grant carrying no Permission",
             vec![],
             access_control_policy(
-                None,
+                Some(&owner),
                 &[GrantXml {
                     grantee_type: GRANTEE_GROUP,
                     named_by: Some(("URI", ALL_USERS_GROUP_URI)),
@@ -953,13 +956,31 @@ async fn a_refused_object_acl_changes_nothing() {
             "a body Grantee of type CanonicalUser that names no ID",
             vec![],
             access_control_policy(
-                None,
+                Some(&owner),
                 &[GrantXml {
                     grantee_type: GRANTEE_CANONICAL_USER,
                     named_by: None,
                     permission: Some(PERMISSION_READ),
                 }],
             ),
+            "MalformedACLError",
+        ),
+        (
+            // The id is the 64 hexadecimal digits a canonical user id is written with
+            // (`crate::state::is_canonical_user_id`), so a value of any other form names no
+            // account: the grantee's own identity is the argument that is not valid.
+            "a body Grantee of type CanonicalUser whose ID is no canonical user id",
+            vec![],
+            access_control_policy(
+                Some(&owner),
+                &[GrantXml::user(&owner[..32], PERMISSION_READ)],
+            ),
+            "InvalidArgument",
+        ),
+        (
+            "a body that names no Owner at all",
+            vec![],
+            access_control_policy(None, &[GrantXml::user(&owner, PERMISSION_FULL_CONTROL)]),
             "MalformedACLError",
         ),
         (
@@ -970,13 +991,13 @@ async fn a_refused_object_acl_changes_nothing() {
             // the one for a payload that does not validate.
             "a body grant naming a Permission outside the published set",
             vec![],
-            access_control_policy(None, &[GrantXml::user(&owner, "READ_WRITE")]),
+            access_control_policy(Some(&owner), &[GrantXml::user(&owner, "READ_WRITE")]),
             "MalformedACLError",
         ),
         (
             "more grants than one ACL may hold",
             vec![],
-            access_control_policy(None, &too_many),
+            access_control_policy(Some(&owner), &too_many),
             "MalformedACLError",
         ),
         (
@@ -1156,7 +1177,7 @@ async fn ignoring_public_acls_keeps_the_public_grants_out_of_every_acl_read() {
         // Both ACLs carry a public grant AND a grant that is not public, so what the reads
         // drop is the public grant alone rather than the whole ACL.
         let seeded = access_control_policy(
-            None,
+            Some(&canonical_user_id()),
             &[
                 GrantXml::user(&canonical_user_id(), PERMISSION_FULL_CONTROL),
                 GrantXml::group(group, PERMISSION_READ),
