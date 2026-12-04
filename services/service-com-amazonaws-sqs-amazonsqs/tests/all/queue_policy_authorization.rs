@@ -1287,17 +1287,17 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::ActionName("sqs:SendMessageBatch"),
         ),
         (
-            // A partial wildcard names the published actions it MATCHES, which is how IAM
-            // reads one — and how the evaluator compares an `Action` at decision time, so a
-            // pattern it would act on is one a caller may store.
+            // A partial wildcard is no published action NAME, so it is not a value the
+            // write accepts, however many actions an evaluator would later match it
+            // against.
             "an action pattern that is not the whole set",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "sqs:Send*", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::ActionName("sqs:Send*"),
         ),
         (
             "an action pattern wildcarded at its front",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "sqs:*Message", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::ActionName("sqs:*Message"),
         ),
         (
             "an action pattern that matches no action of this service",
@@ -1305,11 +1305,11 @@ async fn a_policy_document_is_validated_when_it_is_written() {
             Refused::ActionName("sqs:Zz*"),
         ),
         (
-            // The whole-action wildcard IAM's grammar gives `Action`, which names every
-            // action there is and therefore every action of this service.
+            // The bare wildcard of IAM's grammar names no action of this service by name:
+            // only the whole-SERVICE wildcard `sqs:*` names them as a set.
             "the bare wildcard",
             policy(json!([{"Effect": "Allow", "Principal": "*", "Action": "*", "Resource": "*"}])),
-            Refused::NotAtAll,
+            Refused::ActionName("*"),
         ),
         (
             "an action no operation of this service has",

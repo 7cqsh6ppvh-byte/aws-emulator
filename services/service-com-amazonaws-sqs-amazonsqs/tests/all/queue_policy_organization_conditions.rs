@@ -91,7 +91,10 @@ fn rows() -> Vec<Row> {
                         "Sid": "EnforceTheOrganizationPerimeter",
                         "Effect": "Deny",
                         "Principal": "*",
-                        "Action": "*",
+                        // The whole-SERVICE wildcard, which is the pattern an SQS queue
+                        // policy may name: the bare `*` of IAM's grammar is no published
+                        // action name, so the write refuses it.
+                        "Action": "sqs:*",
                         "Resource": arn,
                         "Condition": {
                             "StringNotEqualsIfExists": {"aws:PrincipalOrgID": organization},

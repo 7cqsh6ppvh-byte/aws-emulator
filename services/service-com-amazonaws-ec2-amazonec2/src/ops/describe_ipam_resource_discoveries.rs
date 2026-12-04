@@ -256,7 +256,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // row — which is what lets a client tell a dangling reference from a discovery it
         // simply cannot see. The request's OWN list decides which refusal is answered, so the
         // id it names is the first one the caller asked for that could not be resolved rather
-        // than whichever sorts first.
+        // than whichever sorts first. The sentence is this operation's own — "The IPAM
+        // resource discovery (<id>) does not exist." — kept apart from the one the operations
+        // that mutate a discovery word their refusal with.
         let wanted_ids: ::std::collections::BTreeSet<&str> =
             requested.iter().map(String::as_str).collect();
         if let Some(unknown) = requested.iter().find(|discovery_id| {
@@ -264,7 +266,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .ipam_resource_discoveries
                 .contains_key(discovery_id.as_str())
         }) {
-            return Err(crate::state::invalid_ipam_resource_discovery_id_not_found(
+            return Err(crate::state::describe_ipam_resource_discovery_id_not_found(
                 unknown,
             ));
         }

@@ -146,6 +146,15 @@ pub const MANIFEST_FILE_OBJECT: &str = "manifest-file.json";
 /// the domain it exported ([`StoredExport::export_key_prefix`]).
 pub const EXPORT_KEY_SERVICE_SEGMENT: &str = "AWSSimpleDB";
 
+/// The key segment an export writes its DATA objects inside, within this one export's own
+/// part of the key space ([`StoredExport::export_data_key_prefix`]).
+///
+/// It separates what an export CARRIES from what DESCRIBES it: the data objects are keyed
+/// inside this segment while the manifest summary and the manifest file sit beside it, so a
+/// client that lists the prefix it asked for selects the export's items by this segment and
+/// reads everything outside it as the export's metadata.
+pub const EXPORT_DATA_KEY_SEGMENT: &str = "data";
+
 /// The service segment the PUBLISHED `exportManifest` value carries, which is a
 /// different spelling from the one the export's objects are written under
 /// ([`EXPORT_KEY_SERVICE_SEGMENT`]).
@@ -269,6 +278,18 @@ impl StoredExport {
             Some(prefix) => format!("{prefix}/{space}"),
             None => space,
         }
+    }
+
+    /// The S3 key space the export's own run writes this export's DATA objects inside:
+    /// [`EXPORT_DATA_KEY_SEGMENT`] within this export's written key space
+    /// ([`Self::export_key_prefix`]).
+    ///
+    /// The manifests stay BESIDE that segment ([`Self::manifest_key`],
+    /// [`Self::manifest_file_key`]), which is what lets a client that lists the prefix it
+    /// asked for tell the export's items from what describes them. The returned value ends
+    /// with a separator, so a file name appended to it is a data object of this export.
+    pub fn export_data_key_prefix(&self) -> String {
+        format!("{}{EXPORT_DATA_KEY_SEGMENT}/", self.export_key_prefix())
     }
 
     /// The S3 key the export's own run WRITES this export's manifest summary to: the

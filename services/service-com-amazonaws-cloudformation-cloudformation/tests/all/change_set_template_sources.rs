@@ -17,7 +17,9 @@
 //! and a read Amazon S3 refused is reported as Amazon S3 answered it, with only a key the
 //! bucket does not hold reported as the object's absence — a read that addressed one VERSION
 //! of an object is answered by the permission to read versions, so it is reported as that
-//! refusal rather than as a missing version.
+//! refusal, whichever condition Amazon S3 named for the version, rather than as anything about
+//! the version itself. Only a refusal about the BUCKET stays Amazon S3's own sentence, because
+//! a bucket's existence is no per-version fact.
 //!
 //! RULE 3: with `IncludeNestedStacks`, the change set is created "for the entire stack
 //! hierarchy": a change on a child stack that exists carries
@@ -277,8 +279,36 @@ async fn a_template_url_is_refused_for_what_is_wrong_with_the_reference() {
             s3_error("Access Denied"),
         ),
         (
+            // A token written in the form this emulator's Amazon S3 mints version ids in,
+            // which no write of it produced: Amazon S3 answers that as a bad ARGUMENT rather
+            // than as a version that is not there, and a read of ONE VERSION reports neither.
+            "a version token of the bucket's own mint form that no write produced",
+            format!("{}?versionId=Gq4ZkKLm7nPqRsTuVwXyZ0123456789a", staged_url(key)),
+            s3_error("Access Denied"),
+        ),
+        (
+            // The same token against the key the bucket does NOT hold: still a read of one
+            // version, so still the version-read refusal rather than the key's absence.
+            "a version of a key the bucket does not hold",
+            format!(
+                "{}?versionId=Gq4ZkKLm7nPqRsTuVwXyZ0123456789a",
+                staged_url("refusals/absent.template.json")
+            ),
+            s3_error("Access Denied"),
+        ),
+        (
             "a bucket nothing created",
             format!("https://absent-staging-bucket.s3.{REGION}.amazonaws.com/{key}"),
+            s3_error("The specified bucket does not exist"),
+        ),
+        (
+            // A refusal about the BUCKET is the bucket's, whether or not the reference pinned
+            // a version.
+            "a bucket nothing created, addressed by version",
+            format!(
+                "https://absent-staging-bucket.s3.{REGION}.amazonaws.com/{key}\
+                 ?versionId=Gq4ZkKLm7nPqRsTuVwXyZ0123456789a"
+            ),
             s3_error("The specified bucket does not exist"),
         ),
     ];

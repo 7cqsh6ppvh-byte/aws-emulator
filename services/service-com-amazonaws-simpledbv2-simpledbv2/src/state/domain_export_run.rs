@@ -43,8 +43,10 @@ use super::StoredExport;
 const JSON_MEDIA_TYPE: &str = "application/json";
 
 /// The name of the one data file an export of this emulator writes: every item of the
-/// domain, in one object, inside the export's own written key space beside its manifests
-/// — which is the data object the manifest file enumerates.
+/// domain, in one object, inside the DATA key space of the export
+/// ([`StoredExport::export_data_key_prefix`]) — which is the data object the manifest file
+/// enumerates, keyed inside the segment that separates what the export carries from the
+/// manifests that describe it.
 const DATA_FILE: &str = "items.json";
 
 /// The version the manifest states for the form its data file is written in: the version
@@ -153,18 +155,23 @@ impl ExportDestination {
 ///
 /// Every key sits inside the export's own written key space
 /// ([`StoredExport::export_key_prefix`]), which carries the export's own id, so two
-/// exports of one domain into one prefix never overwrite each other. The summary carries
-/// the exported domain and the total of items this export really carried, and the manifest
-/// file names each data object under `dataFileS3Key` — which is how a client that listed
-/// the prefix learns which objects hold the data, rather than from anything the API
-/// publishes.
+/// exports of one domain into one prefix never overwrite each other. The DATA objects are
+/// keyed one segment deeper ([`StoredExport::export_data_key_prefix`]) while the two
+/// manifests sit beside that segment, so a client that lists the prefix it asked for selects
+/// the export's items by that segment and reads everything outside it as metadata. The
+/// summary carries the exported domain and the total of items this export really carried,
+/// and the manifest file names each data object under `dataFileS3Key` — as written, so a
+/// client that parses the manifest and a client that lists the prefix agree.
 pub fn export_objects(export: &StoredExport, domain: &Domain) -> Vec<ExportObject> {
     let items: Vec<::serde_json::Value> = domain
         .items()
         .map(|(name, attributes)| item_document(name, attributes))
         .collect();
     let item_count = items.len();
-    let data_key = format!("{prefix}{DATA_FILE}", prefix = export.export_key_prefix());
+    let data_key = format!(
+        "{prefix}{DATA_FILE}",
+        prefix = export.export_data_key_prefix()
+    );
     // ONE document carrying the exported items in order, so a reader parses the data file
     // whole and walks the items it holds; a domain holding none is an empty list rather
     // than no file, because the export of an empty domain is still an export that ran.
@@ -357,9 +364,10 @@ mod tests {
 
     /// RULE: the objects an export writes are its data file, the manifest file naming that
     /// data file and the manifest summary, all keyed under the prefix the start named, the
-    /// service-fixed segment, the export's own id and the exported domain; the data file
-    /// carries one record per item of the domain with that item's own attributes, and the
-    /// summary counts those items.
+    /// service-fixed segment, the export's own id and the exported domain; the DATA file is
+    /// keyed one segment deeper, inside the export's data key space, while the two manifests
+    /// sit beside that segment; the data file carries one record per item of the domain with
+    /// that item's own attributes, and the summary counts those items.
     #[test]
     fn the_written_objects_are_the_domains_items_and_the_manifests() {
         let rows: &[ObjectsRow<'_>] = &[
@@ -384,10 +392,24 @@ mod tests {
             let domain = store.domain("orders").expect("the seeded domain");
             let objects = export_objects(&export, domain);
             let keyed = |key: &str| objects.iter().find(|object| object.key == key).cloned();
-            let data_key = format!("{}{DATA_FILE}", export.export_key_prefix());
+            let data_key = format!("{}{DATA_FILE}", export.export_data_key_prefix());
             let data = keyed(&data_key).unwrap_or_else(|| {
                 panic!("case {case:?}: the data object {data_key:?} must be written, got {objects:?}")
             });
+            // The data object is keyed INSIDE the data segment and the manifests beside it,
+            // which is the selection a client that lists the prefix makes.
+            let inside = format!("/{}/", super::super::EXPORT_DATA_KEY_SEGMENT);
+            assert!(
+                data.key.contains(&inside),
+                "case {case:?}: the data object is keyed inside {inside:?}, got {:?}",
+                data.key
+            );
+            for manifest in [export.manifest_key(), export.manifest_file_key()] {
+                assert!(
+                    !manifest.contains(&inside),
+                    "case {case:?}: the manifest {manifest:?} sits beside {inside:?}"
+                );
+            }
             let lines: Vec<::serde_json::Value> = ::serde_json::from_str(&data.body)
                 .unwrap_or_else(|error| panic!("case {case:?}: {:?}: {error}", data.body));
             assert_eq!(

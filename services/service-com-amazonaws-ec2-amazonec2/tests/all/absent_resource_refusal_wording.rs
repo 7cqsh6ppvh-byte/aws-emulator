@@ -18,8 +18,10 @@
 //!    class — `Specified rule does not exist or cannot be deleted` — which is invariant: it
 //!    names neither the network nor the endpoint, whatever the request asked to revoke.
 //! 3. A well-formed `IpamResourceDiscoveryId` the account holds no discovery for is refused
-//!    `InvalidIpamResourceDiscoveryId.NotFound` in that resource's own sentence — `The
-//!    ipam-resource-discovery ID '<id>' does not exist` — whichever operation resolved the id.
+//!    `InvalidIpamResourceDiscoveryId.NotFound` in the sentence the OPERATION that resolved it
+//!    words that absence with: `The ipam-resource-discovery ID '<id>' does not exist` from the
+//!    operations that mutate a discovery or read through one, and `The IPAM resource discovery
+//!    (<id>) does not exist.` from `DescribeIpamResourceDiscoveries`.
 //!
 //! The rows differ along what the rules generalise over: the state the endpoint was in before
 //! it was taken down and WHICH operation names the gone id (rule 1), how the grant is absent —
@@ -345,16 +347,15 @@ async fn revoking_a_grant_the_endpoint_does_not_hold_is_refused_in_aws_invariant
     }
 }
 
-/// Every operation of this surface that resolves an `IpamResourceDiscoveryId`, with the other
-/// members it needs: `(action, the fields beside the discovery id, the field the id arrives
-/// in)`.
+/// Every operation of this surface that resolves an `IpamResourceDiscoveryId` and words an
+/// absent one by quoting the id after its id-type token, with the other members it needs:
+/// `(action, the fields beside the discovery id, the field the id arrives in)`.
+///
+/// `DescribeIpamResourceDiscoveries` is NOT among them: the describe words the same absence as
+/// "The IPAM resource discovery (<id>) does not exist.", asserted on its own below, because
+/// which sentence a refusal carries is a fact of the operation that raises it.
 fn discovery_id_operations() -> Vec<(&'static str, Vec<Param>, &'static str)> {
     vec![
-        (
-            "DescribeIpamResourceDiscoveries",
-            Vec::new(),
-            "IpamResourceDiscoveryId.1",
-        ),
         (
             "ModifyIpamResourceDiscovery",
             Vec::new(),
@@ -412,6 +413,33 @@ async fn an_absent_ipam_resource_discovery_is_refused_in_aws_words() {
         "ipam-res-disco-0a1b2c3d4e5f60718",
         "ipam-res-disco-0a1b2c3d",
     ] {
+        // The describe's own wording: the resource named in prose, the id parenthesised, the
+        // sentence closed by a period.
+        let described = format!("The IPAM resource discovery ({absent}) does not exist.");
+        let case = format!("{absent} named by DescribeIpamResourceDiscoveries");
+        let (status, body) = call(
+            &router,
+            REGION,
+            "DescribeIpamResourceDiscoveries",
+            &[param("IpamResourceDiscoveryId.1", absent)],
+        )
+        .await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        let code = error_code(&body);
+        assert_eq!(
+            code, INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
+            "case {case:?}: expected {INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND:?}, got \
+             {code:?} in {body}"
+        );
+        let message = error_message(&body);
+        assert_eq!(
+            message, described,
+            "case {case:?}: expected the refusal {described:?}, got {message:?}"
+        );
+
         let expected = format!("The ipam-resource-discovery ID '{absent}' does not exist");
         for (action, fields, id_field) in discovery_id_operations() {
             let case = format!("{absent} named by {action}");

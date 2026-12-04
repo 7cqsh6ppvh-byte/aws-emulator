@@ -2031,6 +2031,32 @@ pub fn invalid_ipam_resource_discovery_id_not_found<E>(id: &str) -> Scaffolded<E
     )
 }
 
+/// Refuse a well-formed IPAM resource discovery id the account holds no discovery for, as the
+/// DESCRIBE of the discoveries words it: HTTP 400 `InvalidIpamResourceDiscoveryId.NotFound`
+/// with "The IPAM resource discovery (…) does not exist."
+///
+/// Which sentence a refusal carries is a fact of the OPERATION that raises it, read off that
+/// operation's own recorded refusal: the describe names the resource in prose with the id
+/// parenthesised and the sentence closed by a period — the shape
+/// [`invalid_ipam_id_not_found`] and [`invalid_ipam_scope_id_not_found`] also take — while the
+/// operations that MUTATE a discovery or read through one quote the id after the id-type token
+/// ([`invalid_ipam_resource_discovery_id_not_found`]). The two wordings are separate functions
+/// so neither can be collapsed into the other.
+///
+/// The id is bounded the way every refusal of this crate that quotes a caller's value bounds
+/// one ([`echoed_resource_id`]), so a caller cannot turn a small request into an arbitrarily
+/// long response through an id kind whose reader takes a value of any length.
+pub fn describe_ipam_resource_discovery_id_not_found<E>(id: &str) -> Scaffolded<E> {
+    Scaffolded::service_error(
+        INVALID_IPAM_RESOURCE_DISCOVERY_ID_NOT_FOUND,
+        400,
+        format!(
+            "The IPAM resource discovery ({}) does not exist.",
+            echoed_resource_id(id)
+        ),
+    )
+}
+
 /// Refuse an `IpamResourceDiscoveryId` whose FORM is not one this service issues: HTTP 400
 /// `InvalidIpamResourceDiscoveryId.Malformed`.
 ///

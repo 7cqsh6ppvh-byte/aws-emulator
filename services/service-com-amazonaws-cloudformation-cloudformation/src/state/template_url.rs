@@ -192,9 +192,21 @@ const ABSENT_OBJECT_CODES: &[&str] = &["NoSuchKey", "NoSuchVersion"];
 ///
 /// A read that addressed one version of an object establishes nothing about whether that
 /// version is there: telling a caller which versions a bucket holds is a different permission
-/// from reading an object, so Amazon S3 refuses such a read rather than reporting the
-/// version's absence — and CloudFormation reports that refusal, never a missing version.
+/// from reading an object, so Amazon S3 refuses such a read rather than reporting anything
+/// about the version — and CloudFormation reports that refusal, never what the version was
+/// found to be. The refusal therefore does not depend on WHICH condition Amazon S3 named for
+/// the version it would not resolve: a version the bucket does not hold, and a token that is
+/// no version id of that bucket at all, are refused the same way, because a caller that may
+/// not read versions cannot be told them apart.
 const VERSION_READ_REFUSED: &str = "Access Denied";
+
+/// The Amazon S3 error code that reports the BUCKET as absent, which is a fact about the
+/// bucket rather than about any object or version in it.
+///
+/// It is the one refusal a read that addressed a VERSION still reports as what Amazon S3
+/// named: a bucket's existence is not a per-version permission, so hiding it behind the
+/// version-read refusal would report a condition the caller can see as one it cannot.
+const ABSENT_BUCKET_CODES: &[&str] = &["NoSuchBucket"];
 
 /// How a refused READ is worded for the OPERATION that took the reference.
 ///
@@ -248,19 +260,23 @@ fn with_control_plane_envelope(sentence: &str) -> String {
 /// neither — the read was not served, and nothing on the other end identified the problem.
 /// Only a code that reports an absence can be reported AS an absence, so no refusal is turned
 /// into a claim that the object is not there — and a read that addressed one VERSION of an
-/// object reports no absence either, because such a read is answered by the permission to
-/// read versions rather than by the version ([`VERSION_READ_REFUSED`]).
+/// object reports nothing about that version either, whichever condition Amazon S3 named for
+/// it, because such a read is answered by the permission to read versions rather than by the
+/// version ([`VERSION_READ_REFUSED`]). Two refusals are outside that: one about the BUCKET
+/// ([`ABSENT_BUCKET_CODES`]), which is no per-version fact, and one Amazon S3 answered nothing
+/// at all for, which is no verdict about a version either.
 fn refused_read_message(
     object: &Object,
     refused: Refused,
     code: Option<&str>,
     message: Option<&str>,
 ) -> String {
+    let answered = code.is_some() || message.is_some();
+    let addressed_version = object.version.is_some();
+    let about_the_bucket = code.is_some_and(|code| ABSENT_BUCKET_CODES.contains(&code));
     let sentence = match (code, message) {
-        (Some(code), _) if ABSENT_OBJECT_CODES.contains(&code) => match object.version {
-            Some(_) => s3_error(VERSION_READ_REFUSED),
-            None => unreadable_object(object, code),
-        },
+        _ if answered && addressed_version && !about_the_bucket => s3_error(VERSION_READ_REFUSED),
+        (Some(code), _) if ABSENT_OBJECT_CODES.contains(&code) => unreadable_object(object, code),
         (_, Some(message)) => s3_error(message),
         (Some(code), None) => s3_error(code),
         (None, None) => s3_error(UNIDENTIFIED_FAILURE),
@@ -908,8 +924,51 @@ mod tests {
                     .to_string(),
             ),
             (
+                "a version token the bucket says is no version id at all",
+                Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
+                Refused::AbsenceAsAbsence,
+                Some("InvalidArgument"),
+                Some("Invalid version id specified"),
+                "S3 error: Access Denied\nFor more information check \
+                 http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
+                    .to_string(),
+            ),
+            (
+                "a version Amazon S3 will not serve",
+                Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
+                Refused::AbsenceAsAbsence,
+                Some("AccessDenied"),
+                Some("Access Denied"),
+                "S3 error: Access Denied\nFor more information check \
+                 http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
+                    .to_string(),
+            ),
+            (
+                // A refusal Amazon S3 identified NOTHING for is no verdict about the version:
+                // the read was not served and nothing on the other end said why.
+                "a version refused with nothing identified, on a stack set operation",
+                Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
+                Refused::AsAStackSetsControlPlaneOperation,
+                None,
+                None,
+                with_control_plane_envelope(
+                    "S3 error: InternalFailure\nFor more information check \
+                     http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html",
+                ),
+            ),
+            (
                 "a bucket that is not there",
                 None,
+                Refused::AbsenceAsAbsence,
+                Some("NoSuchBucket"),
+                Some("The specified bucket does not exist"),
+                "S3 error: The specified bucket does not exist\nFor more information check \
+                 http://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html"
+                    .to_string(),
+            ),
+            (
+                "a bucket that is not there, addressed by version",
+                Some("3HL4kqtJlcpXroDTDmjVBH40Nrjfkd"),
                 Refused::AbsenceAsAbsence,
                 Some("NoSuchBucket"),
                 Some("The specified bucket does not exist"),
