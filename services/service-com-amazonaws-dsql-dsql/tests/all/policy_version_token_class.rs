@@ -43,12 +43,15 @@ const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The version the FIRST policy document a cluster takes is stored under: a version
 /// number counts from one.
-const FIRST_VERSION: u64 = 1;
+///
+/// Shared with `tests/all/policy_version_counts_landed_writes.rs`, which walks the same
+/// counter over the calls that do NOT land a document.
+pub(crate) const FIRST_VERSION: u64 = 1;
 
 /// Wait for a cluster's `CREATING -> ACTIVE` transition by asking for the cluster's
 /// status until it has moved — the CONDITION, never a fixed duration — bounded by
 /// [`SETTLE_DEADLINE`].
-async fn settled(dsql: &Dsql, case: &str, identifier: &str) {
+pub(crate) async fn settled(dsql: &Dsql, case: &str, identifier: &str) {
     let deadline = SystemTime::now() + SETTLE_DEADLINE;
     loop {
         let read = dsql.get(identifier).await;
@@ -67,7 +70,7 @@ async fn settled(dsql: &Dsql, case: &str, identifier: &str) {
 
 /// The version number `version` denotes, or a panic naming the write it came from: a
 /// `policyVersion` is a decimal version number, so a client parses it.
-fn version_number(case: &str, write: &str, version: &str) -> u64 {
+pub(crate) fn version_number(case: &str, write: &str, version: &str) -> u64 {
     version.parse::<u64>().unwrap_or_else(|_| {
         panic!("case {case:?}: {write} must answer a decimal version number, got {version:?}")
     })
@@ -75,7 +78,7 @@ fn version_number(case: &str, write: &str, version: &str) -> u64 {
 
 /// Assert `version` is the `expected` version of a cluster's policy, naming the write it
 /// came from.
-fn assert_version(case: &str, write: &str, version: &str, expected: u64) {
+pub(crate) fn assert_version(case: &str, write: &str, version: &str, expected: u64) {
     let number = version_number(case, write, version);
     assert_eq!(
         number, expected,
@@ -101,7 +104,7 @@ async fn create(dsql: &Dsql, case: &str, inline_document: Option<String>) -> Str
 
 /// One policy write, as a client makes it: `PutClusterPolicy` on a cluster that
 /// exists, answering the version it drew.
-async fn put(dsql: &Dsql, case: &str, identifier: &str, document: &str) -> String {
+pub(crate) async fn put(dsql: &Dsql, case: &str, identifier: &str, document: &str) -> String {
     let answer = dsql
         .put_policy(identifier, json!({"policy": document}))
         .await;
