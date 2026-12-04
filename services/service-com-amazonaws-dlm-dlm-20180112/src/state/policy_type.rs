@@ -99,9 +99,15 @@
 //! A member nested inside a container the policy's type may not state at all is
 //! NOT named a second time — the container is the parameter the caller has to
 //! remove, so an event-based policy carrying schedules is refused for
-//! `Schedules` and not for every rule inside them — which is what the
-//! [`container`](super::configuration_members::RestrictedMember) of a table
+//! `PolicyDetails.Schedules` and not for every rule inside them — which is what
+//! the [`container`](super::configuration_members::RestrictedMember) of a table
 //! entry states.
+//!
+//! Each refused member is named by the parameter-name convention
+//! [`super::configuration_members`] spells every one of them through, so the
+//! member of a schedule's creation rule is
+//! `PolicyDetails.Schedules[1].CreateRule.Scripts` and the two structures that
+//! declare a `DeprecateRule` are told apart by the path the refusal names.
 
 use super::configuration_members::*;
 use super::*;
@@ -137,15 +143,12 @@ const EVENT_BASED_TYPE_ONLY: &[&str] = &[EVENT_BASED_POLICY_TYPE];
 /// refusal names it.
 const DECIDING_MEMBER: &str = "Policy Type";
 
-/// The wire name of the `PolicyDetails` member that carries a custom policy's
-/// optional parameters, which is the container of the members nested in it.
-const PARAMETERS_MEMBER: &str = "Parameters";
-
 /// Every configuration member documented for some policy types only, in the
 /// order the configuration declares them — the `PolicyDetails` members in the
 /// order that shape declares them, each followed by the members nested inside
 /// it in the order their own shapes declare them — which is the order the
-/// refusal names them in.
+/// refusal names them in. Each entry's `name` is the member's own model name,
+/// which the refusal spells through the structure that carries it.
 const TYPE_RESTRICTED_MEMBERS: [RestrictedMember; 17] = [
     RestrictedMember {
         name: RESOURCE_TYPES_MEMBER,

@@ -124,7 +124,9 @@ const DECIDING_MEMBER: &str = "Resource Type";
 /// then the `Parameters` ones and then the `Exclusions` ones (`PolicyDetails`
 /// declares `Schedules` before `Parameters` before `Exclusions`), each in the
 /// order its own shape declares it — which is the order the refusal names them
-/// in.
+/// in. Each entry's `name` is the member's own model name, which the refusal
+/// spells through the structure that carries it, the request BODY `Exclusions`
+/// included.
 ///
 /// No entry of this table contains another: every member it judges is stated
 /// inside a structure whose own documentation names no target, so none of them

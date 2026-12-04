@@ -1055,8 +1055,12 @@ const MONTHLY_CRON: &str = "cron(0 0 1 * ? *)";
 /// state it inside.
 struct TargetRestricted {
     case: &'static str,
-    /// The member's own wire name, which is how the refusal names it.
+    /// The member's own wire name, as the request states it.
     member: &'static str,
+    /// The parameter name a refusal spells it by: the member's name qualified by
+    /// the structure that carries it, with each list element subscripted onto its
+    /// collection by 1-based position.
+    named: &'static str,
     /// The `ResourceTypeValues` member its documentation admits.
     admitted: &'static str,
     /// A complete configuration for a policy targeting the given resource type,
@@ -1142,6 +1146,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
             // value formats.
             case: "VariableTags resolved from the instance",
             member: "VariableTags",
+            named: "PolicyDetails.Schedules[1].VariableTags",
             admitted: "INSTANCE",
             base: one_schedule_details,
             parent: "/Schedules/0",
@@ -1149,9 +1154,11 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
         },
         TargetRestricted {
             // The other value format, on a LATER element of `Schedules`: the rule
-            // is judged on every schedule, not just the first.
+            // is judged on every schedule, not just the first, and the refusal
+            // names the element that states it.
             case: "VariableTags resolved from the clock, on the second schedule",
             member: "VariableTags",
+            named: "PolicyDetails.Schedules[2].VariableTags",
             admitted: "INSTANCE",
             base: two_schedule_details,
             parent: "/Schedules/1",
@@ -1164,6 +1171,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
             // (`smithy_query(query="shape", shape="Script")`).
             case: "Scripts automating VSS backups on the creation rule",
             member: "Scripts",
+            named: "PolicyDetails.Schedules[1].CreateRule.Scripts",
             admitted: "INSTANCE",
             base: one_schedule_details,
             parent: "/Schedules/0/CreateRule",
@@ -1177,6 +1185,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
             // `@range(min: 0, max: 3)`) — on a LATER element of `Schedules`.
             case: "Scripts running a custom SSM document, on the second schedule",
             member: "Scripts",
+            named: "PolicyDetails.Schedules[2].CreateRule.Scripts",
             admitted: "INSTANCE",
             base: two_schedule_details,
             parent: "/Schedules/1/CreateRule",
@@ -1194,6 +1203,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
             // in both directions.
             case: "an ArchiveRule on the schedule",
             member: "ArchiveRule",
+            named: "PolicyDetails.Schedules[1].ArchiveRule",
             admitted: "VOLUME",
             base: archiving_details,
             parent: "/Schedules/0",
@@ -1202,6 +1212,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
         TargetRestricted {
             case: "Parameters excluding the boot volume",
             member: "ExcludeBootVolume",
+            named: "PolicyDetails.Parameters.ExcludeBootVolume",
             admitted: "INSTANCE",
             base: parameter_details,
             parent: "/Parameters",
@@ -1210,6 +1221,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
         TargetRestricted {
             case: "Parameters excluding tagged data volumes",
             member: "ExcludeDataVolumeTags",
+            named: "PolicyDetails.Parameters.ExcludeDataVolumeTags",
             admitted: "INSTANCE",
             base: parameter_details,
             parent: "/Parameters",
@@ -1220,7 +1232,7 @@ fn target_restricted_members() -> Vec<TargetRestricted> {
 
 /// The refusal wording this service answers for members the resource type a
 /// policy targets does not admit: the fixed text, the target the request stated
-/// wrapped in braces, and the members refused.
+/// wrapped in braces, and the parameter name of each member refused.
 fn invalid_for_target(target: &str, members: &[&str]) -> String {
     format!(
         "The following parameter(s) are invalid for Resource Type {{{target}}}: {}",
@@ -1281,7 +1293,7 @@ async fn a_create_refuses_a_member_the_target_resource_type_does_not_admit() {
                     "case {case:?}: an accepted create must store its policy"
                 );
             } else {
-                assert_refused_for_target(case, &answer, target, &[row.member]);
+                assert_refused_for_target(case, &answer, target, &[row.named]);
                 assert_eq!(
                     policy_count(&router).await,
                     before,
@@ -1292,8 +1304,8 @@ async fn a_create_refuses_a_member_the_target_resource_type_does_not_admit() {
     }
 }
 
-/// The refusal names EVERY member the stated target does not admit, once each,
-/// in the order the configuration declares them.
+/// The refusal names EVERY place the request states a member the stated target
+/// does not admit, in the order the configuration declares them.
 #[tokio::test]
 async fn the_refusal_names_every_member_the_target_does_not_admit() {
     let router = emulator();
@@ -1333,15 +1345,15 @@ async fn the_refusal_names_every_member_the_target_does_not_admit() {
         &answer,
         "VOLUME",
         &[
-            "VariableTags",
-            "Scripts",
-            "ExcludeBootVolume",
-            "ExcludeDataVolumeTags",
+            "PolicyDetails.Schedules[1].VariableTags",
+            "PolicyDetails.Schedules[1].CreateRule.Scripts",
+            "PolicyDetails.Parameters.ExcludeBootVolume",
+            "PolicyDetails.Parameters.ExcludeDataVolumeTags",
         ],
     );
 
-    // The same member on two schedules is one member to correct, so it is named
-    // once.
+    // The same member on two schedules is a parameter to correct in each of
+    // them, so each schedule that states it is named.
     let case = "a volume-targeting policy stating VariableTags on both schedules";
     let details = stating(
         stating(
@@ -1355,7 +1367,15 @@ async fn the_refusal_names_every_member_the_target_does_not_admit() {
         &variable_tags,
     );
     let answer = create(&router, create_request(case, json!({"PolicyDetails": details}))).await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["VariableTags"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "VOLUME",
+        &[
+            "PolicyDetails.Schedules[1].VariableTags",
+            "PolicyDetails.Schedules[2].VariableTags",
+        ],
+    );
 
     assert_eq!(
         policy_count(&router).await,
@@ -1404,7 +1424,12 @@ async fn an_ami_policy_states_variable_tags_on_the_target_they_are_valid_for() {
         "ArchiveRule": {"RetainRule": {"RetentionArchiveTier": {"Count": 90}}},
     }]);
     let answer = create(&router, create_request(case, json!({"PolicyDetails": details}))).await;
-    assert_refused_for_target(case, &answer, "INSTANCE", &["ArchiveRule"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "INSTANCE",
+        &["PolicyDetails.Schedules[1].ArchiveRule"],
+    );
 }
 
 /// `UpdateLifecyclePolicy` follows the same rule, so an accepted policy cannot be
@@ -1446,7 +1471,7 @@ async fn an_update_refuses_a_member_the_target_resource_type_does_not_admit() {
                     at(get(&router, &id).await.policy(), &pointer)
                 );
             } else {
-                assert_refused_for_target(case, &answer, target, &[row.member]);
+                assert_refused_for_target(case, &answer, target, &[row.named]);
                 assert_eq!(
                     at(get(&router, &id).await.policy(), "/PolicyDetails"),
                     stored,
@@ -1460,9 +1485,9 @@ async fn an_update_refuses_a_member_the_target_resource_type_does_not_admit() {
 /// The member a schedule carries inside its `CreateRule` is judged on EVERY
 /// schedule's creation rule, as the members a schedule carries directly are:
 /// whichever element of `Schedules` states it is what refuses a policy targeting
-/// the resource type its documentation does not admit, the member is named once
-/// however many schedules state it, and the one its target admits is stored on
-/// each schedule that states it.
+/// the resource type its documentation does not admit, each schedule that states
+/// it is named by its own path, and the one its target admits is stored on each
+/// schedule that states it.
 ///
 /// The refused create and the refused update leave the store as it was.
 #[tokio::test]
@@ -1480,15 +1505,20 @@ async fn scripts_are_judged_on_every_schedules_creation_rule() {
         &scripts,
     );
     let answer = create(&router, create_request(case, json!({"PolicyDetails": details}))).await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["Scripts"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "VOLUME",
+        &["PolicyDetails.Schedules[2].CreateRule.Scripts"],
+    );
     assert_eq!(
         policy_count(&router).await,
         before,
         "case {case:?}: a refused create must leave no policy behind"
     );
 
-    // The same member on two schedules is one member to correct, so it is named
-    // once.
+    // The same member on two schedules is a parameter to correct in each of
+    // them, so each creation rule that states it is named.
     let case = "a volume-targeting policy with Scripts on both schedules";
     let details = stating(
         stating(
@@ -1502,7 +1532,15 @@ async fn scripts_are_judged_on_every_schedules_creation_rule() {
         &scripts,
     );
     let answer = create(&router, create_request(case, json!({"PolicyDetails": details}))).await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["Scripts"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "VOLUME",
+        &[
+            "PolicyDetails.Schedules[1].CreateRule.Scripts",
+            "PolicyDetails.Schedules[2].CreateRule.Scripts",
+        ],
+    );
     assert_eq!(
         policy_count(&router).await,
         before,
@@ -1584,13 +1622,25 @@ impl Place {
             Place::Details => "PolicyDetails",
         }
     }
+
+    /// The parameter name a refusal spells `member` of `Exclusions` by when the
+    /// request states that structure HERE: the request-body member qualified by
+    /// nothing, the structure-stated one qualified by `PolicyDetails`, so the
+    /// refusal points at the parameter the caller really stated.
+    fn named(self, member: &str) -> String {
+        match self {
+            Place::Body => format!("Exclusions.{member}"),
+            Place::Details => format!("PolicyDetails.Exclusions.{member}"),
+        }
+    }
 }
 
 /// One `Exclusions` member the documentation admits for one kind of default
 /// policy only, with the kind it admits and a value its target shape accepts.
 struct ExclusionRestricted {
     case: &'static str,
-    /// The member's own wire name, which is how the refusal names it.
+    /// The member's own wire name, which a refusal names qualified by the place
+    /// the request stated it in ([`Place::named`]).
     member: &'static str,
     /// The `DefaultPolicyTypeValues` member its documentation admits.
     admitted: &'static str,
@@ -1732,7 +1782,7 @@ async fn a_create_refuses_an_exclusion_the_default_policy_kind_does_not_admit() 
                         "case {case:?}: an accepted create must store its policy"
                     );
                 } else {
-                    assert_refused_for_target(case, &answer, kind, &[row.member]);
+                    assert_refused_for_target(case, &answer, kind, &[&place.named(row.member)]);
                     assert_eq!(
                         policy_count(&router).await,
                         before,
@@ -1745,7 +1795,8 @@ async fn a_create_refuses_an_exclusion_the_default_policy_kind_does_not_admit() 
 }
 
 /// The refusal names EVERY `Exclusions` member the policy's kind does not admit,
-/// once each, in the order `Exclusions` declares them.
+/// once each, in the order `Exclusions` declares them, qualified by the place the
+/// request stated the structure in.
 #[tokio::test]
 async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admit() {
     let router = emulator();
@@ -1768,7 +1819,7 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
         case,
         &answer,
         "INSTANCE",
-        &["ExcludeBootVolumes", "ExcludeVolumeTypes"],
+        &["Exclusions.ExcludeBootVolumes", "Exclusions.ExcludeVolumeTypes"],
     );
 
     // And the other direction: the EBS-backed-AMI-only member on an EBS-snapshot
@@ -1784,7 +1835,12 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
         ),
     )
     .await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["ExcludeTags"]);
+    assert_refused_for_target(
+        case,
+        &answer,
+        "VOLUME",
+        &["PolicyDetails.Exclusions.ExcludeTags"],
+    );
 
     // A policy stating the members of BOTH kinds is refused for the ones its own
     // kind does not admit, and for those alone.
@@ -1803,7 +1859,7 @@ async fn the_refusal_names_every_exclusion_the_default_policy_kind_does_not_admi
         ),
     )
     .await;
-    assert_refused_for_target(case, &answer, "VOLUME", &["ExcludeTags"]);
+    assert_refused_for_target(case, &answer, "VOLUME", &["Exclusions.ExcludeTags"]);
 
     assert_eq!(
         policy_count(&router).await,
@@ -1864,7 +1920,7 @@ async fn an_update_refuses_an_exclusion_the_default_policy_kind_does_not_admit()
                         at(read.policy(), &pointer)
                     );
                 } else {
-                    assert_refused_for_target(case, &answer, kind, &[row.member]);
+                    assert_refused_for_target(case, &answer, kind, &[&place.named(row.member)]);
                     assert_eq!(
                         at(get(&router, &id).await.policy(), "/PolicyDetails"),
                         stored,

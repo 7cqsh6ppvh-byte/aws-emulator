@@ -20,9 +20,37 @@
 //! however many dimensions judge it — a schedule's `ArchiveRule` is "[Custom
 //! snapshot policies that target volumes only]", which is one member of two
 //! tables — and the two refusals read the same way.
+//!
+//! A refused member is NAMED by the one convention this service reports a
+//! refused parameter by, whichever layer refused the request: the model's own
+//! member name, qualified by the structure that carries it
+//! ([`member_path`]) and subscripted onto every collection on the way
+//! ([`collection_element`]), so the member a schedule's creation rule states is
+//! `PolicyDetails.Schedules[1].CreateRule.Scripts` here exactly as it is in the
+//! constraint walk and in the schedule-rule refusals, and one occurrence of a
+//! member declared by two structures is told from the other.
 
 use super::*;
-use crate::ops::types::{Parameters, Schedule};
+use crate::ops::types::{CreateRule, CrossRegionCopyRule, Parameters, Schedule};
+
+/// The wire name of the `PolicyDetails` member that carries a custom policy's
+/// optional parameters, which is both the container of the members nested in it
+/// and the structure their parameter names are spelled through.
+pub(super) const PARAMETERS_MEMBER: &str = "Parameters";
+
+/// The wire name of the member that carries the resources a DEFAULT policy
+/// leaves out, which a request may state in its BODY or inside the configuration
+/// structure.
+const EXCLUSIONS_MEMBER: &str = "Exclusions";
+
+/// The wire name of the `Schedule` member that states when to create, the
+/// structure the members nested in it are spelled through.
+const CREATE_RULE_MEMBER: &str = "CreateRule";
+
+/// The wire name of the `Schedule` member that carries its cross-Region copy
+/// rules, a list whose elements are named by position as every other collection
+/// element is ([`collection_element`]).
+const CROSS_REGION_COPY_RULES_MEMBER: &str = "CrossRegionCopyRules";
 
 /// One request's whole statement of the configuration a policy is written with,
 /// beside the facts about that policy the dimensions are judged against.
@@ -53,7 +81,9 @@ pub struct WrittenConfiguration<'request> {
 /// One configuration member whose documentation admits some values of the member
 /// that decides a dimension.
 pub(super) struct RestrictedMember {
-    /// The member's own wire name, which is how the refusal names it.
+    /// The member's own wire name: how another entry of its table names it as
+    /// that entry's [`container`](Self::container), and the last segment of
+    /// every parameter name a refusal spells it by.
     pub(super) name: &'static str,
     /// The values its documentation admits, of the member the dimension's table
     /// is judged on — a resource type, a policy type.
@@ -64,8 +94,12 @@ pub(super) struct RestrictedMember {
     /// refused container is not named a second time. `None` for a member no
     /// entry of its table contains.
     pub(super) container: Option<&'static str>,
-    /// Whether a request states it, wherever the request carries it.
-    pub(super) stated: fn(&WrittenConfiguration<'_>) -> bool,
+    /// WHERE a request states it, as the parameter name of each place that
+    /// carries it — the member's own wire name, handed in so one entry states it
+    /// once, qualified by the structure it is nested in and subscripted onto
+    /// every collection on the way ([`member_path`], [`collection_element`]).
+    /// Empty for a request that states it nowhere.
+    pub(super) stated: fn(&WrittenConfiguration<'_>, &str) -> Vec<String>,
 }
 
 impl RestrictedMember {
@@ -80,18 +114,22 @@ impl RestrictedMember {
 
 impl WrittenConfiguration<'_> {
     /// The members of `table` this request states that a policy whose deciding
-    /// member is `stated` does not admit, by their own wire names and in the
-    /// order the table declares them — empty when every member it states is one
-    /// that policy admits.
+    /// member is `stated` does not admit, in the order the table declares them —
+    /// empty when every member it states is one that policy admits.
+    ///
+    /// Each one is named by the parameter name of the place the request stated it
+    /// in, which is the one convention every layer of this service names a
+    /// refused parameter by: the model's own member name, qualified by the
+    /// structure that carries it and subscripted onto every collection on the way
+    /// ([`member_path`], [`collection_element`]). A member stated in SEVERAL
+    /// places — one schedule's rule and another's — is a parameter to correct in
+    /// each of them, so each place is named, in the order the request states
+    /// them.
     pub(super) fn refused(&self, table: &[RestrictedMember], stated: &[&str]) -> Vec<String> {
         table
             .iter()
-            .filter(|member| {
-                self.judged(table, member, stated)
-                    && (member.stated)(self)
-                    && !member.admits(stated)
-            })
-            .map(|member| member.name.to_string())
+            .filter(|member| self.judged(table, member, stated) && !member.admits(stated))
+            .flat_map(|member| (member.stated)(self, member.name))
             .collect()
     }
 
@@ -106,12 +144,100 @@ impl WrittenConfiguration<'_> {
         })
     }
 
-    /// The schedules this request's configuration carries, none for a request
-    /// that states no `Schedules`.
-    fn schedules(&self) -> impl Iterator<Item = &Schedule> {
+    /// The schedules this request's configuration carries, each beside the
+    /// parameter name of the element it is
+    /// (`PolicyDetails.Schedules[1]`) — the spelling
+    /// [`schedule_path`](super::schedule_path) gives a schedule for every other
+    /// refusal that names one. None for a request that states no `Schedules`.
+    fn schedules(&self) -> impl Iterator<Item = (String, &Schedule)> {
         self.details
             .into_iter()
             .flat_map(|details| details.schedules.iter().flatten())
+            .enumerate()
+            .map(|(position, schedule)| (schedule_path(position), schedule))
+    }
+
+    /// Where this request states `member` of the configuration structure itself:
+    /// the structure-qualified name, when `stated` reads the member out of it.
+    fn in_details(
+        &self,
+        member: &str,
+        stated: impl Fn(&PolicyDetails) -> bool,
+    ) -> Vec<String> {
+        match self.details {
+            Some(details) if stated(details) => vec![policy_details_member(member)],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where this request states `member` of a SCHEDULE: once per element of
+    /// `Schedules` that carries it, each named through that element.
+    fn in_schedules(&self, member: &str, stated: impl Fn(&Schedule) -> bool) -> Vec<String> {
+        self.schedules()
+            .filter(|(_, schedule)| stated(schedule))
+            .map(|(path, _)| member_path(&path, member))
+            .collect()
+    }
+
+    /// Where this request states `member` of a schedule's CREATION RULE, named
+    /// through the schedule and the rule that carry it.
+    fn in_create_rules(&self, member: &str, stated: impl Fn(&CreateRule) -> bool) -> Vec<String> {
+        self.schedules()
+            .filter_map(|(path, schedule)| {
+                let rule = schedule.create_rule.as_ref()?;
+                stated(rule).then(|| member_path(&member_path(&path, CREATE_RULE_MEMBER), member))
+            })
+            .collect()
+    }
+
+    /// Where this request states `member` of a schedule's CROSS-REGION COPY
+    /// rule, named through the schedule and the element of
+    /// `CrossRegionCopyRules` that carries it: a member of one copy rule is a
+    /// different parameter from the same member of the copy rule beside it.
+    fn in_copy_rules(
+        &self,
+        member: &str,
+        stated: impl Fn(&CrossRegionCopyRule) -> bool,
+    ) -> Vec<String> {
+        let mut names = Vec::new();
+        for (schedule_path, schedule) in self.schedules() {
+            let rules = member_path(&schedule_path, CROSS_REGION_COPY_RULES_MEMBER);
+            for (position, _) in schedule
+                .cross_region_copy_rules
+                .iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, rule)| stated(rule))
+            {
+                names.push(member_path(
+                    &collection_element(&rules, &element_key(position)),
+                    member,
+                ));
+            }
+        }
+        names
+    }
+
+    /// Where this request states `member` of the configuration's optional
+    /// `Parameters`, named through that structure.
+    fn in_parameters(&self, member: &str, stated: impl Fn(&Parameters) -> bool) -> Vec<String> {
+        match self.parameters() {
+            Some(parameters) if stated(parameters) => vec![member_path(
+                &policy_details_member(PARAMETERS_MEMBER),
+                member,
+            )],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Where this request states `member` of its `Exclusions`, named through
+    /// whichever of the two places carries that structure — so the refusal points
+    /// at the parameter the caller really stated.
+    fn in_exclusions(&self, member: &str, stated: impl Fn(&Exclusions) -> bool) -> Vec<String> {
+        match self.exclusions() {
+            Some((path, exclusions)) if stated(exclusions) => vec![member_path(&path, member)],
+            _ => Vec::new(),
+        }
     }
 
     /// The optional parameters this request's configuration carries.
@@ -119,18 +245,26 @@ impl WrittenConfiguration<'_> {
         self.details.and_then(|details| details.parameters.as_ref())
     }
 
-    /// The exclusion parameters this request states, in whichever of the two
-    /// places it stated them.
-    fn exclusions(&self) -> Option<&Exclusions> {
-        self.body_exclusions
-            .or_else(|| self.details.and_then(|details| details.exclusions.as_ref()))
+    /// The exclusion parameters this request states, beside the parameter name of
+    /// whichever of the two places it stated them in: the request BODY member,
+    /// else the one nested in the configuration structure. A request stating them
+    /// in both places is refused before this rule runs
+    /// ([`super::DefaultPolicyOnlyRequest::violation`]).
+    fn exclusions(&self) -> Option<(String, &Exclusions)> {
+        if let Some(exclusions) = self.body_exclusions {
+            return Some((EXCLUSIONS_MEMBER.to_string(), exclusions));
+        }
+        self.details
+            .and_then(|details| details.exclusions.as_ref())
+            .map(|exclusions| (policy_details_member(EXCLUSIONS_MEMBER), exclusions))
     }
 }
 
 /// How Amazon Data Lifecycle Manager states the refusal of parameters that the
 /// policy a request writes does not admit: the fixed text below, the member that
 /// decided it (`deciding_member`) and the value the request stated for it,
-/// wrapped in braces, then the members refused.
+/// wrapped in braces, then the members refused, each by the parameter name of
+/// the place the request stated it in ([`WrittenConfiguration::refused`]).
 ///
 /// One wording for every dimension, naming the fact the refusal is about:
 /// `Parameters` documents the facts together — "the set of valid parameters
@@ -150,174 +284,187 @@ pub(super) fn parameters_invalid_for(
     ))
 }
 
-/// True when any of the configuration's schedules states `VariableTags`.
+/// Where the configuration states `VariableTags`.
 ///
 /// Judged on EVERY element of `Schedules` (`@length(min: 1, max: 4)`), as every
 /// other schedule rule is, so a policy is refused for whichever of its schedules
-/// carries the member. Every predicate below reads a schedule's members the same
-/// way.
-pub(super) fn variable_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.variable_tags.is_some())
+/// carries the member, and each of them is named through the schedule that
+/// carries it. Every predicate below reads a schedule's members the same way.
+pub(super) fn variable_tags_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_schedules(member, |schedule| schedule.variable_tags.is_some())
 }
 
-/// True when any of the configuration's schedules states its creation rule's
-/// destination.
-pub(super) fn create_rule_location_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.schedules().any(|schedule| {
-        schedule
-            .create_rule
-            .as_ref()
-            .is_some_and(|create_rule| create_rule.location.is_some())
+/// Where the configuration states the destination of a schedule's creation rule.
+pub(super) fn create_rule_location_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_create_rules(member, |create_rule| create_rule.location.is_some())
+}
+
+/// Where the configuration states `Scripts` on a schedule's creation rule, which
+/// is the structure that declares the member.
+pub(super) fn scripts_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_create_rules(member, |create_rule| create_rule.scripts.is_some())
+}
+
+/// Where the configuration states a `FastRestoreRule`.
+pub(super) fn fast_restore_rule_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_schedules(member, |schedule| schedule.fast_restore_rule.is_some())
+}
+
+/// Where the configuration states the snapshot copy `Target` of a cross-Region
+/// copy rule.
+pub(super) fn copy_rule_target_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_copy_rules(member, |copy_rule| copy_rule.target.is_some())
+}
+
+/// Where the configuration states `ShareRules`.
+pub(super) fn share_rules_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_schedules(member, |schedule| schedule.share_rules.is_some())
+}
+
+/// Where the configuration states an AMI deprecation rule, for a schedule itself
+/// or for one of its cross-Region copies: the two members carry the same name and
+/// the same sentence, so one entry judges both — and each occurrence is named
+/// through the structure that carries it, the schedule's own rules first, so a
+/// caller is told which of them to correct.
+pub(super) fn deprecate_rule_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    let mut names =
+        configuration.in_schedules(member, |schedule| schedule.deprecate_rule.is_some());
+    names.extend(configuration.in_copy_rules(member, |copy_rule| copy_rule.deprecate_rule.is_some()));
+    names
+}
+
+/// Where the configuration states an `ArchiveRule`.
+pub(super) fn archive_rule_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_schedules(member, |schedule| schedule.archive_rule.is_some())
+}
+
+/// Where the configuration states the target resource type of a custom snapshot
+/// or AMI policy.
+pub(super) fn resource_types_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.resource_types.is_some())
+}
+
+/// Where the configuration states where the resources it backs up live.
+pub(super) fn resource_locations_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.resource_locations.is_some())
+}
+
+/// Where the configuration states the tag that identifies its targets.
+pub(super) fn target_tags_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.target_tags.is_some())
+}
+
+/// Where the configuration states schedules of policy-defined actions.
+pub(super) fn schedules_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.schedules.is_some())
+}
+
+/// Where the configuration states the optional parameters structure.
+pub(super) fn parameters_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.parameters.is_some())
+}
+
+/// Where the configuration states the event that activates the policy.
+pub(super) fn event_source_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.event_source.is_some())
+}
+
+/// Where the configuration states the actions performed when it activates.
+pub(super) fn actions_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_details(member, |details| details.actions.is_some())
+}
+
+/// Where the configuration's `Parameters` states `ExcludeBootVolume`.
+pub(super) fn exclude_boot_volume_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_parameters(member, |parameters| parameters.exclude_boot_volume.is_some())
+}
+
+/// Where the configuration's `Parameters` states `NoReboot`.
+pub(super) fn no_reboot_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_parameters(member, |parameters| parameters.no_reboot.is_some())
+}
+
+/// Where the configuration's `Parameters` states `ExcludeDataVolumeTags`.
+pub(super) fn exclude_data_volume_tags_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_parameters(member, |parameters| {
+        parameters.exclude_data_volume_tags.is_some()
     })
 }
 
-/// True when any of the configuration's schedules states `Scripts` on its
-/// creation rule, which is the structure that declares the member.
-pub(super) fn scripts_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.schedules().any(|schedule| {
-        schedule
-            .create_rule
-            .as_ref()
-            .is_some_and(|create_rule| create_rule.scripts.is_some())
-    })
+/// Where the configuration's `Exclusions` states `ExcludeBootVolumes`.
+pub(super) fn exclude_boot_volumes_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_exclusions(member, |exclusions| exclusions.exclude_boot_volumes.is_some())
 }
 
-/// True when any of the configuration's schedules states a `FastRestoreRule`.
-pub(super) fn fast_restore_rule_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.fast_restore_rule.is_some())
+/// Where the configuration's `Exclusions` states `ExcludeVolumeTypes`.
+pub(super) fn exclude_volume_types_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_exclusions(member, |exclusions| exclusions.exclude_volume_types.is_some())
 }
 
-/// True when any cross-Region copy rule of any schedule states its snapshot
-/// copy `Target`.
-pub(super) fn copy_rule_target_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.schedules().any(|schedule| {
-        schedule
-            .cross_region_copy_rules
-            .iter()
-            .flatten()
-            .any(|copy_rule| copy_rule.target.is_some())
-    })
-}
-
-/// True when any of the configuration's schedules states `ShareRules`.
-pub(super) fn share_rules_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.share_rules.is_some())
-}
-
-/// True when any of the configuration's schedules states an AMI deprecation
-/// rule, for the schedule itself or for one of its cross-Region copies: the two
-/// members carry the same name and the same sentence, so one of them stated
-/// anywhere states the member.
-pub(super) fn deprecate_rule_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.schedules().any(|schedule| {
-        schedule.deprecate_rule.is_some()
-            || schedule
-                .cross_region_copy_rules
-                .iter()
-                .flatten()
-                .any(|copy_rule| copy_rule.deprecate_rule.is_some())
-    })
-}
-
-/// True when any of the configuration's schedules states an `ArchiveRule`.
-pub(super) fn archive_rule_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .schedules()
-        .any(|schedule| schedule.archive_rule.is_some())
-}
-
-/// True when the configuration states the target resource type of a custom
-/// snapshot or AMI policy.
-pub(super) fn resource_types_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.resource_types.is_some())
-}
-
-/// True when the configuration states where the resources it backs up live.
-pub(super) fn resource_locations_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.resource_locations.is_some())
-}
-
-/// True when the configuration states the tag that identifies its targets.
-pub(super) fn target_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.target_tags.is_some())
-}
-
-/// True when the configuration states schedules of policy-defined actions.
-pub(super) fn schedules_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.schedules.is_some())
-}
-
-/// True when the configuration states the optional parameters structure.
-pub(super) fn parameters_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration.parameters().is_some()
-}
-
-/// True when the configuration states the event that activates the policy.
-pub(super) fn event_source_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.event_source.is_some())
-}
-
-/// True when the configuration states the actions performed when it activates.
-pub(super) fn actions_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .details
-        .is_some_and(|details| details.actions.is_some())
-}
-
-/// True when the configuration's `Parameters` states `ExcludeBootVolume`.
-pub(super) fn exclude_boot_volume_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .parameters()
-        .is_some_and(|parameters| parameters.exclude_boot_volume.is_some())
-}
-
-/// True when the configuration's `Parameters` states `NoReboot`.
-pub(super) fn no_reboot_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .parameters()
-        .is_some_and(|parameters| parameters.no_reboot.is_some())
-}
-
-/// True when the configuration's `Parameters` states `ExcludeDataVolumeTags`.
-pub(super) fn exclude_data_volume_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .parameters()
-        .is_some_and(|parameters| parameters.exclude_data_volume_tags.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeBootVolumes`.
-pub(super) fn exclude_boot_volumes_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_boot_volumes.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeVolumeTypes`.
-pub(super) fn exclude_volume_types_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_volume_types.is_some())
-}
-
-/// True when the configuration's `Exclusions` states `ExcludeTags`.
-pub(super) fn exclude_tags_stated(configuration: &WrittenConfiguration<'_>) -> bool {
-    configuration
-        .exclusions()
-        .is_some_and(|exclusions| exclusions.exclude_tags.is_some())
+/// Where the configuration's `Exclusions` states `ExcludeTags`.
+pub(super) fn exclude_tags_stated(
+    configuration: &WrittenConfiguration<'_>,
+    member: &str,
+) -> Vec<String> {
+    configuration.in_exclusions(member, |exclusions| exclusions.exclude_tags.is_some())
 }

@@ -1886,6 +1886,29 @@ pub fn element_key(index: usize) -> String {
     (index + 1).to_string()
 }
 
+/// How a parameter name this service reports points at ONE member of a nested
+/// structure: the name of the structure that carries it, then the member's own
+/// model name, separated by a dot — the other half of [`collection_element`],
+/// with which it spells a member at any depth
+/// (`PolicyDetails.Schedules[1].CreateRule.Interval`).
+///
+/// Every layer that names a refused parameter spells a nested member through
+/// here — the constraint walk's path as `crate::service` renders it, the
+/// schedule rules below and the member-admission tables of
+/// [`configuration_members`] — so one member is named one way whichever layer
+/// refused the request.
+pub fn member_path(container: &str, member: &str) -> String {
+    format!("{container}.{member}")
+}
+
+/// The parameter name of `member` as a request states it INSIDE the
+/// `PolicyDetails` configuration structure: [`POLICY_DETAILS_MEMBER`] followed
+/// by the member's own model name, which is [`POLICY_DETAILS_PREFIX`] applied
+/// through [`member_path`].
+pub fn policy_details_member(member: &str) -> String {
+    member_path(POLICY_DETAILS_MEMBER, member)
+}
+
 /// The wire name of the `PolicyDetails` member that carries a custom policy's
 /// schedules: `PolicyDetails$Schedules`.
 pub const SCHEDULES_MEMBER: &str = "Schedules";
@@ -2124,7 +2147,7 @@ pub fn custom_policy_only_parameters_in_policy_details(
     ]
     .into_iter()
     .filter(|(_, stated)| *stated)
-    .map(|(name, _)| format!("{POLICY_DETAILS_PREFIX}{name}"))
+    .map(|(name, _)| policy_details_member(name))
     .collect()
 }
 
@@ -2388,7 +2411,7 @@ fn schedule_label(position: usize, schedule: &Schedule) -> String {
 /// tell which member of which list element to correct.
 fn schedule_path(position: usize) -> String {
     collection_element(
-        &format!("{POLICY_DETAILS_PREFIX}{SCHEDULES_MEMBER}"),
+        &policy_details_member(SCHEDULES_MEMBER),
         &element_key(position),
     )
 }
@@ -3122,7 +3145,7 @@ fn omitted_members<const N: usize>(path: &str, members: [(&str, bool); N]) -> Ve
     members
         .into_iter()
         .filter(|(_, stated)| !*stated)
-        .map(|(name, _)| format!("{path}.{name}"))
+        .map(|(name, _)| member_path(path, name))
         .collect()
 }
 

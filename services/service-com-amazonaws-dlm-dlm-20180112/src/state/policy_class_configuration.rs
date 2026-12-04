@@ -68,8 +68,8 @@ impl MultiAvailabilityZoneOnlyRequest<'_> {
                 refused.push(CROSS_REGION_COPY_CONFIGURATION_MEMBER.to_string());
             }
             if in_details {
-                refused.push(format!(
-                    "{POLICY_DETAILS_PREFIX}{CROSS_REGION_COPY_CONFIGURATION_MEMBER}"
+                refused.push(policy_details_member(
+                    CROSS_REGION_COPY_CONFIGURATION_MEMBER,
                 ));
             }
             return (!refused.is_empty()).then(|| {
