@@ -319,7 +319,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the request's when it carries one and the service default when it does
         // not, which `state.rs` owns so a create and an update agree on what
         // "unset" means.
-        let policies = crate::state::effective_policies(input.policies);
+        // `Policies` is "the password policy and sign-in policy in the user
+        // pool" (this operation's own member): the policy the pool ENFORCES. An
+        // update that carries one replaces it, with the documented defaults
+        // filled in for the members it leaves unset, and an update that omits
+        // `Policies` altogether asks for no policy change at all — the pool keeps
+        // the policy already in force, so a partial pool update cannot loosen or
+        // tighten the password rules every user of the pool is held to.
+        let requested_policies = input
+            .policies
+            .map(|policies| crate::state::effective_policies(Some(policies)));
         let lambda_config = crate::state::effective_lambda_config(input.lambda_config);
         let auto_verified_attributes = input.auto_verified_attributes.unwrap_or_default();
         let mfa_configuration = crate::state::effective_mfa_configuration(input.mfa_configuration);
@@ -480,6 +489,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .pool_mut(&input.user_pool_id)
             .ok_or_else(user_pool_not_found)?;
 
+        // The policy this update leaves the pool with: the one the request
+        // carried, or the one the pool already holds where it carried none.
+        let policies = requested_policies.unwrap_or_else(|| pool.policies.clone());
+
         // A pool configuration member whose feature plan the pool is not on is
         // refused with the same rule the create path applies, judged on the plan
         // this update would leave the pool on — and judged BEFORE the first
@@ -504,7 +517,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Structures with documented defaults go back to those defaults, which
-        // `state.rs` owns, so a create and an update agree on what "unset" means.
+        // `state.rs` owns, so a create and an update agree on what "unset" means
+        // — except the enforced `Policies`, which an update that names none
+        // leaves exactly as the pool holds it.
         pool.policies = policies;
         pool.admin_create_user_config =
             crate::state::effective_admin_create_user_config(input.admin_create_user_config);

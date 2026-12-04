@@ -201,8 +201,8 @@ enum CreatedWith {
 /// Which of the secrets an app client holds the delete names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
-    /// The secret stored first, which is the one a read renders as the client's
-    /// `ClientSecret`.
+    /// The secret stored first, which for a client created with one is the secret
+    /// a read renders as its `ClientSecret`.
     Oldest,
     /// The secret stored last.
     Newest,
@@ -214,6 +214,9 @@ struct Fixture {
     client_id: String,
     /// Every secret VALUE the app client holds, in the order it was stored.
     held: Vec<String>,
+    /// The secret the CREATE stored, or `None` for an app client created public:
+    /// the one a read renders as the client's `ClientSecret`.
+    created_secret: Option<String>,
 }
 
 /// Create a pool named `pool_name` and one app client of it, configured for the
@@ -253,6 +256,9 @@ async fn fixture(
         CreatedWith::Public => {}
     }
     let client = ok(router, case, "CreateUserPoolClient", &Value::Object(body)).await;
+    let created_secret = client["UserPoolClient"]["ClientSecret"]
+        .as_str()
+        .map(str::to_string);
 
     Fixture {
         user_pool_id,
@@ -260,11 +266,8 @@ async fn fixture(
             .as_str()
             .expect("a minted client id")
             .to_string(),
-        held: client["UserPoolClient"]["ClientSecret"]
-            .as_str()
-            .map(str::to_string)
-            .into_iter()
-            .collect(),
+        held: created_secret.clone().into_iter().collect(),
+        created_secret,
     }
 }
 
@@ -520,14 +523,18 @@ async fn a_deleted_client_secret_is_dropped_and_every_other_one_stays_active() {
             );
         }
 
-        // `UserPoolClientType.ClientSecret` is "the app client secret": the oldest secret
-        // the client still holds.
+        // `UserPoolClientType.ClientSecret` is "the app client secret": the secret the app
+        // client was CREATED with, so it reads back only while the client still holds that
+        // secret — a delete of it leaves the member absent, however many secrets the client
+        // still holds.
         let described = described_secret(&router, case, &fixture).await;
+        let expected = fixture
+            .created_secret
+            .clone()
+            .filter(|created| remaining_values.contains(created));
         assert_eq!(
-            described.as_deref(),
-            remaining_values.first().map(String::as_str),
-            "case {case:?}: DescribeUserPoolClient must render {:?}, got {described:?}",
-            remaining_values.first()
+            described, expected,
+            "case {case:?}: DescribeUserPoolClient must render {expected:?}, got {described:?}"
         );
 
         // The delete took the secret away for good: the same id now names nothing.
@@ -683,9 +690,9 @@ async fn the_last_remaining_client_secret_of_an_app_client_is_never_deleted() {
             "case {case:?}: the refused delete leaves the stored secret alone"
         );
         assert_eq!(
-            described_secret(&router, &case, &fixture).await.as_deref(),
-            fixture.held.first().map(String::as_str),
-            "case {case:?}: the app client still renders its own secret"
+            described_secret(&router, &case, &fixture).await,
+            fixture.created_secret,
+            "case {case:?}: the app client still renders the secret it was created with"
         );
         assert!(
             grant_accepts(&router, &fixture.client_id, &fixture.held[0]).await,

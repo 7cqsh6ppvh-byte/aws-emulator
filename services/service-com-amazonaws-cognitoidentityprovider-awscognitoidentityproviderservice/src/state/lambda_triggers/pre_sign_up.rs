@@ -308,8 +308,9 @@ impl Decision {
     /// confirmation this trigger can bypass.
     ///
     /// A value is marked verified only where the account carries one: the flag records
-    /// whether THAT value was confirmed, so there is nothing to record for an attribute the
-    /// registration stores no value for.
+    /// whether THAT value was confirmed, so a function that asked for an attribute the
+    /// registration stores no value for is refused before anything is stored
+    /// ([`Self::refusal`]) rather than silently recorded here.
     pub fn apply(&self, user: &mut User, registration: Registration) {
         if !registration.honours_asked_for() {
             return;
@@ -330,6 +331,36 @@ impl Decision {
                     .insert(flag.to_string(), crate::state::FLAG_CONFIRMED.to_string());
             }
         }
+    }
+
+    /// The refusal this decision earns, or `None` where the account it decided
+    /// about can carry it.
+    ///
+    /// A verified flag records whether the value of its own attribute was
+    /// confirmed, so a function that asks for an attribute to be taken as
+    /// verified asks the pool to vouch for a value — and there is none to vouch
+    /// for where the registration stores none, which is what the automatic
+    /// verification is refused with
+    /// ([`crate::state::AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE`]). Asked only on
+    /// the stage that honours what the function asked for
+    /// ([`Registration::honours_asked_for`]): an administrative create drops the
+    /// request, so there is nothing to refuse.
+    ///
+    /// Decided BEFORE [`Self::apply`] writes anything, so a registration refused
+    /// by it stores no account at all.
+    #[must_use]
+    pub fn refusal(&self, user: &User, registration: Registration) -> Option<&'static str> {
+        if !registration.honours_asked_for() {
+            return None;
+        }
+        self.verified_attributes
+            .iter()
+            .any(|attribute| {
+                user.attributes
+                    .get(*attribute)
+                    .is_none_or(|value| value.is_empty())
+            })
+            .then_some(crate::state::AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE)
     }
 }
 

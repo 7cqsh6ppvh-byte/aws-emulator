@@ -8,9 +8,9 @@
 //! The rule under test: an add APPENDS each requested attribute to the named
 //! pool's schema, under the prefix Amazon Cognito gives it — "When you add an
 //! attribute with a `Name` value of `MyAttribute`, Amazon Cognito creates the
-//! custom attribute `custom:MyAttribute`. When `DeveloperOnlyAttribute` is
-//! `true`, Amazon Cognito creates your attribute as `dev:MyAttribute`"
-//! (`SchemaAttributeType.Name`, this service's model) — and never changes or
+//! custom attribute `custom:MyAttribute`" (`SchemaAttributeType.Name`, this
+//! service's model), and a developer-only attribute under the developer
+//! namespace of that prefix (`dev:custom:MyAttribute`) — and never changes or
 //! removes an entry the schema already holds, so a request that names one is
 //! refused WHOLE and the schema only ever grows, in the order attributes were
 //! added.
@@ -226,14 +226,14 @@ fn add_cases() -> Vec<AddCase> {
             ],
         },
         AddCase {
-            case: "a developer-only attribute carries the dev: prefix",
+            case: "a developer-only attribute carries the developer prefix of the custom one",
             requested: vec![
                 json!({ "Name": "internal", "DeveloperOnlyAttribute": true }),
                 json!({ "Name": "public", "DeveloperOnlyAttribute": false }),
             ],
             expected: vec![
                 json!({
-                    "Name": "dev:internal",
+                    "Name": "dev:custom:internal",
                     "DeveloperOnlyAttribute": true,
                     "Required": false,
                 }),
@@ -295,11 +295,11 @@ fn add_cases() -> Vec<AddCase> {
             case: "a name that already carries the prefix is stored as sent",
             requested: vec![
                 json!({ "Name": "custom:tier" }),
-                json!({ "Name": "dev:flag", "DeveloperOnlyAttribute": true }),
+                json!({ "Name": "dev:custom:flag", "DeveloperOnlyAttribute": true }),
             ],
             expected: vec![
                 json!({ "Name": "custom:tier" }),
-                json!({ "Name": "dev:flag" }),
+                json!({ "Name": "dev:custom:flag" }),
             ],
         },
         AddCase {
@@ -784,7 +784,7 @@ async fn an_added_attribute_becomes_one_a_user_can_hold_a_value_for() {
     let written = [
         ("a custom String attribute", "custom:department", "ops"),
         ("a custom Number attribute", "custom:seats", "12"),
-        ("a developer-only attribute", "dev:internal", "true"),
+        ("a developer-only attribute", "dev:custom:internal", "true"),
     ];
     let attributes: Vec<Value> = written
         .iter()

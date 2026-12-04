@@ -207,6 +207,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let username = user.username.clone();
         let attribute = input.attribute_name.clone();
 
+        // "When successful, the user's attribute becomes verified and the attribute
+        // `email_verified` or `phone_number_verified` becomes `true`" (this operation's
+        // own doc), and that flag records whether the value of its own attribute was
+        // confirmed — so there has to BE a value for it to vouch for. A user that holds
+        // neither a stored value for the attribute nor one the pool is holding pending
+        // until this verification confirms it has nothing to verify, which is refused as
+        // the unset attribute it is
+        // ([`crate::state::VERIFY_UNSET_ATTRIBUTE_MESSAGE`]) rather than reported as
+        // something about the code: no code could ever make that verification succeed.
+        // Asked BEFORE the presented code is compared, so a request for an attribute the
+        // user does not hold is answered for the attribute.
+        let holds_a_value = [&user.attributes, &user.pending_attributes]
+            .into_iter()
+            .any(|held| {
+                held.get(&attribute)
+                    .is_some_and(|value| !value.is_empty())
+            });
+        if !holds_a_value && crate::state::verified_flag(&attribute).is_some() {
+            return Err(invalid_parameter(
+                crate::state::VERIFY_UNSET_ATTRIBUTE_MESSAGE.to_string(),
+            ));
+        }
+
         // The code is checked against the one STORED for THIS attribute of this user,
         // so a code sent for another attribute verifies nothing here.
         let accepted = user
@@ -221,23 +244,38 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // update pending until the user confirmed it.
         let confirmed = accepted.destination.clone();
 
-        // A confirmed email address or phone number is an ACTIVE alias of this user
-        // ([`crate::state::User::alias_is_active`]), and an alias value names ONE user
-        // of the pool, so a value another user already holds as its alias cannot become
-        // this user's.
-        if pool.is_alias_attribute(&attribute) && pool.alias_taken(&attribute, &confirmed, &username)
-        {
-            return Err(alias_exists(&attribute));
-        }
-
-        let user = guard
-            .pool_mut(&user_pool_id)
-            .and_then(|pool| pool.user_mut(&username))
-            .ok_or_else(internal_error)?;
         // "If your user pool requires verification before Amazon Cognito updates the
         // attribute value, this operation updates the affected attribute to its pending
-        // value" (this operation's own doc): the confirmed value is the user's value
-        // from now on, and nothing is left pending for it.
+        // value" (this operation's own doc), so this call is one of two things: a WRITE
+        // of the value the pool was holding pending for this user, or the confirmation
+        // of the value the user already holds.
+        //
+        // An alias value names ONE user of the pool, and an `email` or a `phone_number`
+        // is its holder's alias while that holder's verified flag vouches for it
+        // ([`crate::state::User::alias_is_active`]), so the two answer differently. A
+        // confirmation of the user's OWN value makes that value this user's alias and
+        // takes it from every other holder, who are demoted out of verified status
+        // ([`crate::state::UserPool::demote_alias_holders`]) — two accounts registered
+        // the same address and the one that confirms it is the one it names. A
+        // verification that WRITES a value the user asked to change to cannot take a
+        // value another user already holds as its active alias: that update is refused,
+        // and the holder keeps the alias it confirmed.
+        let moves_alias = pool.is_alias_attribute(&attribute);
+        let writes_a_new_value = user.pending_attributes.contains_key(&attribute);
+        if moves_alias
+            && writes_a_new_value
+            && pool.alias_taken(&attribute, &confirmed, &username)
+        {
+            return Err(alias_exists());
+        }
+
+        let pool = guard.pool_mut(&user_pool_id).ok_or_else(internal_error)?;
+        if moves_alias {
+            pool.demote_alias_holders(&attribute, &confirmed, &username, now);
+        }
+        let user = pool.user_mut(&username).ok_or_else(internal_error)?;
+        // The confirmed value is the user's value from now on, and nothing is left
+        // pending for it.
         user.attributes.insert(attribute.clone(), confirmed);
         user.pending_attributes.remove(&attribute);
         // "When successful, the user's attribute becomes verified and the attribute
@@ -332,13 +370,28 @@ fn token_rejected(rejection: crate::state::TokenRejection) -> VerifyUserAttribut
 }
 
 /// This operation's `AliasExistsException` for a value another user of the pool
-/// already holds as its alias. The message names the attribute and no stored value,
-/// so it reports which value collided without disclosing whose.
-fn alias_exists(attribute: &str) -> VerifyUserAttributeError {
+/// already holds as its ACTIVE alias, which is the one case this verification is
+/// refused for: the value names ONE account of the pool and that account already
+/// answers to it.
+///
+/// Amazon Cognito states that in the one fixed sentence every refused alias
+/// write carries ([`crate::state::ALIAS_EXISTS_MESSAGE`]): it names neither the
+/// attribute, the value nor the account that holds it, so the refusal discloses
+/// nothing about the pool's other users.
+fn alias_exists() -> VerifyUserAttributeError {
     VerifyUserAttributeErrorModeled::AliasExistsException(AliasExistsException {
-        message: Some(format!(
-            "An account with the given {attribute} already exists."
-        )),
+        message: Some(crate::state::ALIAS_EXISTS_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: String) -> VerifyUserAttributeError {
+    VerifyUserAttributeErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
     })
     .into()
 }

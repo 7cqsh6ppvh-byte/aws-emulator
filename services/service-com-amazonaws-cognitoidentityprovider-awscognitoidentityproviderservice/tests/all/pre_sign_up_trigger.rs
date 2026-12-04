@@ -498,16 +498,6 @@ async fn a_sign_up_is_evaluated_by_the_pools_pre_sign_up_function() {
             vec![("email_verified", "true"), ("phone_number_verified", "true")],
         ),
         (
-            "a function that verifies a value the registration did not submit",
-            vec![("autoVerifyPhone", "yes")],
-            false,
-            false,
-            true,
-            false,
-            "UNCONFIRMED",
-            vec![("email_verified", "false")],
-        ),
-        (
             "a pool that configures no trigger at all",
             vec![("autoConfirmUser", "yes")],
             false,
@@ -1103,6 +1093,130 @@ async fn a_failing_pre_sign_up_function_registers_nobody() {
             "UserNotFoundException",
             "case {case:?} (AdminCreateUser): expected the pool to hold no such user, got \
              {read_status} ({read_body})"
+        );
+    }
+}
+
+/// RULE: a verified flag records whether the value of its OWN attribute was confirmed, so a
+/// pre-sign-up function that asks for an attribute to be taken as verified asks the pool to
+/// vouch for a value — and a registration that submits no value for that attribute gives it
+/// nothing to vouch for. Such a registration is refused and stores nobody, whichever of the
+/// two attributes a verified flag belongs to the function names, while the same request with
+/// a value for it is served and reads back verified.
+#[tokio::test]
+async fn a_function_that_verifies_an_attribute_the_registration_leaves_unset_registers_nobody() {
+    let router = router();
+    let function_arn = create_function(&router, "pre-sign-up-unset", EVALUATING_HANDLER).await;
+    let (user_pool_id, client_id) = pool_with_client(
+        &router,
+        "verify-unset",
+        json!({ "LambdaConfig": { "PreSignUp": function_arn } }),
+    )
+    .await;
+
+    // (case, what the function asks for, the attribute it would vouch for, whether the
+    //  registration submits a value for it)
+    let rows: [(&str, &str, &str, bool); 4] = [
+        (
+            "the phone number, which the registration leaves unset",
+            "autoVerifyPhone",
+            "phone_number",
+            false,
+        ),
+        (
+            "the phone number, which the registration submits",
+            "autoVerifyPhone",
+            "phone_number",
+            true,
+        ),
+        (
+            "the email address, which the registration leaves unset",
+            "autoVerifyEmail",
+            "email",
+            false,
+        ),
+        (
+            "the email address, which the registration submits",
+            "autoVerifyEmail",
+            "email",
+            true,
+        ),
+    ];
+
+    for (index, (case, asked, attribute, submitted)) in rows.into_iter().enumerate() {
+        let username = format!("unset{index}");
+        let email = format!("{username}@example.test");
+        let mut attributes = Vec::new();
+        // The pool's own configuration addresses the registration's confirmation to the
+        // email address, so every row submits one; the row's attribute is what decides
+        // whether the value the function would vouch for is there.
+        if attribute != "email" || submitted {
+            attributes.push(json!({ "Name": "email", "Value": email.clone() }));
+        }
+        if attribute == "phone_number" && submitted {
+            attributes.push(json!({ "Name": "phone_number", "Value": PHONE_NUMBER }));
+        }
+        let mut statements: Vec<(&str, &str)> = vec![
+            (asked, "yes"),
+            ("expectSource", "PreSignUp_SignUp"),
+            ("expectVersion", EVENT_VERSION),
+            ("expectPool", user_pool_id.as_str()),
+            ("expectUser", username.as_str()),
+            ("expectClient", client_id.as_str()),
+        ];
+        // The function checks the address the event carries, so it is stated only
+        // where the registration submits one.
+        if attribute != "email" || submitted {
+            statements.push(("expectEmail", email.as_str()));
+        }
+        let request = json!({
+            "ClientId": client_id,
+            "Username": username,
+            "Password": GOOD_PASSWORD,
+            "UserAttributes": attributes,
+            "ValidationData": validation_data(&statements),
+        });
+
+        let (status, answered) = cognito(&router, "SignUp", &request).await;
+        if submitted {
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a registration that carries the value is served, got {status} \
+                 ({answered})"
+            );
+            let (_, stored) = read_back(&router, &user_pool_id, &username).await;
+            let flag = format!("{attribute}_verified");
+            assert_eq!(
+                stored.get(&flag).map(String::as_str),
+                Some("true"),
+                "case {case:?}: the value the function vouched for reads back verified, got \
+                 {stored:?}"
+            );
+            continue;
+        }
+        let (code, message) = refusal(&answered);
+        assert_eq!(
+            (status, code.as_str(), message.as_str()),
+            (
+                400,
+                "InvalidParameterException",
+                "Cannot auto verify an attribute that is not set",
+            ),
+            "case {case:?}: expected the registration to be refused for the unset attribute, \
+             got {status} ({answered})"
+        );
+        // A refused registration stored nobody: the pool holds no such user at all.
+        let (read_status, read_body) = cognito(
+            &router,
+            "AdminGetUser",
+            &json!({ "UserPoolId": user_pool_id, "Username": username }),
+        )
+        .await;
+        assert_eq!(
+            refusal(&read_body).0,
+            "UserNotFoundException",
+            "case {case:?}: the refused registration must store nobody, got {read_status} \
+             ({read_body})"
         );
     }
 }

@@ -323,6 +323,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::custom_attribute_quota_message(),
             ));
         }
+        // A bound a `Schema` entry declares is a NUMBER written as text, so one
+        // that names no number declares nothing to bound by and is refused
+        // before the pool is built — the same rule `AddCustomAttributes` applies
+        // to a schema that grows after the pool exists
+        // ([`crate::state::schema_declaration_refusal`]).
+        if let Some(refusal) =
+            crate::state::schema_declaration_refusal(input.schema.as_deref().unwrap_or_default())
+        {
+            return Err(invalid_parameter(refusal));
+        }
         // This emulator holds its pools in memory, so the store is bounded — and
         // the bound is taken BEFORE the pool's key pairs are minted, so a caller
         // already at the limit buys no key generation at all. The same bound is

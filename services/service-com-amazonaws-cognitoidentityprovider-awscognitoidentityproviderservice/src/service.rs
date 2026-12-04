@@ -1411,23 +1411,15 @@ fn is_client_id_shaped(candidate: &str) -> bool {
 }
 
 /// The media type a stored logo image is served as, read from the image's own
-/// leading bytes: the file formats a browser renders a login logo in each
-/// announce themselves there (PNG, RFC 2083 §3.1; JPEG, ISO/IEC 10918-1;
-/// GIF87a and GIF89a; the RIFF container WebP rides in). Bytes that announce
-/// none of them are served as unnamed binary rather than as an image they are
-/// not.
+/// leading bytes by `infer`, the crate this workspace identifies a file's type
+/// with ([`crate::state::detected_extension`] reads a branding asset's type
+/// from the same place). A browser renders a login logo from the image formats
+/// that announce themselves there; bytes that announce no IMAGE at all are
+/// served as unnamed binary rather than as an image they are not.
 fn logo_media_type(image: &[u8]) -> &'static str {
-    if image.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "image/png"
-    } else if image.starts_with(b"\xff\xd8\xff") {
-        "image/jpeg"
-    } else if image.starts_with(b"GIF87a") || image.starts_with(b"GIF89a") {
-        "image/gif"
-    } else if image.starts_with(b"RIFF") && image.get(8..12) == Some(b"WEBP") {
-        "image/webp"
-    } else {
-        "application/octet-stream"
-    }
+    ::infer::get(image)
+        .filter(|kind| kind.matcher_type() == ::infer::MatcherType::Image)
+        .map_or("application/octet-stream", |kind| kind.mime_type())
 }
 
 /// Whether the routing key the framework resolves for `parts` is `signing_name`.

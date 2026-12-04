@@ -447,6 +447,12 @@ pub struct ClientSecret {
     pub value: String,
     /// When this secret was created.
     pub create_date: SystemTime,
+    /// Whether this is the secret the APP CLIENT was created with — the one
+    /// `CreateUserPoolClient` supplied or generated — as against one
+    /// `AddUserPoolClientSecret` added later. It is the app client's own
+    /// `ClientSecret` ([`UserPoolClient::client_secret`]); every other secret it
+    /// holds is reported by the listing of its secrets alone.
+    pub from_create: bool,
 }
 
 impl ClientSecret {
@@ -456,6 +462,9 @@ impl ClientSecret {
     /// (`ClientSecretDescriptorType.ClientSecretId`), with the creation time
     /// counted in milliseconds since the epoch so two secrets rotated within one
     /// second still carry different ids.
+    ///
+    /// A secret ADDED to an app client, which is what [`Self::at_creation`] is
+    /// the counterpart of.
     pub fn new(client_id: &str, value: String, now: SystemTime) -> Self {
         let created_millis = now
             .duration_since(UNIX_EPOCH)
@@ -465,6 +474,17 @@ impl ClientSecret {
             id: format!("{client_id}--{created_millis}"),
             value,
             create_date: now,
+            from_create: false,
+        }
+    }
+
+    /// The secret an app client is CREATED with: the same record as
+    /// [`Self::new`], stamped as the one the create established, which is the
+    /// client's own `ClientSecret`.
+    pub fn at_creation(client_id: &str, value: String, now: SystemTime) -> Self {
+        Self {
+            from_create: true,
+            ..Self::new(client_id, value, now)
         }
     }
 
@@ -705,17 +725,23 @@ impl UserPoolClient {
         })
     }
 
-    /// The app client secret a read of this client renders: its oldest active
-    /// secret, which is the one the create minted or accepted, or `None` for a
-    /// public app client that holds none.
+    /// The app client secret a read of this client renders: the secret the app
+    /// client was CREATED with, while the client still holds it, and `None`
+    /// otherwise — a public app client that was created with none, and one whose
+    /// created secret has since been deleted.
     ///
     /// `UserPoolClientType.ClientSecret` is "the app client secret" (this
-    /// service's model) — one value, while an app client under rotation holds up
-    /// to [`MAX_CLIENT_SECRETS_PER_CLIENT`], so the member renders the secret the
-    /// client already had and a later read of the SAME client still renders it.
+    /// service's model) — ONE value, the credential the create established,
+    /// while an app client under rotation holds up to
+    /// [`MAX_CLIENT_SECRETS_PER_CLIENT`] of them. So the member keeps naming the
+    /// secret the client was created with however many are added beside it, and
+    /// a client that no longer holds that secret reports no `ClientSecret` at
+    /// all: the secrets added by `AddUserPoolClientSecret` are reported by
+    /// `ListUserPoolClientSecrets`, which lists every secret the client holds.
     pub fn client_secret(&self) -> Option<&str> {
         self.client_secrets
-            .first()
+            .iter()
+            .find(|secret| secret.from_create)
             .map(|secret| secret.value.as_str())
     }
 

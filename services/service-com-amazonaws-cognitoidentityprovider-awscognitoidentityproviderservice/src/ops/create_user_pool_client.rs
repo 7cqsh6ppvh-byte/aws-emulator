@@ -546,13 +546,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             client_id = crate::state::new_client_id();
         }
         // A confidential app client starts out holding the ONE secret the create
-        // supplied or generated; a public one holds none, and
-        // `AddUserPoolClientSecret` is what gives a client a further secret.
+        // supplied or generated — its own `ClientSecret`
+        // ([`crate::state::UserPoolClient::client_secret`]) — while a public one
+        // holds none, and `AddUserPoolClientSecret` is what gives a client a
+        // further secret beside it.
         let client_secrets = input
             .client_secret
             .clone()
             .or_else(|| input.generate_secret.then(crate::state::new_client_secret))
-            .map(|value| vec![crate::state::ClientSecret::new(&client_id, value, now)])
+            .map(|value| vec![crate::state::ClientSecret::at_creation(&client_id, value, now)])
             .unwrap_or_default();
         let client = crate::state::UserPoolClient {
             client_id: client_id.clone(),

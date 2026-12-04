@@ -605,7 +605,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
                 "Attributes did not conform to the schema: {name}: The attribute is required"
             )));
         }
-
         // "The username of the user that you want to sign up. The value of this
         // parameter is typically a username, but can be any alias attribute in
         // your user pool" (`SignUp.Username`), and `UsernameAttributes`
@@ -774,6 +773,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
         } = planned;
         // What the function decided is applied BEFORE the account is stored, so the stored
         // user is what this response reports and what every later read of this pool reports.
+        // A decision the account cannot carry — an attribute asked to be taken as verified
+        // that the registration stores no value for — registers nobody at all
+        // ([`crate::state::lambda_triggers::pre_sign_up::Decision::refusal`]).
+        if let Some(refusal) = decision.refusal(&user, registration) {
+            return Err(invalid_parameter(refusal.to_string()));
+        }
         decision.apply(&mut user, registration);
 
         let mut guard = state.lock();

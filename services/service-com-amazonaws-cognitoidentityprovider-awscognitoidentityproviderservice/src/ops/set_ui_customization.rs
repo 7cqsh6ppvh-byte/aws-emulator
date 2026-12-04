@@ -188,6 +188,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .unwrap_or_else(|| crate::state::UI_CUSTOMIZATION_ALL_CLIENTS.to_string());
         let now = ::std::time::SystemTime::now();
 
+        // "The image that you want to set as your login in the classic hosted
+        // UI" (this operation's `ImageFile`) is a logo the hosted pages serve,
+        // and a file past the ceiling Amazon Cognito takes for it
+        // ([`crate::state::MAX_UI_CUSTOMIZATION_IMAGE_BYTES`]) is refused
+        // rather than stored. A refusal of the REQUEST alone, so it is answered
+        // before the store is read at all.
+        if let Some(refusal) = crate::state::ui_customization_image_refusal(
+            input.image_file.as_deref(),
+        ) {
+            return Err(invalid_parameter(refusal));
+        }
+
         let mut guard = state.lock();
         // Every refusal is decided on a SHARED borrow of the store, because the
         // wording of an unresolved app-client lookup depends on whether the
@@ -264,6 +276,19 @@ fn user_pool_not_found(user_pool_id: &str) -> SetUICustomizationError {
 fn client_not_found(message: String) -> SetUICustomizationError {
     SetUICustomizationErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
         message: Some(message),
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`: the
+/// refusal the shared branding validation words for the file this request
+/// carried ([`crate::state::ui_customization_image_refusal`]).
+fn invalid_parameter(message: String) -> SetUICustomizationError {
+    SetUICustomizationErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
     })
     .into()
 }

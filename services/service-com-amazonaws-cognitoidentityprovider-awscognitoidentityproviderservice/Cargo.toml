@@ -126,6 +126,11 @@ ipnet = "2"
 # refused with it (`src/state/attributes.rs`) — matched by the regex engine this
 # tree already compiles patterns with rather than by scanning the value by hand.
 regex = "1.13"
+# `infer`: reads the file type of a managed login branding image out of the bytes
+# themselves (`src/state/branding_validation.rs`), so an asset whose `Extension`
+# does not describe the file it carries is refused by the signature of that file
+# rather than by anything the request said about it.
+infer = "0.22"
 # The validity window rcgen stamps on that certificate is the one the model documents
 # for an issued signing certificate, so the two instants are converted from the pool's
 # `SystemTime`s into the date-time type rcgen takes.

@@ -207,6 +207,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE,
                 ));
             }
+            // Removing a developer-only attribute's value is modifying it, and
+            // such an attribute "can only be modified by an administrator. Users
+            // won't be able to modify this attribute using their access token"
+            // (`SchemaAttributeType.DeveloperOnlyAttribute` in this service's
+            // model), so this deletion — made WITH such a token — is refused for
+            // a name the pool's schema marks developer-only, whatever the app
+            // client grants
+            // ([`crate::state::UserPool::attribute_developer_only`]).
+            if input
+                .user_attribute_names
+                .iter()
+                .any(|name| pool.attribute_developer_only(name))
+            {
+                return Err(not_authorized(
+                    crate::state::UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE,
+                ));
+            }
             crate::state::plan_attribute_deletion(pool, user, &input.user_attribute_names)
                 .map_err(invalid_parameter)?
         };

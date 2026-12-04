@@ -216,7 +216,8 @@ struct UpdateCase {
 }
 
 /// The members every row that sets none of them expects back at their defaults,
-/// which `src/state.rs` derives from the model's documented defaults.
+/// which `src/state.rs` derives from the model's documented defaults — beside the
+/// few an update that names them leaves alone, each noted below.
 fn reset_to_defaults() -> Vec<(&'static str, Value)> {
     vec![
         // A pool always applies a trigger configuration, so an update that
@@ -246,10 +247,14 @@ fn reset_to_defaults() -> Vec<(&'static str, Value)> {
         // so an update that names no plan asks for no plan change and the pool
         // keeps the plan it was created on.
         ("UserPoolTier", json!("PLUS")),
-        ("Policies.PasswordPolicy.MinimumLength", json!(8)),
+        // `Policies` is the policy the pool ENFORCES, and an update that names
+        // none asks for no policy change: the pool keeps the password and
+        // sign-in policy it was created with rather than going back to the
+        // service defaults.
+        ("Policies.PasswordPolicy.MinimumLength", json!(12)),
         (
             "Policies.PasswordPolicy.TemporaryPasswordValidityDays",
-            json!(7),
+            json!(3),
         ),
         (
             "Policies.SignInPolicy.AllowedFirstAuthFactors",

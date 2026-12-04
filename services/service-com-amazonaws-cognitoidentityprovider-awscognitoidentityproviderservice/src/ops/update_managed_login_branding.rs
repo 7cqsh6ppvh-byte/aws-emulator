@@ -249,6 +249,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(payload_too_large(payload));
         }
 
+        // Every image file and every option value this request would leave on
+        // the style has to be one a managed login style admits, the same
+        // question `CreateManagedLoginBranding` asks of the same members
+        // (`crate::state::branding_asset_refusal`,
+        // `crate::state::branding_settings_refusal`): a refused request leaves
+        // the stored style exactly as it was.
+        if let Some(refusal) = crate::state::branding_asset_refusal(supplied_assets)
+            .or_else(|| crate::state::branding_settings_refusal(input.settings.as_ref()))
+        {
+            return Err(invalid_parameter(refusal));
+        }
+
         // The modification is not applied until this request publishes it below,
         // so it yields once here: the point at which another modification of the
         // same style observes it. A yield, not a wait — no wall-clock time

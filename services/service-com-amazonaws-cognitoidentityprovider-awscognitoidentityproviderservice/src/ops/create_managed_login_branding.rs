@@ -215,6 +215,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(payload_too_large(payload));
         }
 
+        // Every image file and every option value the style would carry has to
+        // be one a managed login style admits: a file whose bytes are not of the
+        // type its `Extension` names, one supplied for a category that names
+        // another type, and an option given a token it does not take are each
+        // refused rather than stored
+        // (`crate::state::branding_asset_refusal`,
+        // `crate::state::branding_settings_refusal` — the same questions
+        // `UpdateManagedLoginBranding` asks of the same members).
+        if let Some(refusal) =
+            crate::state::branding_asset_refusal(input.assets.as_deref().unwrap_or_default())
+                .or_else(|| crate::state::branding_settings_refusal(input.settings.as_ref()))
+        {
+            return Err(invalid_branding(refusal));
+        }
+
         let now = ::std::time::SystemTime::now();
         let mut guard = state.lock();
         // Every refusal is decided on a SHARED borrow of the store, because the
@@ -317,6 +332,19 @@ fn branding_exists(client_id: &str) -> CreateManagedLoginBrandingError {
 fn cognito_provided_values_conflict() -> CreateManagedLoginBrandingError {
     CreateManagedLoginBrandingErrorModeled::InvalidParameterException(InvalidParameterException {
         message: Some(crate::state::COGNITO_PROVIDED_VALUES_CONFLICT_MESSAGE.to_string()),
+        reason_code: None,
+    })
+    .into()
+}
+
+/// This operation's `InvalidParameterException` for a style whose image files or
+/// option values are not ones a managed login style admits, carrying the
+/// sentence the shared branding validation words for it
+/// ([`crate::state::branding_asset_refusal`],
+/// [`crate::state::branding_settings_refusal`]).
+fn invalid_branding(message: String) -> CreateManagedLoginBrandingError {
+    CreateManagedLoginBrandingErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message),
         reason_code: None,
     })
     .into()

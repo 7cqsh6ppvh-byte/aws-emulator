@@ -812,24 +812,15 @@ const PROVIDED_ASSET_CATEGORIES: [&str; 15] = [
 /// The file type the artwork of `category` is published in: one of the modelled
 /// `AssetExtensionType` values.
 ///
-/// A category NAMES its file type where the format is part of the role — a
-/// browser asks for a site's `favicon.ico` as an ICO file and for its SVG
-/// favicon as an SVG one, which is why `AssetCategoryType` carries the two as
-/// separate categories (`FAVICON_ICO`, `FAVICON_SVG`) — so that category's file
-/// is served in the format its name states. Every other role is artwork the
-/// page scales, which is what [`PROVIDED_ASSET_EXTENSION`] is.
+/// A category NAMES its file type where the format is part of the role, which
+/// [`category_extension`] is this service's one statement of — a browser asks
+/// for a site's `favicon.ico` as an ICO file and for its SVG favicon as an SVG
+/// one — so that category's file is served in the format its name states. Every
+/// other role is artwork the page scales, which is what
+/// [`PROVIDED_ASSET_EXTENSION`] is.
 fn provided_asset_extension(category: &str) -> &'static str {
-    const ICO_EXTENSION: &str = "ICO";
-    if category == FAVICON_ICO_ASSET_CATEGORY {
-        ICO_EXTENSION
-    } else {
-        PROVIDED_ASSET_EXTENSION
-    }
+    category_extension(category).unwrap_or(PROVIDED_ASSET_EXTENSION)
 }
-
-/// The `AssetCategoryType` value whose artwork is an ICO file: the favicon a
-/// browser fetches as `favicon.ico`.
-const FAVICON_ICO_ASSET_CATEGORY: &str = "FAVICON_ICO";
 
 /// The file type of the files [`default_branding_assets`] provides for every
 /// category that does not name one of its own: the `AssetExtensionType` value

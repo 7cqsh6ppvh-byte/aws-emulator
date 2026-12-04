@@ -77,17 +77,17 @@ const ENDPOINT_HOST: &str = "cognito-idp.us-east-1.amazonaws.com";
 const EMULATOR_HOST: &str = "127.0.0.1:9297";
 
 /// A password satisfying a default pool's password policy.
-const GOOD_PASSWORD: &str = "Passw0rd!2024";
+pub(crate) const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
 /// The error code every refusal of a bad parameter carries.
-const INVALID_PARAMETER: &str = "InvalidParameterException";
+pub(crate) const INVALID_PARAMETER: &str = "InvalidParameterException";
 
 /// The maximum an attribute value's length is held to, from the model:
 /// `AttributeValueType` is `@length` max 2048.
 const MAX_ATTRIBUTE_VALUE_LENGTH: usize = 2048;
 
 /// One emulator with just this service mounted.
-fn router() -> MultiServiceRouter {
+pub(crate) fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.register_service(cognito_idp::EmulatedService::new(engine));
@@ -99,7 +99,7 @@ fn router() -> MultiServiceRouter {
 /// body. A `signed` call carries a credential scope, as an SDK sends every
 /// administrative operation; an unsigned one is addressed to the emulator's own
 /// address, which is how a user's own client calls a self-service operation.
-async fn dispatch(
+pub(crate) async fn dispatch(
     router: &MultiServiceRouter,
     operation: &str,
     body: &Value,
@@ -140,12 +140,12 @@ async fn dispatch(
 }
 
 /// Call the signed `operation` and return its status and JSON response body.
-async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
     dispatch(router, operation, body, true).await
 }
 
 /// Call the signed `operation`, requiring success, and return its response body.
-async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
+pub(crate) async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
     let (status, payload) = call(router, operation, body).await;
     assert_eq!(
         status, 200,
@@ -155,7 +155,7 @@ async fn ok(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value
 }
 
 /// The `__type` of an error body, which is the wire error code.
-fn error_code(payload: &Value) -> &str {
+pub(crate) fn error_code(payload: &Value) -> &str {
     payload
         .get("__type")
         .and_then(Value::as_str)
@@ -163,7 +163,7 @@ fn error_code(payload: &Value) -> &str {
 }
 
 /// The `message` of an error body, under either casing the protocol admits.
-fn error_message(payload: &Value) -> &str {
+pub(crate) fn error_message(payload: &Value) -> &str {
     payload
         .get("message")
         .or_else(|| payload.get("Message"))
@@ -172,7 +172,7 @@ fn error_message(payload: &Value) -> &str {
 }
 
 /// A pool named `pool_name` carrying `configuration`, and its minted id.
-async fn pool(router: &MultiServiceRouter, pool_name: &str, configuration: Value) -> String {
+pub(crate) async fn pool(router: &MultiServiceRouter, pool_name: &str, configuration: Value) -> String {
     let mut body: Map<String, Value> = configuration
         .as_object()
         .cloned()
@@ -186,7 +186,7 @@ async fn pool(router: &MultiServiceRouter, pool_name: &str, configuration: Value
 
 /// An app client of `user_pool_id` that allows the password sign-in this suite
 /// uses, and its minted `ClientId`.
-async fn client(router: &MultiServiceRouter, user_pool_id: &str) -> String {
+pub(crate) async fn client(router: &MultiServiceRouter, user_pool_id: &str) -> String {
     ok(
         router,
         "CreateUserPoolClient",
@@ -203,7 +203,7 @@ async fn client(router: &MultiServiceRouter, user_pool_id: &str) -> String {
 }
 
 /// `attributes` as the modelled `AttributeListType` an SDK sends.
-fn attribute_list(attributes: &[(&str, &str)]) -> Value {
+pub(crate) fn attribute_list(attributes: &[(&str, &str)]) -> Value {
     Value::Array(
         attributes
             .iter()
@@ -214,7 +214,7 @@ fn attribute_list(attributes: &[(&str, &str)]) -> Value {
 
 /// Create `username` holding `attributes` with a PERMANENT password, so the user
 /// is `CONFIRMED` and can sign itself in.
-async fn confirmed_user(
+pub(crate) async fn confirmed_user(
     router: &MultiServiceRouter,
     user_pool_id: &str,
     username: &str,
@@ -245,7 +245,7 @@ async fn confirmed_user(
 
 /// Sign `username` in through an unsigned `InitiateAuth` and return its access
 /// token.
-async fn access_token(router: &MultiServiceRouter, client_id: &str, username: &str) -> String {
+pub(crate) async fn access_token(router: &MultiServiceRouter, client_id: &str, username: &str) -> String {
     let (status, payload) = dispatch(
         router,
         "InitiateAuth",
@@ -269,7 +269,7 @@ async fn access_token(router: &MultiServiceRouter, client_id: &str, username: &s
 
 /// The value `username` holds for `name`, read back through `AdminGetUser`, or
 /// `None` when the user holds none.
-async fn stored_attribute(
+pub(crate) async fn stored_attribute(
     router: &MultiServiceRouter,
     user_pool_id: &str,
     username: &str,
@@ -1182,13 +1182,15 @@ async fn a_submitted_value_earns_the_schema_finding_its_attribute_states() {
 }
 
 #[tokio::test]
-async fn a_required_attribute_is_refused_the_same_way_however_a_request_would_remove_it() {
+async fn a_required_attribute_is_refused_however_a_request_would_remove_it() {
     let router = router();
-    // Taking a required attribute's value away is the same finding as blanking
-    // it: the pool's schema says it must hold one. The three ways a request can
-    // ask for that removal — a blank value through either attribute write, and
-    // the deletion that names the attribute — therefore state the same report
-    // line.
+    // Taking a required attribute's value away is refused whichever way a
+    // request asks for it: the pool's schema says the attribute must hold a
+    // value. The two STAGES that can be asked word their refusal in their own
+    // sentence — a blank value submitted to an attribute write earns that
+    // write's schema-validation report line, and a deletion that names the
+    // attribute is refused as the required attribute it is, by the path the
+    // pool's schema holds that attribute under.
     let user_pool_id = pool(
         &router,
         "required-removal",
@@ -1205,7 +1207,8 @@ async fn a_required_attribute_is_refused_the_same_way_however_a_request_would_re
     let client_id = client(&router, &user_pool_id).await;
     confirmed_user(&router, &user_pool_id, "ada", &[("name", "Ada")]).await;
     let token = access_token(&router, &client_id, "ada").await;
-    let expected = "user.name: Required attribute cannot be deleted.\n";
+    let expected =
+        "Invalid user attributes: name.formatted: The attribute name.formatted is required";
 
     for (case, (status, payload)) in [
         (
@@ -1238,7 +1241,7 @@ async fn a_required_attribute_is_refused_the_same_way_however_a_request_would_re
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
             (400, INVALID_PARAMETER, expected),
-            "case {case:?}: must state the schema finding the blank value earns, got {status} \
+            "case {case:?}: must state the attribute the schema marks required, got {status} \
              with {payload}"
         );
     }

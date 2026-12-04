@@ -59,6 +59,11 @@ const MAX_CSS: usize = 131_072;
 /// (`smithy_query(query="shape",shape="ImageFileType")`); its minimum is 0.
 const MAX_IMAGE_FILE: usize = 131_072;
 
+/// The largest logo the SERVICE takes, which sits inside the modelled maximum:
+/// the classic hosted UI logo is published with a ceiling of 100 KB, so a file
+/// above it is refused however much `ImageFileType` admits.
+const MAX_UI_IMAGE_FILE: usize = 100 * 1024;
+
 /// One emulator with just this service mounted.
 fn router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -338,13 +343,13 @@ fn customization_cases() -> Vec<CustomizationCase> {
             media_type: None,
         },
         CustomizationCase {
-            case: "an image at the modelled length maximum 131072",
+            case: "an image at the service's own ceiling of 100 KB",
             css: None,
             image_file: Some(
                 b"\x89PNG\r\n\x1a\n"
                     .iter()
                     .copied()
-                    .chain((8..MAX_IMAGE_FILE).map(|index| (index % 251) as u8))
+                    .chain((8..MAX_UI_IMAGE_FILE).map(|index| (index % 251) as u8))
                     .collect(),
             ),
             media_type: Some("image/png"),

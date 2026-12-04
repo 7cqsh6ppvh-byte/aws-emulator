@@ -1208,6 +1208,33 @@ impl UserPool {
         self.users.get_mut(&key)
     }
 
+    /// Take the alias value `value` of `name` from every user of this pool other
+    /// than `except_username` that holds it as an ACTIVE alias, as of `now`.
+    ///
+    /// An alias value names ONE user of the pool, so the write that gives the
+    /// value to one user is the write that takes it from the others: an `email`
+    /// or a `phone_number` is its holder's alias while that holder's verified
+    /// flag vouches for the value ([`User::alias_is_active`]), so taking the
+    /// flag away is what takes the alias away. The same move
+    /// [`UserPool::apply_attribute_update`] applies for an attribute write,
+    /// for the verification that confirms a value instead of writing one.
+    ///
+    /// Nothing happens for an attribute that carries no such flag: there is no
+    /// flag to take, so nothing moves.
+    pub fn demote_alias_holders(&mut self, name: &str, value: &str, except_username: &str, now: SystemTime) {
+        let Some(flag) = verified_flag(name) else {
+            return;
+        };
+        for key in self.alias_holder_keys(name, value, except_username) {
+            if let Some(holder) = self.users.get_mut(&key) {
+                holder
+                    .attributes
+                    .insert(flag.to_string(), FLAG_UNCONFIRMED.to_string());
+                holder.user_last_modified_date = now;
+            }
+        }
+    }
+
     /// Write `plan` ([`plan_attribute_update`]) onto this pool as of `now` and
     /// return the delivery of each verification message it sent, or `None` when
     /// the user it applies to is no longer stored.
@@ -1400,6 +1427,22 @@ impl UserPool {
     pub fn attribute_mutable(&self, name: &str) -> bool {
         self.schema_attribute(name)
             .and_then(|entry| entry.mutable)
+            .unwrap_or(false)
+    }
+
+    /// Whether this pool's schema marks `name` a DEVELOPER-ONLY attribute.
+    ///
+    /// `SchemaAttributeType.DeveloperOnlyAttribute` "specifies whether the
+    /// attribute type is developer only. This attribute can only be modified by
+    /// an administrator. Users won't be able to modify this attribute using
+    /// their access token" (this service's model), so the attributes it marks
+    /// are the ones a SELF-SERVICE write may not touch, whatever an app client's
+    /// `WriteAttributes` grants. An attribute the schema does not declare has no
+    /// entry to read, so it is reported as not developer-only and is refused as
+    /// the undeclared attribute it is.
+    pub fn attribute_developer_only(&self, name: &str) -> bool {
+        self.schema_attribute(name)
+            .and_then(|entry| entry.developer_only_attribute)
             .unwrap_or(false)
     }
 

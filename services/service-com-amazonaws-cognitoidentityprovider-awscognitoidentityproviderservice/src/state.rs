@@ -44,6 +44,9 @@ mod risk_exceptions;
 mod users;
 /// A pool's third-party identity providers and its managed login branding.
 mod identity_providers;
+/// What a BRANDING write has to carry: the size the classic hosted UI logo may
+/// be, and the image files and option values a managed login style admits.
+mod branding_validation;
 /// A user's attributes, and the pool schema they are judged against.
 mod attributes;
 /// The column order a pool's user-import CSV template carries.
@@ -142,6 +145,7 @@ pub use domain_name::*;
 pub use domain_routing::*;
 pub use feature_plan::*;
 pub use attributes::*;
+pub use branding_validation::*;
 pub use challenge_dispatch::*;
 pub use client_preconditions::*;
 pub use new_password_challenge::*;
@@ -3618,16 +3622,16 @@ fn schema_attribute_constraints(
     match data_type {
         NUMBER_ATTRIBUTE_DATA_TYPE => (
             Some(NumberAttributeConstraintsType {
-                min_value: min.map(str::to_string),
-                max_value: max.map(str::to_string),
+                min_value: min.map(declared_constraint_bound),
+                max_value: max.map(declared_constraint_bound),
             }),
             None,
         ),
         STRING_ATTRIBUTE_DATA_TYPE => (
             None,
             Some(StringAttributeConstraintsType {
-                min_length: min.map(str::to_string),
-                max_length: max.map(str::to_string),
+                min_length: min.map(declared_constraint_bound),
+                max_length: max.map(declared_constraint_bound),
             }),
         ),
         _ => (None, None),

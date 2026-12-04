@@ -172,6 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // A bound a requested attribute declares is a NUMBER written as text, so
+        // one that names no number declares nothing to bound by and is refused
+        // before the pool is read at all — the same rule `CreateUserPool`
+        // applies to the schema it configures
+        // ([`crate::state::schema_declaration_refusal`]).
+        if let Some(refusal) = crate::state::schema_declaration_refusal(&input.custom_attributes) {
+            return Err(invalid_parameter(refusal));
+        }
         let mut guard = state.lock();
         let pool = guard
             .pool_mut(&input.user_pool_id)
@@ -246,16 +254,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// Amazon Cognito reports a rejected schema attribute as a structured record of
 /// the entity the schema belongs to — a user pool's schema declares the
 /// attributes of its USERS — the attribute as the request named it, and what is
-/// wrong with it. The name is the BARE one, without the `custom:` or `dev:`
-/// prefix Amazon Cognito stores it under (`SchemaAttributeType.Name` in this
-/// service's model), and `data_type` is the `AttributeDataType` the entry
+/// wrong with it. The name is the DECLARED one, without the prefix Amazon
+/// Cognito stores a custom or developer-only attribute under
+/// ([`crate::state::declared_attribute_name`]), and `data_type` is the `AttributeDataType` the entry
 /// carries, in upper case, so the record reads in the same case whichever
 /// casing the request wrote.
 fn attribute_name_not_unique(stored_name: &str, data_type: &str) -> String {
-    let bare_name = stored_name
-        .strip_prefix("custom:")
-        .or_else(|| stored_name.strip_prefix("dev:"))
-        .unwrap_or(stored_name);
+    let bare_name = crate::state::declared_attribute_name(stored_name);
     format!(
         "Entity Type: USER, Message: AttributeName: {bare_name}, DataType: {}, Error: Attribute \
          name is not unique",

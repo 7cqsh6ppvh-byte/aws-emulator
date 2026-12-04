@@ -392,8 +392,8 @@ pub struct AttributeDeletionPlan {
 /// * An attribute the schema declares immutable (`SchemaAttributeType.Mutable`)
 ///   cannot change, and taking its value away changes it; one the schema marks
 ///   required has to keep a value, so neither is one this operation may remove —
-///   the required one reported as the schema finding a blank value submitted for
-///   it earns ([`schema_validation_report`]).
+///   the required one reported as the attribute it is, by the path the schema
+///   holds it under ([`required_attribute_message`]).
 /// * A deleted `email` or `phone_number` leaves its verified flag
 ///   ([`verified_flag`]) vouching for a value the user no longer holds, so the
 ///   flag goes with it.
@@ -431,13 +431,11 @@ pub fn plan_attribute_deletion(
             return Err(non_mutable_attribute_message(&name));
         }
         if pool.attribute_required(&name) {
-            // An attribute the schema marks required keeps a value, and taking it
-            // away is the same finding a blank value submitted for it earns, so
-            // it is reported the same way ([`SchemaValidationFinding::RequiredNotDeletable`]).
-            return Err(schema_validation_report([(
-                name.as_str(),
-                SchemaValidationFinding::RequiredNotDeletable,
-            )]));
+            // An attribute the schema marks required keeps a value, so there is
+            // none for this operation to take away: the DELETION stage states
+            // that in its own sentence ([`required_attribute_message`]), naming
+            // the attribute by the path this service's schema holds it under.
+            return Err(required_attribute_message(&name));
         }
         // Exactly as a blank value submitted to an attribute update takes it.
         if let Some(flag) = verified_flag(&name) {
@@ -474,6 +472,61 @@ pub const INVALID_EMAIL_MESSAGE: &str = "Invalid email address format.";
 /// value it carried nor the account that holds it, so the refusal discloses
 /// nothing about the pool's other users.
 pub const ALIAS_EXISTS_MESSAGE: &str = "User account already exists for the alias.";
+
+/// The message a request that would leave the attribute `name` of a user
+/// without a value is refused with, where the pool's schema marks that
+/// attribute required.
+///
+/// `SchemaAttributeType.Required` "specifies whether a user pool attribute is
+/// required" (this service's model), so such an attribute always holds a value
+/// and a request that would remove it asks for a user the pool's own schema
+/// says is incomplete. Amazon Cognito states the submitted attributes were
+/// invalid and then, per attribute, that the attribute is required: the fixed
+/// text is `Invalid user attributes: `, `: The attribute ` and ` is required`,
+/// and the one variable part is the attribute — named by the path this
+/// service's schema holds it under ([`schema_attribute_path`]) rather than by
+/// the claim name the request wrote.
+///
+/// The same envelope [`crate::state::undetermined_attribute_type_message`]
+/// carries, which is the other finding an attribute DELETION earns.
+pub fn required_attribute_message(name: &str) -> String {
+    let path = schema_attribute_path(name);
+    format!("Invalid user attributes: {path}: The attribute {path} is required")
+}
+
+/// The path this service's schema holds the attribute `name` under, which is
+/// how a per-attribute finding names it.
+///
+/// A pool's standard attributes are the OpenID Connect standard claims, and the
+/// claims whose values the specification gives a STRUCTURE to are held as the
+/// member of that structure they name ([`STRUCTURED_CLAIM_PATHS`]): the `name`
+/// claim's components and the `address` claim's `formatted` member. Every other
+/// attribute — a flat claim and a custom attribute alike — is held under the
+/// name it is declared with, which is then the path.
+#[must_use]
+pub fn schema_attribute_path(name: &str) -> &str {
+    STRUCTURED_CLAIM_PATHS
+        .iter()
+        .find(|(claim, _)| *claim == name)
+        .map_or(name, |(_, path)| *path)
+}
+
+/// The standard attributes this service's schema holds under a STRUCTURED path,
+/// as `(the claim a request writes, the path the schema holds it under)`.
+///
+/// The OpenID Connect standard claims `name`, `given_name`, `family_name` and
+/// `middle_name` are the components of a person's name, and `address` is a claim
+/// "whose value is a JSON structure" with a `formatted` member, so this
+/// service's schema holds each of them as the member of its structure it is:
+/// the components of the name under the name itself, and the postal address
+/// under its formatted form.
+const STRUCTURED_CLAIM_PATHS: [(&str, &str); 5] = [
+    ("name", "name.formatted"),
+    ("given_name", "name.givenName"),
+    ("family_name", "name.familyName"),
+    ("middle_name", "name.middleName"),
+    ("address", "address.formatted"),
+];
 
 /// The ATTRIBUTE whose value is a phone number, and so has a form of its own to
 /// satisfy ([`attribute_value_defect`]).
@@ -546,7 +599,12 @@ pub fn submitted_name_defect<'submitted>(
 /// ([`verified_flag`]), so confirming or unconfirming one needs that value to
 /// exist. Amazon Cognito states it as the value the flag needs and what the flag
 /// does, naming the attribute and nothing the request carried.
-fn verified_flag_needs_a_value_message(attribute: &str) -> Option<String> {
+///
+/// The ONE statement of that refusal for every writer of such a flag: the two
+/// attribute updates that submit one, the pre-sign-up function that asks a
+/// registration's values to be taken as verified, and the verification that
+/// confirms an attribute's own value.
+pub fn verified_flag_needs_a_value_message(attribute: &str) -> Option<String> {
     let (needed, vouched_for) = match attribute {
         EMAIL_ATTRIBUTE => ("Email", "an email"),
         PHONE_NUMBER_ATTRIBUTE => ("Phone number", "a phone number"),
@@ -556,6 +614,28 @@ fn verified_flag_needs_a_value_message(attribute: &str) -> Option<String> {
         "{needed} is required to verify/un-verify {vouched_for}"
     ))
 }
+
+/// The message a verification of an attribute the user holds no value for is
+/// refused with.
+///
+/// A verified flag records whether the value of its own attribute was confirmed
+/// ([`verified_flag`]), so a verification needs that value to exist: there is
+/// nothing for the flag to vouch for where the user holds none, and no code
+/// could make such a verification succeed. Amazon Cognito reports that in one
+/// fixed sentence, which names neither the attribute asked for nor the user.
+pub const VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str = "Cannot verify an attribute that is not set";
+
+/// The message a registration is refused with when the pool's pre-sign-up
+/// function asks for an attribute to be taken as verified that the registration
+/// stores no value for ("autoVerifyEmail" and "autoVerifyPhone" in that
+/// trigger's response).
+///
+/// The same rule as [`VERIFY_UNSET_ATTRIBUTE_MESSAGE`] for the verification the
+/// POOL performs itself, worded for that automatic verification: entirely fixed
+/// text, naming neither the attribute the function asked for nor the account the
+/// registration proposed.
+pub const AUTO_VERIFY_UNSET_ATTRIBUTE_MESSAGE: &str =
+    "Cannot auto verify an attribute that is not set";
 
 /// Why `value` is not a value the attribute `name` can hold, or `None` when the
 /// value has the form that attribute's values take.
@@ -743,8 +823,38 @@ pub const SCHEMA_VALIDATION_PREFIX: &str = "Attributes did not conform to the sc
 const CUSTOM_SCHEMA_PATH: &str = "Custom.User.";
 
 /// The wire prefixes that name a CUSTOM attribute of a pool, each of which
-/// [`CUSTOM_SCHEMA_PATH`] replaces in a schema path.
-const CUSTOM_ATTRIBUTE_PREFIXES: [&str; 2] = ["custom:", "dev:"];
+/// [`CUSTOM_SCHEMA_PATH`] replaces in a schema path, LONGEST first — a
+/// developer-only attribute's prefix ([`DEVELOPER_ONLY_ATTRIBUTE_PREFIX`])
+/// carries the custom one inside it, so the longest match is the prefix the
+/// name actually carries.
+const CUSTOM_ATTRIBUTE_PREFIXES: [&str; 3] =
+    [DEVELOPER_ONLY_ATTRIBUTE_PREFIX, CUSTOM_ATTRIBUTE_PREFIX, "dev:"];
+
+/// The prefix a pool's schema holds a CUSTOM attribute under: "when you add an
+/// attribute with a `Name` value of `MyAttribute`, Amazon Cognito creates the
+/// custom attribute `custom:MyAttribute`" (`SchemaAttributeType.Name`, this
+/// service's model).
+pub const CUSTOM_ATTRIBUTE_PREFIX: &str = "custom:";
+
+/// The prefix a pool's schema holds a DEVELOPER-ONLY attribute under: a
+/// developer-only attribute is a custom attribute of the pool that only an
+/// administrator may write (`SchemaAttributeType.DeveloperOnlyAttribute`), so
+/// Amazon Cognito holds it under the developer namespace of the custom one
+/// ([`CUSTOM_ATTRIBUTE_PREFIX`]) and every read of the schema reports that
+/// name.
+pub const DEVELOPER_ONLY_ATTRIBUTE_PREFIX: &str = "dev:custom:";
+
+/// `name` without the prefix a pool's schema holds a custom or developer-only
+/// attribute under ([`CUSTOM_ATTRIBUTE_PREFIXES`]), which is the name such an
+/// attribute was DECLARED with; a standard attribute carries no such prefix and
+/// is its own declared name.
+#[must_use]
+pub fn declared_attribute_name(name: &str) -> &str {
+    CUSTOM_ATTRIBUTE_PREFIXES
+        .iter()
+        .find_map(|prefix| name.strip_prefix(prefix))
+        .unwrap_or(name)
+}
 
 /// The FORM the values of a `Number` attribute take, as the constraint a value
 /// that is not of that form is refused against states it: an optionally signed
@@ -871,13 +981,11 @@ pub fn stored_boolean(flag: bool) -> &'static str {
 /// than the prefixed name a request writes it by, and a standard attribute under
 /// its own name, which is the name its schema entry is declared with.
 fn schema_path(name: &str) -> String {
-    match CUSTOM_ATTRIBUTE_PREFIXES
-        .iter()
-        .find_map(|prefix| name.strip_prefix(prefix))
-    {
-        Some(declared) => format!("{CUSTOM_SCHEMA_PATH}{declared}"),
-        None => name.to_string(),
+    let declared = declared_attribute_name(name);
+    if declared == name {
+        return name.to_string();
     }
+    format!("{CUSTOM_SCHEMA_PATH}{declared}")
 }
 
 /// The refusal `stage` answers the `submitted` `(attribute, value)` pairs whose
@@ -1660,12 +1768,16 @@ pub fn effective_schema(requested: Option<Vec<SchemaAttributeType>>) -> Vec<Sche
             standard.required = attribute.required.or(standard.required);
             standard.mutable = attribute.mutable.or(standard.mutable);
             if attribute.string_attribute_constraints.is_some() {
-                standard.string_attribute_constraints =
-                    attribute.string_attribute_constraints.clone();
+                standard.string_attribute_constraints = attribute
+                    .string_attribute_constraints
+                    .as_ref()
+                    .map(canonical_string_constraints);
             }
             if attribute.number_attribute_constraints.is_some() {
-                standard.number_attribute_constraints =
-                    attribute.number_attribute_constraints.clone();
+                standard.number_attribute_constraints = attribute
+                    .number_attribute_constraints
+                    .as_ref()
+                    .map(canonical_number_constraints);
             }
             let next = requested_rank.len();
             requested_rank.entry(name).or_insert(next);
@@ -1722,6 +1834,165 @@ pub fn requested_custom_attribute_count(requested: &[SchemaAttributeType]) -> us
         .count()
 }
 
+/// The text a pool's schema STORES for a constraint bound a request declared.
+///
+/// A schema constraint is a NUMBER written as text — `MaxLength` "must be a
+/// number less than or equal to `2^1023`, represented as a string with a length
+/// of 131072 characters or fewer" and `MinLength` is "the minimum length of a
+/// string attribute value" (`StringAttributeConstraintsType` in this service's
+/// model, and its `NumberAttributeConstraintsType` counterparts the same) — so
+/// the stored bound is the number the text names, written without the leading
+/// zeros and the redundant `+` that name no part of it: two spellings of one
+/// bound are one stored bound. Text that names no number at all
+/// ([`numeric_bound_parts`]) is no number to read, so it is stored as it was
+/// declared — and refused before it reaches a pool
+/// ([`schema_declaration_refusal`]).
+#[must_use]
+pub fn declared_constraint_bound(declared: &str) -> String {
+    let Some((sign, whole, fraction)) = numeric_bound_parts(declared) else {
+        return declared.to_string();
+    };
+    let whole = match whole.trim_start_matches('0') {
+        "" => "0",
+        trimmed => trimmed,
+    };
+    match fraction {
+        Some(fraction) => format!("{sign}{whole}.{fraction}"),
+        None => format!("{sign}{whole}"),
+    }
+}
+
+/// The parts of the number `declared` names — `(its sign, its whole digits, its
+/// fraction)` — or `None` where the text names no number at all.
+///
+/// A bound is a decimal number, optionally signed and with a fractional part: a
+/// `Number` attribute's bounds are values of that attribute, so a negative or
+/// fractional one is a bound it may declare. The empty string, blank text and
+/// text that is no number name none. The ONE reading of that form, so the bound
+/// a schema STORES ([`declared_constraint_bound`]) and the bound a write REFUSES
+/// ([`schema_declaration_refusal`]) cannot disagree about which texts are
+/// numbers.
+fn numeric_bound_parts(declared: &str) -> Option<(&str, &str, Option<&str>)> {
+    let text = declared.trim();
+    let (sign, rest) = match text.as_bytes().first() {
+        Some(b'-') => ("-", &text[1..]),
+        Some(b'+') => ("", &text[1..]),
+        _ => ("", text),
+    };
+    let (whole, fraction) = match rest.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (rest, None),
+    };
+    let digits_only = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    // A number needs a digit somewhere, and every character of it has to be one.
+    if whole.is_empty() && fraction.is_none_or(str::is_empty) {
+        return None;
+    }
+    if !digits_only(whole) || fraction.is_some_and(|fraction| !digits_only(fraction)) {
+        return None;
+    }
+    Some((sign, whole, fraction))
+}
+
+/// `constraints` with each declared length bound stored as the number it names
+/// ([`declared_constraint_bound`]).
+pub fn canonical_string_constraints(
+    constraints: &StringAttributeConstraintsType,
+) -> StringAttributeConstraintsType {
+    StringAttributeConstraintsType {
+        min_length: constraints
+            .min_length
+            .as_deref()
+            .map(declared_constraint_bound),
+        max_length: constraints
+            .max_length
+            .as_deref()
+            .map(declared_constraint_bound),
+    }
+}
+
+/// `constraints` with each declared numeric bound stored as the number it names
+/// ([`declared_constraint_bound`]).
+pub fn canonical_number_constraints(
+    constraints: &NumberAttributeConstraintsType,
+) -> NumberAttributeConstraintsType {
+    NumberAttributeConstraintsType {
+        min_value: constraints
+            .min_value
+            .as_deref()
+            .map(declared_constraint_bound),
+        max_value: constraints
+            .max_value
+            .as_deref()
+            .map(declared_constraint_bound),
+    }
+}
+
+/// The refusal a requested `Schema` earns for a constraint bound that names no
+/// number, or `None` where every bound it declares does.
+///
+/// A schema constraint is a NUMBER written as text ([`declared_constraint_bound`]),
+/// so text that names none — the empty string among it — declares no bound at
+/// all and is refused rather than stored: a pool whose schema carried it would
+/// report a constraint that bounds nothing. Judged over the constraints
+/// structure of each attribute's OWN data type, which is the one a pool stores
+/// for it ([`schema_attribute_constraints`]), and over the bounds the request
+/// actually carries: an attribute that declares none is bounded by the service's
+/// own ceiling alone.
+///
+/// The ONE statement of that rule for the operations that write a pool's schema:
+/// the create that configures it and the add that grows it.
+pub fn schema_declaration_refusal(requested: &[SchemaAttributeType]) -> Option<String> {
+    requested.iter().find_map(|attribute| {
+        let name = attribute.name.as_deref().unwrap_or_default();
+        let data_type = attribute
+            .attribute_data_type
+            .as_deref()
+            .unwrap_or(DEFAULT_ATTRIBUTE_DATA_TYPE);
+        let declared: [(&str, Option<&str>); 2] = match data_type {
+            NUMBER_ATTRIBUTE_DATA_TYPE => {
+                let constraints = attribute.number_attribute_constraints.as_ref();
+                [
+                    (
+                        "MinValue",
+                        constraints.and_then(|held| held.min_value.as_deref()),
+                    ),
+                    (
+                        "MaxValue",
+                        constraints.and_then(|held| held.max_value.as_deref()),
+                    ),
+                ]
+            }
+            _ => {
+                let constraints = attribute.string_attribute_constraints.as_ref();
+                [
+                    (
+                        "MinLength",
+                        constraints.and_then(|held| held.min_length.as_deref()),
+                    ),
+                    (
+                        "MaxLength",
+                        constraints.and_then(|held| held.max_length.as_deref()),
+                    ),
+                ]
+            }
+        };
+        declared
+            .into_iter()
+            .filter_map(|(member, bound)| bound.map(|bound| (member, bound)))
+            .find(|(_, bound)| !names_a_number(bound))
+            .map(|(member, _)| {
+                format!("Invalid schema attribute {name}: {member} must be a number")
+            })
+    })
+}
+
+/// Whether `declared` names a number, which is what a schema constraint bound is
+/// ([`numeric_bound_parts`]).
+fn names_a_number(declared: &str) -> bool {
+    numeric_bound_parts(declared).is_some()
+}
+
 /// The `AttributeDataType` a requested custom attribute that names none is
 /// stored with: `SchemaAttributeType.AttributeDataType` is "the data type of the
 /// attribute" and `String` is the one every unqualified custom attribute reads
@@ -1734,11 +2005,12 @@ pub const DEFAULT_ATTRIBUTE_DATA_TYPE: &str = "String";
 ///
 /// Its stored name is the requested name under the prefix Amazon Cognito gives
 /// it: "When you add an attribute with a `Name` value of `MyAttribute`, Amazon
-/// Cognito creates the custom attribute `custom:MyAttribute`. When
-/// `DeveloperOnlyAttribute` is `true`, Amazon Cognito creates your attribute as
-/// `dev:MyAttribute`" (`SchemaAttributeType.Name`, this service's model). A name
-/// that already carries one of those prefixes is stored as it is, so a schema
-/// read and a re-add agree on the stored name.
+/// Cognito creates the custom attribute `custom:MyAttribute`"
+/// ([`CUSTOM_ATTRIBUTE_PREFIX`]), and a developer-only attribute is held under
+/// the developer namespace of that one
+/// ([`DEVELOPER_ONLY_ATTRIBUTE_PREFIX`]). A name that already carries one of
+/// those prefixes is stored as it is, so a schema read and a re-add agree on the
+/// stored name.
 ///
 /// `None` when the request names no attribute: an entry with no name could never
 /// be found again. `CustomAttributeNameType` has a minimum length of 1, so only
@@ -1751,8 +2023,15 @@ pub fn custom_schema_attribute(
         return None;
     }
     let developer_only = requested.developer_only_attribute.unwrap_or(false);
-    let prefix = if developer_only { "dev:" } else { "custom:" };
-    let stored_name = if name.starts_with("custom:") || name.starts_with("dev:") {
+    let prefix = if developer_only {
+        DEVELOPER_ONLY_ATTRIBUTE_PREFIX
+    } else {
+        CUSTOM_ATTRIBUTE_PREFIX
+    };
+    let stored_name = if CUSTOM_ATTRIBUTE_PREFIXES
+        .iter()
+        .any(|carried| name.starts_with(carried))
+    {
         name
     } else {
         format!("{prefix}{name}")

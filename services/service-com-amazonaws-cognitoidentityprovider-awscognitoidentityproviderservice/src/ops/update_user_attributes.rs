@@ -299,6 +299,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE,
                     ));
                 }
+                // A developer-only attribute is an administrator's to write
+                // whatever the app client grants: it "can only be modified by an
+                // administrator. Users won't be able to modify this attribute
+                // using their access token"
+                // (`SchemaAttributeType.DeveloperOnlyAttribute` in this
+                // service's model), and this update is made WITH such a token,
+                // so a request that names one is refused as the unauthorized
+                // write it is
+                // ([`crate::state::UserPool::attribute_developer_only`]).
+                if input
+                    .user_attributes
+                    .iter()
+                    .any(|attribute| pool.attribute_developer_only(&attribute.name))
+                {
+                    return Err(not_authorized(
+                        crate::state::UNAUTHORIZED_ATTRIBUTE_WRITE_MESSAGE,
+                    ));
+                }
                 crate::state::plan_attribute_update(
                     pool,
                     user,

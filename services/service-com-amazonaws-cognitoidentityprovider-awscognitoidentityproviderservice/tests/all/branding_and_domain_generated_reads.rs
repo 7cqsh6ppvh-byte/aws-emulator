@@ -34,7 +34,7 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::managed_login_branding::{
-    asset, call, client, ok, pool, router, CATEGORIES, COLOR_MODES, EXTENSIONS,
+    asset, call, client, extension_for, ok, pool, router, CATEGORIES, COLOR_MODES, EXTENSIONS,
 };
 
 /// How long a wait for a domain to reach `ACTIVE` may take before this suite calls
@@ -222,9 +222,9 @@ async fn every_read_of_a_style_reports_the_image_files_it_holds() {
                 "Assets": CATEGORIES
                     .iter()
                     .flat_map(|category| {
-                        COLOR_MODES
-                            .iter()
-                            .map(move |mode| asset(category, mode, EXTENSIONS[2], b"bytes", None))
+                        COLOR_MODES.iter().map(move |mode| {
+                            asset(category, mode, extension_for(category, EXTENSIONS[2]), b"bytes", None)
+                        })
                     })
                     .take(MAX_ASSETS)
                     .collect::<Vec<Value>>(),
@@ -237,7 +237,15 @@ async fn every_read_of_a_style_reports_the_image_files_it_holds() {
             create: json!({
                 "Assets": CATEGORIES
                     .iter()
-                    .map(|category| asset(category, COLOR_MODES[2], EXTENSIONS[2], b"bytes", None))
+                    .map(|category| {
+                        asset(
+                            category,
+                            COLOR_MODES[2],
+                            extension_for(category, EXTENSIONS[2]),
+                            b"bytes",
+                            None,
+                        )
+                    })
                     .collect::<Vec<Value>>(),
             }),
             expected_files: CATEGORIES.len(),

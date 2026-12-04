@@ -472,14 +472,16 @@ async fn an_added_client_secret_is_stored_and_authenticates_the_app_client() {
             "case {case:?}: a value the app client does not hold authorizes no grant"
         );
 
-        // `UserPoolClientType.ClientSecret` is "the app client secret": the one the client
-        // already had, and the added one for a client that had none.
+        // `UserPoolClientType.ClientSecret` is "the app client secret": the one the app
+        // client was CREATED with, which an add leaves alone — a client created with none
+        // reports none, whatever is added to it, and its secrets are read through
+        // `ListUserPoolClientSecrets`.
         let read_back = described(&router, case, &fixture).await;
-        let expected = fixture.created_secret.clone().unwrap_or(added.clone());
         assert_eq!(
             read_back.get("ClientSecret").and_then(Value::as_str),
-            Some(expected.as_str()),
-            "case {case:?}: DescribeUserPoolClient must render {expected:?}, got {:?}",
+            fixture.created_secret.as_deref(),
+            "case {case:?}: DescribeUserPoolClient must render {:?}, got {:?}",
+            fixture.created_secret,
             read_back.get("ClientSecret")
         );
     }

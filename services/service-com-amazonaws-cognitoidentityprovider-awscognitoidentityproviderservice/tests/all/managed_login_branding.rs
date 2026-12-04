@@ -193,6 +193,20 @@ pub(crate) fn asset(
     Value::Object(entry)
 }
 
+/// The file type an asset for `category` carries: the type the category itself
+/// NAMES where its role is served in one — a browser fetches a site's
+/// `favicon.ico` as an ICO file and its SVG favicon as an SVG one, which is why
+/// `AssetCategoryType` carries the two as separate categories — else
+/// `otherwise`, artwork the page scales being served in any of the file types
+/// `AssetExtensionType` admits.
+pub(crate) fn extension_for(category: &str, otherwise: &'static str) -> &'static str {
+    match category {
+        "FAVICON_ICO" => "ICO",
+        "FAVICON_SVG" => "SVG",
+        _ => otherwise,
+    }
+}
+
 /// The bytes a rendered asset carries, decoded from its base64 `Bytes` member;
 /// an asset that reports no `Bytes` carries none.
 pub(crate) fn asset_bytes(rendered: &Value) -> Vec<u8> {
@@ -369,7 +383,7 @@ fn branding_cases() -> Vec<BrandingCase> {
                     asset(
                         category,
                         color_mode,
-                        EXTENSIONS[index % EXTENSIONS.len()],
+                        extension_for(category, EXTENSIONS[index % EXTENSIONS.len()]),
                         format!("asset-{index}").as_bytes(),
                         Some(&format!("asset-{index}")),
                     )
