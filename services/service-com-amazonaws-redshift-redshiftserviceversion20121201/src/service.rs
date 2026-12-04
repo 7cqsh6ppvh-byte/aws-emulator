@@ -55,7 +55,16 @@
 //! floating-point member are served behind the renderer that writes one as AWS does
 //! ([`decimal_floats`]), for the same reason: the rule belongs in the framework's XML
 //! writer, which is read-only here.
+//!
+//! And it is where the AUTHORIZATION decision AWS takes in front of a service is taken
+//! ([`authorization`]): whether the caller may perform the action at all is a fact of the
+//! credential the request presented rather than of the input any one operation reads, so it
+//! is decided once for every request this front door serves, ahead of the handler, and a
+//! request the IAM policies in force do not permit is refused HTTP 403 `AccessDenied`
+//! without reading or changing anything — and without disclosing whether the resource it
+//! named exists.
 
+pub mod authorization;
 pub mod decimal_floats;
 pub mod query_error_envelope;
 pub mod stated_enum_value_sets;
@@ -127,7 +136,7 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: RedshiftDefinition<Eng>,
     /// The envelope wrapper every routable request is served through. Held in a field,
     /// built once, because `override_operation` hands back a reference to it.
-    envelope: RequestIdEnvelopeOperation,
+    envelope: RequestIdEnvelopeOperation<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {

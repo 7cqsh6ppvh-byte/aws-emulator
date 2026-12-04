@@ -43,6 +43,16 @@ const TRUST_POLICY: &str = concat!(
     r#""Principal":{"AWS":"arn:aws:iam::000000000000:root"},"Action":"sts:AssumeRole"}]}"#
 );
 
+/// The identity-based grant every caller this fixture mints carries, because this
+/// control plane authorizes a request at the IAM layer before it serves it
+/// (`crate::request_authorization`): an identity holding no policy for the action
+/// is refused `AccessDenied`, so a row about WHICH database user a served call maps
+/// the caller to has to be allowed to make that call in the first place.
+const GET_CREDENTIALS_GRANT: &str = concat!(
+    r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","#,
+    r#""Action":"redshift:GetClusterCredentialsWithIAM","Resource":"*"}]}"#
+);
+
 /// One caller the rule is asserted for.
 struct Row {
     case: &'static str,
@@ -113,6 +123,19 @@ async fn iam_user_key(emulator: &Emulator, case: &str, user_name: &str, path: &s
         &[("UserName", user_name), ("Path", path)],
     )
     .await;
+    setup(
+        emulator,
+        case,
+        "iam",
+        "2010-05-08",
+        "PutUserPolicy",
+        &[
+            ("UserName", user_name),
+            ("PolicyName", "get-credentials"),
+            ("PolicyDocument", GET_CREDENTIALS_GRANT),
+        ],
+    )
+    .await;
     let minted = setup(
         emulator,
         case,
@@ -146,6 +169,21 @@ async fn assumed_role_key(
     )
     .await;
     let role_arn = member(case, &created, "Arn");
+    // The permissions in force on a session are the ROLE's, so the grant goes on
+    // the role rather than on the session.
+    setup(
+        emulator,
+        case,
+        "iam",
+        "2010-05-08",
+        "PutRolePolicy",
+        &[
+            ("RoleName", role_name),
+            ("PolicyName", "get-credentials"),
+            ("PolicyDocument", GET_CREDENTIALS_GRANT),
+        ],
+    )
+    .await;
     let assumed = setup(
         emulator,
         case,

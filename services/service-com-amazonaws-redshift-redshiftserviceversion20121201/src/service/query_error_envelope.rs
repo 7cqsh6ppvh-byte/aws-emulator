@@ -203,25 +203,36 @@ fn modeled_operation<'s>(
 /// [`ErasedOperation::run`]. So the framework still owns the whole
 /// deserialize → validate → handle → serialize sequence (and every status, code and
 /// message it answers with), and this wrapper owns one element of the envelope.
-pub struct RequestIdEnvelopeOperation {
+///
+/// It is also where the AUTHORIZATION decision AWS takes in FRONT of a service is taken
+/// ([`crate::service::authorization::refusal`]): whether the caller may perform the action at
+/// all is a fact of the credential the request presented rather than of the input any one
+/// operation reads, so it is decided once here for every request this front door serves,
+/// ahead of the handler and ahead of any resolution of the resource the request named. The
+/// engine it holds is what that gate reads the IAM and session stores through.
+pub struct RequestIdEnvelopeOperation<Eng: Send + Sync + 'static> {
     /// The operations this service serves behind the decimal renderer, built once from
     /// the shared engine ([`crate::service::decimal_floats::table`]). A PARTIAL table:
     /// every other request is served by the operation the service's own routing table
     /// names.
     decimal_floats: OperationRoutingTable,
+    /// The shared engine, which the authorization gate above reads the account's identities
+    /// and their policies through. It writes nothing.
+    engine: std::sync::Arc<Eng>,
 }
 
-impl RequestIdEnvelopeOperation {
+impl<Eng: Send + Sync + 'static> RequestIdEnvelopeOperation<Eng> {
     /// Build the wrapper over the shared engine, which the wrapped operations are
     /// constructed from.
-    pub fn new<Eng: Send + Sync + 'static>(engine: &std::sync::Arc<Eng>) -> Self {
+    pub fn new(engine: &std::sync::Arc<Eng>) -> Self {
         Self {
             decimal_floats: crate::service::decimal_floats::table(engine),
+            engine: std::sync::Arc::clone(engine),
         }
     }
 }
 
-impl ErasedOperation for RequestIdEnvelopeOperation {
+impl<Eng: Send + Sync + 'static> ErasedOperation for RequestIdEnvelopeOperation<Eng> {
     fn run<'r>(
         &'r self,
         svc: &'r dyn Service,
@@ -229,6 +240,16 @@ impl ErasedOperation for RequestIdEnvelopeOperation {
         ctx: &'r OperationContext<'r>,
     ) -> BoxFuture<'r, RtResponse> {
         Box::pin(async move {
+            // IAM's decision, taken in front of everything else: a caller the policies in
+            // force do not permit to perform the action is refused 403 before any handler
+            // resolves the resource it named, so the call reads nothing, changes nothing and
+            // discloses nothing about whether that resource exists. The refusal already
+            // carries the envelope's `<RequestId>`.
+            if let Some(resp) =
+                crate::service::authorization::refusal(&*self.engine, svc, req, ctx)
+            {
+                return resp;
+            }
             match modeled_operation(&self.decimal_floats, svc, req) {
                 Some(op) => with_request_id(op.run(svc, req, ctx).await),
                 // Unreachable through `Service::override_operation`, which claims a
