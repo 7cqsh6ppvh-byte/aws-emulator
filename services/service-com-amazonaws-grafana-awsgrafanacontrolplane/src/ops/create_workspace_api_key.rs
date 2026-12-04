@@ -226,13 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // A workspace whose deletion has already been accepted is on its way out of
-        // the store, so a key minted onto it is one no later caller can read back:
-        // the inconsistent state during a deletion `ConflictException` is modelled
-        // for. Taken before anything is written and before the key's own checks,
-        // because the workspace being torn down is a fact about the resource the
-        // request addresses rather than about the key it names.
-        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+        // A key is a change TO that workspace, so a workspace whose previous accepted
+        // change is still in flight — a deletion that is tearing the record down, or
+        // any other change the clock still owes it a further change out of — refuses
+        // it rather than minting onto a record no later caller can read back: that is
+        // the inconsistent state `ConflictException` is modelled for, read through the
+        // one shared reading of it. Taken before anything is written and before the
+        // key's own checks, because the workspace's state is a fact about the resource
+        // the request addresses rather than about the key it names, and so no refused
+        // call mints a credential either.
+        if let Some(conflict) = crate::state::workspace_in_flight(workspace) {
             return Err(CreateWorkspaceApiKeyErrorModeled::ConflictException(conflict).into());
         }
 

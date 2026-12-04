@@ -849,30 +849,14 @@ async fn a_service_account_token_authenticates_and_records_its_use() {
 #[tokio::test]
 async fn the_endpoint_answers_only_for_a_live_active_workspace() {
     let emulator = emulator();
-    let created = control(
-        &emulator,
-        "POST",
-        "/workspaces",
-        EMULATOR_HOST,
-        Some(json!({
-            "accountAccessType": "CURRENT_ACCOUNT",
-            "permissionType": "SERVICE_MANAGED",
-            "authenticationProviders": ["SAML"],
-        })),
-    )
-    .await;
-    let id = created.body["workspace"]["id"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
-    let endpoint = created.body["workspace"]["endpoint"]
-        .as_str()
-        .unwrap_or_default()
-        .to_string();
+    let (id, endpoint) = active_workspace(&emulator, EMULATOR_HOST, Some("live"), None).await;
+    // A key is a change to the workspace, so it is minted once the workspace has settled —
+    // while its create is in flight the mint is refused as a conflict.
     let key = api_key(&emulator, EMULATOR_HOST, &id, "early", "ADMIN", 3_600).await;
 
     // A workspace announces its endpoint while it is still CREATING; its Grafana
-    // server is not serving there yet.
+    // server is not serving there yet. The status is pinned rather than raced for.
+    pin_status(&emulator, &id, "CREATING");
     let early = native(&emulator, &endpoint, "/api/org", Some(&bearer(&key))).await;
     assert_eq!(
         early.status, 503,
@@ -880,8 +864,9 @@ async fn the_endpoint_answers_only_for_a_live_active_workspace() {
         early.status, early.body
     );
 
-    // The transition to ACTIVE is owed by the clock: look again until the Grafana API
-    // is serving there.
+    // The transition to ACTIVE is owed by the clock: released, it falls due, and the
+    // Grafana API serves there from then on.
+    release_pinned_status(&emulator, &id);
     let serving = await_native_status(
         &emulator,
         &endpoint,
@@ -1152,6 +1137,21 @@ fn pin_status(emulator: &Emulator, id: &str, status: &str) {
             OwedChange::Status(WORKSPACE_ACTIVE.to_string())
         },
     });
+}
+
+/// Release what [`pin_status`] held: the change the clock owes the workspace falls due from
+/// now on, so the next read materialises it.
+fn release_pinned_status(emulator: &Emulator, id: &str) {
+    let service_state =
+        state::service_state(&*emulator.engine).expect("the workspace store is mounted");
+    let mut store = service_state.lock();
+    let workspace = store
+        .workspaces
+        .get_mut(id)
+        .unwrap_or_else(|| panic!("workspace {id} must have been created by this case"));
+    if let Some(pending) = workspace.pending.as_mut() {
+        pending.due = SystemTime::now();
+    }
 }
 
 /// A request to a workspace's Grafana HTTP API that presents no bearer credential is

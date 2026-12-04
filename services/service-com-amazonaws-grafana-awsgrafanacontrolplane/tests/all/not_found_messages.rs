@@ -19,6 +19,7 @@
 //! its workspace refusal already carry.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -29,6 +30,11 @@ use smithy_server_runtime::MultiServiceRouter;
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
      Credential=AKIDEXAMPLE/20260101/eu-west-1/grafana/aws4_request, \
      SignedHeaders=host, Signature=abc";
+
+/// How long a case waits for a status the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The bounds of `ApiKeyName`. Source: `smithy_query(query="operation",
 /// operation="DeleteWorkspaceApiKey")` — `keyName` carries `@length(min: 1, max: 100)`.
@@ -109,10 +115,35 @@ async fn workspace(router: &MultiServiceRouter) -> String {
         "the workspace this case needs must be created, got {} with {:?}",
         created.status, created.body
     );
-    created.body["workspace"]["id"]
+    let id = created.body["workspace"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("CreateWorkspace must report an id: {:?}", created.body))
-        .to_string()
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — a
+    // key or a service account on it is one — is refused as a conflict until the clock
+    // settles it, exactly as a client acting right after a create has to wait.
+    await_active(router, &id).await;
+    id
+}
+
+/// Look again at the workspace `id` until it reports `ACTIVE`, or the deadline passes: the
+/// wait for the status the clock owes a new workspace, with nothing asserted about how long
+/// it took.
+async fn await_active(router: &MultiServiceRouter, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some("ACTIVE") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached ACTIVE, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Assert one refusal: the modelled status and code, the exact sentence, and that the

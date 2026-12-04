@@ -38,6 +38,21 @@
 //! several request bodies for the one this rule was found on), and — for the delete
 //! lifecycle — every workspace operation that reads or changes the record.
 
+/// Rule 2 for the operations that change a resource LIVING ON a workspace — the three
+/// sub-resource creates, the three sub-resource deletes and `UpdateWorkspaceAuthentication`
+/// — over every in-flight status.
+///
+/// It is a CHILD module of this suite rather than a suite of its own because this crate
+/// still declares each suite by hand in `tests/all.rs`, which a fix may not edit; a module
+/// declared from a declared suite needs no entry there, and keeps the same place once the
+/// crate adopts the `automod` layout.
+///
+/// The `#[path]` is what points it into `workspace_mutation_gating/`: this suite is itself
+/// declared with a `#[path]` from `tests/all.rs`, so a bare `mod` would be looked up beside
+/// it.
+#[path = "workspace_mutation_gating/subresource_conflict_gating.rs"]
+mod subresource_conflict_gating;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 

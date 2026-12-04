@@ -21,6 +21,7 @@
 //! client branches on the code, so the code is what each row asserts.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -57,6 +58,11 @@ const SSO_ID_MAX_LEN: usize = 47;
 const TAG_KEY_MAX_LEN: usize = 128;
 /// `AssociateLicense$grafanaToken` targets `GrafanaToken`: `@length(min: 1, max: 36)`.
 const GRAFANA_TOKEN_MAX_LEN: usize = 36;
+
+/// How long a case waits for a status the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// `AssociateLicense$grafanaToken`'s own header name, and `LicenseType`'s value set.
 const GRAFANA_TOKEN_HEADER: &str = "Grafana-Token";
 const LICENSE_TYPE: &str = "ENTERPRISE";
@@ -154,6 +160,10 @@ async fn workspace_with_account(router: &MultiServiceRouter) -> (String, String)
         .as_str()
         .expect("CreateWorkspace answers an id")
         .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — a
+    // service account on it is one — is refused as a conflict until the clock settles it,
+    // exactly as a client acting right after a create has to wait.
+    await_active(router, &id).await;
 
     let account = call(
         router,
@@ -172,6 +182,26 @@ async fn workspace_with_account(router: &MultiServiceRouter) -> (String, String)
         .expect("CreateWorkspaceServiceAccount answers an id")
         .to_string();
     (id, account_id)
+}
+
+/// Look again at the workspace `id` until it reports `ACTIVE`, or the deadline passes: the
+/// wait for the status the clock owes a new workspace, with nothing asserted about how long
+/// it took.
+async fn await_active(router: &MultiServiceRouter, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some("ACTIVE") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached ACTIVE, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// A value in the request BODY outside a bound the model declares is refused with

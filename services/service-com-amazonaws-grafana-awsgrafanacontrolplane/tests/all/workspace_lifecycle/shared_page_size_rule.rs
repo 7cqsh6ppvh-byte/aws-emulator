@@ -25,6 +25,7 @@
 //! crate adopts the `automod` layout.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -53,6 +54,11 @@ const MAX_RESULTS_CEILING: i32 = 100;
 /// `smithy_query(query="operation", operation="CreateWorkspaceServiceAccountToken")` —
 /// `secondsToLive: {range: {min: 1, max: 2592000}}`.
 const SECONDS_TO_LIVE: i64 = 2_592_000;
+
+/// How long a case waits for a status the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// One emulator: a router carrying only this service, over one shared engine.
 fn emulator() -> MultiServiceRouter {
@@ -117,10 +123,35 @@ async fn create_workspace(router: &MultiServiceRouter, permission_type: &str) ->
         "the workspace this case needs must be created, got {} with {:?}",
         created.status, created.body
     );
-    created.body["workspace"]["id"]
+    let id = created.body["workspace"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("CreateWorkspace must answer an id, got {:?}", created.body))
-        .to_string()
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — the
+    // records a listing is hung off are changes to it — is refused as a conflict until the
+    // clock settles it.
+    await_active(router, &id).await;
+    id
+}
+
+/// Look again at the workspace `id` until it reports `ACTIVE`, or the deadline passes: the
+/// wait for the status the clock owes a new workspace, with nothing asserted about how long
+/// it took.
+async fn await_active(router: &MultiServiceRouter, id: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(router, "GET", &format!("/workspaces/{id}"), None).await;
+        if described.body["workspace"]["status"].as_str() == Some("ACTIVE") {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached ACTIVE, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// A service account on `workspace_id`. Answers its id.

@@ -17,6 +17,7 @@
 //! stored.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -33,6 +34,11 @@ const AUTHENTICATION_PROVIDER_TYPES: [&str; 2] = ["AWS_SSO", "SAML"];
 /// ("SAML on an AMG workspace is enabled and has been configured") and `NOT_CONFIGURED`
 /// ("enabled but has not been configured").
 const SAML_CONFIGURATION_STATUSES: [&str; 2] = ["CONFIGURED", "NOT_CONFIGURED"];
+
+/// How long a case waits for a status the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// A SigV4 credential scope naming this service; it is what routes a request here.
 const SIGNED_FOR_EU_WEST_1: &str = "AWS4-HMAC-SHA256 \
@@ -113,10 +119,35 @@ async fn create_with(router: &MultiServiceRouter, providers: &[&str]) -> String 
         "CreateWorkspace with providers {providers:?} must answer 202, got {} with {:?}",
         answer.status, answer.body
     );
-    answer.body["workspace"]["id"]
+    let id = answer.body["workspace"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("CreateWorkspace must answer an id: {:?}", answer.body))
-        .to_string()
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — an
+    // authentication update is one — is refused as a conflict until the clock settles it,
+    // exactly as a client acting right after a create has to wait.
+    await_active(router, &id).await;
+    id
+}
+
+/// Look again at the workspace `id` until it reports `ACTIVE`, or the deadline passes: the
+/// wait for the status the clock owes a new workspace, with nothing asserted about how long
+/// it took.
+async fn await_active(router: &MultiServiceRouter, id: &str) {
+    let deadline = Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = describe_workspace(router, id).await;
+        if described.body["workspace"]["status"].as_str() == Some("ACTIVE") {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "workspace {id} never reached ACTIVE, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 async fn describe_authentication(router: &MultiServiceRouter, id: &str) -> Answer {

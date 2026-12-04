@@ -227,12 +227,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
-        // A workspace whose deletion has already been accepted is on its way out of
-        // the store, so an account minted onto it is one no later caller can read
-        // back: the inconsistent state during a deletion `ConflictException` is
-        // modelled for. Taken after the request's own validation and before anything
-        // is written.
-        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+        // A service account is a change TO that workspace, so a workspace whose previous
+        // accepted change is still in flight — a deletion tearing the record down, or any
+        // other change the clock still owes it a further change out of — refuses it
+        // rather than writing onto a record no later caller can read back: the
+        // inconsistent state `ConflictException` is modelled for, read through the one
+        // shared reading of it. Taken after the request's own validation and before
+        // anything about the account is read or written.
+        if let Some(conflict) = crate::state::workspace_in_flight(workspace) {
             return Err(
                 CreateWorkspaceServiceAccountErrorModeled::ConflictException(conflict).into(),
             );

@@ -1300,53 +1300,30 @@ pub fn service_account_name_taken(
 /// `ConflictException` documents "A resource was in an inconsistent state during
 /// an update or a deletion", which is exactly what a workspace is between the
 /// `202` that started a change and the status the clock owes it
-/// ([`IN_FLIGHT_WORKSPACE_STATUSES`]). The message names the status the
-/// workspace is in, because that is the part of the answer that tells the caller
-/// what it is waiting for; the status is read off the stored record.
-pub fn workspace_in_flight(workspace: &Workspace) -> Option<ConflictException> {
-    IN_FLIGHT_WORKSPACE_STATUSES
-        .contains(&workspace.status.as_str())
-        .then(|| workspace_status_conflict(workspace))
-}
-
-/// The modelled `ConflictException` for a workspace whose DELETION has already
-/// been accepted, or `None` for one no accepted deletion is tearing down.
-///
-/// A workspace between the `202` that accepted its deletion and the removal the
-/// clock owes the store is "in an inconsistent state during ... a deletion", the
-/// state `ConflictException` is modelled for, and it is on its way out of the
-/// store: a change written to it is a change no later caller can ever read back,
-/// which is why every operation that WRITES to such a record refuses instead of
-/// storing one. It is the part of [`workspace_in_flight`] that holds for a writer
-/// the model gives no `202`: a change such a writer accepts on a settled
-/// workspace — one still coming up or carrying another change included — is
-/// readable from the moment it answers, so only the accepted deletion is in its
-/// way.
+/// ([`IN_FLIGHT_WORKSPACE_STATUSES`]). This is the service's ONE reading of that
+/// state, shared by every operation that changes a workspace or a resource living
+/// on it and is given the error, so no two of them can refuse the same workspace
+/// in two different ways — the accepted DELETION, after which the id names
+/// nothing and a change written to the record is one no later caller can read
+/// back, is one of the statuses it covers rather than a second reading.
 ///
 /// Reads are unaffected: the record is still there, and still reported, until the
 /// removal falls due.
-pub fn workspace_deletion_accepted(workspace: &Workspace) -> Option<ConflictException> {
-    workspace
-        .deletion_in_flight()
-        .then(|| workspace_status_conflict(workspace))
-}
-
-/// The `ConflictException` payload a workspace in the way of a change is refused
-/// with: the status it is in, which is the part of the answer that tells the
-/// caller what it is waiting for, read off the stored record.
 ///
-/// Shared by [`workspace_in_flight`] and [`workspace_deletion_accepted`] so the
-/// two readings of that state can never refuse the same workspace in two
-/// different ways.
-fn workspace_status_conflict(workspace: &Workspace) -> ConflictException {
-    ConflictException {
-        message: format!(
-            "Workspace operation failed. Workspace is currently in the {} state.",
-            workspace.status
-        ),
-        resource_id: workspace.id.clone(),
-        resource_type: WORKSPACE_RESOURCE_TYPE.to_string(),
-    }
+/// The message names the status the workspace is in, because that is the part of
+/// the answer that tells the caller what it is waiting for; the status is read off
+/// the stored record.
+pub fn workspace_in_flight(workspace: &Workspace) -> Option<ConflictException> {
+    IN_FLIGHT_WORKSPACE_STATUSES
+        .contains(&workspace.status.as_str())
+        .then(|| ConflictException {
+            message: format!(
+                "Workspace operation failed. Workspace is currently in the {} state.",
+                workspace.status
+            ),
+            resource_id: workspace.id.clone(),
+            resource_type: WORKSPACE_RESOURCE_TYPE.to_string(),
+        })
 }
 
 /// The modelled `ServiceQuotaExceededException` for a request that would take a

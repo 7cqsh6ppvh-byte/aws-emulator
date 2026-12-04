@@ -122,10 +122,15 @@ async fn workspace_on(emulator: &Emulator, version: Option<&str>) -> String {
         "the workspace this case needs must be created, got {} with {:?}",
         created.status, created.body
     );
-    created.body["workspace"]["id"]
+    let id = created.body["workspace"]["id"]
         .as_str()
         .expect("CreateWorkspace answers an id")
-        .to_string()
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it —
+    // a service account is one — is refused as a conflict until the clock settles it.
+    // A client minting accounts right after a create has to wait for that too.
+    await_status(emulator, &id, "ACTIVE").await;
+    id
 }
 
 async fn workspace(emulator: &Emulator) -> String {

@@ -159,16 +159,20 @@ async fn workspace(emulator: &Emulator) -> (String, String) {
         created.status, created.body
     );
     let workspace = &created.body["workspace"];
-    (
-        workspace["id"]
-            .as_str()
-            .expect("CreateWorkspace answers an id")
-            .to_string(),
-        workspace["endpoint"]
-            .as_str()
-            .expect("CreateWorkspace answers an endpoint")
-            .to_string(),
-    )
+    let id = workspace["id"]
+        .as_str()
+        .expect("CreateWorkspace answers an id")
+        .to_string();
+    let endpoint = workspace["endpoint"]
+        .as_str()
+        .expect("CreateWorkspace answers an endpoint")
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — a
+    // service account and its tokens are changes to the workspace — is refused as a
+    // conflict until the clock settles it, exactly as a client acting right after a create
+    // has to wait.
+    await_active(emulator, &id).await;
+    (id, endpoint)
 }
 
 /// A service account named `name` on `workspace_id`, as `role`.

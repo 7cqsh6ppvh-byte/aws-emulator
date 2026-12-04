@@ -20,7 +20,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::state::{
     service_state, ServiceAccountToken, SERVICE_ACCOUNT_TOKEN_PAGE_LIMIT,
-    SERVICE_ACCOUNT_TOKEN_QUOTA,
+    SERVICE_ACCOUNT_TOKEN_QUOTA, WORKSPACE_ACTIVE,
 };
 use service_com_amazonaws_grafana_awsgrafanacontrolplane::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -41,6 +41,11 @@ const NAME_MAX_LEN: usize = 128;
 /// `range: {min: 1, max: 2592000}` (30 days).
 const SECONDS_TO_LIVE_MIN: i64 = 1;
 const SECONDS_TO_LIVE_MAX: i64 = 2_592_000;
+
+/// How long a case waits for a status the clock owes a workspace before giving up, and how
+/// often it looks again. Nothing asserts on how long it actually took.
+const CLOCK_DEADLINE: Duration = Duration::from_secs(60);
+const POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 /// The emulator under test: the router a client talks to, beside the one shared engine
 /// its handlers write through, so a test can read the state back as stored.
@@ -132,6 +137,36 @@ async fn call(router: &MultiServiceRouter, method: &str, uri: &str, body: Option
     Answer { status, body }
 }
 
+/// Look again at the workspace `id` until it reports `status`, or the deadline passes: the
+/// wait for a state the clock owes it, with nothing asserted about how long it took.
+///
+/// A workspace whose create is still in flight refuses a further change with
+/// `ConflictException`, so a case that goes on to change one — a service account and its
+/// tokens are changes to the workspace — waits for the status it rests in first, exactly as
+/// a client acting right after a create has to.
+async fn await_status(emulator: &Emulator, id: &str, status: &str) {
+    let deadline = std::time::Instant::now() + CLOCK_DEADLINE;
+    loop {
+        let described = call(
+            &emulator.router,
+            "GET",
+            &format!("/workspaces/{id}"),
+            None,
+        )
+        .await;
+        if described.body["workspace"]["status"].as_str() == Some(status) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "workspace {id} never reached {status}, last read {} with {:?}",
+            described.status,
+            described.body
+        );
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
 /// A workspace to hang service accounts off, on `version` when one is named.
 async fn workspace_on(emulator: &Emulator, version: Option<&str>) -> String {
     let mut request = json!({
@@ -148,10 +183,12 @@ async fn workspace_on(emulator: &Emulator, version: Option<&str>) -> String {
         "the workspace this case needs must be created, got {} with {:?}",
         created.status, created.body
     );
-    created.body["workspace"]["id"]
+    let id = created.body["workspace"]["id"]
         .as_str()
         .expect("CreateWorkspace answers an id")
-        .to_string()
+        .to_string();
+    await_status(emulator, &id, WORKSPACE_ACTIVE).await;
+    id
 }
 
 /// A workspace and a service account on it, both ready to hold tokens.

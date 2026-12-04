@@ -24,7 +24,7 @@
 use serde_json::json;
 use smithy_server_runtime::MultiServiceRouter;
 
-use super::{call, emulator, Answer};
+use super::{active_workspace, call, emulator, Answer};
 
 /// The `ValidationExceptionReason` value this service states for a member whose value it
 /// could not honour, beside that shape's whole value set. Source:
@@ -195,28 +195,20 @@ async fn published_versions(router: &MultiServiceRouter) -> Vec<String> {
 }
 
 async fn create_workspace(router: &MultiServiceRouter, version: &str) -> String {
-    let created = call(
+    // The create is ACCEPTED, so the fixture workspace is left to settle: a change to a
+    // workspace whose own create is still in flight — the service account and token this
+    // suite hangs its listings off are changes to it — is refused as a conflict.
+    active_workspace(
         router,
-        "POST",
-        "/workspaces",
-        Some(json!({
+        json!({
             "accountAccessType": "CURRENT_ACCOUNT",
             "permissionType": "CUSTOMER_MANAGED",
             "authenticationProviders": ["AWS_SSO"],
             "workspaceRoleArn": "arn:aws:iam::000000000000:role/GrafanaFixture",
             "grafanaVersion": version,
-        })),
+        }),
     )
-    .await;
-    assert_eq!(
-        created.status, 202,
-        "the fixture workspace must be created, got {} with {:?}",
-        created.status, created.body
-    );
-    created.body["workspace"]["id"]
-        .as_str()
-        .unwrap_or_else(|| panic!("CreateWorkspace must answer an id: {:?}", created.body))
-        .to_string()
+    .await
 }
 
 async fn create_service_account(

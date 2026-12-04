@@ -124,10 +124,15 @@ async fn workspace(router: &MultiServiceRouter) -> String {
         "CreateWorkspace must answer HTTP 202, got {} with {:?}",
         answer.status, answer.body
     );
-    answer.body["workspace"]["id"]
+    let id = answer.body["workspace"]["id"]
         .as_str()
         .unwrap_or_else(|| panic!("CreateWorkspace must report an id: {:?}", answer.body))
-        .to_string()
+        .to_string();
+    // The create is ACCEPTED, so the workspace is still in flight and a change to it — a
+    // key minted on it is one — is refused as a conflict until the clock settles it,
+    // exactly as a client minting a key right after a create has to wait.
+    await_status(router, &id, "ACTIVE").await;
+    id
 }
 
 async fn create_key(
