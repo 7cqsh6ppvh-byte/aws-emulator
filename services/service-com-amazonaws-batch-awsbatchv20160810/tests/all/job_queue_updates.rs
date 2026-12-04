@@ -522,8 +522,11 @@ async fn service_environment_order_resolves_to_arns_and_never_joins_a_compute_or
         "case a service order added to a compute-environment queue: expected 400, got {status} {answered}"
     );
     let unchanged = describe_queue(&batch, "q-compute").await;
-    assert!(
-        unchanged["serviceEnvironmentOrder"].is_null(),
+    // A read materialises the member, so "nothing was written" is the EMPTY order here, not
+    // a missing one: the queue is attached to no service environment.
+    assert_eq!(
+        unchanged["serviceEnvironmentOrder"].as_array(),
+        Some(&Vec::new()),
         "case a refused service order: nothing may be written, got {unchanged}"
     );
 }

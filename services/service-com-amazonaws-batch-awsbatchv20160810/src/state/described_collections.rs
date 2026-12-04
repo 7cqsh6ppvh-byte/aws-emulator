@@ -11,10 +11,12 @@
 //! raises where `[]` reads as "nothing configured".
 //!
 //! What lives here is the helper every projection in this service materialises a list
-//! through, and the projection of the one document whose collections the readers used to
+//! through, and the projections of the documents whose collections the readers used to
 //! pass straight out of the store: the `computeResources` of a compute environment
 //! (`ComputeEnvironmentDetail$computeResources`, whose EC2-only lists a Fargate environment
-//! holds nothing in).
+//! holds nothing in), the detail of a job queue (`JobQueueDetail`, whose service-environment
+//! order a queue created over compute environments alone holds nothing in) and the
+//! `container` of a job.
 //!
 //! Nothing is invented by it — an empty collection says exactly what the sparse member said
 //! — and nothing is written: the projection is of a CLONE of the stored record. A member
@@ -58,6 +60,30 @@ pub fn described_compute_resource(resource: &ComputeResource) -> ComputeResource
         materialize_list(&mut template.overrides);
     }
     described
+}
+
+/// The `JobQueueDetail` a reader reports for `detail`, the record it read off the store:
+/// the same document, with its collections materialised.
+///
+/// Both optional list members `JobQueueDetail` declares — `serviceEnvironmentOrder` ("the
+/// order of the service environment associated with the job queue") and
+/// `jobStateTimeLimitActions` ("the set of actions that Batch perform on jobs that remain at
+/// the head of the job queue") (`smithy_query(query = "shape", shape = "JobQueueDetail")`) —
+/// come back present and EMPTY where the queue holds nothing in them, and so does its `tags`
+/// map, the way the tag plane materialises a resource's own tags. That is what lets a client
+/// read the `serviceEnvironmentOrder` of a queue created over compute environments alone and
+/// conclude that the queue is attached to no service environment, rather than failing on a
+/// member that is not there.
+///
+/// `computeEnvironmentOrder` needs nothing done to it: the member is `@required`, so the
+/// record always carries the list and a queue that orders no compute environment reports it
+/// empty already. The scalars and `schedulingPolicyArn` are left exactly as stored, for the
+/// reason this module's header gives — an absent scalar is not an empty one.
+pub fn described_job_queue(mut detail: JobQueueDetail) -> JobQueueDetail {
+    materialize_list(&mut detail.service_environment_order);
+    materialize_list(&mut detail.job_state_time_limit_actions);
+    detail.tags = materialized_tags(&detail.tags);
+    detail
 }
 
 /// The `container` a reader reports for the stored `container`: the record itself, with its

@@ -8,6 +8,10 @@
 //! It is a REPORTING operation: it materialises only the `CREATING` -> `VALID` move the
 //! clock already owed.
 //!
+//! Every collection of a queue it reports is materialised in one place
+//! ([`crate::state::described_job_queue`]): a modelled list or map the queue holds nothing in
+//! comes back present and EMPTY, never missing.
+//!
 //! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
@@ -210,21 +214,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let details = page
             .into_iter()
-            .map(|queue| JobQueueDetail {
-                job_queue_name: queue.name,
-                job_queue_arn: queue.arn,
-                state: queue.state,
-                scheduling_policy_arn: queue.scheduling_policy_arn,
-                status: Some(queue.status),
-                status_reason: queue.status_reason,
-                priority: queue.priority,
-                compute_environment_order: queue.compute_environment_order,
-                service_environment_order: queue.service_environment_order,
-                job_queue_type: queue.job_queue_type,
-                // Always materialised: a queue created with no tags is described with an
-                // EMPTY map, never with the member missing.
-                tags: batch::materialized_tags(&queue.tags),
-                job_state_time_limit_actions: queue.job_state_time_limit_actions,
+            .map(|queue| {
+                // Every collection this record carries is materialised in one place
+                // ([`batch::described_job_queue`]): a queue created with no tags is described
+                // with an EMPTY map, and one that orders no service environment and carries
+                // no time-limit action reports each of those lists present and EMPTY, never
+                // with the member missing.
+                batch::described_job_queue(JobQueueDetail {
+                    job_queue_name: queue.name,
+                    job_queue_arn: queue.arn,
+                    state: queue.state,
+                    scheduling_policy_arn: queue.scheduling_policy_arn,
+                    status: Some(queue.status),
+                    status_reason: queue.status_reason,
+                    priority: queue.priority,
+                    compute_environment_order: queue.compute_environment_order,
+                    service_environment_order: queue.service_environment_order,
+                    job_queue_type: queue.job_queue_type,
+                    tags: queue.tags,
+                    job_state_time_limit_actions: queue.job_state_time_limit_actions,
+                })
             })
             .collect();
         // The lock is released before the clock is driven below.
