@@ -696,14 +696,19 @@ async fn an_object_creation_is_routed_by_the_api_that_created_it() {
 ///
 /// The key schedule is the SDK signer's own (`aws_sigv4::sign::v4`), so this suite does not
 /// carry a second derivation of it.
-fn policy_signature(secret: &str, signed_at: ::std::time::SystemTime, encoded_policy: &str) -> String {
+///
+/// `pub(crate)`: the grant-form suite ([`super::object_event_grant_forms_over_creation_reasons`])
+/// submits signed forms of its own and signs them through this one derivation.
+pub(crate) fn policy_signature(secret: &str, signed_at: ::std::time::SystemTime, encoded_policy: &str) -> String {
     let key = ::aws_sigv4::sign::v4::generate_signing_key(secret, signed_at, REGION, "s3");
     ::aws_sigv4::sign::v4::calculate_signature(key, encoded_policy.as_bytes())
 }
 
 /// The two forms the date of a signature is written in: the `YYYYMMDD` of a credential
 /// scope and the `YYYYMMDDTHHMMSSZ` of an `x-amz-date`.
-fn signing_dates(signed_at: ::std::time::SystemTime) -> (String, String) {
+///
+/// `pub(crate)` for the same reason as [`policy_signature`].
+pub(crate) fn signing_dates(signed_at: ::std::time::SystemTime) -> (String, String) {
     let rendered = ::aws_smithy_types::DateTime::from(signed_at)
         .fmt(::aws_smithy_types::date_time::Format::DateTime)
         .expect("the signing instant renders as an ISO8601 date-time");

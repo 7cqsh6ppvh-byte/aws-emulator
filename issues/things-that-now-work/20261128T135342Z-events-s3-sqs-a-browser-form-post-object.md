@@ -42,3 +42,41 @@ Actual (emulator): the check never completes — the suite reports `[mismatch] e
 5. Subject: build a SigV4 POST Object policy for the bucket (conditions: {"bucket": <bucket>}, ["starts-with","$key",<prefix>], x-amz-algorithm/x-amz-credential/x-amz-date, {"success_action_status":"201"}, ["content-length-range",1,65536]), base64 it, sign it with the derived `AWS4-HMAC-SHA256` key, and send a `multipart/form-data` POST to the bucket endpoint with the form fields followed by `key` and then `file`.
 6. Observe: the POST does not result in an `Object Created` event carrying `detail.reason == "POST Object"` on rule B's queue — the wait for it never completes (reported as a 60s timeout). Check whether the POST was served at all (status/body) and, if an object was created, whether the emitted event's `reason` reads `"PutObject"` instead.
 7. Confirm rule A's queue depth and whether it leaked an event for the form-posted key during a hold of 3x the measured step-4 latency, then `PutObject` once more to confirm rule A is still live.
+
+## Resolution
+
+The behaviour this report asks for is served, and both of the outcomes it names as consistent
+with the observation were checked against this checkout rather than assumed:
+
+* the `multipart/form-data` POST addressed to the bucket is routed and served as the
+  browser-based upload (`src/service/post_object.rs`), answers the `success_action_status` the
+  form asked for, and stores the object — `HEAD` reports the posted length;
+* the creation it publishes is an `s3:ObjectCreated:Post`, whose EventBridge detail names the
+  API that created the object as `POST Object` rather than `PutObject`
+  (`src/state/notifications.rs`), so the rule pinning that reason receives it and the rule
+  pinning `PutObject` receives nothing — and the mirror of that holds for a `PUT`.
+
+What the replayed check diverges on is its OWN wall clock. Its `_drain` helper polls with
+`WaitTimeSeconds=5`, and the polls that are empty by construction — the queue each positive
+beat drains before and after its envelope, and the negative windows, which are empty against
+AWS too — are 60 s of waiting the service must honour ("the duration (in seconds) for which the
+call waits for a message to arrive in the queue before returning",
+`ReceiveMessageRequest$WaitTimeSeconds`) against the replay harness's 60 s cap. Measured here:
+the whole S3 -> EventBridge -> SQS handover arrives in about 12 ms, so the first long poll after
+a creation is handed the envelope; an EMPTY `WaitTimeSeconds=5` poll returns in 5.0 s and not
+longer; and two such polls run concurrently rather than in series. Nothing the emulator answers
+shortens those windows, so the unit still ends `Check timed out after 60.0s`.
+
+What this fix commits is the coverage that was missing for the configuration the report's own
+steps describe: the grant a client writes on each target queue. The reason-scoped delivery was
+pinned only for an unconditioned statement and for `ArnEquals` on the exact rule ARN, while the
+recorded configuration scopes it with `ArnLike` over `arn:*:events:<region>:<account>:rule/*` —
+a wildcard in the partition component.
+`services/service-com-amazonaws-s3-amazons3/tests/all/object_event_grant_forms_over_creation_reasons.rs`
+drives both creation paths of one EventBridge-enabled bucket over every covering grant form
+(unconditioned, `ArnLike` over any partition, over every rule of the account and Region, over a
+rule-name family, and `ArnEquals` on the delivering rule), with the form upload submitted under
+a signed policy whose `content-length-range` carries a non-zero minimum, and it pins the
+withholding case: a queue granting the send for another rule only is handed nothing, and
+widening that clause makes the next creation's envelope arrive while the creation made before it
+is not kept and delivered late.
