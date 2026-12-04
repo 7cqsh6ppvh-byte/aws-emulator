@@ -256,22 +256,47 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            let mut modified = false;
             if let Some(name) = input.name.clone() {
-                rule.name = name;
+                if rule.name != name {
+                    rule.name = name;
+                    modified = true;
+                }
             }
             if let Some(status) = input.status.clone() {
-                rule.status = status;
+                if rule.status != status {
+                    rule.status = status;
+                    modified = true;
+                }
             }
             if let Some(detail_type) = input.detail_type.clone() {
-                rule.detail_type = detail_type;
+                if rule.detail_type != detail_type {
+                    rule.detail_type = detail_type;
+                    modified = true;
+                }
             }
             if let Some(event_type_ids) = input.event_type_ids.clone() {
-                rule.event_type_ids = event_type_ids;
+                if rule.event_type_ids != event_type_ids {
+                    rule.event_type_ids = event_type_ids;
+                    modified = true;
+                }
             }
             if let Some(targets) = new_targets.clone() {
-                rule.targets = targets;
+                if rule.targets != targets {
+                    rule.targets = targets;
+                    modified = true;
+                }
             }
-            rule.last_modified_timestamp = st::now_timestamp();
+            // Updating MODIFIES the rule, so a call that leaves it holding something
+            // different moves the instant the rule reports as the one it was most
+            // recently updated at — the same step every other mutator of a stored rule
+            // in this crate takes. A call that only re-states what the rule already
+            // holds (or names no member at all) modified nothing, so it leaves that
+            // instant alone too, which is what keeps a repeated request at the same
+            // state.
+            if modified {
+                rule.last_modified_timestamp = st::now_timestamp();
+            }
         }
 
         if let Some(name) = input.name.clone() {

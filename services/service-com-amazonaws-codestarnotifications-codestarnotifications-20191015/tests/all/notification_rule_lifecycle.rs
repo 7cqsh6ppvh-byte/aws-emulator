@@ -3735,3 +3735,374 @@ async fn a_released_rule_name_is_free_at_every_regional_endpoint() {
         }
     }
 }
+
+/// The (`CreatedTimestamp`, `LastModifiedTimestamp`) a describe reports for one rule.
+async fn rule_timestamps(emulator: &Emulator, case: &str, rule_arn: &str) -> (f64, f64) {
+    let described = emulator
+        .ok(
+            case,
+            "/describeNotificationRule",
+            &json!({ "Arn": rule_arn }),
+        )
+        .await;
+    (
+        number(&described, "CreatedTimestamp"),
+        number(&described, "LastModifiedTimestamp"),
+    )
+}
+
+/// A `CreateNotificationRule` body carrying exactly the given (type, address) targets.
+fn targeted_create_body(name: &str, targets: &[(&str, &str)]) -> Value {
+    json!({
+        "Name": name,
+        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+        "DetailType": "BASIC",
+        "EventTypeIds": ["codecommit-repository-comments-on-commits"],
+        "Targets": targets
+            .iter()
+            .map(|(target_type, address)| json!({
+                "TargetType": target_type,
+                "TargetAddress": address,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The addresses the subscribe table subscribes: two Amazon SNS topics and one chat
+/// client, the forms `Target$TargetType`'s own values describe.
+const SUB_BUMP_TOPIC: &str = "arn:aws:sns:us-east-1:123456789012:sub-bump-topic";
+const SUB_BUMP_OTHER_TOPIC: &str = "arn:aws:sns:us-east-1:123456789012:sub-bump-other-topic";
+const SUB_BUMP_CHAT: &str =
+    "arn:aws:chatbot::123456789012:chat-configuration/slack-channel/sub-bump";
+
+/// One row of the subscribe table: the case, the (type, address) targets the rule is
+/// created with, the (type, address) target the call submits, whether that call leaves the
+/// rule carrying different targets, and the (type, address) targets it holds afterwards.
+type SubscribeBumpRow<'a> = (
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    (&'a str, &'a str),
+    bool,
+    &'a [(&'a str, &'a str)],
+);
+
+/// RULE: a call that leaves a notification rule holding something different MODIFIED the
+/// rule, so the instant it reports as the one it was most recently updated at moves to
+/// that write (`LastModifiedTimestamp` is "the date and time the notification rule was
+/// most recently updated"); a call that leaves the rule exactly as it was modified
+/// nothing, so that instant stays where it was. `CreatedTimestamp` never moves either way.
+///
+/// The rows differ in what the subscribe does to the stored targets — a first
+/// subscription, an address beside the ones already held, the address and type the rule
+/// already carries re-stated, one of several re-stated, a held address re-typed — and so
+/// in whether the write changed the rule at all. Every row is then subscribed a SECOND
+/// time with the same body, tokenless and with a fresh `ClientRequestToken`: that repeat
+/// re-states what the rule now holds, so it moves nothing however the first call went.
+#[tokio::test]
+async fn subscribing_what_the_rule_already_holds_leaves_its_last_modified_instant_alone() {
+    // (case, targets at create, the target submitted, the rule changed, targets held)
+    let rows: &[SubscribeBumpRow] = &[
+        (
+            "a first subscription on a rule carrying none",
+            &[],
+            ("SNS", SUB_BUMP_TOPIC),
+            true,
+            &[("SNS", SUB_BUMP_TOPIC)],
+        ),
+        (
+            "an address beside the one the rule holds",
+            &[("SNS", SUB_BUMP_TOPIC)],
+            ("SNS", SUB_BUMP_OTHER_TOPIC),
+            true,
+            &[("SNS", SUB_BUMP_TOPIC), ("SNS", SUB_BUMP_OTHER_TOPIC)],
+        ),
+        (
+            "an address of another type beside the one the rule holds",
+            &[("SNS", SUB_BUMP_TOPIC)],
+            ("AWSChatbotSlack", SUB_BUMP_CHAT),
+            true,
+            &[
+                ("SNS", SUB_BUMP_TOPIC),
+                ("AWSChatbotSlack", SUB_BUMP_CHAT),
+            ],
+        ),
+        (
+            "the address and type the rule already holds, re-stated",
+            &[("SNS", SUB_BUMP_TOPIC)],
+            ("SNS", SUB_BUMP_TOPIC),
+            false,
+            &[("SNS", SUB_BUMP_TOPIC)],
+        ),
+        (
+            "one of several subscriptions the rule holds, re-stated",
+            &[
+                ("SNS", SUB_BUMP_TOPIC),
+                ("SNS", SUB_BUMP_OTHER_TOPIC),
+                ("AWSChatbotSlack", SUB_BUMP_CHAT),
+            ],
+            ("AWSChatbotSlack", SUB_BUMP_CHAT),
+            false,
+            &[
+                ("SNS", SUB_BUMP_TOPIC),
+                ("SNS", SUB_BUMP_OTHER_TOPIC),
+                ("AWSChatbotSlack", SUB_BUMP_CHAT),
+            ],
+        ),
+        (
+            "the address the rule holds, re-typed",
+            &[("SNS", SUB_BUMP_TOPIC)],
+            ("AWSChatbotSlack", SUB_BUMP_TOPIC),
+            true,
+            &[("AWSChatbotSlack", SUB_BUMP_TOPIC)],
+        ),
+    ];
+
+    let emulator = Emulator::new();
+
+    for (index, (case, initial, submitted, changed, held)) in rows.iter().enumerate() {
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &targeted_create_body(&format!("subscribe-bump-{index}"), initial),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+        let (created_before, modified_before) = rule_timestamps(&emulator, case, &arn).await;
+
+        let (submitted_type, submitted_address) = *submitted;
+        let request = json!({
+            "Arn": arn,
+            "Target": {
+                "TargetType": submitted_type,
+                "TargetAddress": submitted_address,
+            },
+        });
+        emulator.ok(case, "/subscribe", &request).await;
+
+        let mut want: Vec<(String, String)> = held
+            .iter()
+            .map(|(target_type, address)| ((*address).to_string(), (*target_type).to_string()))
+            .collect();
+        want.sort();
+        let holding = rule_subscriptions(&emulator, case, &arn).await;
+        assert_eq!(
+            holding, want,
+            "case {case:?}: expected the rule to hold {want:?}, got {holding:?}"
+        );
+
+        let (created_after, modified_after) = rule_timestamps(&emulator, case, &arn).await;
+        if *changed {
+            assert!(
+                modified_after > modified_before,
+                "case {case:?}: a changed target list moves LastModifiedTimestamp, \
+                 got {modified_before} then {modified_after}"
+            );
+        } else {
+            assert_eq!(
+                modified_after, modified_before,
+                "case {case:?}: a re-stated subscription leaves LastModifiedTimestamp \
+                 alone, got {modified_before} then {modified_after}"
+            );
+        }
+        assert_eq!(
+            created_after, created_before,
+            "case {case:?}: CreatedTimestamp never moves, got {created_before} then \
+             {created_after}"
+        );
+
+        // The repeat: the same subscription again writes nothing, whether the caller
+        // brings no token or a token the store has never seen.
+        for (repeat, token) in [("tokenless", None), ("with a fresh token", Some(index))] {
+            let repeat_case = format!("{case}, repeated {repeat}");
+            let mut body = request.clone();
+            if let Some(token) = token {
+                body["ClientRequestToken"] = json!(format!("subscribe-bump-token-{token}"));
+            }
+            emulator.ok(&repeat_case, "/subscribe", &body).await;
+
+            let (created_again, modified_again) =
+                rule_timestamps(&emulator, &repeat_case, &arn).await;
+            assert_eq!(
+                modified_again, modified_after,
+                "case {repeat_case:?}: a repeated subscription leaves \
+                 LastModifiedTimestamp alone, got {modified_after} then {modified_again}"
+            );
+            assert_eq!(
+                created_again, created_before,
+                "case {repeat_case:?}: CreatedTimestamp never moves, got \
+                 {created_before} then {created_again}"
+            );
+            let holding = rule_subscriptions(&emulator, &repeat_case, &arn).await;
+            assert_eq!(
+                holding, want,
+                "case {repeat_case:?}: expected the rule to still hold {want:?}, got \
+                 {holding:?}"
+            );
+        }
+    }
+}
+
+/// The members the update table's rule is created with, so a row can re-state exactly what
+/// the rule already holds.
+const UPDATE_BUMP_EVENT_TYPE_IDS: &[&str] = &[
+    "codecommit-repository-comments-on-commits",
+    "codecommit-repository-comments-on-pull-requests",
+];
+const UPDATE_BUMP_DETAIL_TYPE: &str = "FULL";
+const UPDATE_BUMP_STATUS: &str = "ENABLED";
+
+/// A `CreateNotificationRule` body the update rows patch.
+fn update_bump_create_body(name: &str) -> Value {
+    json!({
+        "Name": name,
+        "Resource": "arn:aws:codecommit:us-east-1:123456789012:MyRepo",
+        "DetailType": UPDATE_BUMP_DETAIL_TYPE,
+        "Status": UPDATE_BUMP_STATUS,
+        "EventTypeIds": UPDATE_BUMP_EVENT_TYPE_IDS,
+        "Targets": [{
+            "TargetType": "SNS",
+            "TargetAddress": subscription_address("SNS", "update-bump"),
+        }],
+    })
+}
+
+/// One row of the update table: the case, the patch members the call carries beside `Arn`
+/// (built from the rule's own name, so a row can re-state it), and whether the patch
+/// leaves the rule holding something different.
+type UpdateBumpRow = (&'static str, fn(&str) -> Value, bool);
+
+/// RULE (the same one, through `UpdateNotificationRule`): a call that leaves the rule
+/// holding something different moves the instant it reports as the one it was most
+/// recently updated at; a call that only re-states what the rule already holds — or names
+/// no member at all — modified nothing, so it leaves that instant alone.
+///
+/// The rows differ in which member the patch carries and whether that member's value is
+/// the one the rule already holds: the name, the status, the detail type, the event type
+/// id list and the target list, each re-stated and each changed, plus a patch naming
+/// every member at once and a patch naming none.
+#[tokio::test]
+async fn updating_a_rule_with_the_values_it_holds_leaves_its_last_modified_instant_alone() {
+    // (case, the patch beside `Arn`, the rule changed)
+    let rows: &[UpdateBumpRow] = &[
+        ("no member beside the ARN", |_| json!({}), false),
+        (
+            "the name the rule already holds",
+            |name| json!({ "Name": name }),
+            false,
+        ),
+        (
+            "the status the rule already holds",
+            |_| json!({ "Status": UPDATE_BUMP_STATUS }),
+            false,
+        ),
+        (
+            "the detail type the rule already holds",
+            |_| json!({ "DetailType": UPDATE_BUMP_DETAIL_TYPE }),
+            false,
+        ),
+        (
+            "the event type ids the rule already holds",
+            |_| json!({ "EventTypeIds": UPDATE_BUMP_EVENT_TYPE_IDS }),
+            false,
+        ),
+        (
+            "the targets the rule already holds",
+            |_| json!({
+                "Targets": [{
+                    "TargetType": "SNS",
+                    "TargetAddress": subscription_address("SNS", "update-bump"),
+                }],
+            }),
+            false,
+        ),
+        (
+            "every member re-stated at once",
+            |name| json!({
+                "Name": name,
+                "Status": UPDATE_BUMP_STATUS,
+                "DetailType": UPDATE_BUMP_DETAIL_TYPE,
+                "EventTypeIds": UPDATE_BUMP_EVENT_TYPE_IDS,
+                "Targets": [{
+                    "TargetType": "SNS",
+                    "TargetAddress": subscription_address("SNS", "update-bump"),
+                }],
+            }),
+            false,
+        ),
+        (
+            "another name",
+            |name| json!({ "Name": format!("{name}-renamed") }),
+            true,
+        ),
+        (
+            "the other status",
+            |_| json!({ "Status": "DISABLED" }),
+            true,
+        ),
+        (
+            "the other detail type",
+            |_| json!({ "DetailType": "BASIC" }),
+            true,
+        ),
+        (
+            "one of the event type ids dropped",
+            |_| json!({ "EventTypeIds": [UPDATE_BUMP_EVENT_TYPE_IDS[0]] }),
+            true,
+        ),
+        (
+            "another target in place of the one held",
+            |_| json!({
+                "Targets": [{
+                    "TargetType": "SNS",
+                    "TargetAddress": subscription_address("SNS", "update-bump-other"),
+                }],
+            }),
+            true,
+        ),
+        (
+            "a changed member beside one re-stated",
+            |_| json!({ "Status": "DISABLED", "DetailType": UPDATE_BUMP_DETAIL_TYPE }),
+            true,
+        ),
+    ];
+
+    let emulator = Emulator::new();
+
+    for (index, (case, patch, changed)) in rows.iter().enumerate() {
+        let name = format!("update-bump-{index}");
+        let created = emulator
+            .ok(
+                case,
+                "/createNotificationRule",
+                &update_bump_create_body(&name),
+            )
+            .await;
+        let arn = string(&created, "Arn");
+        let (created_before, modified_before) = rule_timestamps(&emulator, case, &arn).await;
+
+        let mut body = patch(&name);
+        body["Arn"] = json!(arn);
+        emulator.ok(case, "/updateNotificationRule", &body).await;
+
+        let (created_after, modified_after) = rule_timestamps(&emulator, case, &arn).await;
+        if *changed {
+            assert!(
+                modified_after > modified_before,
+                "case {case:?}: a changed rule moves LastModifiedTimestamp, got \
+                 {modified_before} then {modified_after}"
+            );
+        } else {
+            assert_eq!(
+                modified_after, modified_before,
+                "case {case:?}: a patch that changes nothing leaves \
+                 LastModifiedTimestamp alone, got {modified_before} then {modified_after}"
+            );
+        }
+        assert_eq!(
+            created_after, created_before,
+            "case {case:?}: CreatedTimestamp never moves, got {created_before} then \
+             {created_after}"
+        );
+    }
+}

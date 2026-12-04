@@ -227,12 +227,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
-            match rule
+            let attached = match rule
                 .targets
                 .iter_mut()
                 .find(|existing| existing.target_address == target.target_address)
             {
-                Some(existing) => existing.target_type = target.target_type.clone(),
+                // An address the rule already carries keeps its ONE subscription, so the
+                // only thing this call can leave different there is the type it is
+                // subscribed with: re-stating the type the rule already holds writes
+                // nothing, here or in the account-wide registry (see
+                // `register_target`, which keeps the subscription it already holds).
+                Some(existing) => {
+                    let restated = existing.target_type == target.target_type;
+                    existing.target_type = target.target_type.clone();
+                    !restated
+                }
                 None => {
                     if rule.targets.len() >= st::MAX_TARGETS_PER_RULE {
                         return Err(misconfigured(format!(
@@ -241,9 +250,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         )));
                     }
                     rule.targets.push(target.clone());
+                    true
                 }
+            };
+            // Subscribing MODIFIES the rule, so a call that leaves it carrying different
+            // targets moves the instant the rule reports as the one it was most recently
+            // updated at — the same step every other mutator of a stored rule in this
+            // crate takes. A call that re-states a subscription the rule already holds
+            // modified nothing, so it leaves that instant alone too, which is what keeps
+            // a repeated request at the same state.
+            if attached {
+                rule.last_modified_timestamp = st::now_timestamp();
             }
-            rule.last_modified_timestamp = st::now_timestamp();
         }
         store.register_target(&arn, &target);
         if let Some(token) = input.client_request_token.as_deref() {
