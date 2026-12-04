@@ -133,13 +133,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `self`.
         let _ = ctx;
 
-        // The `@required` member is modelled `clientOptional`, so a request that left it out
-        // reaches this handler as an empty string rather than being refused at the boundary.
-        // A parameter the request did not carry is EC2's `MissingParameter`.
+        // The `@required` member is modelled `clientOptional`, so a request that carried it
+        // EMPTY reaches this handler rather than being refused at the boundary. A member that
+        // arrives empty is the same mistake as one the request left out, so it is answered in
+        // the sentence this operation's surface words for an absent required member — the one
+        // the boundary's own refusal answers ([`state::missing_required_parameter`]) — so a
+        // caller reads one code and one wording whichever side of dispatch found the absence.
         if input.snapshot_id.is_empty() {
-            return Err(state::missing_parameter(
-                "The request must contain the parameter snapshotId",
-            ));
+            return Err(state::missing_required_parameter("SnapshotId"));
         }
 
         // "Checks whether you have the required permissions for the action, WITHOUT ACTUALLY

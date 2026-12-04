@@ -194,17 +194,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `self`.
         let _ = ctx;
 
-        // Both `@required` members are modelled `clientOptional`, so a request that left one
-        // out reaches this handler as an empty string rather than being refused at the
-        // boundary. A parameter the request did not carry is EC2's `MissingParameter`.
-        for (parameter, value) in [
-            ("snapshotId", input.snapshot_id.as_str()),
-            ("lockMode", input.lock_mode.as_str()),
+        // Both `@required` members are modelled `clientOptional`, so a request that carried one
+        // EMPTY reaches this handler rather than being refused at the boundary. A member that
+        // arrives empty is the same mistake as one the request left out, so it is answered in
+        // the sentence this operation's surface words for an absent required member — the one
+        // the boundary's own refusal answers ([`state::missing_required_parameter`]), naming
+        // the member as the model declares it, so a caller reads one code and one wording
+        // whichever side of dispatch found the absence.
+        for (member, value) in [
+            ("SnapshotId", input.snapshot_id.as_str()),
+            ("LockMode", input.lock_mode.as_str()),
         ] {
             if value.is_empty() {
-                return Err(state::missing_parameter(format!(
-                    "The request must contain the parameter {parameter}"
-                )));
+                return Err(state::missing_required_parameter(member));
             }
         }
         // The member targets the modelled `LockMode` enum, so the boundary validator refuses

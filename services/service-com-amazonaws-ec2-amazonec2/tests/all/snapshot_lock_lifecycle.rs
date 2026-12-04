@@ -29,7 +29,7 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The HTTP status EC2 answers a refusal about the request with.
-const REFUSAL_STATUS: u16 = 400;
+pub(super) const REFUSAL_STATUS: u16 = 400;
 
 /// The code EC2 answers for an action the state of the resource forbids, which is what a
 /// delete of a locked snapshot and an unlock of a compliance-mode lock past its cooling-off
@@ -37,7 +37,7 @@ const REFUSAL_STATUS: u16 = 400;
 const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
 
 /// One `action` call signed for the Region the snapshot suites work in.
-async fn op(
+pub(super) async fn op(
     router: &MultiServiceRouter,
     action: &str,
     params: &[(String, String)],
@@ -46,7 +46,7 @@ async fn op(
 }
 
 /// One `action` call that has to succeed, and the body it answered.
-async fn ok(
+pub(super) async fn ok(
     case: &str,
     router: &MultiServiceRouter,
     action: &str,
@@ -62,7 +62,7 @@ async fn ok(
 
 /// A snapshot of a fresh one-GiB volume of the account, as its id: a lock is a record OF a
 /// snapshot, so every row needs one of its own.
-async fn snapshot(case: &str, router: &MultiServiceRouter) -> String {
+pub(super) async fn snapshot(case: &str, router: &MultiServiceRouter) -> String {
     let volume = ok(
         case,
         router,
@@ -80,7 +80,7 @@ async fn snapshot(case: &str, router: &MultiServiceRouter) -> String {
 /// An ISO 8601 instant `n` days from now, for the rows that give the lock's span as an
 /// expiration date instead of a duration. Negative days name an instant already past, which
 /// is what an EXPIRED lock's span is.
-fn expiration_date(days: i64) -> String {
+pub(super) fn expiration_date(days: i64) -> String {
     let at = ::std::time::SystemTime::now();
     let shifted = if days >= 0 {
         at + ::std::time::Duration::from_secs(u64::try_from(days).unwrap_or_default() * 86_400)
