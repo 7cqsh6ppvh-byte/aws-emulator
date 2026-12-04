@@ -683,8 +683,7 @@ fn candidate_matches(candidate: &Value, observed: Option<&Value>, budget: &mut M
     if let Value::Object(filter) = candidate {
         if let Some((operator, argument)) = single_entry(filter) {
             if operator == "exists" {
-                let present = observed.is_some_and(|value| !value.is_null());
-                return argument.as_bool() == Some(present);
+                return presence_matches(argument, observed, budget);
             }
         }
     }
@@ -700,6 +699,59 @@ fn candidate_matches(candidate: &Value, observed: Option<&Value>, budget: &mut M
         }),
         _ => value_matches(candidate, observed, budget),
     }
+}
+
+/// Whether `{"exists": <argument>}` holds of the value a pattern's path
+/// resolves to, which may be absent ([`leaf_exists`]).
+///
+/// The ONE reading of the operator for both the places a filter is answered,
+/// because the answer may be a NEGATION — `{"exists": false}` holds where the
+/// path carries no leaf — and a negation is where a walk the budget cut short
+/// could be read as a match. A walk that did not finish decided nothing, so it
+/// reports no match whichever way the argument asked, exactly as the other
+/// negating filter of this module answers.
+fn presence_matches(argument: &Value, observed: Option<&Value>, budget: &mut MatchBudget) -> bool {
+    let found = leaf_exists(observed, budget);
+    argument.as_bool() == Some(found) && !budget.stopped()
+}
+
+/// Whether the value a pattern's path resolves to is one `exists` SEES: a leaf
+/// value, which is any scalar the event carries there, or a list carrying at
+/// least one leaf of its own.
+///
+/// "`exists` matching only works on leaf nodes. It does not work on
+/// intermediate nodes": a field whose value is an OBJECT names an intermediate
+/// node, so there is no value at that path for the operator to find — exactly as
+/// there is none for a field the event does not carry at all — and `{"exists":
+/// true}` matches neither while `{"exists": false}` matches both. A LIST is no
+/// node of its own in this language, because a field holding one matches when any
+/// of its values does, so such a field carries a leaf exactly when one of its
+/// members does and an empty list carries none.
+///
+/// Every value visited costs a step, as every other walk over caller-supplied
+/// data here does. A walk the budget cut short found no leaf and decided
+/// nothing, which is why the answer goes through [`presence_matches`]: an
+/// undecided walk reports no match either way round.
+fn leaf_exists(observed: Option<&Value>, budget: &mut MatchBudget) -> bool {
+    let Some(observed) = observed else {
+        return false;
+    };
+    // Descended on an explicit stack: the event is caller-supplied and nests as
+    // deeply as it likes, so the walk costs budget rather than call frames.
+    let mut pending: Vec<&Value> = vec![observed];
+    while let Some(value) = pending.pop() {
+        if !budget.spend(1) {
+            return false;
+        }
+        match value {
+            // An intermediate node, and a member carrying no value: neither is
+            // a leaf at this path.
+            Value::Object(_) | Value::Null => {}
+            Value::Array(members) => pending.extend(members.iter()),
+            _ => return true,
+        }
+    }
+    false
 }
 
 fn value_matches(candidate: &Value, observed: &Value, budget: &mut MatchBudget) -> bool {
@@ -735,8 +787,9 @@ fn filter_matches(filter: &Map<String, Value>, observed: &Value, budget: &mut Ma
         return false;
     };
     match operator.as_str() {
-        // Reading the field's presence is a step like any other node visited.
-        "exists" => budget.spend(1) && argument.as_bool() == Some(!observed.is_null()),
+        // Reading the field's presence is a step like any other node visited,
+        // and it is the one reading of that question ([`presence_matches`]).
+        "exists" => presence_matches(argument, Some(observed), budget),
         "prefix" => affix_matches(argument, observed, Affix::Prefix, budget),
         "suffix" => affix_matches(argument, observed, Affix::Suffix, budget),
         IGNORE_CASE => match (argument.as_str(), observed.as_str()) {
@@ -764,11 +817,12 @@ fn filter_matches(filter: &Map<String, Value>, observed: &Value, budget: &mut Ma
         },
         "numeric" => numeric_matches(argument, observed, budget),
         "anything-but" => {
-            // The only filter whose answer is a NEGATION, so it is the one place
-            // a walk cut short could be read as a match: a walk the budget
-            // stopped decided nothing, and an undecided walk reports no match.
-            // A walk whose charges fitted exactly decided everything, so its
-            // answer stands.
+            // A filter whose answer is a NEGATION, so it is a place a walk cut
+            // short could be read as a match: a walk the budget stopped decided
+            // nothing, and an undecided walk reports no match. A walk whose
+            // charges fitted exactly decided everything, so its answer stands.
+            // The other such filter is `exists` asked for an absence, which
+            // answers the same way ([`presence_matches`]).
             let is_excluded = excluded(argument, observed, budget);
             !is_excluded && !budget.stopped()
         }
@@ -980,4 +1034,133 @@ fn single_entry(map: &Map<String, Value>) -> Option<(&String, &Value)> {
         return None;
     }
     map.iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{json, Value};
+
+    use super::{matches_within, parse, MatchBudget, MAX_MATCH_STEPS_PER_REQUEST};
+
+    /// A match of `pattern` against `event` out of the whole per-request budget.
+    fn matched(pattern: &Value, event: &Value) -> bool {
+        let pattern = parse(&pattern.to_string()).expect("the pattern is one of this language");
+        let mut budget = MatchBudget::new(MAX_MATCH_STEPS_PER_REQUEST);
+        matches_within(&pattern, event, &mut budget)
+    }
+
+    /// Where a clause names its path: the case, the pattern for a stated
+    /// `exists` argument, and the event the rule's value sits in.
+    type Place<'row> = (&'row str, &'row dyn Fn(bool) -> Value, &'row Value);
+
+    /// RULE: `{"exists": …}` asks whether the event carries a VALUE at the
+    /// clause's path, and it works on leaf nodes only — not on intermediate
+    /// nodes — so `true` holds for any scalar there and for a list carrying one,
+    /// and holds for neither an absent path nor one holding an object or a list
+    /// with no leaf in it; `false` is its exact complement.
+    ///
+    /// The rows differ along what the rule generalises over: the KIND of value
+    /// at the path (text, a number, zero, false, an object, a list of leaves, a
+    /// list of objects, an empty list, a list nesting one), and whether the
+    /// clause names a path at the top of the event or inside a nested document.
+    #[test]
+    fn a_presence_clause_finds_only_a_leaf_at_its_path() {
+        // (case, the value at the path; `None` for a path the event does not
+        // carry at all, whether a leaf is there)
+        let rows: Vec<(&str, Option<Value>, bool)> = vec![
+            ("text", Some(json!("team-a")), true),
+            ("a-number", Some(json!(7)), true),
+            ("zero", Some(json!(0)), true),
+            ("false", Some(json!(false)), true),
+            ("an-empty-string", Some(json!("")), true),
+            ("absent", None, false),
+            ("an-intermediate-object", Some(json!({ "name": "team-a" })), false),
+            ("an-empty-object", Some(json!({})), false),
+            ("a-list-of-leaves", Some(json!(["team-a"])), true),
+            ("a-list-of-objects", Some(json!([{ "name": "team-a" }])), false),
+            ("an-empty-list", Some(json!([])), false),
+            ("a-list-nesting-a-leaf", Some(json!([[], ["team-a"]])), true),
+            ("a-list-nesting-no-leaf", Some(json!([[], [{}]])), false),
+        ];
+        for (case, value, found) in rows {
+            // The same value judged at the top of the event and inside a nested
+            // document, because the rule is about the clause's PATH and not
+            // about how deep it is.
+            let top = |asked: bool| json!({ "owner": [{ "exists": asked }] });
+            let nested = |asked: bool| json!({ "detail": { "owner": [{ "exists": asked }] } });
+            let top_event = match value.clone() {
+                Some(value) => json!({ "owner": value }),
+                None => json!({ "team": "team-a" }),
+            };
+            let nested_event = match value.clone() {
+                Some(value) => json!({ "detail": { "owner": value } }),
+                None => json!({ "detail": { "team": "team-a" } }),
+            };
+            let places: Vec<Place<'_>> = vec![
+                ("a-top-level-path", &top, &top_event),
+                ("a-nested-path", &nested, &nested_event),
+            ];
+            for (place, pattern, event) in places {
+                let answered = matched(&pattern(true), event);
+                assert_eq!(
+                    answered, found,
+                    "case {case:?} at {place:?}: expected the clause to find a leaf: {found}, got \
+                     {answered} for {event}"
+                );
+                // And `exists: false` is the complement of it, at the same path.
+                let answered = matched(&pattern(false), event);
+                assert_eq!(
+                    answered,
+                    !found,
+                    "case {case:?} at {place:?}: expected the complement to hold: {}, got \
+                     {answered} for {event}",
+                    !found
+                );
+            }
+        }
+    }
+
+    /// RULE: a walk the budget cut short decided nothing, so it reports no match
+    /// — including where the clause asks for an ABSENCE, which is the answer a
+    /// cut-short walk could otherwise be read as.
+    ///
+    /// The rows differ along what the rule generalises over: how much budget the
+    /// walk is given, from one step to the whole per-request allowance.
+    #[test]
+    fn a_presence_clause_whose_walk_the_budget_cut_short_matches_nothing() {
+        // A field holding a list with no leaf in it, long enough that a small
+        // budget cannot finish the walk.
+        let event = json!({
+            "owner": (0..64).map(|index| json!({ "name": index })).collect::<Vec<Value>>(),
+        });
+        // (case, the budget, whether `{"exists": false}` matches)
+        let rows: Vec<(&str, u64, bool)> = vec![
+            ("one-step", 1, false),
+            ("a-few-steps", 4, false),
+            ("the-whole-allowance", MAX_MATCH_STEPS_PER_REQUEST, true),
+        ];
+        for (case, allowance, expected) in rows {
+            for asked in [true, false] {
+                let pattern = json!({ "owner": [{ "exists": asked }] });
+                let pattern =
+                    parse(&pattern.to_string()).expect("the pattern is one of this language");
+                let mut budget = MatchBudget::new(allowance);
+                let answered = matches_within(&pattern, &event, &mut budget);
+                // The list carries no leaf, so only the absence clause can match
+                // at all, and only when the walk finished.
+                let holds = !asked && expected;
+                assert_eq!(
+                    answered, holds,
+                    "case {case:?} with exists:{asked} and a budget of {allowance}: expected \
+                     {holds}, got {answered}"
+                );
+                assert!(
+                    budget.spent() <= allowance,
+                    "case {case:?} with exists:{asked}: the walk must not spend more than it was \
+                     given, got {}",
+                    budget.spent()
+                );
+            }
+        }
+    }
 }

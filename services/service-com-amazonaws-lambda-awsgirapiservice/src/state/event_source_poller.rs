@@ -237,6 +237,22 @@ const MAX_RECORDS_PER_PASS: usize = 1_000;
 /// poller in its shard listing.
 const MAX_SHARD_PAGES: usize = 10;
 
+/// The most bytes the EVENT one batch is handed over as may come to.
+///
+/// "Lambda reads items from the event source and invokes the function": a batch goes over as
+/// the payload of one SYNCHRONOUS invocation, so what bounds a batch is that invocation's own
+/// payload quota ([`crate::service::request_quota::MAX_SYNCHRONOUS_PAYLOAD_BYTES`], read from
+/// the one place this service states it). An invocation past the quota is refused before it
+/// reaches the function, which would leave the batch undelivered for as long as its source
+/// holds it, so a batch is bounded by this as well as by the mapping's `BatchSize`
+/// ([`concurrent_batches`]) and the records that do not fit go over in the invocations that
+/// follow.
+///
+/// What is counted is the event's own BYTES, so a member a source carries encoded counts as
+/// the encoded text the event travels it as — a Kinesis record's data, which the envelope
+/// carries base64-encoded ([`kinesis_stream`]).
+const MAX_BATCH_PAYLOAD_BYTES: usize = crate::service::request_quota::MAX_SYNCHRONOUS_PAYLOAD_BYTES;
+
 /// The batches of ONE shard a mapping that configures no `ParallelizationFactor` has in
 /// flight: the one batch per shard this poller has always handed over per pass.
 const ONE_BATCH_PER_SHARD: usize = 1;
@@ -1332,16 +1348,6 @@ async fn move_batches(
             delivered = true;
             continue;
         };
-        // The batches of this shard that are in flight together, each holding at most the
-        // records one batch of this mapping holds — which is the half its function's error
-        // split the batch at this position into, while one is being split
-        // ([`PollerWork::batch_limit`]).
-        let batches = concurrent_batches(
-            invoking,
-            &grouping_keys(run, listed.partition_key_attribute.as_deref(), invoking),
-            run.in_flight_batches,
-            limit,
-        );
         // The tumbling window this pass's invocations aggregate into, for a mapping that
         // configures one: the window the records being handed over were CREATED in, opened
         // for a shard aggregating into none yet, which every invocation of it carries the
@@ -1357,6 +1363,20 @@ async fn move_batches(
                 tumbling_window::aggregating_at(invoking, read_at),
             )
         });
+        // The batches of this shard that are in flight together, each holding at most the
+        // records one batch of this mapping holds — which is the half its function's error
+        // split the batch at this position into, while one is being split
+        // ([`PollerWork::batch_limit`]) — and at most the records that FIT in one
+        // invocation's payload, which is what is left of that payload's quota once the event
+        // wrapping them has been paid for ([`event_overhead`]).
+        let batches = concurrent_batches(
+            invoking,
+            &grouping_keys(run, listed.partition_key_attribute.as_deref(), invoking),
+            run.in_flight_batches,
+            limit,
+            MAX_BATCH_PAYLOAD_BYTES
+                .saturating_sub(event_overhead(run.stream_arn.as_str(), shard, window.as_ref())),
+        );
         // What each of them is handed over as, and the records it is the function's report
         // about ([`super::batch_item_failures`]): a function can only report about the
         // records it was HANDED.
@@ -1678,16 +1698,24 @@ fn grouping_keys(
 ///
 /// A record that would overflow its batch ends the routing: it and everything behind it are
 /// left for a later pass, so a record is never handed over ahead of one the shard holds
-/// before it. The answer holds no empty batch, and for a mapping with one batch in flight it
-/// is exactly the one batch the pass read.
+/// before it. A batch overflows at the mapping's `batch_size`, and at `payload_bytes` — what
+/// the records of one invocation may come to ([`MAX_BATCH_PAYLOAD_BYTES`]) — whichever it
+/// reaches first; a batch holding no record yet takes the next one whatever its size, because
+/// a batch of one record is the smallest a shard can hand over and leaving it behind would
+/// stop the shard at it. The answer holds no empty batch, and for a mapping with one batch in
+/// flight it is exactly the one batch the pass read.
 fn concurrent_batches(
     records: &[ShardRecord],
     keys: &[String],
     lanes: usize,
     batch_size: usize,
+    payload_bytes: usize,
 ) -> Vec<Vec<ShardRecord>> {
     let lanes = lanes.max(ONE_BATCH_PER_SHARD);
     let mut batches: Vec<Vec<ShardRecord>> = vec![Vec::new(); lanes];
+    // What the records routed to each lane so far come to, in the bytes they are handed over
+    // as ([`record_bytes`]).
+    let mut held: Vec<usize> = vec![0; lanes];
     let mut routed: BTreeMap<&str, usize> = BTreeMap::new();
     let mut taken = 0usize;
     for (record, key) in records.iter().zip(keys) {
@@ -1699,10 +1727,45 @@ fn concurrent_batches(
         if batches[lane].len() >= batch_size.max(1) {
             break;
         }
+        let with_record = held[lane].saturating_add(record_bytes(record));
+        if !batches[lane].is_empty() && with_record > payload_bytes {
+            break;
+        }
+        held[lane] = with_record;
         batches[lane].push(record.clone());
     }
     batches.retain(|batch| !batch.is_empty());
     batches
+}
+
+/// How many bytes `record` adds to the event its batch is handed over as.
+///
+/// The event is the JSON document the invocation's payload IS ([`batch_event`]), so a record
+/// costs the bytes its own envelope renders as plus the one separating it from the record
+/// before it — which counts every member as the text the event carries it in, a Kinesis
+/// record's base64-encoded data included.
+fn record_bytes(record: &ShardRecord) -> usize {
+    record.envelope.to_string().len().saturating_add(1)
+}
+
+/// How many bytes the event WRAPPING a batch's records costs, which is what the records
+/// themselves have less of the invocation's payload quota for.
+///
+/// Measured on the event this pass would hand over holding NO record: the `Records` envelope
+/// itself, and — for a mapping aggregating over a tumbling window — the members every
+/// invocation of that window carries beside its records, the state it has reached included
+/// ([`tumbling_window::attach`]). So the allowance is the one this pass's own invocations pay
+/// rather than a figure chosen for them.
+fn event_overhead(
+    stream_arn: &str,
+    shard: &str,
+    window: Option<&tumbling_window::OpenWindow>,
+) -> usize {
+    let mut wrapper = batch_event(&[]);
+    if let Some(window) = window {
+        tumbling_window::attach(&mut wrapper, stream_arn, shard, window, false);
+    }
+    wrapper.to_string().len()
 }
 
 /// What the batches one pass had in flight for ONE shard came to, as the shard's own
@@ -2514,7 +2577,13 @@ mod tests {
                 .map(|(sequence_number, _)| record(sequence_number))
                 .collect();
             let keys: Vec<String> = read.iter().map(|(_, key)| (*key).to_string()).collect();
-            let batches = super::concurrent_batches(&records, &keys, lanes, batch_size);
+            let batches = super::concurrent_batches(
+                &records,
+                &keys,
+                lanes,
+                batch_size,
+                super::MAX_BATCH_PAYLOAD_BYTES,
+            );
             let routed: Vec<Vec<String>> = batches
                 .iter()
                 .map(|batch| {
@@ -2528,6 +2597,137 @@ mod tests {
                 routed, expected,
                 "case {case:?}: {read:?} read into {lanes} batch(es) of {batch_size} must be \
                  routed to {expected:?}, got {routed:?}"
+            );
+        }
+    }
+
+    /// RULE: a batch is bounded by the BYTES of the event it is handed over as, as well as by
+    /// the mapping's `BatchSize`: the records that do not fit in one invocation's payload are
+    /// left for the invocations that follow, and a batch holding no record yet takes the next
+    /// one whatever its size.
+    ///
+    /// The rows differ along what the rule generalises over: how large one record is against
+    /// the room a batch has, how many of them fit, whether the first one alone fills the
+    /// batch, and whether the count or the size is what ends the routing.
+    #[test]
+    fn a_batch_holds_the_records_that_fit_in_one_invocations_payload() {
+        // A record whose envelope renders to at least `bytes` bytes, as the poller measures
+        // one ([`record_bytes`]).
+        fn sized(sequence_number: &str, bytes: usize) -> ShardRecord {
+            let mut record = record(sequence_number);
+            record.envelope = ::serde_json::json!({
+                "eventID": sequence_number,
+                "kinesis": { "data": "x".repeat(bytes) },
+            });
+            record
+        }
+        // (case, the bytes each record holds, the room one batch's records have, the
+        // sequence numbers of the records each batch must hold)
+        type Row<'row> = (&'row str, Vec<usize>, usize, Vec<Vec<&'row str>>);
+        let rows: Vec<Row<'_>> = vec![
+            (
+                "every record fits",
+                vec![16, 16, 16],
+                1_024,
+                vec![vec!["1", "2", "3"]],
+            ),
+            (
+                "the third record would overflow the batch",
+                vec![200, 200, 200],
+                512,
+                vec![vec!["1", "2"]],
+            ),
+            (
+                "only the first record fits",
+                vec![200, 200],
+                300,
+                vec![vec!["1"]],
+            ),
+            (
+                "a first record larger than the whole room still goes over",
+                vec![4_096, 16],
+                64,
+                vec![vec!["1"]],
+            ),
+            (
+                "no room at all still hands the first record over",
+                vec![16, 16],
+                0,
+                vec![vec!["1"]],
+            ),
+        ];
+        for (case, sizes, room, expected) in rows {
+            let records: Vec<ShardRecord> = sizes
+                .iter()
+                .enumerate()
+                .map(|(index, bytes)| sized(&(index + 1).to_string(), *bytes))
+                .collect();
+            // One partition key for every record, so the size is the only thing that can end
+            // the routing ([`concurrent_batches`] routes one key to one batch).
+            let keys: Vec<String> = records.iter().map(|_| "a".to_string()).collect();
+            let batches = super::concurrent_batches(&records, &keys, 1, records.len(), room);
+            let routed: Vec<Vec<String>> = batches
+                .iter()
+                .map(|batch| {
+                    batch
+                        .iter()
+                        .map(|record| record.sequence_number.clone())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                routed, expected,
+                "case {case:?}: records of {sizes:?} bytes with room for {room} must be routed \
+                 to {expected:?}, got {routed:?}"
+            );
+            // And what the batch holds is within that room, unless it is the one record a
+            // batch takes whatever its size.
+            if let Some(batch) = batches.first() {
+                let held: usize = batch.iter().map(super::record_bytes).sum();
+                assert!(
+                    held <= room || batch.len() == 1,
+                    "case {case:?}: expected the batch to hold at most {room} bytes, got {held}"
+                );
+            }
+        }
+    }
+
+    /// RULE: the room a batch's records have is the invocation's payload quota less the event
+    /// that wraps them, which for a mapping aggregating over a tumbling window carries that
+    /// window's own members as well.
+    ///
+    /// The rows differ along what the rule generalises over: whether the mapping aggregates
+    /// over a tumbling window.
+    #[test]
+    fn the_event_wrapping_a_batch_is_paid_for_out_of_the_payload_quota() {
+        let stream_arn = "arn:aws:kinesis:us-east-1:000000000000:stream/orders";
+        let shard = "shardId-000000000000";
+        let empty = batch_event(&[]).to_string().len();
+        let plain = super::event_overhead(stream_arn, shard, None);
+        assert_eq!(
+            plain, empty,
+            "case \"no window\": expected the wrapper to cost the empty event's {empty} bytes, \
+             got {plain}"
+        );
+        let mut windows = ::std::collections::BTreeMap::new();
+        let window = super::tumbling_window::open(
+            &mut windows,
+            shard,
+            Duration::from_secs(30),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000),
+        );
+        let aggregating = super::event_overhead(stream_arn, shard, Some(&window));
+        assert!(
+            aggregating > plain,
+            "case \"a tumbling window\": expected the window's own members to be paid for too, \
+             got {aggregating} against {plain}"
+        );
+        for (case, wrapper) in [("no window", plain), ("a tumbling window", aggregating)] {
+            assert!(
+                wrapper < super::MAX_BATCH_PAYLOAD_BYTES,
+                "case {case:?}: expected the wrapper to leave room for records, got {wrapper} \
+                 of {}",
+                super::MAX_BATCH_PAYLOAD_BYTES
             );
         }
     }

@@ -170,7 +170,7 @@ mod published_patterns;
 
 /// The size a request to one operation of this service may reach, and the `413` refusal for
 /// one that passes it; see the module's own header.
-mod request_quota;
+pub(crate) mod request_quota;
 
 /// The header every answer of this service names the request it answered in, which is where
 /// an SDK reads its response metadata's `RequestId` from; see the module's own header.

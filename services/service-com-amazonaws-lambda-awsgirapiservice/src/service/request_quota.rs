@@ -190,7 +190,12 @@ const INVOCATION_TYPES: &[&str] = &[
 
 /// "For synchronous invocations, the maximum payload size is 6 MB" (the model's own
 /// `Invoke` documentation).
-const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
+///
+/// `pub(crate)` because it is the quota of the invocation itself and not of this front door:
+/// an event source mapping hands each of its batches to its function through exactly such an
+/// invocation, so the batch it assembles is bounded by this same figure
+/// ([`crate::state::event_source_poller`]) rather than by a second copy of it.
+pub(crate) const MAX_SYNCHRONOUS_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
 /// "For asynchronous invocations, the maximum payload size is 1 MB" (the model's own
 /// `Invoke` documentation).
