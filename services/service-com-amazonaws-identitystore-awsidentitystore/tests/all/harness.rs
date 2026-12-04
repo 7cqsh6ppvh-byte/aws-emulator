@@ -5,8 +5,14 @@
 //! Every case goes through the same door a client uses: `POST /` with
 //! `X-Amz-Target: AWSIdentityStore.<Operation>` and an `awsJson1_1` body
 //! (OPERATIONS.md, "Wire protocol"), dispatched by the production
-//! [`MultiServiceRouter`]. Nothing here reaches into the state struct, so a response
-//! that is not computed from persisted state cannot pass.
+//! [`MultiServiceRouter`]. A response is therefore computed from persisted state or it
+//! does not pass.
+//!
+//! The ONE exception is [`with_store_mut`], the single seam that reaches into the state
+//! struct: it stands in for the identity provider's provisioning this API models no
+//! operation for, so a suite can set up a store holding a record only provisioning
+//! writes (a resource's `ExternalIds`) and then drive the operation under test through
+//! the front door like every other case.
 
 use std::sync::Arc;
 
@@ -53,15 +59,48 @@ pub const NOT_FOUND: u16 = 400;
 
 /// A router with just this service mounted on a fresh engine.
 pub fn emulator() -> MultiServiceRouter {
+    emulator_with_engine().0
+}
+
+/// [`emulator`] with the engine it is mounted on, for a suite that has to SET UP state
+/// no modelled operation of this service writes (see [`with_store_mut`]).
+pub fn emulator_with_engine() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     // Signatures are not what these tests are about; the request still carries a SigV4
     // credential scope, which is what routes it to this service and names its caller.
     router.set_request_authentication(false);
     router.register_service(
-        service_com_amazonaws_identitystore_awsidentitystore::EmulatedService::new(engine),
+        service_com_amazonaws_identitystore_awsidentitystore::EmulatedService::new(
+            Arc::clone(&engine),
+        ),
     );
-    router
+    (router, engine)
+}
+
+/// Apply `provision` to the record of the identity store `store` names, as an identity
+/// provider's provisioning would.
+///
+/// The one place a suite writes state directly, because this API models no operation
+/// that sets a user's or a group's `ExternalIds`
+/// (`identitystore::state::Group::external_ids`): the resources themselves are still
+/// created over HTTP, and everything a case then ASSERTS goes back through the front
+/// door. `store` must already hold a record — creating a resource in it registers one.
+pub fn with_store_mut<R>(
+    engine: &engine::InMemoryEngine,
+    store: &str,
+    provision: impl FnOnce(&mut identitystore::state::IdentityStoreData) -> R,
+) -> R {
+    let key = identitystore::state::identity_store_key(store)
+        .unwrap_or_else(|| panic!("{store} is a well-formed IdentityStoreId"));
+    let state = identitystore::state::service_state(engine)
+        .expect("this service's state in the shared engine");
+    let mut state = state.lock();
+    let record = state
+        .stores
+        .get_mut(&key)
+        .unwrap_or_else(|| panic!("the emulator holds a record of the identity store {store}"));
+    provision(record)
 }
 
 /// One `awsJson1_1` call made by the caller whose access key id is `akid`: the HTTP

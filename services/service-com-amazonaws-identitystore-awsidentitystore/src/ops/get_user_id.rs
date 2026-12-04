@@ -273,10 +273,11 @@ impl UserSelector {
     /// `user_name_index` — the same index `CreateUser` enforces its uniqueness claim
     /// with, asked the same way — so a name resolves to the one user that currently
     /// holds it, under any spelling of it, and never to a stale one. The other two are
-    /// not indexed uniqueness claims in this slice, so
-    /// they scan and take the EARLIEST-created match (ties broken by `UserId`): a store
-    /// that does hold two matches answers the same user on every call instead of
-    /// following the hash map's iteration order.
+    /// not indexed uniqueness claims in this slice, so they scan and resolve through the
+    /// store's record order (`crate::state::earliest_record`): the EARLIEST-created
+    /// match, ties broken by `UserId`, so a store that does hold two matches answers the
+    /// same user on every call instead of following the order the users happen to be
+    /// stored in.
     fn find<'store>(
         &self,
         store: &'store crate::state::IdentityStoreData,
@@ -286,20 +287,22 @@ impl UserSelector {
                 crate::state::unique_name_holder(&store.user_name_index, user_name)
                     .and_then(|user_id| store.users.get(user_id))
             }
-            Self::EmailValue(value) => earliest_user(store.users.values().filter(|user| {
-                user.emails
-                    .iter()
-                    .any(|email| email.value.as_deref() == Some(value.as_str()))
-            })),
+            Self::EmailValue(value) => {
+                crate::state::earliest_record(store.users.values().filter(|user| {
+                    user.emails
+                        .iter()
+                        .any(|email| email.value.as_deref() == Some(value.as_str()))
+                }))
+            }
             // No modelled operation of this slice writes a user's external ids (they
             // come from an identity provider's provisioning), so today this resolves
             // nothing — but it is the lookup, not a hard-coded refusal, so it starts
             // answering the moment a provisioning path stores one.
-            Self::ExternalId(issuer, id) => earliest_user(store.users.values().filter(|user| {
-                user.external_ids
-                    .iter()
-                    .any(|external| external.issuer == *issuer && external.id == *id)
-            })),
+            Self::ExternalId(issuer, id) => {
+                crate::state::earliest_record(store.users.values().filter(|user| {
+                    crate::state::carries_external_id(&user.external_ids, issuer, id)
+                }))
+            }
         }
     }
 
@@ -321,17 +324,5 @@ impl UserSelector {
     fn validation(message: String) -> GetUserIdError {
         GetUserIdErrorModeled::ValidationException(crate::state::validation(message)).into()
     }
-}
-
-/// The earliest-created user of `candidates`, ties broken by `UserId` so the choice is
-/// total and independent of the order a hash map is walked in.
-fn earliest_user<'store>(
-    candidates: impl Iterator<Item = &'store crate::state::User>,
-) -> Option<&'store crate::state::User> {
-    candidates.min_by(|left, right| {
-        left.created_at
-            .cmp(&right.created_at)
-            .then_with(|| left.user_id.cmp(&right.user_id))
-    })
 }
 

@@ -13,18 +13,28 @@
 //!
 //! Each suite is a TABLE whose rows differ along what that rule generalises over: the
 //! name's value, length, script and case, the casing of the attribute path, the form of
-//! the identity-store identifier, which store holds the name, the attribute path, and
-//! the JSON type of the attribute value. The `engineering` case from the issue is one
-//! row.
+//! the identity-store identifier, which store holds the name, the attribute path, the
+//! JSON type of the attribute value, and — for a lookup by a value this service keeps no
+//! uniqueness index for — how many groups match it and when each of them was created.
+//! The `engineering` case from the issue is one row.
 //!
 //! The wire harness (`emulator`, `ok`, `refused`, …) is [`crate::harness`]'s, shared
 //! rather than copied: every call still goes through the production
-//! [`MultiServiceRouter`] front door and nothing reaches into the state struct.
+//! [`MultiServiceRouter`] front door. The one setup that cannot be done through that
+//! door — storing the `ExternalIds` an identity provider provisions — goes through the
+//! harness's single state seam, and every answer a case asserts on still comes back over
+//! HTTP.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    emulator, emulator_with_engine, ok, refused, string, with_store_mut, MISSING_STORE, NOT_FOUND,
+    STORE,
+};
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
 
 /// The bounds of the modelled `GroupDisplayName` length
@@ -522,5 +532,194 @@ async fn resolving_a_group_id_changes_nothing_a_later_caller_sees() {
             &case,
         )
         .await;
+    }
+}
+
+/// A stored `CreatedAt` this many seconds after the epoch.
+///
+/// A row CHOOSES when each of its groups was created, so which of them is the earliest
+/// is the row's own layout and never a function of how fast the test runs.
+fn created_at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(seconds)
+}
+
+/// Record the external id `external` (issuer, then id) on the group `group_id` of
+/// `store`, created `seconds` after the epoch.
+///
+/// This is the identity provider's provisioning that this API models no operation for —
+/// `GetGroupId`'s `ExternalId` identifier resolves what a provider stored on the group —
+/// so it goes through the harness's state seam. The groups themselves are created over
+/// HTTP, and every answer asserted below comes back over HTTP.
+fn provision_external_id(
+    engine: &engine::InMemoryEngine,
+    store: &str,
+    group_id: &str,
+    external: (&str, &str),
+    seconds: u64,
+) {
+    let (issuer, id) = external;
+    with_store_mut(engine, store, |record| {
+        let group = record
+            .groups
+            .get_mut(group_id)
+            .unwrap_or_else(|| panic!("the store {store} holds the group {group_id}"));
+        group.created_at = created_at(seconds);
+        group
+            .external_ids
+            .push(identitystore::ops::types::ExternalId {
+                issuer: issuer.to_string(),
+                id: id.to_string(),
+            });
+    });
+}
+
+#[tokio::test]
+async fn an_external_id_several_groups_carry_resolves_them_in_creation_order() {
+    // An external id pair is no uniqueness claim this service indexes, so more than one
+    // group can carry one — and the group a lookup answers is then the EARLIEST-created
+    // match, ties broken by `GroupId`, the same way the `GetUserId` side of this
+    // identifier resolves (`crate::get_user_id`).
+    //
+    // Rows differ along how many groups carry the pair and when each of them was created
+    // relative to the order they were created in: a single match, the earliest created
+    // last, the earliest created first, matches that all collide in one clock tick (so
+    // the id tie-break is what decides), and a mix of a tie and a later match. The
+    // pair's own form varies too — a provider URL, a SCIM urn, a directory identifier —
+    // because the rule is about WHICH match is answered, not about the value.
+    let rows: &[(&str, (&str, &str), &[u64])] = &[
+        ("one match", ("https://idp.example.com", "group-0001"), &[400]),
+        (
+            "two matches, the earlier created second",
+            ("https://idp.example.com/tenants/42", "a1b2c3d4"),
+            &[400, 100],
+        ),
+        (
+            "three matches, the earliest created last",
+            ("urn:ietf:params:scim:schemas:core:2.0", "9999"),
+            &[300, 200, 100],
+        ),
+        (
+            "five matches, the earliest created first",
+            ("https://login.example.test/saml", "grp/platform"),
+            &[100, 200, 300, 400, 500],
+        ),
+        (
+            "four matches created in one clock tick",
+            ("ADFS", "S-1-5-21-99"),
+            &[700, 700, 700, 700],
+        ),
+        (
+            "two matches tied, one created later",
+            ("окта", "группа-7"),
+            &[250, 250, 900],
+        ),
+    ];
+
+    for (case, external, creation_seconds) in rows {
+        let (router, engine) = emulator_with_engine();
+
+        // Decoys: a group with no external id at all, one carrying the SAME ISSUER with
+        // another id, and one carrying the SAME ID under another issuer — so a match
+        // takes both members of the pair. Each is created earlier than every real match,
+        // so a lookup that ignored the pair would answer one of them.
+        create_group(&router, STORE, &format!("{case}: no external id"), case).await;
+        let (same_issuer, _) =
+            create_group(&router, STORE, &format!("{case}: same issuer"), case).await;
+        provision_external_id(&engine, STORE, &same_issuer, (external.0, "not-this-id"), 1);
+        let (same_id, _) = create_group(&router, STORE, &format!("{case}: same id"), case).await;
+        provision_external_id(&engine, STORE, &same_id, ("not-this-issuer", external.1), 2);
+
+        // The matching groups, each created at the instant this row chose for it.
+        let mut matches: Vec<(u64, String, String)> = Vec::new();
+        for (index, seconds) in creation_seconds.iter().enumerate() {
+            let (group_id, group_arn) =
+                create_group(&router, STORE, &format!("{case}: match {index}"), case).await;
+            provision_external_id(&engine, STORE, &group_id, *external, *seconds);
+            matches.push((*seconds, group_id, group_arn));
+        }
+
+        // The order the matches must be answered in, computed from what was stored
+        // rather than from the order it was stored in: creation time first, then the
+        // minted `GroupId`.
+        let mut expected = matches.clone();
+        expected.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+
+        // Walk the whole chain: the earliest match is answered, the same answer on every
+        // call; delete it and the NEXT-earliest is answered; once none is left the
+        // lookup is the modelled not-found.
+        for (rank, (seconds, group_id, group_arn)) in expected.iter().enumerate() {
+            let case = format!("{case}, match of rank {rank} created at {seconds}");
+            for attempt in 0..3 {
+                let case = format!("{case}, attempt {attempt}");
+                let resolved =
+                    get_group_id(&router, STORE, by_external_id(external.0, external.1), &case)
+                        .await;
+                assert_eq!(
+                    (
+                        string(&resolved, "GroupId", &case),
+                        string(&resolved, "GroupArn", &case),
+                        string(&resolved, "IdentityStoreId", &case),
+                    ),
+                    (group_id.clone(), group_arn.clone(), STORE.to_string()),
+                    "case {case:?}: expected the earliest-created group still carrying the \
+                     external id, got {resolved}"
+                );
+            }
+
+            // Round trip: the group the resolution named reads back carrying the pair it
+            // was resolved by.
+            let described = ok(
+                &router,
+                "DescribeGroup",
+                json!({ "IdentityStoreId": STORE, "GroupId": group_id }),
+                &case,
+            )
+            .await;
+            assert_eq!(
+                described["ExternalIds"],
+                json!([{ "Issuer": external.0, "Id": external.1 }]),
+                "case {case:?}: expected the resolved group to carry the external id it \
+                 was resolved by, got {described}"
+            );
+
+            ok(
+                &router,
+                "DeleteGroup",
+                json!({ "IdentityStoreId": STORE, "GroupId": group_id }),
+                &case,
+            )
+            .await;
+        }
+
+        let refusal = get_group_id_refused(
+            &router,
+            STORE,
+            by_external_id(external.0, external.1),
+            NOT_FOUND,
+            "ResourceNotFoundException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            refusal["ResourceType"],
+            json!("GROUP"),
+            "case {case:?}: expected the GROUP to be the missing resource once no group \
+             carries the pair, got {refusal}"
+        );
+
+        // The decoys are untouched: neither of their pairs resolves to a group the row
+        // deleted, and each still resolves to itself.
+        for (decoy_case, decoy, pair) in [
+            ("same issuer", &same_issuer, (external.0, "not-this-id")),
+            ("same id", &same_id, ("not-this-issuer", external.1)),
+        ] {
+            let case = format!("{case}, decoy carrying the {decoy_case}");
+            let resolved = get_group_id(&router, STORE, by_external_id(pair.0, pair.1), &case).await;
+            assert_eq!(
+                &string(&resolved, "GroupId", &case),
+                decoy,
+                "case {case:?}: expected the decoy's own id, got {resolved}"
+            );
+        }
     }
 }

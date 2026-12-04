@@ -260,6 +260,13 @@ impl<'a> GroupLookup<'a> {
     }
 
     /// The group `store` holds for this identifier, or `None` when it holds none.
+    ///
+    /// A `DisplayName` goes through the store's uniqueness index for that name, so it
+    /// resolves to the one group that currently holds it. An external id pair is no
+    /// uniqueness claim this crate indexes, so that lookup scans and answers the
+    /// earliest-created match through the store's record order
+    /// (`crate::state::group_by_external_id`), which is how the user side of the same
+    /// `AlternateIdentifier` resolves too.
     fn find<'s>(
         &self,
         store: &'s crate::state::IdentityStoreData,

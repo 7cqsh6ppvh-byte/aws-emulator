@@ -6,8 +6,11 @@
 //! Every case goes through the same front door a client uses — `POST /` with
 //! `X-Amz-Target: AWSIdentityStore.GetUserId` and an `awsJson1_1` body — through the
 //! production `MultiServiceRouter`, reusing the harness of
-//! [`crate::identity_store_lifecycle`]. Nothing reaches into the state struct, so a
-//! response that is not computed from persisted state cannot pass.
+//! [`crate::identity_store_lifecycle`]. The only setup that cannot be made through that
+//! door — the `ExternalIds` an identity provider provisions, and the instant a record
+//! was created — goes through the harness's single state seam; every answer a case
+//! asserts on still comes back over HTTP, so a response that is not computed from
+//! persisted state cannot pass.
 //!
 //! The suites are TABLES. The rule under test is: `GetUserId` reports the stored
 //! `UserId` / `UserArn` of the user whose attribute the request's `AlternateIdentifier`
@@ -16,7 +19,10 @@
 //! identity store holds no such user, and persists nothing. The rows differ along what
 //! that rule generalises over: which identifier form is sent, how the `AttributePath`
 //! is spelled, the value's length and character class, the `AttributeValue`'s document
-//! type, and which identity store is named.
+//! type, which identity store is named, and — for an identifier the service keeps no
+//! uniqueness index for — how many users carry it and when each of them was created.
+
+use std::time::{Duration, UNIX_EPOCH};
 
 use aws_smithy_types::{Document, Number};
 use serde_json::{json, Value};
@@ -24,7 +30,8 @@ use service_com_amazonaws_identitystore_awsidentitystore as identitystore;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+    emulator, emulator_with_engine, error_message, ok, refused, string, with_store_mut,
+    MISSING_STORE, NOT_FOUND, STORE,
 };
 use crate::identity_store_lifecycle::{assert_resource_arn, assert_uuid};
 
@@ -620,6 +627,215 @@ async fn a_non_string_attribute_value_is_refused_in_the_service_s_one_noun_for_t
             written_kind, expected_kind,
             "case {case:?}: expected both operations to call that JSON type \
              {expected_kind:?}, got {written_kind:?} from the write path"
+        );
+    }
+}
+
+/// Which identifier a row of the earliest-match table below resolves by: the two
+/// `GetUserId` lookups this service keeps no uniqueness index for, so each can match
+/// more than one stored user.
+///
+/// `userName` is not one of them — it IS the store's uniqueness claim, so it resolves to
+/// a single user (`the_single_winner_of_a_duplicate_user_name_is_the_one_resolved`).
+#[derive(Clone, Copy, Debug)]
+enum NotIndexed {
+    /// An `ExternalId` pair (issuer, then id) an identity provider assigned.
+    ExternalId(&'static str, &'static str),
+    /// The `emails.value` unique attribute: `Emails` carries no uniqueness claim, so
+    /// two users can be created with one address.
+    EmailValue(&'static str),
+}
+
+impl NotIndexed {
+    /// The `AlternateIdentifier` a lookup by this identifier sends.
+    fn identifier(self) -> Value {
+        match self {
+            Self::ExternalId(issuer, id) => {
+                json!({ "ExternalId": { "Issuer": issuer, "Id": id } })
+            }
+            Self::EmailValue(value) => unique_attribute("emails.value", json!(value)),
+        }
+    }
+
+    /// The email a user that carries this identifier is CREATED with, when the
+    /// identifier is an email.
+    fn email(self) -> Option<&'static str> {
+        match self {
+            Self::EmailValue(value) => Some(value),
+            Self::ExternalId(..) => None,
+        }
+    }
+
+    /// The external id pair a user that carries this identifier is PROVISIONED with,
+    /// when the identifier is one.
+    fn external(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Self::ExternalId(issuer, id) => Some((issuer, id)),
+            Self::EmailValue(_) => None,
+        }
+    }
+}
+
+/// Record `seconds` after the epoch as the stored `CreatedAt` of the user `user_id`, and
+/// `external` as the pair an identity provider assigned it.
+///
+/// The creation time is CHOSEN by the row, so which user is the earliest is the row's own
+/// layout rather than a function of how fast the test runs; the external id is the
+/// provisioning this API models no operation for. Both go through the harness's single
+/// state seam — the users themselves are created over HTTP and every answer asserted
+/// below comes back over HTTP.
+fn provision_user(
+    engine: &engine::InMemoryEngine,
+    store: &str,
+    user_id: &str,
+    external: Option<(&str, &str)>,
+    seconds: u64,
+) {
+    with_store_mut(engine, store, |record| {
+        let user = record
+            .users
+            .get_mut(user_id)
+            .unwrap_or_else(|| panic!("the store {store} holds the user {user_id}"));
+        user.created_at = UNIX_EPOCH + Duration::from_secs(seconds);
+        if let Some((issuer, id)) = external {
+            user.external_ids
+                .push(identitystore::ops::types::ExternalId {
+                    issuer: issuer.to_string(),
+                    id: id.to_string(),
+                });
+        }
+    });
+}
+
+#[tokio::test]
+async fn an_identifier_several_users_carry_resolves_them_in_creation_order() {
+    // Neither `emails.value` nor an `ExternalId` pair is a uniqueness claim this service
+    // indexes, so more than one user can carry one — and the user a lookup answers is
+    // then the EARLIEST-created match, ties broken by `UserId`, which is also how the
+    // `GetGroupId` side of this identifier resolves (`crate::get_group_id`).
+    //
+    // Rows differ along which of the two identifiers is sent, how many users carry it,
+    // and when each of them was created relative to the order they were created in.
+    let rows: &[(&str, NotIndexed, &[u64])] = &[
+        (
+            "one user carries the external id",
+            NotIndexed::ExternalId("https://idp.example.com", "user-0001"),
+            &[500],
+        ),
+        (
+            "three users carry the external id, the earliest created last",
+            NotIndexed::ExternalId("urn:ietf:params:scim:schemas:core:2.0", "u-9999"),
+            &[300, 200, 100],
+        ),
+        (
+            "four users carry the external id, created in one clock tick",
+            NotIndexed::ExternalId("ADFS", "S-1-5-21-7"),
+            &[800, 800, 800, 800],
+        ),
+        (
+            "three users carry the email, the earliest created second",
+            NotIndexed::EmailValue("shared@example.test"),
+            &[400, 100, 250],
+        ),
+        (
+            "two users carry the email, tied",
+            NotIndexed::EmailValue("tied@example.test"),
+            &[600, 600],
+        ),
+    ];
+
+    for (case, identifier, creation_seconds) in rows {
+        let (router, engine) = emulator_with_engine();
+
+        // A decoy that carries neither: created earliest of all, so a lookup that
+        // matched nothing in particular would answer it.
+        let (decoy, _) = create_user(
+            &router,
+            STORE,
+            &format!("decoy-{case}").replace(' ', "-"),
+            Some("decoy@example.test"),
+            case,
+        )
+        .await;
+        provision_user(&engine, STORE, &decoy, None, 0);
+
+        let mut matches: Vec<(u64, String, String)> = Vec::new();
+        for (index, seconds) in creation_seconds.iter().enumerate() {
+            let user_name = format!("match-{index}-{case}").replace(' ', "-");
+            let (user_id, user_arn) =
+                create_user(&router, STORE, &user_name, identifier.email(), case).await;
+            provision_user(&engine, STORE, &user_id, identifier.external(), *seconds);
+            matches.push((*seconds, user_id, user_arn));
+        }
+
+        // The order the matches must be answered in, computed from what was stored and
+        // not from the order it was stored in: creation time first, then the minted
+        // `UserId`.
+        let mut expected = matches.clone();
+        expected.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+
+        // The earliest match is answered, the same answer on every call; delete it and
+        // the next-earliest is answered; once none is left the lookup is the modelled
+        // not-found.
+        for (rank, (seconds, user_id, user_arn)) in expected.iter().enumerate() {
+            let case = format!("{case}, match of rank {rank} created at {seconds}");
+            for attempt in 0..3 {
+                let case = format!("{case}, attempt {attempt}");
+                let resolved = ok(
+                    &router,
+                    "GetUserId",
+                    get_user_id(STORE, identifier.identifier()),
+                    &case,
+                )
+                .await;
+                assert_eq!(
+                    (
+                        string(&resolved, "UserId", &case),
+                        string(&resolved, "UserArn", &case),
+                    ),
+                    (user_id.clone(), user_arn.clone()),
+                    "case {case:?}: expected the earliest-created user still carrying the \
+                     identifier, got {resolved}"
+                );
+            }
+
+            ok(
+                &router,
+                "DeleteUser",
+                json!({ "IdentityStoreId": STORE, "UserId": user_id }),
+                &case,
+            )
+            .await;
+        }
+
+        let refusal = refused(
+            &router,
+            "GetUserId",
+            get_user_id(STORE, identifier.identifier()),
+            NOT_FOUND,
+            "ResourceNotFoundException",
+            case,
+        )
+        .await;
+        assert_eq!(
+            refusal.get("ResourceType").and_then(Value::as_str),
+            Some("USER"),
+            "case {case:?}: expected the USER to be the missing resource once no user \
+             carries the identifier, got {refusal}"
+        );
+
+        // The decoy is untouched by the deletes: it still resolves by its own email.
+        let resolved = ok(
+            &router,
+            "GetUserId",
+            get_user_id(STORE, unique_attribute("emails.value", json!("decoy@example.test"))),
+            case,
+        )
+        .await;
+        assert_eq!(
+            string(&resolved, "UserId", case),
+            decoy,
+            "case {case:?}: expected the decoy to be untouched, got {resolved}"
         );
     }
 }

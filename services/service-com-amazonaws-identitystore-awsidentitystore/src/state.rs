@@ -540,6 +540,81 @@ impl Group {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The order a store's records are walked in, stated ONCE.
+//
+// Every walk of the records a store keeps in a hash map — a listing, and a lookup by a
+// value this service keeps no uniqueness index for — resolves through this order, so no
+// answer depends on the order a hash map happens to yield its entries in.
+// ---------------------------------------------------------------------------
+
+/// A record one of a store's hash maps holds, as the record order below sees it.
+pub trait StoredRecord {
+    /// When this record was created.
+    fn created_at(&self) -> SystemTime;
+    /// This record's own id, as the service minted it. Unique within the store
+    /// ([`IdentityStoreData::mint_resource_id`]), which is what makes the order total.
+    fn resource_id(&self) -> &str;
+}
+
+impl StoredRecord for User {
+    fn created_at(&self) -> SystemTime {
+        self.created_at
+    }
+
+    fn resource_id(&self) -> &str {
+        &self.user_id
+    }
+}
+
+impl StoredRecord for Group {
+    fn created_at(&self) -> SystemTime {
+        self.created_at
+    }
+
+    fn resource_id(&self) -> &str {
+        &self.group_id
+    }
+}
+
+/// Where `left` sits relative to `right` in a store's record order: when each was
+/// created, then the record's own id for two records created inside one clock tick.
+///
+/// TOTAL, because an id is unique within the store, so a sequence ordered by it is the
+/// same sequence on every call — which is what makes a paginated walk of a listing
+/// repeatable and a scan's answer independent of how the records are stored.
+pub fn record_order<R: StoredRecord>(left: &R, right: &R) -> ::std::cmp::Ordering {
+    left.created_at()
+        .cmp(&right.created_at())
+        .then_with(|| left.resource_id().cmp(right.resource_id()))
+}
+
+/// The EARLIEST-created of `candidates`, ties broken by the record's own id, or `None`
+/// when there are none.
+///
+/// What a lookup by a value this service keeps no uniqueness index for resolves to.
+/// Such a scan can match more than one record — nothing in this crate stops it — so the
+/// one it answers is decided by [`record_order`] rather than by which record a hash map
+/// yields first: a store that does hold two matches answers the same record on every
+/// call.
+pub fn earliest_record<'store, R: StoredRecord>(
+    candidates: impl Iterator<Item = &'store R>,
+) -> Option<&'store R> {
+    candidates.min_by(|left, right| record_order(*left, *right))
+}
+
+/// Whether `external_ids` holds the pair `issuer`/`id`.
+///
+/// One statement of what an `ExternalId` match IS, for both resource kinds an
+/// `AlternateIdentifier` can carry one for: the pair is the identifier an identity
+/// provider assigned, so a record matches only when both of its members are the ones
+/// asked for.
+pub fn carries_external_id(external_ids: &[ExternalId], issuer: &str, id: &str) -> bool {
+    external_ids
+        .iter()
+        .any(|external| external.issuer == issuer && external.id == id)
+}
+
 /// One stored group membership.
 ///
 /// The member is held as the user id alone because the modelled `MemberId` union
@@ -752,19 +827,22 @@ impl IdentityStoreData {
     /// The group carrying the external id `issuer`/`id`, or `None` when this store
     /// holds no such group.
     ///
-    /// An external id pair identifies at most one resource, so the scan's answer does
-    /// not depend on the order the groups are walked in. No modelled operation of this
-    /// slice writes a group's external ids (they come from an identity provider's
-    /// provisioning — see [`Group::external_ids`]), so today this resolves nothing;
-    /// it is the lookup, not a hard-coded refusal, so it starts answering the moment
-    /// a provisioning path stores one.
+    /// An external id pair is NOT a uniqueness claim this crate indexes or enforces —
+    /// nothing here keeps two groups from carrying one pair — so the scan can match more
+    /// than one group and the group it answers is the EARLIEST-created match, ties broken
+    /// by `GroupId` ([`earliest_record`]): the answer is the same on every call instead of
+    /// following the order the groups happen to be stored in, exactly as the user side of
+    /// the same `AlternateIdentifier` resolves. No modelled operation of this slice writes
+    /// a group's external ids (they come from an identity provider's provisioning — see
+    /// [`Group::external_ids`]), so today this resolves nothing; it is the lookup, not a
+    /// hard-coded refusal, so it starts answering the moment a provisioning path stores
+    /// one.
     pub fn group_by_external_id(&self, issuer: &str, id: &str) -> Option<&Group> {
-        self.groups.values().find(|group| {
-            group
-                .external_ids
-                .iter()
-                .any(|external| external.issuer == issuer && external.id == id)
-        })
+        earliest_record(
+            self.groups
+                .values()
+                .filter(|group| carries_external_id(&group.external_ids, issuer, id)),
+        )
     }
 
     /// The membership of `group_id` by `member_user_id`, or `None` when that user is
@@ -868,8 +946,8 @@ impl IdentityStoreData {
         Some(user)
     }
 
-    /// This store's users in a deterministic order: when each was created, ties broken
-    /// by `UserId`.
+    /// This store's users in a deterministic order: the store's own record order
+    /// ([`record_order`] — when each was created, ties broken by `UserId`).
     ///
     /// The order is DERIVED from the records rather than held as a second index, so it
     /// cannot drift from `users`, and it is total — two users minted in the same clock
@@ -877,26 +955,19 @@ impl IdentityStoreData {
     /// stable across calls.
     pub fn users_in_order(&self) -> Vec<&User> {
         let mut users: Vec<&User> = self.users.values().collect();
-        users.sort_by(|left, right| {
-            left.created_at
-                .cmp(&right.created_at)
-                .then_with(|| left.user_id.cmp(&right.user_id))
-        });
+        users.sort_by(|left, right| record_order(*left, *right));
         users
     }
 
     /// This store's groups in a stable listing order.
     ///
-    /// Creation time first, then `GroupId` for two groups created inside one clock
-    /// tick, so a listing — and therefore its pagination — is deterministic and a
-    /// group keeps its place in the sequence across calls.
+    /// The store's own record order ([`record_order`]): creation time first, then
+    /// `GroupId` for two groups created inside one clock tick, so a listing — and
+    /// therefore its pagination — is deterministic and a group keeps its place in the
+    /// sequence across calls.
     pub fn groups_in_order(&self) -> Vec<&Group> {
         let mut groups: Vec<&Group> = self.groups.values().collect();
-        groups.sort_by(|left, right| {
-            left.created_at
-                .cmp(&right.created_at)
-                .then_with(|| left.group_id.cmp(&right.group_id))
-        });
+        groups.sort_by(|left, right| record_order(*left, *right));
         groups
     }
 
