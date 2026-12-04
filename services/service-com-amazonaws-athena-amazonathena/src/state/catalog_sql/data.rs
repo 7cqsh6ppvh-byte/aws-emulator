@@ -1514,6 +1514,10 @@ fn names_an_instant(text: &str) -> bool {
 
 /// The declared type a column of a 32-bit integer type is held as.
 const TYPE_INTEGER: &str = "integer";
+/// The declared type a column of an 8-bit integer type is held as; see [`TYPE_INTEGER`].
+const TYPE_TINYINT: &str = "tinyint";
+/// The declared type a column of a 16-bit integer type is held as; see [`TYPE_INTEGER`].
+const TYPE_SMALLINT: &str = "smallint";
 /// The declared type a column of a 64-bit integer type is held as.
 const TYPE_BIGINT: &str = "bigint";
 /// The declared type an approximate-numeric column is held as.
@@ -1528,15 +1532,18 @@ const TYPE_BLOB: &str = "blob";
 /// The type the engine holds a column of Hive type `data_type` as.
 ///
 /// The catalog records a column's type in Hive's own type names, and each one maps to the
-/// type this engine computes over and reports: the exact-numeric types to an integer of
-/// the matching width, the approximate-numeric and fixed-point types to a double, Hive's
-/// boolean to a boolean, its binary type to binary data, and everything else — the
-/// character, date, time and complex types — to character data, which is the text the
-/// object holds it as.
+/// type this engine computes over and reports: the exact-integer types to the integer type
+/// of the width the catalog DECLARES — each of which the engine computes at its own integer
+/// width, and each of which a result set reports under its own name — the
+/// approximate-numeric and fixed-point types to a double, Hive's boolean to a boolean, its
+/// binary type to binary data, and everything else — the character, date, time and complex
+/// types — to character data, which is the text the object holds it as.
 pub fn engine_type(data_type: &str) -> &'static str {
     match glue_state::base_hive_type(data_type).as_str() {
         "boolean" => TYPE_BOOLEAN,
-        "tinyint" | "smallint" | "int" | "integer" => TYPE_INTEGER,
+        "tinyint" => TYPE_TINYINT,
+        "smallint" => TYPE_SMALLINT,
+        "int" | "integer" => TYPE_INTEGER,
         "bigint" => TYPE_BIGINT,
         "float" | "real" | "double" | "double precision" | "decimal" | "numeric" => TYPE_DOUBLE,
         "binary" | "varbinary" => TYPE_BLOB,
@@ -2231,8 +2238,8 @@ mod tests {
             ("bigint", TYPE_BIGINT),
             ("int", TYPE_INTEGER),
             ("integer", TYPE_INTEGER),
-            ("smallint", TYPE_INTEGER),
-            ("tinyint", TYPE_INTEGER),
+            ("smallint", TYPE_SMALLINT),
+            ("tinyint", TYPE_TINYINT),
             ("double", TYPE_DOUBLE),
             ("float", TYPE_DOUBLE),
             ("decimal(10,2)", TYPE_DOUBLE),

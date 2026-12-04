@@ -116,11 +116,16 @@ pub const STATEMENT_TYPE_UTILITY: &str = "UTILITY";
 /// Athena's type name for a 32-bit integer column, as `ColumnInfo$Type` reports it.
 ///
 /// Every name below is one of Athena's own SQL type names, and the `(precision, scale)`
-/// beside it is that type's own width: a 32-bit integer spans 10 decimal digits, a 64-bit
-/// one 19, a double carries 17 significant decimal digits, and the unbounded character and
-/// binary types report their maximum length. Only the fixed-point type carries digits AFTER
-/// the point, so every type named here reports a scale of zero ([`TYPE_DECIMAL`]).
+/// beside it is that type's own width: an 8-bit integer spans 3 decimal digits, a 16-bit one
+/// 5, a 32-bit one 10 and a 64-bit one 19, a double carries 17 significant decimal digits,
+/// and the unbounded character and binary types report their maximum length. Only the
+/// fixed-point type carries digits AFTER the point, so every type named here reports a scale
+/// of zero ([`TYPE_DECIMAL`]).
 const TYPE_INTEGER: (&str, i32, i32) = ("integer", 10, 0);
+/// Athena's type name for an 8-bit integer column; see [`TYPE_INTEGER`].
+const TYPE_TINYINT: (&str, i32, i32) = ("tinyint", 3, 0);
+/// Athena's type name for a 16-bit integer column; see [`TYPE_INTEGER`].
+const TYPE_SMALLINT: (&str, i32, i32) = ("smallint", 5, 0);
 /// Athena's type name for a 64-bit integer column; see [`TYPE_INTEGER`].
 const TYPE_BIGINT: (&str, i32, i32) = ("bigint", 19, 0);
 /// Athena's type name for a double-precision column; see [`TYPE_INTEGER`].
@@ -1583,6 +1588,10 @@ fn rendered(value: rusqlite::types::ValueRef<'_>, reported: Option<ColumnType>) 
 /// The Athena type one column of a result set reports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ColumnType {
+    /// An 8-bit integer.
+    TinyInt,
+    /// A 16-bit integer.
+    SmallInt,
     /// A 32-bit integer.
     Integer,
     /// A 64-bit integer.
@@ -1634,6 +1643,16 @@ impl ColumnType {
         // substring that names the type family.
         if declared.contains("bool") {
             return Some(Self::Boolean);
+        }
+        // The exact-integer WIDTHS are named before the family they belong to, because each
+        // of their names carries that family's own name inside it: a column declared at one
+        // of the narrow widths reports that width, which is the type it was declared as and
+        // not the width values of it are computed at.
+        if declared.contains("tinyint") {
+            return Some(Self::TinyInt);
+        }
+        if declared.contains("smallint") {
+            return Some(Self::SmallInt);
         }
         if declared.contains("bigint") {
             return Some(Self::BigInt);
@@ -1690,28 +1709,34 @@ impl ColumnType {
     fn rank(self) -> u8 {
         match self {
             Self::Boolean => 0,
-            Self::Integer => 1,
-            Self::BigInt => 2,
+            // The exact-integer types run narrow to wide: each holds every value the one
+            // before it holds.
+            Self::TinyInt => 1,
+            Self::SmallInt => 2,
+            Self::Integer => 3,
+            Self::BigInt => 4,
             // An exact fixed-point value holds every whole number of its own precision, and
             // a double holds a value of any scale at the precision it carries.
-            Self::Decimal { .. } => 3,
-            Self::Double => 4,
+            Self::Decimal { .. } => 5,
+            Self::Double => 6,
             // A date/time value is carried as the calendar text it is written as (see
             // [`typed_literals`]), which character data holds; no value this engine produced
             // is ever OBSERVED as one of these types, so they are ordered only against the
             // type that holds their text.
-            Self::Date | Self::Time | Self::Timestamp | Self::ZonedTimestamp => 5,
-            Self::VarBinary => 6,
-            Self::VarChar => 7,
+            Self::Date | Self::Time | Self::Timestamp | Self::ZonedTimestamp => 7,
+            Self::VarBinary => 8,
+            Self::VarChar => 9,
             // A collection's values are carried as the document they were stored as, which
             // character data holds; no value this engine produced is ever OBSERVED as one.
-            Self::Array => 8,
+            Self::Array => 10,
         }
     }
 
     /// This type's Athena name, its precision and its scale.
     fn named(self) -> (&'static str, i32, i32) {
         match self {
+            Self::TinyInt => TYPE_TINYINT,
+            Self::SmallInt => TYPE_SMALLINT,
             Self::Integer => TYPE_INTEGER,
             Self::BigInt => TYPE_BIGINT,
             Self::Double => TYPE_DOUBLE,

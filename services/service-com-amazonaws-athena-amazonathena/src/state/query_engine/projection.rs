@@ -384,19 +384,19 @@ fn answers_a_truth_value(op: &BinaryOperator) -> bool {
 /// The type a CAST's target names, as the result set reports it — `None` for a type this
 /// engine computes no value of, which is left to the value the run produced.
 ///
-/// The integer widths are reported as the width this engine holds them at, which is the type
-/// a column DECLARED in one of them reports as well
-/// (`crate::state::catalog_sql::data::engine_type`), so one type name is reported for a value
-/// whichever of the two named it. The exact-numeric type is not here: a cast to it is read as
-/// the digits it has ([`super::exact_decimal`]), and the reading that replaces it is what
-/// types the column.
+/// Each integer width is reported under its OWN name, which is the type a column DECLARED in
+/// that width reports as well (`crate::state::catalog_sql::data::engine_type`), so one type
+/// name is reported for a value whichever of the two named it. The exact-numeric type is not
+/// here: a cast to it is read as the digits it has ([`super::exact_decimal`]), and the reading
+/// that replaces it is what types the column.
 fn cast_type(data_type: &DataType) -> Option<ColumnType> {
     match data_type {
         DataType::Boolean | DataType::Bool => Some(ColumnType::Boolean),
-        DataType::TinyInt(..)
-        | DataType::SmallInt(..)
-        | DataType::Int(..)
-        | DataType::Integer(..) => Some(ColumnType::Integer),
+        DataType::TinyInt(..) | DataType::Int8(..) => Some(ColumnType::TinyInt),
+        DataType::SmallInt(..) | DataType::Int16 => Some(ColumnType::SmallInt),
+        DataType::Int(..) | DataType::Integer(..) | DataType::Int32 => {
+            Some(ColumnType::Integer)
+        }
         DataType::BigInt(..) => Some(ColumnType::BigInt),
         DataType::Float(..)
         | DataType::Real
@@ -467,7 +467,11 @@ fn argument_typed_result(
     }
     let declared = declared_argument_type(function, source_types)?;
     Some(match declared {
-        ColumnType::Integer | ColumnType::BigInt if summed => ColumnType::BigInt,
+        ColumnType::TinyInt | ColumnType::SmallInt | ColumnType::Integer | ColumnType::BigInt
+            if summed =>
+        {
+            ColumnType::BigInt
+        }
         declared => declared,
     })
 }

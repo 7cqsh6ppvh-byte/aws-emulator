@@ -477,7 +477,9 @@ fn declared_width(expression: &Expr, source_types: &SourceColumnTypes) -> Option
         _ => return None,
     };
     match (*source_types.get(&named.to_ascii_lowercase())?)? {
-        ColumnType::Integer => Some(Width::Integer),
+        // Every exact-integer width the catalog declares is computed at this engine's
+        // 32-bit width, exactly as a cast to one of them is ([`cast_width`]).
+        ColumnType::TinyInt | ColumnType::SmallInt | ColumnType::Integer => Some(Width::Integer),
         ColumnType::BigInt => Some(Width::BigInt),
         ColumnType::Double | ColumnType::Decimal { .. } => Some(Width::Approximate),
         _ => None,
