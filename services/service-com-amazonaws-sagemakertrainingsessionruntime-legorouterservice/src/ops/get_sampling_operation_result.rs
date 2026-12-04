@@ -166,6 +166,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // A read reports what was accepted, whatever state the session has reached since —
+        // but a session the control plane no longer HOLDS does not exist at all, and the
+        // sample requests of a released session went with it. The directory both services
+        // read is taken before this plane's own store, which is the order every caller uses.
+        let admission =
+            crate::state::session_admission(&*self.engine, &input.training_session_name, now);
         let mut store = state.lock();
         // What this read resolves is the SAMPLE REQUEST, so that is what an unresolvable
         // request reports missing: a session this emulator holds no record of holds no
@@ -179,6 +185,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into()
         };
+        if crate::state::release_session_if_deleted(
+            &mut store,
+            &input.training_session_name,
+            &admission,
+        ) {
+            return Err(not_found());
+        }
         let Some(session) = store.advance_session(&input.training_session_name, now) else {
             return Err(not_found());
         };

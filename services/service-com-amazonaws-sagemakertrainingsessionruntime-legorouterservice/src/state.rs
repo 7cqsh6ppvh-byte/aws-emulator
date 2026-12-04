@@ -17,7 +17,8 @@
 //!   which is what makes operations execute in sequence-number order;
 //! * each session's **checkpoints**, written by `saveWeights` / `saveState` and read by
 //!   `loadState`, `loadWeightsForSampling` and both inference operations, which resolve
-//!   the one they run against through [`resolve_sample_checkpoint`];
+//!   the model they run against through [`resolve_sample_checkpoint`] — a checkpoint of the
+//!   session, else the base model the control plane recorded for it;
 //! * the **clock-owed transition** that moves a submitted operation out of its
 //!   non-terminal status (see [`EXECUTION_SPAN`] and [`Session::advance`]);
 //! * the **validation rules the model states in prose** rather than in a trait, which
@@ -31,9 +32,9 @@
 //! * an operation whose result this service computes settles in the status that outcome
 //!   is — a `sample` operation completes and reports a `SampleOperationResult$sample`
 //!   whose tokens say, in the vocabulary a real byte-pair encoder ships, that no model
-//!   ran (see [`sampled_tokens`]), exactly as the synchronous `SampleTrainingSession`
-//!   says it in its own body ([`sample_response_body`]) and the streaming variant in the
-//!   one chunk it frames ([`sample_response_stream_body`]); a `computeLogprobs` operation
+//!   ran (see [`sampled_tokens`]), exactly as the synchronous `SampleTrainingSession` says
+//!   it in the chat completion it answers and the streaming variant in the chunks it
+//!   frames (see [`inference`]); a `computeLogprobs` operation
 //!   completes and reports one score per prompt token, each the log-probability the
 //!   maximum-entropy distribution over the served vocabulary gives it, which is the score
 //!   a model that has learned nothing has and claims no forward pass (see
@@ -76,6 +77,11 @@ pub use prompt_logprobs::*;
 /// operation's input could be processed at all.
 mod base_model_context;
 pub use base_model_context::*;
+
+/// The inference request both inference operations serve and the chat completion they
+/// answer: the CONTENT concern of the two synchronous surfaces, beside the two above.
+mod inference;
+pub use inference::*;
 
 /// The region a checkpoint ARN names when the request carries no SigV4 credential
 /// scope to read one from.
@@ -916,18 +922,20 @@ pub fn session_cannot_accept_requests(status: &str) -> String {
 ///
 /// A session exists only because the CONTROL plane created it, and it accepts work only in
 /// some of its lifecycle states, so these are the two things every call against a session
-/// resolves before it serves anything — together with the base model's context window,
-/// which is the same record's answer to what that session's model can hold.
+/// resolves before it serves anything — together with the base model the create recorded
+/// for it, which is the model its inference calls are served by and whose context window is
+/// the same record's answer to what that session can hold.
 #[derive(Debug, Clone)]
 pub enum SessionAdmission {
     /// No `CreateTrainingSession` minted a session of that name, so it does not exist.
     NotCreated,
-    /// The control plane holds it, in this `TrainingSessionStatus`, adapting a base model
-    /// whose context window is `context_window` tokens
+    /// The control plane holds it, in this `TrainingSessionStatus`, adapting the base model
+    /// `base_model_arn`, whose context window is `context_window` tokens
     /// ([`base_model_context_window`]).
     Created {
         status: String,
         context_window: Option<i32>,
+        base_model_arn: String,
     },
 }
 
@@ -959,6 +967,19 @@ impl SessionAdmission {
             Self::Created { context_window, .. } => *context_window,
         }
     }
+
+    /// The base model the session adapts, as the create recorded it — the model its
+    /// inference calls are served by until a checkpoint of its own has been written — and
+    /// `None` for a session the control plane does not hold or one whose record names none.
+    #[must_use]
+    pub fn base_model_arn(&self) -> Option<&str> {
+        match self {
+            Self::NotCreated => None,
+            Self::Created { base_model_arn, .. } => {
+                Some(base_model_arn.as_str()).filter(|arn| !arn.is_empty())
+            }
+        }
+    }
 }
 
 /// What the SageMaker control plane says about the training session `name` at `now`, which
@@ -985,6 +1006,7 @@ pub fn session_admission<Eng: Send + Sync + 'static>(
         Some(record) => SessionAdmission::Created {
             status: record.lifecycle.status_at(now).to_string(),
             context_window: base_model_context_window(&record.base_model_arn),
+            base_model_arn: record.base_model_arn.clone(),
         },
     }
 }
@@ -1270,49 +1292,31 @@ pub fn validate_model_package_arn(member: &str, arn: &str) -> Result<(), String>
     Ok(())
 }
 
-/// The body `SampleTrainingSession` answers with.
+/// Release this plane's record of the session `name` when the control plane no longer holds
+/// it, and answer whether the session is gone.
 ///
-/// No model runs in this emulator, so this says so plainly rather than returning
-/// synthesised inference output or the request's own body echoed back as if generated.
-/// Besides the explanation it carries only facts about what was actually served: the
-/// session, the checkpoint the request resolved to and how many bytes of request payload
-/// arrived.
-pub fn sample_response_body(session: &str, model_package_arn: &str, request_bytes: usize) -> Vec<u8> {
-    let body = serde_json::json!({
-        "message": "This SageMaker training-session runtime emulator runs no model, so no \
-                    inference output was generated for this request.",
-        "trainingSessionName": session,
-        "modelPackageArn": model_package_arn,
-        "requestBodyBytes": request_bytes,
-    });
-    serde_json::to_vec(&body).unwrap_or_else(|_| b"{}".to_vec())
-}
-
-/// The Server-Sent Events body `SampleTrainingSessionWithResponseStream` answers with.
+/// A training session exists only because `CreateTrainingSession` minted it, and ceases to
+/// exist when `DeleteTrainingSession` releases it: the operations, queue and checkpoints
+/// this plane kept for it went with the session, so a call that finds the session released
+/// releases them rather than leaving them to answer a later one — which is also what keeps a
+/// session created again under the same name from inheriting what the released session ran.
 ///
-/// "The streaming response body, delivered as Server-Sent Events (`text/event-stream`).
-/// Each event is a `data: {JSON}` line containing a chat completion chunk, and the stream
-/// is terminated by `data: [DONE]`." — `SampleResponseStream`. No model runs in this
-/// emulator, so the one chunk carries exactly what the synchronous call answers
-/// ([`sample_response_body`]) rather than invented tokens, and the stream is framed and
-/// terminated as the model documents.
-pub fn sample_response_stream_body(
-    session: &str,
-    model_package_arn: &str,
-    request_bytes: usize,
-) -> Vec<u8> {
-    let chunk = sample_response_body(session, model_package_arn, request_bytes);
-    let mut body = Vec::with_capacity(chunk.len() + SSE_FRAMING_OVERHEAD);
-    body.extend_from_slice(b"data: ");
-    body.extend_from_slice(&chunk);
-    body.extend_from_slice(b"\n\n");
-    body.extend_from_slice(b"data: [DONE]\n\n");
-    body
+/// Releasing is not a write a read performs for its own sake: the delete already made it
+/// due, and no caller can observe those records either way, because every call against a
+/// name the directory does not hold is refused.
+pub fn release_session_if_deleted(
+    store: &mut ComAmazonawsSagemakertrainingsessionruntimeLegorouterserviceState,
+    name: &str,
+    admission: &SessionAdmission,
+) -> bool {
+    match admission {
+        SessionAdmission::NotCreated => {
+            store.sessions.remove(name);
+            true
+        }
+        SessionAdmission::Created { .. } => false,
+    }
 }
-
-/// How many bytes of Server-Sent Events framing [`sample_response_stream_body`] adds
-/// around its one chunk: the `data: ` prefixes and the blank-line separators.
-const SSE_FRAMING_OVERHEAD: usize = 24;
 
 /// The identity a training session is resolved by: its name, the account that owns it and
 /// the region it lives in, joined by `-`.
@@ -1337,7 +1341,7 @@ pub fn session_not_found(training_session_name: &str, region: &str) -> String {
     )
 }
 
-/// Why an inference call cannot be served, in the three classes this service's inference
+/// Why an inference call cannot be served, in the classes this service's inference
 /// operations model for it.
 #[derive(Debug, Clone)]
 pub enum SampleRefusal {
@@ -1346,21 +1350,33 @@ pub enum SampleRefusal {
     /// A session, or a checkpoint of it, this emulator does not hold: a 404
     /// `ResourceNotFoundException`.
     NotFound(String),
-    /// A session that holds no model to sample: a 409 `ConflictException`.
+    /// A session whose lifecycle state cannot accept the request: a 409
+    /// `ConflictException`.
     Conflict(String),
+    /// A session the control plane holds but recorded no model for, so there is nothing to
+    /// serve the request from: a 500 `InternalServerException`.
+    Internal(String),
 }
 
-/// The checkpoint an inference call runs against, resolved from persisted session state.
+/// The model an inference call runs against, resolved from the session the control plane
+/// created and this plane's own record of it.
 ///
 /// Both inference operations take the same input members and model the same errors, so
-/// they resolve their target through this one function: a session the CONTROL plane never
-/// created does not exist at all and one it has moved out of a state that accepts requests
-/// cannot be sampled (`admission`, read from the directory both services share through
-/// [`session_admission`] — this service models no create, so that record is the only thing
-/// that makes a session exist and the only place its lifecycle state is known), a session
-/// that does exist but has no runtime record yet holds no checkpoint to sample, a named
-/// model package must be one of the session's own checkpoints, and a caller that names none
-/// gets the checkpoint the session currently resolves to ([`Session::current_checkpoint`]).
+/// they resolve their target through this one function. What decides whether the call is
+/// served at all is the session's LIFECYCLE, read from the directory both services share
+/// (`admission`, through [`session_admission`] — this service models no create, so that
+/// record is the only thing that makes a session exist and the only place its lifecycle
+/// state is known): a session the CONTROL plane never created does not exist, and one it
+/// has moved out of a state that accepts requests cannot be sampled.
+///
+/// A session that does accept the request is served by the model its record names: the
+/// checkpoint the caller asked for, which must be one of the session's own checkpoints,
+/// else the checkpoint the session currently resolves to
+/// ([`Session::current_checkpoint`]), else the base model the create recorded for it. A
+/// session that has had no checkpoint written yet therefore still serves inference — that
+/// is what `TrainingSessionModelConfig$BaseModelArn` gives it — and nothing about writing
+/// one is a precondition of being sampled.
+///
 /// An inference call never materialises a session record: only a submit does that.
 pub fn resolve_sample_checkpoint(
     store: &mut ComAmazonawsSagemakertrainingsessionruntimeLegorouterserviceState,
@@ -1377,44 +1393,56 @@ pub fn resolve_sample_checkpoint(
     }
 
     if let Some(refusal) = admission.refusal(training_session_name, region) {
+        // A session the control plane no longer holds takes its runtime records with it.
+        release_session_if_deleted(store, training_session_name, admission);
         return Err(refusal);
     }
 
-    let Some(session) = store.advance_session(training_session_name, now) else {
-        // The control plane holds the session, so what is missing is a checkpoint: no
-        // traffic has written one, which is the conflict below rather than a not-found.
-        return Err(SampleRefusal::Conflict(no_checkpoint_to_sample(
-            training_session_name,
-        )));
-    };
+    // Which checkpoint this plane's own record resolves to, and `None` both for a session
+    // no traffic has reached yet (it has no record here at all) and for one whose record
+    // holds no checkpoint.
+    let checkpoint = store
+        .advance_session(training_session_name, now)
+        .and_then(|session| match model_package_arn {
+            Some(arn) => session.checkpoints.get(arn),
+            None => session.current_checkpoint(),
+        })
+        .map(|checkpoint| checkpoint.model_package_arn.clone());
 
-    match model_package_arn {
-        Some(arn) if !session.checkpoints.contains_key(arn) => {
-            Err(SampleRefusal::NotFound(format!(
-                "Model package {arn} is not a checkpoint of training session \
-                 {training_session_name}."
-            )))
-        }
-        Some(arn) => Ok(arn.to_string()),
-        None => match session.current_checkpoint() {
-            Some(checkpoint) => Ok(checkpoint.model_package_arn.clone()),
-            None => Err(SampleRefusal::Conflict(no_checkpoint_to_sample(
+    match (model_package_arn, checkpoint) {
+        // A checkpoint the caller named must be one this session wrote: any other model
+        // package is not a model of this session at all.
+        (Some(arn), None) => Err(SampleRefusal::NotFound(checkpoint_not_of_session(
+            arn,
+            training_session_name,
+        ))),
+        (_, Some(arn)) => Ok(arn),
+        // No checkpoint yet: the session is served by the base model it adapts.
+        (None, None) => match admission.base_model_arn() {
+            Some(base_model_arn) => Ok(base_model_arn.to_string()),
+            None => Err(SampleRefusal::Internal(no_model_recorded(
                 training_session_name,
             ))),
         },
     }
 }
 
-/// Why an inference call against a session that holds no checkpoint conflicts: there is no
-/// model to serve the request from until one has been written.
-///
-/// Stated once because both paths to that condition answer it — the session with no
-/// runtime record at all, and the one whose record holds no checkpoint.
-fn no_checkpoint_to_sample(training_session_name: &str) -> String {
+/// How an inference call reports a model package that is not one of the named session's
+/// checkpoints: the resource the call asked for and the session it was asked of.
+pub fn checkpoint_not_of_session(model_package_arn: &str, training_session_name: &str) -> String {
     format!(
-        "Training session {training_session_name} has no model checkpoint to sample from: \
-         write one with a saveWeights or saveState operation, or name a model package on \
-         the X-Amzn-SageMaker-Model-Package header."
+        "Model package {model_package_arn} is not a checkpoint of training session \
+         {training_session_name}."
+    )
+}
+
+/// Why an inference call against a session whose record names no model at all cannot be
+/// served: there is nothing to serve it from, which is this service's own fault and not the
+/// request's.
+fn no_model_recorded(training_session_name: &str) -> String {
+    format!(
+        "Training session {training_session_name} has no model recorded for it, so no \
+         inference request can be served against it."
     )
 }
 

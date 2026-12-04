@@ -12,8 +12,8 @@
 //! inference: not the prompt's own ids answered back, not ids drawn from a digest or a
 //! counter, not a continuation invented for a vocabulary this emulator does not hold. A
 //! client that decodes what it was served therefore always reads that no inference
-//! happened — the same thing the synchronous `SampleTrainingSession` says in its own body
-//! ([`super::sample_response_body`]).
+//! happened — the same thing both inference surfaces say in the chat completion they serve
+//! ([`super::inference`]).
 //!
 //! Everything AROUND that text is real and computed from the request that was served and
 //! from stored session state: there are exactly as many sequences as `numSamples` asked
@@ -85,10 +85,12 @@ fn tokenizer() -> Option<&'static ::tiktoken_rs::CoreBPE> {
 /// The token ids `text` encodes to, in order, as the modelled `IntegerList` carries them.
 ///
 /// Encoded as ORDINARY text: nothing here is a control marker, so a sentence that spells
-/// one of the vocabulary's special markers out is encoded as the characters it wrote. The
-/// text is this module's own notice rather than anything a caller wrote, so no
-/// caller-controlled string reaches the encoder.
-fn encode(text: &str) -> Option<Vec<i32>> {
+/// one of the vocabulary's special markers out is encoded as the characters it wrote.
+///
+/// Shared with [`super::inference`], which counts a prompt's tokens and tokenizes a
+/// completion with the same vocabulary, so every token this service speaks is drawn from
+/// one encoding.
+pub(crate) fn encode(text: &str) -> Option<Vec<i32>> {
     Some(
         tokenizer()?
             .encode_ordinary(text)
@@ -96,6 +98,19 @@ fn encode(text: &str) -> Option<Vec<i32>> {
             .map(|token| i32::try_from(token).unwrap_or(i32::MAX))
             .collect(),
     )
+}
+
+/// The bytes `tokens` decode to, read back with the vocabulary they were encoded with.
+///
+/// A token is a sequence of BYTES rather than text, so bytes are what this answers and the
+/// caller decides where text begins and ends; `None` when the vocabulary could not be built
+/// or the ids are not of it.
+pub(crate) fn decode_bytes(tokens: &[i32]) -> Option<Vec<u8>> {
+    let ids: Vec<u32> = tokens
+        .iter()
+        .map(|token| u32::try_from(*token).ok())
+        .collect::<Option<Vec<u32>>>()?;
+    tokenizer()?.decode_bytes(&ids).ok()
 }
 
 /// How many tokens a `ModelInput` prompt carries: the token ids of every chunk of it,

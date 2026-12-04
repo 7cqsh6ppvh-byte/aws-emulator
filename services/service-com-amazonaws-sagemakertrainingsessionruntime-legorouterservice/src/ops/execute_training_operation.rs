@@ -182,6 +182,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // 409: "The session must be in Running or Blocked state to accept requests."
         let admission =
             crate::state::session_admission(&*self.engine, &input.training_session_name, now);
+        // A session the control plane no longer holds takes its runtime records with it, so
+        // a session created again under that name has run nothing.
+        crate::state::release_session_if_deleted(
+            &mut state.lock(),
+            &input.training_session_name,
+            &admission,
+        );
         match admission.refusal(&input.training_session_name, &region) {
             Some(crate::state::SampleRefusal::NotFound(message)) => {
                 return Err(
@@ -202,6 +209,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     ValidationException { message },
                 )
                 .into())
+            }
+            // A session the control plane recorded no model for: this submit does not need
+            // one, but the class exists on the shared refusal, so it travels as the
+            // modelled server error rather than being silently accepted.
+            Some(crate::state::SampleRefusal::Internal(message)) => {
+                return Err(
+                    ExecuteTrainingOperationErrorModeled::InternalServerException(
+                        InternalServerException { message },
+                    )
+                    .into(),
+                )
             }
             None => {}
         }

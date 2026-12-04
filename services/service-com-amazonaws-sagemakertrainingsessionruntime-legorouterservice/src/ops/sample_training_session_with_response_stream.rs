@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SampleTrainingSessionWithResponseStream
-//! Serves the STREAMING inference request against the checkpoint a training session
-//! resolves to.
+//! Serves the STREAMING inference request against the model a training session resolves
+//! to.
 //!
-//! Which checkpoint the request resolves to, and every refusal around it, are exactly the
+//! Which model the request resolves to, and every refusal around it, are exactly the
 //! synchronous operation's: both take the same input members and model the same errors,
-//! so both go through [`crate::state::resolve_sample_checkpoint`] — a session this
-//! emulator has never seen is a 404, a named model package that is not one of the
-//! session's own checkpoints is a 404, a malformed one is a 400, and a session that holds
-//! no checkpoint at all is a 409.
+//! so both go through [`crate::state::resolve_sample_checkpoint`] — a session the control
+//! plane does not hold is a 404, one whose lifecycle state cannot accept requests is a
+//! 409, a named model package that is not one of the session's own checkpoints is a 404
+//! and a malformed one a 400 — and both then let the model judge the BODY that arrived
+//! ([`crate::state::inference_request`]), which is where a request naming no model is
+//! refused.
 //!
 //! What differs is the FRAMING of the answer. `SampleResponseStream` is "delivered as
 //! Server-Sent Events (`text/event-stream`). Each event is a `data: {JSON}` line
 //! containing a chat completion chunk, and the stream is terminated by `data: [DONE]`",
-//! so that is what this operation answers, framed by
-//! [`crate::state::sample_response_stream_body`]. No model runs inside this emulator, so
-//! the one chunk it carries says exactly that, together with the facts about what was
-//! served: the session, the checkpoint the request resolved to and the size of the
-//! payload that arrived. It is never the request body re-framed as if a model had
-//! generated it token by token.
+//! so that is what this operation answers: the completion
+//! [`crate::state::chat_completion`] computed, framed as those chunks by
+//! [`crate::state::chat_completion_stream_body`]. No language model runs inside this
+//! emulator, so the text those chunks carry says exactly that; everything around it —
+//! the model that served the request, the token accounting and the reason generation
+//! finished — is computed from the request and from stored session state. It is never the
+//! request body re-framed as if a model had generated it token by token.
 //!
 //! ## Shape of an operation
 //!
@@ -179,7 +182,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
-        let request_bytes = input.body.as_ref().map_or(0, Vec::len);
         // A session name is scoped to an account and a region, so resolving one needs the
         // region the request signed for.
         let region = crate::state::request_region(ctx.parts());
@@ -205,32 +207,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &admission,
             )
         };
-        let model_package_arn = match resolved {
+        let served_model = match resolved {
             Ok(arn) => arn,
-            Err(crate::state::SampleRefusal::Validation(message)) => {
-                return Err(
-                    SampleTrainingSessionWithResponseStreamErrorModeled::ValidationException(
-                        ValidationException { message },
-                    )
-                    .into(),
+            Err(refusal) => return Err(refuse(refusal)),
+        };
+
+        // The model the request resolved to is the one that judges the BODY, which is why
+        // this comes after resolution: "The service passes the request body to the model
+        // without modification."
+        let request = crate::state::inference_request(input.body.as_deref()).map_err(refuse)?;
+        let Some(completion) = crate::state::chat_completion(&request, &served_model, now) else {
+            return Err(
+                SampleTrainingSessionWithResponseStreamErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: crate::state::no_inference_vocabulary(),
+                    },
                 )
-            }
-            Err(crate::state::SampleRefusal::NotFound(message)) => {
-                return Err(
-                    SampleTrainingSessionWithResponseStreamErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException { message },
-                    )
-                    .into(),
-                )
-            }
-            Err(crate::state::SampleRefusal::Conflict(message)) => {
-                return Err(
-                    SampleTrainingSessionWithResponseStreamErrorModeled::ConflictException(
-                        ConflictException { message },
-                    )
-                    .into(),
-                )
-            }
+                .into(),
+            );
         };
 
         // "Errors that occur before streaming starts are returned as the operation's
@@ -238,11 +232,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one that runs to its `[DONE]` terminator.
         Ok(SampleTrainingSessionWithResponseStreamOutput {
             content_type: Some(crate::state::SAMPLE_RESPONSE_STREAM_CONTENT_TYPE.to_string()),
-            body: crate::state::sample_response_stream_body(
-                &input.training_session_name,
-                &model_package_arn,
-                request_bytes,
-            ),
+            body: crate::state::chat_completion_stream_body(&completion),
         })
     }
+}
+
+/// The modelled error one refusal of an inference call travels as, in this operation's
+/// error channel: each class of refusal is one of the errors the operation declares.
+fn refuse(refusal: crate::state::SampleRefusal) -> SampleTrainingSessionWithResponseStreamError {
+    match refusal {
+        crate::state::SampleRefusal::Validation(message) => {
+            SampleTrainingSessionWithResponseStreamErrorModeled::ValidationException(
+                ValidationException { message },
+            )
+        }
+        crate::state::SampleRefusal::NotFound(message) => {
+            SampleTrainingSessionWithResponseStreamErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException { message },
+            )
+        }
+        crate::state::SampleRefusal::Conflict(message) => {
+            SampleTrainingSessionWithResponseStreamErrorModeled::ConflictException(
+                ConflictException { message },
+            )
+        }
+        crate::state::SampleRefusal::Internal(message) => {
+            SampleTrainingSessionWithResponseStreamErrorModeled::InternalServerException(
+                InternalServerException { message },
+            )
+        }
+    }
+    .into()
 }

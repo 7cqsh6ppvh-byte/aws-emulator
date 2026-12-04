@@ -175,9 +175,9 @@ struct Surface {
     /// Whether this surface resolves a label outside the modelled identifier syntax
     /// rather than refusing it at the boundary.
     resolves_any_label: bool,
-    /// The status a session the control plane created is answered with: the submits
-    /// accept, and both inference surfaces conflict because the session holds no
-    /// checkpoint to sample from.
+    /// The status a session the control plane created is answered with: every surface
+    /// accepts, because a session in an accepting state is served by the model its record
+    /// names whether or not a checkpoint of its own has been written yet.
     created_status: u16,
 }
 
@@ -202,9 +202,15 @@ fn training_body() -> Vec<u8> {
     .expect("the body serializes")
 }
 
-/// The inference surfaces take an opaque payload.
+/// The inference surfaces take an opaque payload, which the model behind them reads a
+/// chat completion request off: it names the model that serves it.
 fn payload() -> Vec<u8> {
-    b"{}".to_vec()
+    serde_json::to_vec(&json!({
+        "model": "openai/gpt-oss-20b",
+        "messages": [{"role": "user", "content": "Name one primary color."}],
+        "max_tokens": 12,
+    }))
+    .expect("the body serializes")
 }
 
 /// Every surface of this service that acts on a named session.
@@ -232,7 +238,7 @@ fn surfaces() -> Vec<Surface> {
             path: "/training-sessions/{}/sample",
             body: payload,
             resolves_any_label: false,
-            created_status: 409,
+            created_status: 200,
         },
         Surface {
             case: "SampleTrainingSessionWithResponseStream",
@@ -240,7 +246,7 @@ fn surfaces() -> Vec<Surface> {
             path: "/training-sessions/{}/sample-with-response-stream",
             body: payload,
             resolves_any_label: true,
-            created_status: 409,
+            created_status: 200,
         },
     ]
 }

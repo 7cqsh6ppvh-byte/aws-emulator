@@ -1,17 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SampleTrainingSession
-//! Serves a synchronous inference request against the checkpoint a training session
-//! resolves to.
+//! Serves a synchronous inference request against the model a training session resolves
+//! to.
 //!
 //! "Sends an inference request to the model associated with the specified training
-//! session and returns the response synchronously." No model runs inside this emulator,
-//! so the response body says exactly that, in the JSON envelope
-//! [`crate::state::sample_response_body`] builds, together with the facts about what was
-//! served: the session, the checkpoint the request resolved to and the size of the
-//! payload that arrived. It is never the request body echoed back as if a model had
-//! generated it. Which checkpoint the request resolves to, and every refusal around it,
-//! comes from persisted session state.
+//! session and returns the response synchronously." Which model that is — a checkpoint of
+//! the session, else the base model the control plane recorded for it — and every refusal
+//! around it come from persisted session state
+//! ([`crate::state::resolve_sample_checkpoint`]); the body that arrives is then the
+//! model's to judge ([`crate::state::inference_request`]), which is where a request
+//! naming no model is refused.
+//!
+//! No language model runs inside this emulator, so the text of the chat completion it
+//! answers ([`crate::state::chat_completion_body`]) says exactly that; everything around
+//! it — the model that served the request, the token accounting and the reason generation
+//! finished — is computed from the request and from stored session state. It is never the
+//! request body echoed back as if a model had generated it.
 //!
 //! ## Shape of an operation
 //!
@@ -167,11 +172,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        // The response body is this emulator's own JSON envelope, whatever the caller's
-        // `Accept` names: the model's own response type is not knowable without the
-        // model, and the operation declares no error for a content type it cannot serve.
+        // The response body is the model's answer to the body that arrived, in the chat
+        // completion envelope that protocol defines.
         let now = ::std::time::SystemTime::now();
-        let request_bytes = input.body.as_ref().map_or(0, Vec::len);
         // A session name is scoped to an account and a region, so resolving one needs the
         // region the request signed for.
         let region = crate::state::request_region(ctx.parts());
@@ -183,9 +186,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::session_admission(&*self.engine, &input.training_session_name, now);
 
         // Which model serves the request — the checkpoint the caller named, else the one
-        // the session currently resolves to — and every refusal around it, come from the
-        // one resolver both inference operations share.
-        let model_package_arn = {
+        // the session currently resolves to, else the base model it adapts — and every
+        // refusal around it, come from the one resolver both inference operations share.
+        let resolved = {
             let mut store = state.lock();
             crate::state::resolve_sample_checkpoint(
                 &mut store,
@@ -196,35 +199,51 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &admission,
             )
         };
-        let model_package_arn = match model_package_arn {
+        let served_model = match resolved {
             Ok(arn) => arn,
-            Err(crate::state::SampleRefusal::Validation(message)) => {
-                return Err(SampleTrainingSessionErrorModeled::ValidationException(
-                    ValidationException { message },
-                )
-                .into())
-            }
-            Err(crate::state::SampleRefusal::NotFound(message)) => {
-                return Err(SampleTrainingSessionErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException { message },
-                )
-                .into())
-            }
-            Err(crate::state::SampleRefusal::Conflict(message)) => {
-                return Err(SampleTrainingSessionErrorModeled::ConflictException(
-                    ConflictException { message },
-                )
-                .into())
-            }
+            Err(refusal) => return Err(refuse(refusal)),
+        };
+
+        // The model the request resolved to is the one that judges the BODY, which is why
+        // this comes after resolution: "The service passes the request and response bodies
+        // to and from the model without modification."
+        let request = crate::state::inference_request(input.body.as_deref()).map_err(refuse)?;
+        let Some(completion) = crate::state::chat_completion(&request, &served_model, now) else {
+            return Err(SampleTrainingSessionErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: crate::state::no_inference_vocabulary(),
+                },
+            )
+            .into());
         };
 
         Ok(SampleTrainingSessionOutput {
             content_type: Some(crate::state::SAMPLE_RESPONSE_CONTENT_TYPE.to_string()),
-            body: crate::state::sample_response_body(
-                &input.training_session_name,
-                &model_package_arn,
-                request_bytes,
-            ),
+            body: crate::state::chat_completion_body(&completion),
         })
     }
+}
+
+/// The modelled error one refusal of an inference call travels as, in this operation's
+/// error channel: each class of refusal is one of the errors the operation declares.
+fn refuse(refusal: crate::state::SampleRefusal) -> SampleTrainingSessionError {
+    match refusal {
+        crate::state::SampleRefusal::Validation(message) => {
+            SampleTrainingSessionErrorModeled::ValidationException(ValidationException { message })
+        }
+        crate::state::SampleRefusal::NotFound(message) => {
+            SampleTrainingSessionErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException { message },
+            )
+        }
+        crate::state::SampleRefusal::Conflict(message) => {
+            SampleTrainingSessionErrorModeled::ConflictException(ConflictException { message })
+        }
+        crate::state::SampleRefusal::Internal(message) => {
+            SampleTrainingSessionErrorModeled::InternalServerException(InternalServerException {
+                message,
+            })
+        }
+    }
+    .into()
 }

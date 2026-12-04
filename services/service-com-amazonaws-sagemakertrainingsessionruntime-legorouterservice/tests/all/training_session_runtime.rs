@@ -33,8 +33,9 @@
 //!    including a training id presented on the sampling route and the other way round.
 //! 8. A request that breaks a modelled constraint or a rule the model states in prose is
 //!    `ValidationException`.
-//! 9. `SampleTrainingSession` resolves the session's checkpoint from stored state and
-//!    answers a body that is not the request's own payload.
+//! 9. `SampleTrainingSession` resolves the model the session is served by from stored
+//!    state and answers the chat completion it served, which is not the request's own
+//!    payload.
 //! 10. `SampleTrainingSessionWithResponseStream` resolves and refuses exactly as the
 //!     synchronous call does, and frames what it serves as Server-Sent Events terminated
 //!     by `data: [DONE]`.
@@ -1426,12 +1427,26 @@ async fn a_request_at_each_published_bound_is_accepted() {
     }
 }
 
+/// A chat completion request body, as the model behind an inference call reads it: the
+/// `model` that serves it, the prompt and the ceiling on how many tokens may be generated.
+fn inference_body(model: &str, max_tokens: i64) -> bytes::Bytes {
+    bytes::Bytes::from(
+        serde_json::to_vec(&json!({
+            "model": model,
+            "messages": [{"role": "user", "content": "Name one primary color."}],
+            "max_tokens": max_tokens,
+            "stream": true,
+        }))
+        .expect("test body serializes"),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // Rule 9: the synchronous inference call
 // ---------------------------------------------------------------------------
 
-/// `SampleTrainingSession` resolves the checkpoint from stored session state, and answers
-/// a JSON body that reports what was served rather than the request's own payload.
+/// `SampleTrainingSession` resolves the model from stored session state, and answers the
+/// chat completion that model served rather than the request's own payload.
 #[tokio::test]
 async fn sample_training_session_answers_from_the_sessions_checkpoint() {
     let router = emulator();
@@ -1464,41 +1479,45 @@ async fn sample_training_session_answers_from_the_sessions_checkpoint() {
         String::from_utf8_lossy(&absent.body)
     );
 
-    // A session that exists but holds no checkpoint: there is no model to sample.
+    // A session that exists but has had no checkpoint written: it is served by the base
+    // model the control plane recorded for it, because that is the model the session
+    // adapts.
     submit_training_ok(&router, session, 1, forward_backward("ppo")).await;
-    let no_model = call_in_region(
+    let base_model = call_in_region(
         &router,
         "POST",
         &format!("/training-sessions/{session}/sample"),
-        bytes::Bytes::from_static(b"{}"),
+        inference_body("openai/gpt-oss-20b", 12),
         REGION,
         &[],
     )
     .await;
     assert_eq!(
-        no_model.status,
-        409,
-        "case no checkpoint: expected HTTP 409, got {} {}",
-        no_model.status,
-        String::from_utf8_lossy(&no_model.body)
+        base_model.status,
+        200,
+        "case no checkpoint: a Running session is served by its base model, got {} {}",
+        base_model.status,
+        String::from_utf8_lossy(&base_model.body)
     );
     assert_eq!(
-        no_model.error_code(),
-        "ConflictException",
-        "case no checkpoint: expected ConflictException, got {}",
-        no_model.json()
+        base_model.json()["model"].as_str(),
+        Some(
+            format!(
+                "arn:aws:sagemaker:{REGION}:aws:hub-content/SageMakerPublicHub/Model/\
+                 meta-textgeneration-llama-3-8b/1.0.0"
+            )
+            .as_str()
+        ),
+        "case no checkpoint: expected the session's base model to have served it, got {}",
+        base_model.json()
     );
 
     let checkpoint = write_checkpoint(&router, session, 2, true).await;
 
-    // Payloads of several sizes: the answer reports the size that arrived and is never
-    // the payload itself.
-    for payload in [
-        bytes::Bytes::new(),
-        bytes::Bytes::from_static(b"{}"),
-        bytes::Bytes::from(vec![b'x'; 4096]),
-    ] {
-        let size = payload.len();
+    // Several token ceilings: the completion is cut to the ceiling the body set, and what
+    // is answered is the model's own completion rather than the request's payload.
+    for max_tokens in [1_i64, 12, 4_096] {
+        let payload = inference_body("openai/gpt-oss-20b", max_tokens);
         let answer = call_in_region(
             &router,
             "POST",
@@ -1511,45 +1530,51 @@ async fn sample_training_session_answers_from_the_sessions_checkpoint() {
         assert_eq!(
             answer.status,
             200,
-            "case {size}-byte payload: expected HTTP 200, got {} {}",
+            "case max_tokens {max_tokens}: expected HTTP 200, got {} {}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
         assert_eq!(
             answer.content_type.as_deref(),
             Some("application/json"),
-            "case {size}-byte payload: expected the Content-Type of the body served, got {:?}",
+            "case max_tokens {max_tokens}: expected the Content-Type of the body served, \
+             got {:?}",
             answer.content_type
         );
         assert_ne!(
             answer.body, payload,
-            "case {size}-byte payload: the response must not be the request body echoed back"
+            "case max_tokens {max_tokens}: the response must not be the request body \
+             echoed back"
         );
         let body = answer.json();
         assert_eq!(
-            body["modelPackageArn"].as_str(),
+            body["object"].as_str(),
+            Some("chat.completion"),
+            "case max_tokens {max_tokens}: expected a chat completion, got {body}"
+        );
+        assert_eq!(
+            body["model"].as_str(),
             Some(checkpoint.as_str()),
-            "case {size}-byte payload: expected the session's checkpoint, got {body}"
+            "case max_tokens {max_tokens}: expected the session's checkpoint to have \
+             served it, got {body}"
         );
-        assert_eq!(
-            body["trainingSessionName"].as_str(),
-            Some(session),
-            "case {size}-byte payload: expected the session named, got {body}"
-        );
-        assert_eq!(
-            body["requestBodyBytes"].as_u64(),
-            Some(size as u64),
-            "case {size}-byte payload: expected the served payload size, got {body}"
+        let completion_tokens = body["usage"]["completion_tokens"].as_i64();
+        assert!(
+            completion_tokens.is_some_and(|served| served > 0 && served <= max_tokens),
+            "case max_tokens {max_tokens}: expected 0 < completion_tokens <= {max_tokens}, \
+             got {body}"
         );
         assert!(
-            !answer.text("message").is_empty(),
-            "case {size}-byte payload: the body must say what it is, got {body}"
+            body["choices"][0]["message"]["content"]
+                .as_str()
+                .is_some_and(|content| !content.is_empty()),
+            "case max_tokens {max_tokens}: the completion must carry the text it served, \
+             got {body}"
         );
     }
 
-    // The emulator serves its own JSON envelope whatever the caller's `Accept` names:
-    // the model's own response type is not knowable without the model, and the operation
-    // declares no error for a content type it cannot serve.
+    // The emulator serves the chat completion envelope whatever the caller's `Accept`
+    // names: the operation declares no error for a content type it cannot serve.
     for (case, accept) in [
         ("any type", "*/*"),
         ("the type served", "application/json"),
@@ -1561,7 +1586,7 @@ async fn sample_training_session_answers_from_the_sessions_checkpoint() {
             &router,
             "POST",
             &format!("/training-sessions/{session}/sample"),
-            bytes::Bytes::from_static(b"{}"),
+            inference_body("openai/gpt-oss-20b", 12),
             REGION,
             &[("accept", accept.to_string())],
         )
@@ -1594,7 +1619,7 @@ async fn sample_training_session_answers_from_the_sessions_checkpoint() {
             &router,
             "POST",
             &format!("/training-sessions/{session}/sample"),
-            bytes::Bytes::from_static(b"{}"),
+            inference_body("openai/gpt-oss-20b", 12),
             REGION,
             &[("x-amzn-sagemaker-model-package", arn.clone())],
         )
@@ -1651,9 +1676,9 @@ async fn sample_with_response_stream(
 }
 
 /// `SampleTrainingSessionWithResponseStream` frames its answer as Server-Sent Events —
-/// one `data:` chunk and the `data: [DONE]` terminator — whatever the caller's `Accept`
-/// names and whatever size the payload is, and the chunk reports what was served from
-/// stored session state rather than the request's own payload.
+/// chat completion chunks and the `data: [DONE]` terminator — whatever the caller's
+/// `Accept` names, and the chunks carry the completion the resolved model served rather
+/// than the request's own payload.
 #[tokio::test]
 async fn the_streaming_inference_call_frames_server_sent_events() {
     let router = emulator();
@@ -1661,67 +1686,69 @@ async fn the_streaming_inference_call_frames_server_sent_events() {
     router.create_session(session);
     let checkpoint = write_checkpoint(&router, session, 1, true).await;
 
-    // Payloads of several sizes: the chunk reports the size that arrived and the body is
-    // never the payload re-framed as if a model had generated it.
-    for payload in [
-        bytes::Bytes::new(),
-        bytes::Bytes::from_static(b"{\"prompt\":\"hi\"}"),
-        bytes::Bytes::from(vec![b'x'; 4096]),
-    ] {
-        let size = payload.len();
+    // Several token ceilings: the stream is framed the same way and the usage chunk
+    // accounts what was served under each one.
+    for max_tokens in [1_i64, 12, 4_096] {
+        let payload = inference_body("openai/gpt-oss-20b", max_tokens);
         let answer = sample_with_response_stream(&router, session, payload.clone(), &[]).await;
         assert_eq!(
             answer.status,
             200,
-            "case {size}-byte payload: expected HTTP 200, got {} {}",
+            "case max_tokens {max_tokens}: expected HTTP 200, got {} {}",
             answer.status,
             String::from_utf8_lossy(&answer.body)
         );
         assert_eq!(
             answer.content_type.as_deref(),
             Some("text/event-stream"),
-            "case {size}-byte payload: expected the streamed media type, got {:?}",
+            "case max_tokens {max_tokens}: expected the streamed media type, got {:?}",
             answer.content_type
         );
         assert_ne!(
             answer.body, payload,
-            "case {size}-byte payload: the stream must not be the request body echoed back"
+            "case max_tokens {max_tokens}: the stream must not be the request body echoed \
+             back"
         );
 
         let events = sse_events(&answer.body);
         assert!(
             events.len() >= 2,
-            "case {size}-byte payload: expected a chunk event and a terminator, got {events:?}"
+            "case max_tokens {max_tokens}: expected chunk events and a terminator, got \
+             {events:?}"
         );
         assert_eq!(
             events.last().map(String::as_str),
             Some("[DONE]"),
-            "case {size}-byte payload: the stream must end with the [DONE] marker, got {events:?}"
+            "case max_tokens {max_tokens}: the stream must end with the [DONE] marker, got \
+             {events:?}"
         );
+        let mut usage = None;
         for (index, event) in events.iter().take(events.len() - 1).enumerate() {
             let chunk: Value = serde_json::from_str(event).unwrap_or_else(|e| {
-                panic!("case {size}-byte payload: event {index} is not JSON ({e}): {event:?}")
+                panic!("case max_tokens {max_tokens}: event {index} is not JSON ({e}): {event:?}")
             });
             assert_eq!(
-                chunk["trainingSessionName"].as_str(),
-                Some(session),
-                "case {size}-byte payload: expected the session named, got {chunk}"
+                chunk["object"].as_str(),
+                Some("chat.completion.chunk"),
+                "case max_tokens {max_tokens}: every event is a chat completion chunk, got \
+                 {chunk}"
             );
             assert_eq!(
-                chunk["modelPackageArn"].as_str(),
+                chunk["model"].as_str(),
                 Some(checkpoint.as_str()),
-                "case {size}-byte payload: expected the session's checkpoint, got {chunk}"
+                "case max_tokens {max_tokens}: expected the session's checkpoint to have \
+                 served it, got {chunk}"
             );
-            assert_eq!(
-                chunk["requestBodyBytes"].as_u64(),
-                Some(size as u64),
-                "case {size}-byte payload: expected the served payload size, got {chunk}"
-            );
-            assert!(
-                chunk["message"].as_str().is_some_and(|m| !m.is_empty()),
-                "case {size}-byte payload: the chunk must say what it is, got {chunk}"
-            );
+            if let Some(served) = chunk["usage"]["completion_tokens"].as_i64() {
+                usage = Some(served);
+            }
         }
+        assert!(
+            usage.is_some_and(|served| served > 0 && served <= max_tokens),
+            "case max_tokens {max_tokens}: expected a usage chunk reporting 0 < \
+             completion_tokens <= {max_tokens}, got {}",
+            String::from_utf8_lossy(&answer.body)
+        );
     }
 
     // The stream's media type is the one the model puts on `SampleResponseStream`,
@@ -1737,7 +1764,7 @@ async fn the_streaming_inference_call_frames_server_sent_events() {
         let answer = sample_with_response_stream(
             &router,
             session,
-            bytes::Bytes::from_static(b"{}"),
+            inference_body("openai/gpt-oss-20b", 12),
             &[("accept", accept.to_string())],
         )
         .await;
@@ -1798,14 +1825,41 @@ async fn the_streaming_inference_call_refuses_what_the_synchronous_one_refuses()
         );
     }
 
-    // A session that exists but holds no checkpoint: there is no model to sample.
+    // A session that exists but has had no checkpoint written is SERVED, by the base model
+    // the control plane recorded for it: writing a checkpoint is not a precondition of
+    // inference.
     submit_training_ok(&router, session, 1, forward_backward("ppo")).await;
+    let base_model = sample_with_response_stream(
+        &router,
+        session,
+        inference_body("openai/gpt-oss-20b", 12),
+        &[],
+    )
+    .await;
+    assert_eq!(
+        base_model.status,
+        200,
+        "case no checkpoint: a Running session is served by its base model, got {} {}",
+        base_model.status,
+        String::from_utf8_lossy(&base_model.body)
+    );
+
+    // A body the model cannot read a `model` off is refused by the model, which is the
+    // 400 the operation declares — not a refusal about the session.
     let no_model =
         sample_with_response_stream(&router, session, bytes::Bytes::from_static(b"{}"), &[]).await;
     assert_eq!(
-        (no_model.status, no_model.error_code().as_str()),
-        (409, "ConflictException"),
-        "case no checkpoint: expected a 409 ConflictException, got {} {} {}",
+        (
+            no_model.status,
+            no_model.error_code(),
+            no_model.text("message")
+        ),
+        (
+            400,
+            "ValidationException".to_string(),
+            "model is required".to_string()
+        ),
+        "case a body naming no model: expected the model's own refusal, got {} {} {}",
         no_model.status,
         no_model.error_code(),
         String::from_utf8_lossy(&no_model.body)
@@ -1836,7 +1890,7 @@ async fn the_streaming_inference_call_refuses_what_the_synchronous_one_refuses()
         let answer = sample_with_response_stream(
             &router,
             session,
-            bytes::Bytes::from_static(b"{}"),
+            inference_body("openai/gpt-oss-20b", 12),
             &[("x-amzn-sagemaker-model-package", arn.clone())],
         )
         .await;
