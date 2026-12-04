@@ -144,7 +144,7 @@ const NO_DECISION_BODY: &str = r#"{"message":null}"#;
 /// answered with: a method whose own integration cannot be performed earns this one, and a
 /// client that cannot tell the two apart retries a permanent configuration fault.
 const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorException";
-const INTERNAL_SERVER_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+const INTERNAL_SERVER_ERROR_BODY: &str = r#"{"message": "Internal server error"}"#;
 
 /// The authorizer's function: it names the method the call addressed as the policy's resource,
 /// exactly as AWS's own Lambda-authorizer blueprint does, so an invocation of it that HAPPENS

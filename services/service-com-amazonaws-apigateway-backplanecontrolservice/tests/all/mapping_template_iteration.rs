@@ -202,7 +202,7 @@ const ROWS: &[Row] = &[
         // The integration could not be performed at all, which is the api's own
         // `API_CONFIGURATION_ERROR` response rather than a body nothing rendered.
         status: 500,
-        body: r#"{"message":"Internal server error"}"#,
+        body: r#"{"message": "Internal server error"}"#,
     },
 ];
 

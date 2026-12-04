@@ -100,7 +100,7 @@ const APIGATEWAY_PRINCIPAL: &str = "apigateway.amazonaws.com";
 /// The status API Gateway answers an integration it could not perform with, and the body that
 /// gateway response's default template carries.
 const CONFIGURATION_ERROR_STATUS: u16 = 500;
-const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+const CONFIGURATION_ERROR_BODY: &str = r#"{"message": "Internal server error"}"#;
 
 /// The handler every row invokes: it answers a document built from the EVENT it was handed —
 /// which for a non-proxy integration is the integration request the template rendered — and

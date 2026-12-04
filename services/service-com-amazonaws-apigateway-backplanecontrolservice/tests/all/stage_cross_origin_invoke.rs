@@ -91,7 +91,7 @@ const REFUSED_STATUS: u16 = 403;
 /// `/wildbackend` resource's HTTP backend is for a client the stage DOES serve: this emulator
 /// opens no connection to an upstream of its own.
 const CONFIGURATION_ERROR_STATUS: u16 = 500;
-const CONFIGURATION_ERROR_BODY: &str = "{\"message\":\"Internal server error\"}";
+const CONFIGURATION_ERROR_BODY: &str = "{\"message\": \"Internal server error\"}";
 
 /// One request this suite sends to the stage.
 struct Call<'c> {

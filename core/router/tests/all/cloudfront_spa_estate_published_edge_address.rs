@@ -112,7 +112,7 @@ const FUNCTION_TIMEOUT: u64 = 30;
 /// The status and body API Gateway answers a request whose integration it cannot perform with
 /// — a proxy integration at a function that grants it no `lambda:InvokeFunction`.
 pub(crate) const CONFIGURATION_ERROR_STATUS: u16 = 500;
-pub(crate) const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+pub(crate) const CONFIGURATION_ERROR_BODY: &str = r#"{"message": "Internal server error"}"#;
 
 /// What the edge reports as the outcome of an answer the ORIGIN produced for this request.
 pub(crate) const MISS: &str = "Miss from cloudfront";

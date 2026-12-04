@@ -207,14 +207,22 @@ pub(super) const EXPIRED_IDENTITY_TOKEN: GatewayRefusal = GatewayRefusal {
 
 /// The method's configuration cannot serve the call: no integration on the deployed
 /// method, an integration whose type names a backend this emulator cannot call, or a
-/// mapping template it cannot evaluate. `500` `{"message":"Internal server error"}`.
+/// mapping template it cannot evaluate. `500` `{"message": "Internal server error"}`.
+///
+/// Its default body is one API Gateway serializes ITSELF, with the space after the member
+/// separator every answer the service renders for a failure of the CALL's own performance
+/// carries ([`SERVICE_SERIALIZED_RESPONSE_TYPES`]).
 pub(super) const API_CONFIGURATION_ERROR: GatewayRefusal = GatewayRefusal {
-    response_type: "API_CONFIGURATION_ERROR",
+    response_type: API_CONFIGURATION_ERROR_TYPE,
     message: Some(Cow::Borrowed("Internal server error")),
     error_type: Some(INTERNAL_SERVER_ERROR_EXCEPTION),
     validation_detail: Cow::Borrowed(""),
     message_member: MESSAGE_MEMBER,
 };
+
+/// The gateway response type a call the api's own configuration cannot serve is answered
+/// through; see [`API_CONFIGURATION_ERROR`].
+pub(super) const API_CONFIGURATION_ERROR_TYPE: &str = "API_CONFIGURATION_ERROR";
 
 /// The integration's backend had not answered by the integration's own `timeoutInMillis`
 /// ("custom timeout between 50 and 29,000 milliseconds", `Integration$timeoutInMillis`), so
@@ -364,20 +372,28 @@ pub(super) const INTEGRATION_TIMEOUT_TYPE: &str = "INTEGRATION_TIMEOUT";
 /// * the two refusals the method's REQUEST VALIDATOR produces —
 ///   `{"message": "Invalid request body"}`, as the Developer Guide's request-validation
 ///   walkthrough shows both of them;
-/// * the refusals of the INTEGRATION stage, where the backend rather than the api's own
-///   configuration is what failed the call: an integration that did not answer in time
-///   ([`INTEGRATION_TIMEOUT`]) is answered `{"message": "Endpoint request timed out"}`, and
-///   an integration whose backend answered a failure of its own is answered the service's own
-///   `Internal server error` envelope beside it ([`lambda_proxy`] renders it, in the same
-///   serialization as the `502` an answer the gateway cannot use earns).
+/// * the refusals a call's own PERFORMANCE earns, where what failed is the api's
+///   configuration or the backend behind it rather than anything about the request: an
+///   integration that did not answer in time ([`INTEGRATION_TIMEOUT`]) is answered
+///   `{"message": "Endpoint request timed out"}`, a call the api's records cannot serve or
+///   whose mapping template could not be rendered ([`API_CONFIGURATION_ERROR`]) is answered
+///   `{"message": "Internal server error"}` — the bytes a recorded refusal of this class
+///   carries, whether the caller reached a stage or simulated the call — and an integration
+///   whose backend answered a failure of its own is answered that same envelope
+///   ([`lambda_proxy`] renders it, in the same serialization as the `502` an answer the
+///   gateway cannot use earns).
 ///
 /// Every OTHER default body is what a gateway response's own default template produces
 /// ([`crate::state::DEFAULT_GATEWAY_RESPONSE_TEMPLATE`],
 /// `{"message":$context.error.messageString}`), which is compact and renders JSON `null` for
 /// a class the gateway sets no message for. One list, read by [`default_refusal_body`], so
 /// the two renderings cannot drift apart.
-pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 3] =
-    [BAD_REQUEST_BODY_TYPE, BAD_REQUEST_PARAMETERS_TYPE, INTEGRATION_TIMEOUT_TYPE];
+pub(super) const SERVICE_SERIALIZED_RESPONSE_TYPES: [&str; 4] = [
+    BAD_REQUEST_BODY_TYPE,
+    BAD_REQUEST_PARAMETERS_TYPE,
+    INTEGRATION_TIMEOUT_TYPE,
+    API_CONFIGURATION_ERROR_TYPE,
+];
 
 /// The gateway response type an over-sized payload is refused through; see
 /// [`request_too_large`].

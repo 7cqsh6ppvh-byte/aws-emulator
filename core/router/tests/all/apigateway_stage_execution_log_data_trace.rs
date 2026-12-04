@@ -775,7 +775,7 @@ async fn the_level_in_force_and_the_data_trace_gate_the_stages_execution_log() {
         let failed_request = served(&router, &api, case, BROKEN_PART, &marker).await;
         assert_eq!(
             (failed_request.status, failed_request.body.as_str()),
-            (500, r#"{"message":"Internal server error"}"#),
+            (500, r#"{"message": "Internal server error"}"#),
             "case {case:?}: expected the configuration-error refusal, got {} with {:?}",
             failed_request.status,
             failed_request.body

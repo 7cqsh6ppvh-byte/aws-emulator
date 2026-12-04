@@ -1287,6 +1287,55 @@ fn reference_at(glyphs: &[char], at: usize, depth: usize) -> Option<(Reference, 
 /// one renders as nothing (see the lookup in [`Render::evaluated_steps`]).
 const CONTEXT_MAP_MEMBERS: [&str; 2] = ["authorizer", "identity"];
 
+/// The MAP the `$context` member path `path` names: every entry of `context` UNDER it, keyed
+/// by the rest of its own member path — or `None` when the context carries no entry under it.
+///
+/// The call's context is held as one flat map keyed by the member PATH each value is read
+/// through (`authorizer.principalId`, `identity.sourceIp`,
+/// `authorizer.claims.cognito:username`), because that is how a reference names one. A
+/// reference may also name the map itself, though — a template that reads several entries of
+/// one binds it once (`#set($auth = $context.authorizer)`) and then reads `$auth.<key>` — so
+/// the path has to resolve to a VALUE a walk can step into, which is the map of what lies
+/// under it. The remaining segments of each key are the member path WITHIN that map, so a map
+/// of maps (a user pool's `claims`) is rebuilt as the nested map it is read as.
+///
+/// An entry whose own path a deeper entry also spells is left as it stands: the value a path
+/// names exactly is what that path resolves to, and this is only the reading of what is under
+/// it.
+fn context_map(
+    context: &BTreeMap<String, String>,
+    path: &str,
+) -> Option<::serde_json::Value> {
+    let prefix = format!("{path}.");
+    let mut map = ::serde_json::Map::new();
+    for (key, value) in context {
+        let Some(rest) = key.strip_prefix(&prefix) else {
+            continue;
+        };
+        let mut held = &mut map;
+        let mut segments = rest.split('.').peekable();
+        while let Some(segment) = segments.next() {
+            if segments.peek().is_none() {
+                held.insert(
+                    segment.to_string(),
+                    ::serde_json::Value::String(value.clone()),
+                );
+                break;
+            }
+            let under = held
+                .entry(segment.to_string())
+                .or_insert_with(|| ::serde_json::Value::Object(::serde_json::Map::new()));
+            match under {
+                ::serde_json::Value::Object(under) => held = under,
+                // A value this path already names exactly stands: the deeper entry is not
+                // written over it.
+                _ => break,
+            }
+        }
+    }
+    (!map.is_empty()).then_some(::serde_json::Value::Object(map))
+}
+
 /// The identifier at `at` and the index just past it: a letter or `_`, then letters,
 /// digits, `_` and `-`, which is what the language admits in a name.
 fn identifier_at(glyphs: &[char], at: usize) -> Option<(String, usize)> {
@@ -1532,11 +1581,17 @@ impl Render<'_> {
                     let path = self.one_argument(arguments)?.ok_or_else(unresolved)?;
                     match self.queried(&path)?.ok_or_else(unresolved)? {
                         Some(node) => Ok(text(node.to_string())),
-                        // A path that selects no place writes the JSON text for a value that
-                        // is not there, which is `null`: what this answers is a JSON STRING,
-                        // so every path writes a well-formed JSON value and the document a
-                        // template builds around one stays readable as JSON.
-                        None => Ok(text(::serde_json::Value::Null.to_string())),
+                        // A path that selects NOTHING has no node to write the JSON text of,
+                        // and what API Gateway's own expression comes to for one is the EMPTY
+                        // value: this answers a JSON STRING, so that is the JSON text of the
+                        // empty string (`""`) — a well-formed JSON value, which keeps the
+                        // document a template builds around the expression readable as JSON,
+                        // and an empty one, so a member a template fills from an optional path
+                        // reaches the client as text rather than as a null of a type its
+                        // consumer cannot do string work on.
+                        None => Ok(text(
+                            ::serde_json::Value::String(String::new()).to_string(),
+                        )),
                     }
                 }
                 // `$input.path(x)` — "takes a JSONPath expression string and returns a
@@ -1651,30 +1706,40 @@ impl Render<'_> {
                         Step::Call(_, _) => return Err(unresolved()),
                     }
                 }
-                self.inputs
-                    .context
-                    .get(&named.join("."))
-                    .cloned()
-                    .or_else(|| {
-                        // Two `$context` members are not a fixed set of members but a MAP API
-                        // Gateway fills for the call: `authorizer`, the map an authorizer
-                        // returned as the context of its decision — its `claims` for a
-                        // user-pool authorizer, whatever a custom one put there — and
-                        // `identity`, what the endpoint derived about WHO called (its address
-                        // and user agent, and the principal an `AWS_IAM` method's
-                        // authentication named). API Gateway binds both for every call, so a
-                        // key one of them does not carry is an ABSENT VALUE rather than a
-                        // reference naming something outside the language: it renders as
-                        // nothing, the way a lookup in every other map of the call does
-                        // (`$input.params` of a parameter the request did not send). That is
-                        // what lets a template read the caller's identity on a method that
-                        // authenticated nobody, and branch on an authorizer value another
-                        // caller's authorizer published.
-                        named
-                            .first()
-                            .is_some_and(|first| CONTEXT_MAP_MEMBERS.contains(&first.as_str()))
-                            .then(String::new)
-                    })
+                let path = named.join(".");
+                if let Some(value) = self.inputs.context.get(&path) {
+                    return Ok(text(value.clone()));
+                }
+                // A member path that names no value of its own may still name a MAP of the
+                // call: `$context.authorizer` is the map an authorizer published, and
+                // `$context.identity` what the endpoint derived about who called. A map is a
+                // VALUE of this call like any other, so a reference may name it and a `#set`
+                // may bind it — which is what a template that reads several of one map's
+                // entries does (`#set($auth = $context.authorizer)` and then `$auth.<key>`),
+                // and the entries are then read off the binding exactly as they are read off
+                // the path ([`context_map`]).
+                if let Some(map) = context_map(&self.inputs.context, &path) {
+                    self.spend(weight(&map))?;
+                    return Ok(map);
+                }
+                // Those same two members are not a fixed set of members but a MAP API
+                // Gateway fills for the call: `authorizer`, the map an authorizer
+                // returned as the context of its decision — its `claims` for a
+                // user-pool authorizer, whatever a custom one put there — and
+                // `identity`, what the endpoint derived about WHO called (its address
+                // and user agent, and the principal an `AWS_IAM` method's
+                // authentication named). API Gateway binds both for every call, so a
+                // key one of them does not carry is an ABSENT VALUE rather than a
+                // reference naming something outside the language: it renders as
+                // nothing, the way a lookup in every other map of the call does
+                // (`$input.params` of a parameter the request did not send). That is
+                // what lets a template read the caller's identity on a method that
+                // authenticated nobody, and branch on an authorizer value another
+                // caller's authorizer published.
+                named
+                    .first()
+                    .is_some_and(|first| CONTEXT_MAP_MEMBERS.contains(&first.as_str()))
+                    .then(String::new)
                     .map(text)
                     .ok_or_else(unresolved)
             }
@@ -2362,7 +2427,7 @@ mod tests {
             ("$input.path('$.id')", "a1"),
             ("$input.path('$.qty')", "2"),
             ("$input.path('$.nested.deep')", "value"),
-            ("$input.json('$.missing')", "null"),
+            ("$input.json('$.missing')", "\"\""),
             // The two form-encoding conversions and the JavaScript string escape, which is
             // what puts a caller's own text inside a quoted string of a rendered document.
             ("$util.urlEncode('a b&c')", "a+b%26c"),
@@ -2916,9 +2981,10 @@ mod tests {
             (r#"$input.json("$['id']")"#, "\"a1\""),
             ("$input.path('$.nested.deep')", "value"),
             // A place the payload does not carry: evaluated, and selected nothing — whose
-            // JSON text is `null`, because what this answers is a JSON string.
-            ("$input.json('$.absent')", "null"),
-            ("$input.json('$.nested.absent')", "null"),
+            // result is the JSON text of the EMPTY value, because what this answers is a
+            // JSON string.
+            ("$input.json('$.absent')", "\"\""),
+            ("$input.json('$.nested.absent')", "\"\""),
         ];
         for (template, expected) in applied {
             let rendered = rendered(template, &inputs);

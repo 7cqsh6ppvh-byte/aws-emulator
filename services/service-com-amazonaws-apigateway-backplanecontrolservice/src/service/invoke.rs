@@ -3451,6 +3451,22 @@ pub struct UnservedIntegration {
     pub reason: String,
 }
 
+/// How API Gateway states a MAPPING TEMPLATE of the integration REQUEST that could not be
+/// rendered, in the execution log of the call it failed.
+///
+/// A reason reaches a CALLER — it is the sentence the `Execution failed due to configuration
+/// error:` line carries — so it is AWS's own fixed text for the class rather than a
+/// description of what this emulator made of the template. It names neither the template, the
+/// content type keying it nor the reference that stopped it: WHICH template failed is the
+/// api's own record, and what about it failed is reported in this emulator's tracing, where a
+/// developer of the emulator reads it and a client of the api does not.
+pub(super) const UNABLE_TO_TRANSFORM_REQUEST: &str = "Unable to transform request";
+
+/// The same sentence for a mapping template of the integration RESPONSE — the backend
+/// answered, and what could not be done was mapping that answer into the method response;
+/// see [`UNABLE_TO_TRANSFORM_REQUEST`].
+pub(super) const UNABLE_TO_TRANSFORM_RESPONSE: &str = "Unable to transform response";
+
 /// The method's own records with every STAGE VARIABLE the integration's configuration
 /// names replaced by the value `variables` gives it, or the integration this call cannot
 /// be performed through because no such variable is defined.

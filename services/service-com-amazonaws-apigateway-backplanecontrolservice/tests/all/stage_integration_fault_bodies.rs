@@ -6,19 +6,20 @@
 //!
 //! Two rules are under test.
 //!
-//! 1. The default body of the answers API Gateway serializes ITSELF — the refusals of the
-//!    integration stage, where the BACKEND rather than the api's own configuration failed the
-//!    call — carries a SPACE after the member separator: an integration that did not answer
-//!    within its own `timeoutInMillis` is answered `504` with
-//!    `{"message": "Endpoint request timed out"}`, and one whose invocation Lambda answered
+//! 1. The default body of the answers API Gateway serializes ITSELF — the refusals a call's own
+//!    PERFORMANCE earns, where the backend or the api's own configuration rather than the
+//!    request failed the call — carries a SPACE after the member separator: an integration that
+//!    did not answer within its own `timeoutInMillis` is answered `504` with
+//!    `{"message": "Endpoint request timed out"}`, one whose invocation Lambda answered
 //!    with a failure of its own (a throttle) is answered `500` with
-//!    `{"message": "Internal server error"}`, exactly as the `502` an answer the gateway
-//!    cannot use is. Every OTHER refusal is rendered from the gateway response type's own
-//!    default template (`{"message":$context.error.messageString}`), which is COMPACT and
-//!    renders the JSON literal `null` for a class the gateway sets no message for — so the
-//!    api's own `API_CONFIGURATION_ERROR`, the endpoint's `MISSING_AUTHENTICATION_TOKEN` and
-//!    the authorizer refusals keep theirs. The rows below span both serializations over one
-//!    deployed api, which is what tells one rendering from the other byte for byte.
+//!    `{"message": "Internal server error"}`, and so is a call the api's own configuration
+//!    cannot serve — exactly as the `502` an answer the gateway cannot use is. Every OTHER
+//!    refusal is rendered from the gateway response type's own default template
+//!    (`{"message":$context.error.messageString}`), which is COMPACT and renders the JSON
+//!    literal `null` for a class the gateway sets no message for — so the endpoint's
+//!    `MISSING_AUTHENTICATION_TOKEN` and the authorizer refusals keep theirs. The rows below
+//!    span both serializations over one deployed api, which is what tells one rendering from
+//!    the other byte for byte.
 //!
 //! 2. An authorizer response may publish only SCALARS in its `context` — "you cannot set a
 //!    JSON object or array as a valid value of any key in the context map" — so a response
@@ -669,7 +670,7 @@ async fn the_integration_stages_own_answers_carry_the_services_serialization() {
             path: "/ungranted",
             headers: &[],
             status: 500,
-            body: r#"{"message":"Internal server error"}"#,
+            body: r#"{"message": "Internal server error"}"#,
             error_type: Some(SERVER_FAULT_CLASS),
         },
         Row {

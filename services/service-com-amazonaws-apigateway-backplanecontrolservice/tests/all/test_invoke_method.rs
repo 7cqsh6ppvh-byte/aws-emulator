@@ -799,9 +799,18 @@ async fn an_integration_that_cannot_be_performed_is_reported_through_the_gateway
             "case {case:?}: expected simulated status {status}, got {:?}",
             simulated.body
         );
+        // The two serializations the service sends: a call its own PERFORMANCE failed carries
+        // the envelope API Gateway serializes itself, with the space after the member
+        // separator, and every other refusal carries the compact rendering of the response
+        // type's own default template.
+        let expected_body = if row.response_type == API_CONFIGURATION_ERROR {
+            format!("{{\"message\": {}}}", json!(row.message))
+        } else {
+            json!({ "message": row.message }).to_string()
+        };
         assert_eq!(
             simulated.simulated_body(),
-            json!({ "message": row.message }).to_string(),
+            expected_body,
             "case {case:?}: expected the gateway response body for {:?}, got {:?}",
             row.message,
             simulated.simulated_body()
@@ -847,14 +856,14 @@ async fn a_customized_gateway_response_is_what_the_simulated_call_reports() {
             "",
             json!({}),
             500,
-            "{\"message\":\"Internal server error\"}",
+            "{\"message\": \"Internal server error\"}",
         ),
         (
             "the response type's status customized",
             API_CONFIGURATION_ERROR,
             json!({ "statusCode": "502" }),
             502,
-            "{\"message\":\"Internal server error\"}",
+            "{\"message\": \"Internal server error\"}",
         ),
         (
             "the response type's status and body customized",

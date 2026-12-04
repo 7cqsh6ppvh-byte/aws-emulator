@@ -157,7 +157,7 @@ const ROWS: &[Row] = &[
         response_template: "#macro(item)x#end\n{\"a\":1}\n",
         query: "",
         status: 500,
-        body: r#"{"message":"Internal server error"}"#,
+        body: r#"{"message": "Internal server error"}"#,
     },
 ];
 

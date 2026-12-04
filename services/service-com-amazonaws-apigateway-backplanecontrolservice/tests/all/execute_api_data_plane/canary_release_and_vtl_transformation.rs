@@ -490,10 +490,10 @@ async fn a_non_proxy_http_integration_transforms_the_body_in_both_directions() {
             json!({ "order": [1, "two"] }),
             r#"[1,"two"]"#,
         ),
-        // The path selects nothing, so the template renders the JSON text for a value that is
-        // not there: the document the backend is called with carries `null` at that member,
-        // and the answer reports exactly that.
-        ("no order member at all", json!({ "other": 1 }), "null"),
+        // The path selects nothing, so the expression renders the JSON text of the EMPTY
+        // value: the document the backend is called with carries `""` at that member, and the
+        // answer reports exactly that.
+        ("no order member at all", json!({ "other": 1 }), r#""""#),
     ];
     for (case, posted, echoed) in cases {
         let answered = invoke_bytes(

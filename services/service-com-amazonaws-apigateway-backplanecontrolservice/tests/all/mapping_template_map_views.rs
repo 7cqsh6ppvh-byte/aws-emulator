@@ -94,7 +94,7 @@ pub(crate) const STATUS_ONLY: &str = r#"{"statusCode":200}"#;
 
 /// The body an integration this emulator could not perform earns: the api's own
 /// `API_CONFIGURATION_ERROR` gateway response.
-pub(crate) const UNPERFORMED: &str = r#"{"message":"Internal server error"}"#;
+pub(crate) const UNPERFORMED: &str = r#"{"message": "Internal server error"}"#;
 
 const ROWS: &[Row] = &[
     Row {

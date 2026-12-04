@@ -175,7 +175,7 @@ const ROWS: &[Row] = &[
         template: "{\"there\":$input.json('$.nested'),\"absent\":$input.json('$.nope')}",
         query: "",
         status: 200,
-        body: r#"{"there":{"deep":"value"},"absent":null}"#,
+        body: r#"{"there":{"deep":"value"},"absent":""}"#,
     },
     Row {
         case: "the accessors of a value that take a pattern or a replacement",

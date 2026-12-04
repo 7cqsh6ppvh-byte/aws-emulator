@@ -101,7 +101,7 @@ const EC2_TRUST: &str = concat!(
 /// The status API Gateway answers an integration it could not perform at all with, and the body
 /// that gateway response's default template carries.
 const CONFIGURATION_ERROR_STATUS: u16 = 500;
-const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+const CONFIGURATION_ERROR_BODY: &str = r#"{"message": "Internal server error"}"#;
 
 /// The function the rows with no `credentials` invoke, whose OWN resource policy admits API
 /// Gateway, and the one the rows naming a role invoke, which carries no resource policy at all —

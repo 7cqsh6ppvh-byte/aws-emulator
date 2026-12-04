@@ -409,14 +409,19 @@ pub fn perform_integration(
         // call served with a status and a body nothing produced.
         RequestMapping::Mapped(template) => {
             let body = rendered_mapping_template(template, &call.inputs).map_err(|reason| {
+                // The caller's log carries API Gateway's own sentence for the class; WHAT
+                // about the template could not be rendered is this emulator's diagnostic and
+                // is traced.
+                ::tracing::warn!(
+                    content_type = %call.media_type,
+                    bytes = template.len(),
+                    %reason,
+                    "the integration request's mapping template is not one this emulator \
+                     renders"
+                );
                 UnservedIntegration {
                     refusal: unrenderable_request_refusal(&call.inputs),
-                    reason: format!(
-                        "the {} request template of {} bytes is not one this emulator \
-                         renders: {reason}",
-                        call.media_type,
-                        template.len()
-                    ),
+                    reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
                 }
             })?;
             (mock_status_code(&body.text), Some(body.text.into_bytes()))

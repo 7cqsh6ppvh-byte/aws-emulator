@@ -71,7 +71,7 @@ const LOOK: Duration = Duration::from_millis(100);
 
 /// The status and body an uncustomized `API_CONFIGURATION_ERROR` gateway response carries,
 /// which is what a call whose integration could not be performed is answered with.
-const CONFIGURATION_ERROR: (u16, &str) = (500, r#"{"message":"Internal server error"}"#);
+const CONFIGURATION_ERROR: (u16, &str) = (500, r#"{"message": "Internal server error"}"#);
 
 /// The status and body API Gateway answers when the integration's backend answered something
 /// it cannot turn into a response — recorded behaviour of the `execute-api` endpoint, whose

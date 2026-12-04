@@ -341,8 +341,10 @@ mod tests {
             ),
             (
                 "a format broken over two lines",
-                broken,
-                Some(access_log_format_refused(&format_must_be_a_single_line())),
+                broken.clone(),
+                Some(access_log_format_refused(&format_must_be_a_single_line(
+                    &broken,
+                ))),
             ),
         ];
         for (case, format, expected) in rows {

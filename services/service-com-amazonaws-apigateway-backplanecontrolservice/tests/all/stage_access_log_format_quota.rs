@@ -19,8 +19,8 @@
 //! short of it, exactly at it, one past it, well past it), the KIND of characters it is
 //! written in (ASCII, a non-ASCII character of the Basic Multilingual Plane, a supplementary
 //! character of two code units), and WHERE a line break stands — inside the format's text
-//! (including between two lines that both identify the request), or in the whitespace that
-//! merely surrounds it.
+//! (including between two lines that both identify the request), at its leading edge, or at
+//! its end, which is the one place a break leaves the format one line.
 //!
 //! What this suite is NOT about is WHICH identifiers satisfy the request-identifier
 //! requirement, which the sibling `stage_access_log_format` suite owns: every row here names
@@ -176,21 +176,18 @@ fn rows() -> Vec<Row> {
             "a format carrying a tab, which breaks no line",
             format!("{IDENTIFIER}\t$context.status"),
         ),
-        // The whitespace that merely surrounds a format is not part of its text: a recorded
-        // call carrying a format written with a line feed at an end is SERVED, so the one
-        // line its text spells is what is stored.
+        // The one break that leaves a format a single line is the one that ENDS it: a
+        // recorded call carrying a format written with a trailing line feed is SERVED, and
+        // the format is stored as it was written.
         stored(
             "a format written with a trailing line feed",
             format!("{IDENTIFIER} $context.status\n"),
         ),
-        stored(
-            "a format written with a leading line feed",
-            format!("\n{IDENTIFIER} $context.status"),
-        ),
     ];
-    // A line break INSIDE the format's text is a format that would write a record split across
-    // lines, whatever the text says: a line feed alone, the pair a text file ends a line with,
-    // a blank line between the two, and two lines that BOTH identify the request.
+    // A line break anywhere but at the END of the format's text is a format that would write
+    // a record split across lines, whatever the text says: a line feed alone, the pair a text
+    // file ends a line with, a blank line between the two, two lines that BOTH identify the
+    // request, and a break at the format's leading edge.
     for (named, broken) in [
         ("a line feed", format!("{IDENTIFIER}\n$context.status")),
         (
@@ -202,11 +199,15 @@ fn rows() -> Vec<Row> {
             "a line feed between two lines that both identify the request",
             format!("{IDENTIFIER}\n{IDENTIFIER}"),
         ),
+        (
+            "a leading line feed",
+            format!("\n{IDENTIFIER} $context.status"),
+        ),
     ] {
         rows.push(refused(
             &format!("a format broken by {named}"),
-            broken,
-            format_must_be_a_single_line(),
+            broken.clone(),
+            format_must_be_a_single_line(&broken),
         ));
     }
     rows

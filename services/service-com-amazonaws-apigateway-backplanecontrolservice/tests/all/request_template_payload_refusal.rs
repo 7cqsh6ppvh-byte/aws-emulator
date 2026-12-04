@@ -32,7 +32,7 @@ const COULD_NOT_PROCESS: &str = r#"{"message": "Could not process payload"}"#;
 const BAD_REQUEST: &str = "BadRequestException";
 
 /// The api's own answer for a template IT cannot be rendered into, and the class of it.
-const CONFIGURATION_ERROR: &str = r#"{"message":"Internal server error"}"#;
+const CONFIGURATION_ERROR: &str = r#"{"message": "Internal server error"}"#;
 const SERVER_FAULT: &str = "InternalServerErrorException";
 
 /// A JSON document, and the same document with its last bytes missing — which is what a client

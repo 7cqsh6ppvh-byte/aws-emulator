@@ -196,23 +196,34 @@ const LINE_FEED: char = '\n';
 /// is ("A single line format of the access logs of data").
 ///
 /// A record is one line, so a format whose text carries a LINE BREAK would write a record
-/// split across lines: it is not a format at all, whatever it says. The whitespace that merely
-/// SURROUNDS the format is not part of its text — a format written with a line feed at an end
-/// is still the one line its text spells, which is what API Gateway stores (a recorded call
-/// carrying such a format is served) — so the rule is decided on the format without it.
+/// split across lines: it is not a format at all, whatever it says. The ONE break that leaves
+/// the format a single line is the one that ENDS it — a format written with a trailing line
+/// feed is served and stored verbatim — which is the rule API Gateway's own refusal states
+/// ("new line character is allowed only at end of the format",
+/// [`format_must_be_a_single_line`]), so the check and that sentence decide the same thing.
 #[must_use]
 pub fn format_is_a_single_line(format: &str) -> bool {
-    !format.trim().contains(LINE_FEED)
+    !format
+        .strip_suffix(LINE_FEED)
+        .unwrap_or(format)
+        .contains(LINE_FEED)
 }
 
 /// How API Gateway refuses a format whose text is not one line.
 ///
-/// Fixed text stating the rule the member publishes, in the member's own words, and nothing of
-/// the rejected value: its text carries the line break that was rejected, so quoting it back
-/// would be the refusal writing the very break it refuses.
+/// Its fixed text states the rule and WHERE a break is still allowed ("Access Log format must
+/// be single line, new line character is allowed only at end of the format: "), and the
+/// single-quoted REJECTED format after it is its only variable part: the value the request
+/// carried, written out exactly as the caller wrote it, so the caller can see which of its
+/// formats was refused — the same shape the sibling refusal of a format that identifies no
+/// request carries ([`format_must_identify_the_request`]). A plane that wraps this in a clause
+/// of its own does so around the whole sentence.
 #[must_use]
-pub fn format_must_be_a_single_line() -> String {
-    "Access log format must be a single line".to_string()
+pub fn format_must_be_a_single_line(format: &str) -> String {
+    format!(
+        "Access Log format must be single line, new line character is allowed only at end of \
+         the format: '{format}'"
+    )
 }
 
 /// Every rule an access log `format` a stage is configured from has to satisfy, in the order
@@ -227,7 +238,7 @@ pub fn format_must_be_a_single_line() -> String {
 pub fn accepted_format(format: &str) -> Result<(), String> {
     format_within_the_quota(format)?;
     if !format_is_a_single_line(format) {
-        return Err(format_must_be_a_single_line());
+        return Err(format_must_be_a_single_line(format));
     }
     if !identifies_the_request(format) {
         return Err(format_must_identify_the_request(format));
@@ -462,7 +473,8 @@ mod tests {
         // under the quota, one short of it, exactly at it, one past it, well past it),
         // whether its characters are ASCII, outside ASCII but inside the Basic Multilingual
         // Plane, or supplementary (two code units each), and WHERE a line break stands —
-        // inside the format's text, or in the whitespace that merely surrounds it.
+        // inside the format's text, at its leading edge, or at the one place a break is
+        // allowed, which is its end.
         // (case, the format, the message it earns, if any)
         let rows: Vec<(&str, String, Option<String>)> = vec![
             ("a short ascii format", IDENTIFIER.to_string(), None),
@@ -508,19 +520,25 @@ mod tests {
             (
                 "a format broken over two lines",
                 format!("{IDENTIFIER}\n$context.status"),
-                Some(format_must_be_a_single_line()),
+                Some(format_must_be_a_single_line(&format!(
+                    "{IDENTIFIER}\n$context.status"
+                ))),
             ),
             (
                 // Broken over two lines even though BOTH of them identify the request: the
                 // rule is the single line the member publishes, not what the lines say.
                 "a format broken over two lines that both identify the request",
                 format!("{IDENTIFIER}\n{IDENTIFIER}"),
-                Some(format_must_be_a_single_line()),
+                Some(format_must_be_a_single_line(&format!(
+                    "{IDENTIFIER}\n{IDENTIFIER}"
+                ))),
             ),
             (
                 "a format broken by the pair that ends a line together",
                 format!("{IDENTIFIER}\r\n$context.status"),
-                Some(format_must_be_a_single_line()),
+                Some(format_must_be_a_single_line(&format!(
+                    "{IDENTIFIER}\r\n$context.status"
+                ))),
             ),
             (
                 // AWS's own sample formats are written with tabs between the variables
@@ -531,17 +549,21 @@ mod tests {
                 None,
             ),
             (
-                // The whitespace that merely surrounds a format is not part of its text: a
-                // recorded call carrying a format written with a line feed at an end is
-                // SERVED, so the one line its text spells is what is stored.
+                // The one break that leaves the format a single line is the one that ENDS it:
+                // a recorded call carrying a format written with a trailing line feed is
+                // SERVED, and the format is stored as it was written.
                 "a format written with a trailing line feed",
                 format!("{IDENTIFIER} $context.status\n"),
                 None,
             ),
             (
+                // A break anywhere else breaks the record into two lines, wherever it stands:
+                // "new line character is allowed only at end of the format".
                 "a format written with a leading line feed",
                 format!("\n{IDENTIFIER} $context.status"),
-                None,
+                Some(format_must_be_a_single_line(&format!(
+                    "\n{IDENTIFIER} $context.status"
+                ))),
             ),
             (
                 "a format of nothing but a line feed, whose text is no format at all",

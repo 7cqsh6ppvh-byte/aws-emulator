@@ -193,12 +193,21 @@ fn rendered(
             ..call.inputs.clone()
         };
         let (body, overrides) =
-            response_body(selected, call, &inputs).map_err(|template| UnservedIntegration {
-                refusal: API_CONFIGURATION_ERROR,
-                reason: format!(
-                    "the {} response template of {} bytes is not one this emulator renders: {}",
-                    template.content_type, template.bytes, template.reason
-                ),
+            response_body(selected, call, &inputs).map_err(|template| {
+                // WHAT about the template could not be rendered is this emulator's own
+                // diagnostic, so it is traced rather than reported to the caller, whose log
+                // carries API Gateway's own sentence for the class.
+                ::tracing::warn!(
+                    content_type = %template.content_type,
+                    bytes = template.bytes,
+                    reason = %template.reason,
+                    "the integration response's mapping template is not one this emulator \
+                     renders"
+                );
+                UnservedIntegration {
+                    refusal: API_CONFIGURATION_ERROR,
+                    reason: super::UNABLE_TO_TRANSFORM_RESPONSE.to_string(),
+                }
             })?;
         stated = overrides;
         Some(body)

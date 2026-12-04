@@ -484,14 +484,19 @@ fn mapped_payload(
     match request_mapping(integration, call) {
         RequestMapping::Mapped(template) => rendered_mapping_template(template, &call.inputs)
             .map(|rendering| (rendering.text.into_bytes(), rendering.request))
-            .map_err(|reason| UnservedIntegration {
-                refusal: unrenderable_request_refusal(&call.inputs),
-                reason: format!(
-                    "the {} request template of {} bytes is not one this emulator renders: \
-                     {reason}",
-                    call.media_type,
-                    template.len()
-                ),
+            .map_err(|reason| {
+                // AWS's own sentence reaches the caller's log; the detail is traced.
+                ::tracing::warn!(
+                    content_type = %call.media_type,
+                    bytes = template.len(),
+                    %reason,
+                    "the integration request's mapping template is not one this emulator \
+                     renders"
+                );
+                UnservedIntegration {
+                    refusal: unrenderable_request_refusal(&call.inputs),
+                    reason: super::UNABLE_TO_TRANSFORM_REQUEST.to_string(),
+                }
             }),
         RequestMapping::PassedThrough => Ok((
             call.inputs.payload.clone().unwrap_or_default(),

@@ -362,7 +362,7 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             integration_responses: vec![],
             headers: vec![("Content-Type", "application/json")],
             status: 500,
-            body: "{\"message\":\"Internal server error\"}".to_string(),
+            body: "{\"message\": \"Internal server error\"}".to_string(),
             reported_headers: vec![("Content-Type", "application/json")],
         },
         Parity {
@@ -382,7 +382,7 @@ async fn a_simulated_invocation_reports_what_the_deployed_stage_serves() {
             )],
             headers: vec![("Content-Type", "application/json")],
             status: 500,
-            body: "{\"message\":\"Internal server error\"}".to_string(),
+            body: "{\"message\": \"Internal server error\"}".to_string(),
             reported_headers: vec![("Content-Type", "application/json")],
         },
         Parity {

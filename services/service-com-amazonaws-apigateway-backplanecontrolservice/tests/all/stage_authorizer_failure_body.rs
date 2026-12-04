@@ -12,7 +12,7 @@
 //! left it undecided: its body is exactly `{"message":null}`, with the `null` a JSON literal
 //! rather than a quoted sentence. A refusal class that DOES set a message keeps its own
 //! sentence, so the same api answers an integration it cannot perform
-//! `{"message":"Internal server error"}` and a token the authorizer refused its own `403`
+//! `{"message": "Internal server error"}` and a token the authorizer refused its own `403`
 //! sentence. The CLASS the refusal names in `x-amzn-errortype` splits the same way: a call no
 //! authorizer decided is an `AuthorizerConfigurationException`, while a method's own
 //! configuration is the generic server fault.
@@ -78,7 +78,7 @@ const NO_DECISION: (u16, &str) = (500, r#"{"message":null}"#);
 /// The status and body a method whose INTEGRATION cannot be performed earns — a class the
 /// gateway DOES set a message for, which is what makes the row above a distinction a client
 /// can read.
-const UNSERVABLE_INTEGRATION: (u16, &str) = (500, r#"{"message":"Internal server error"}"#);
+const UNSERVABLE_INTEGRATION: (u16, &str) = (500, r#"{"message": "Internal server error"}"#);
 
 /// The status and body a call that authenticated nobody earns: the sentence API Gateway words
 /// the refusal a `TOKEN` authorizer raises `Unauthorized` for.

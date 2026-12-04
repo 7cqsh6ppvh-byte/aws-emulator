@@ -87,7 +87,7 @@ const ACCESS_LOG_FORMAT: &str =
 const ROUTER_REFUSAL: &str = "UnknownService";
 
 /// The body API Gateway answers a method whose integration it could not perform with.
-const CONFIGURATION_ERROR_BODY: &str = r#"{"message":"Internal server error"}"#;
+const CONFIGURATION_ERROR_BODY: &str = r#"{"message": "Internal server error"}"#;
 
 /// The exception class that answer names, in the header an SDK reads an error code out of.
 const INTERNAL_SERVER_ERROR_EXCEPTION: &str = "InternalServerErrorException";
