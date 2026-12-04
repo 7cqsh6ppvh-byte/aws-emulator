@@ -195,11 +195,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `crate::state::page_fingerprint`.
         let query_fingerprint = crate::state::page_fingerprint(Self::NAME, &selected);
         // Where this call resumes, by the one rule every paginated operation of
-        // this service enters its walk under: `crate::state::page_entry_offset`.
+        // this service enters its walk under: `crate::state::page_entry_cursor`.
         // Only the WORDING of each refusal is this operation's own, because it
         // names what the token had to have been taken for.
-        let offset =
-            crate::state::page_entry_offset(input.next_token.as_deref(), &query_fingerprint)
+        let cursor =
+            crate::state::page_entry_cursor(input.next_token.as_deref(), &query_fingerprint)
                 .map_err(|refusal| match refusal {
                     crate::state::PageEntryRefusal::Unissued => unissued_token(),
                     crate::state::PageEntryRefusal::OtherQuery => {
@@ -245,13 +245,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let nodes = guard.organizational_units_in_order(&hierarchy, selected.as_deref());
         // The page walk is the one every paginated listing of this service
-        // performs, entered the way a cursor enters it:
-        // `crate::state::resume_page` answers nothing for a cursor naming a
-        // position this sequence does not reach, which is a token this listing
-        // never minted and so the same refusal as one that does not decode at
-        // all.
+        // performs, entered the way a cursor over a sequence ordered BY A KEY of
+        // its items enters it: this sequence is re-derived on every call from
+        // the Organizations control plane, which can both lengthen and shorten
+        // it anywhere — an OU created there lands wherever its id sorts and an
+        // OU deleted there vanishes from wherever it sat, each moving every
+        // later node one position on. So the cursor names the NODE the previous
+        // page stopped after rather than a count off the front, and the resumed
+        // page is the nodes that sort after it
+        // (`crate::state::OrganizationHierarchy::node_order_key` is that order
+        // read off a node): `crate::state::resume_keyed_page`. It answers nothing
+        // for a cursor naming a position this sequence does not reach, which is
+        // a token this listing never minted and so the same refusal as one that
+        // does not decode at all.
         let served: Option<(Vec<OrganizationalUnitInfo>, Option<String>)> =
-            crate::state::resume_page(nodes, offset, page_size, query_fingerprint);
+            crate::state::resume_keyed_page(
+                nodes,
+                cursor.as_ref(),
+                page_size,
+                query_fingerprint,
+                |node| hierarchy.node_order_key(&node.organizational_unit_id),
+            );
         let Some((page, next_token)) = served else {
             return Err(unissued_token());
         };

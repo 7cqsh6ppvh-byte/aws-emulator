@@ -252,17 +252,40 @@ impl OrganizationHierarchy {
     }
 
     /// The organization root and every OU, root first and the OUs in ascending
-    /// id order — the one stable sequence `ListOrganizationalUnits` pages over.
+    /// id order — the sequence `ListOrganizationalUnits` pages over.
     ///
     /// The root leads because it is the parent of everything else, and the OUs
-    /// follow in id order so that the pages of one walk are windows onto ONE
-    /// sequence rather than samples of a shifting one.
+    /// follow in id order, which is an order each node carries with it: it is
+    /// read off the node's own id ([`Self::node_order_key`]) rather than off
+    /// where the node happens to sit this call. This hierarchy is re-read from
+    /// the Organizations control plane on every call, so the sequence can gain
+    /// or lose a node anywhere in the middle between two pages of one walk, and
+    /// only a cursor naming the NODE a page stopped after keeps those pages
+    /// windows onto one sequence.
     pub fn nodes_in_order(&self) -> Vec<String> {
         self.root_id
             .iter()
             .cloned()
             .chain(self.organizational_unit_parents.keys().cloned())
             .collect()
+    }
+
+    /// Where `node_id` sits in [`Self::nodes_in_order`], as the ascending key a
+    /// page walk over that sequence resumes at
+    /// (`crate::state::resume_keyed_page`).
+    ///
+    /// The ids alone do not give that order — a root id sorts after every OU id,
+    /// the two being `r-…` and `ou-…`
+    /// (`smithy_query(query="shape",shape="OrganizationalUnitId")`) — so the key
+    /// carries the node's RANK in this sequence ahead of its id: the root is
+    /// rank 0 and every OU rank 1, and the OUs of one rank are ordered by the id
+    /// that follows it. Comparing two keys as text therefore orders the nodes
+    /// the way this hierarchy reports them, and each node's key names that node
+    /// alone, so it still names the suffix after it once the node itself is
+    /// gone.
+    pub fn node_order_key(&self, node_id: &str) -> String {
+        let rank = u8::from(self.root_id.as_deref() != Some(node_id));
+        format!("{rank}:{node_id}")
     }
 
     /// Does this hierarchy hold `id` as the root or as one of its OUs?
