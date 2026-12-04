@@ -121,7 +121,12 @@ const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// keyed by its own MARK, the status the event reports and the stack that reached it, carrying
 /// the envelope members the delivery brought and ADDING to a counter, so a chain that handed the
 /// same event over twice is readable too.
-const WRITER_SOURCE: &str = r##"
+///
+/// `pub(crate)` because the handler is the OBSERVATION POINT for this publication rather than
+/// anything specific to this suite: a sibling suite that reads which rule a status change reaches
+/// ([`crate::cloudformation_status_rule_operand_spells_the_whole_status`]) observes it through the
+/// same writer, over its own table, mark and functions.
+pub(crate) const WRITER_SOURCE: &str = r##"
 import os
 
 import boto3
