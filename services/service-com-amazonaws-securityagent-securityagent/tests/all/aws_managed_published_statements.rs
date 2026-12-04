@@ -8,10 +8,12 @@
 //! reproduces as the pack publishes it — the statement's own words, in the voice its pack
 //! publishes statements in — rather than a restatement of what the requirement is about.
 //!
-//! Two kinds of case, both driven through the real router (`crate::support`):
+//! Three kinds of case, all driven through the real router (`crate::support`):
 //!
-//! * the statements whose published wording is on record are asserted WHOLE, byte for byte,
-//!   through both readers of a stored requirement and on two independent boots;
+//! * the statements whose published wording is on record in full are asserted WHOLE, byte
+//!   for byte, through both readers of a stored requirement and on two independent boots;
+//! * the statements whose recorded wording stops at an ellipsis are asserted to OPEN on the
+//!   recorded wording, byte for byte, through both readers;
 //! * every other statement of those packs is asserted to carry its pack's published form,
 //!   so a statement swapped for prose of another voice fails here even though no recording
 //!   quotes it.
@@ -87,7 +89,7 @@ async fn batch_get_one(
 /// the request or from state, so the statement IS the requirement and not one run's value.
 /// The rows differ along the pack the statement belongs to, which is what the voice of the
 /// statement varies with.
-const RECORDED_STATEMENTS: [(&str, &str, &str); 3] = [
+const RECORDED_STATEMENTS: [(&str, &str, &str); 6] = [
     (
         "srp-am-nist-csf",
         "adverse-event-analysis-and-threat-intelligence-integration",
@@ -128,6 +130,77 @@ const RECORDED_STATEMENTS: [(&str, &str, &str); 3] = [
          must show that services verify caller identity before allowing communications, \
          even when services are within the same network boundary.",
     ),
+    (
+        "srp-am-nist-csf",
+        "ai-component-risk-assessment-and-security-integration",
+        "Workloads that incorporate AI or machine learning components — such as inference \
+         endpoints, LLM integrations, ML training pipelines, or AI-assisted decision \
+         systems — should proactively identify and address the unique security and \
+         privacy risks those components introduce. AI systems can expand a workload's \
+         attack surface through adversarial input manipulation, data poisoning of training \
+         or fine-tuning datasets, model inversion attacks, and large-scale privacy \
+         exposure from data processing. Security risk assessment for AI components is \
+         recommended to be integrated with the workload's broader threat model and risk \
+         management approach, covering the full AI lifecycle from design through \
+         deployment and ongoing evaluation.",
+    ),
+    (
+        "srp-am-pci-dss",
+        "anti-malware-protection-for-workload-components",
+        "Workload system components should be protected against malicious software \
+         through deployment of anti-malware capabilities that detect, block, or contain \
+         known malware types. The solution should provide real-time or continuous \
+         protection, maintain current threat definitions via automatic updates, and \
+         generate audit logs. Components assessed as not susceptible to malware (e.g., \
+         certain serverless functions or hardened containers) should be documented with \
+         periodic re-evaluation of that determination.",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-certificate-management-architecture",
+        "Architecture documents must define a certificate management strategy for \
+         securing data in transit using Transport Layer Security (TLS) with automated \
+         provisioning, deployment, and renewal to prevent certificate expiration \
+         incidents. The design must specify how certificates are obtained, deployed to \
+         services, and automatically renewed before expiration. The architecture must \
+         demonstrate integration with certificate management services or automation \
+         mechanisms that eliminate manual certificate lifecycle management. The design \
+         must show how automated renewal prevents service disruptions from expired \
+         certificates and reduces operational overhead of manual certificate tracking and \
+         replacement.",
+    ),
+];
+
+/// The published `description` of the managed requirements whose recorded wording is known
+/// for its OPENING only: a pack id, a requirement name and the leading text of that
+/// requirement's statement, quoted verbatim from the recording.
+///
+/// Source: the same fixture steps as [`RECORDED_STATEMENTS`], where these statements are
+/// quoted up to an ellipsis rather than in full. The quoted part is fixed catalog content
+/// like the whole statements are, so it is asserted as the literal start of the reported
+/// `description`; the clauses the recording does not quote are not asserted here.
+const RECORDED_STATEMENT_OPENINGS: [(&str, &str, &str); 3] = [
+    (
+        "srp-am-nist-csf",
+        "compliance-driven-workload-security-design",
+        "Workload architectures should reflect a clear understanding of the legal, \
+         regulatory, and contractual cybersecurity obligations applicable to the data they \
+         process and the services they provide",
+    ),
+    (
+        "srp-am-pci-dss",
+        "anti-phishing-controls-for-workload-communications",
+        "The workload should implement technical and automated mechanisms to detect and \
+         protect against phishing attacks targeting personnel who access in-scope system \
+         components. This includes anti-spoofing controls for workload-owned domains and \
+         automated filtering or inspection of inbound communications",
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-credential-governance-architecture",
+        "Architecture documents must define how credentials used by the workload are \
+         managed, rotated, and monitored throughout their lifecycle",
+    ),
 ];
 
 /// RULE: a managed requirement's `description` is the statement its pack publishes, word
@@ -165,26 +238,63 @@ async fn a_recorded_managed_statement_is_reproduced_word_for_word() {
     }
 }
 
-/// The form a pack publishes its requirement statements in: the opening every statement of
-/// that pack carries, a clause each one states beside it, and whether the statement is a
-/// single sentence.
+/// RULE: where a statement's published wording is on record only up to a point, the text
+/// the emulator reports begins with that recorded wording exactly — the recorded part is
+/// the pack's own words, so the reported statement opens on them and not on a restatement
+/// of them.
 ///
-/// Source: the recorded statements in [`RECORDED_STATEMENTS`] for the three framework
-/// packs — the workload-design voice of the NIST CSF pack ("Workloads should be designed
-/// to ...", "Workloads that ... should ..."), the workload-scoped voice of the PCI DSS pack
-/// ("Workloads that store, process, or transmit payment account data should ...") and the
+/// The rows are every statement whose recorded wording is partial, crossed with both
+/// readers of a stored requirement, for the same reason the whole-statement case crosses
+/// them: catalog content does not vary with the reader.
+#[tokio::test]
+async fn a_partly_recorded_managed_statement_opens_on_the_recorded_wording() {
+    let router = emulator();
+
+    for (pack_id, name, opening) in RECORDED_STATEMENT_OPENINGS {
+        let case = format!("{pack_id} / {name}");
+        let summaries = list_all(&router, pack_id, &case).await;
+        let summary = summaries
+            .iter()
+            .find(|summary| member(summary, "name").as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("case {case:?}: the listing does not report it"));
+        let record = batch_get_one(&router, pack_id, name, &case).await;
+
+        for (reader, payload) in [("the listing", summary), ("the batch read", &record)] {
+            let description = member(payload, "description")
+                .unwrap_or_else(|| panic!("case {case:?}: no description was reported"));
+            assert!(
+                description.starts_with(opening),
+                "case {case:?} through {reader}: expected the statement to open on the \
+                 published wording {opening:?}, got {description:?}"
+            );
+        }
+    }
+}
+
+/// The form a pack publishes its requirement statements in: the opening every statement of
+/// that pack carries (empty where the pack's recorded statements open on several different
+/// subjects), the phrases each one states — matched in lower case, so the position of a
+/// phrase in a sentence does not decide the case — and whether the statement is a single
+/// sentence.
+///
+/// Source: the recorded statements in [`RECORDED_STATEMENTS`] and
+/// [`RECORDED_STATEMENT_OPENINGS`] for the three framework packs — the workload-design
+/// voice of the NIST CSF pack ("Workloads should be designed to ...", "Workloads that
+/// ... should ...", "Workload architectures should ..."), the workload-scoped voice of the
+/// PCI DSS pack ("Workloads that store, process, or transmit payment account data should
+/// ...", "Workload system components should ...", "The workload should ...") and the
 /// architecture-document voice of the Well-Architected pack ("Architecture documents must
 /// define ... The design must ...") — and, for the base pack, the statements recorded on
 /// step `task#1` of the same fixture ("Ensure the system supports security monitoring."),
 /// which are published as one sentence in a voice of their own.
-const PUBLISHED_STATEMENT_FORM: [(&str, &str, &str, bool); 4] = [
-    ("srp-am-base", "", "", true),
-    ("srp-am-nist-csf", "Workloads ", " should ", false),
-    ("srp-am-pci-dss", "Workloads ", " should ", false),
+const PUBLISHED_STATEMENT_FORM: [(&str, &str, &[&str], bool); 4] = [
+    ("srp-am-base", "", &[], true),
+    ("srp-am-nist-csf", "Workload", &["workload", " should "], false),
+    ("srp-am-pci-dss", "", &["workload", " should "], false),
     (
         "srp-am-well-architected",
         "Architecture documents must define ",
-        "The design must ",
+        &["the design must "],
         false,
     ),
 ];
@@ -220,7 +330,7 @@ fn sentences(statement: &str) -> usize {
 async fn every_managed_statement_carries_its_packs_published_form() {
     let router = emulator();
 
-    for (pack_id, opening, clause, single_statement) in PUBLISHED_STATEMENT_FORM {
+    for (pack_id, opening, phrases, single_statement) in PUBLISHED_STATEMENT_FORM {
         let listed = list_all(&router, pack_id, pack_id).await;
         assert!(
             !listed.is_empty(),
@@ -267,11 +377,14 @@ async fn every_managed_statement_carries_its_packs_published_form() {
                 "case {case:?}: this pack publishes its statements opening {opening:?}, \
                  got {description:?}"
             );
-            assert!(
-                description.contains(clause),
-                "case {case:?}: this pack's statements state {clause:?}, which this one \
-                 does not: {description:?}"
-            );
+            let lowered = description.to_lowercase();
+            for phrase in phrases {
+                assert!(
+                    lowered.contains(phrase),
+                    "case {case:?}: this pack's statements state {phrase:?}, which this \
+                     one does not: {description:?}"
+                );
+            }
         }
     }
 }

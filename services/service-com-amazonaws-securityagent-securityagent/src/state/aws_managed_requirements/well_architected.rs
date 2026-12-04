@@ -13,15 +13,17 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the authenticated-network requirement below). The statements the corpus has not
-//! quoted are written in this pack's published voice — a statement about the architecture
-//! DOCUMENT, opening "Architecture documents must define ...", followed by what the design
-//! must specify, what the architecture must demonstrate (the named mechanisms included) and
-//! what the design must show — because that is the form every quoted statement of this pack
-//! is published in. The `domain`, `evaluation` and `remediation` beside each statement are
-//! written to the published structure of the pillar area the entry belongs to, not
-//! recorded. A later recording of the exact wording replaces what is here rather than
-//! being judged equal to it.
+//! string (the authenticated-network and automated-certificate-management requirements
+//! below), and where it quotes a statement's opening only, that opening is verbatim and the
+//! clauses after it continue in this pack's voice (the credential-governance requirement).
+//! The statements the corpus has not quoted are written in this pack's published voice — a
+//! statement about the architecture DOCUMENT, opening "Architecture documents must define
+//! ...", followed by what the design must specify, what the architecture must demonstrate
+//! (the named mechanisms included) and what the design must show — because that is the form
+//! every quoted statement of this pack is published in. The `domain`, `evaluation` and
+//! `remediation` beside each statement are written to the published structure of the pillar
+//! area the entry belongs to, not recorded. A later recording of the exact wording replaces
+//! what is here rather than being judged equal to it.
 
 use super::AwsManagedRequirement;
 
@@ -54,40 +56,49 @@ pub const WELL_ARCHITECTED_PACK_REQUIREMENTS: [AwsManagedRequirement; 32] = [
     },
     AwsManagedRequirement {
         name: "automated-certificate-management-architecture",
-        description: "Architecture documents must define how the certificates the \
-                      workload relies on are issued, distributed, renewed and revoked \
-                      automatically. The design must specify the certificate authority \
-                      each certificate comes from and how a certificate reaches the \
-                      component that serves it without a manual step. The architecture \
-                      must demonstrate renewal well before expiry and the monitoring of \
-                      expiry and misissuance. The design must show how a compromised \
-                      certificate is revoked and replaced.",
+        description: "Architecture documents must define a certificate management \
+                      strategy for securing data in transit using Transport Layer \
+                      Security (TLS) with automated provisioning, deployment, and renewal \
+                      to prevent certificate expiration incidents. The design must specify \
+                      how certificates are obtained, deployed to services, and \
+                      automatically renewed before expiration. The architecture must \
+                      demonstrate integration with certificate management services or \
+                      automation mechanisms that eliminate manual certificate lifecycle \
+                      management. The design must show how automated renewal prevents \
+                      service disruptions from expired certificates and reduces \
+                      operational overhead of manual certificate tracking and \
+                      replacement.",
         domain: "DataProtection",
-        evaluation: "Check that certificates are issued by a managed authority, \
-                     distributed and renewed without manual action, monitored for expiry, \
-                     and revocable on compromise.",
+        evaluation: "Check that the certificates securing data in transit are obtained, \
+                     deployed to the services that serve them and renewed before \
+                     expiration by a certificate management service or equivalent \
+                     automation, with no manual step in that lifecycle.",
         remediation: Some(
-            "Issue workload certificates from a managed authority, automate their \
-             distribution and renewal ahead of expiry, and monitor and revoke them from \
-             one place.",
+            "Obtain the workload's TLS certificates from a certificate management \
+             service, automate their deployment and their renewal ahead of expiration, \
+             and retire the manual tracking and replacement steps.",
         ),
     },
     AwsManagedRequirement {
         name: "automated-credential-governance-architecture",
-        description: "Architecture documents must define how credentials are governed by \
-                      automation rather than by periodic human review. The design must \
-                      specify how credentials are inventoried as they are created and how \
-                      their age, usage and scope are evaluated continuously. The \
-                      architecture must demonstrate that an unused or over-aged credential \
-                      is rotated or removed without manual intervention. The design must \
-                      show how an exception is recorded and made to expire.",
+        description: "Architecture documents must define how credentials used by the \
+                      workload are managed, rotated, and monitored throughout their \
+                      lifecycle. The design must specify where each credential is held, \
+                      how it reaches the component that uses it, and the schedule or event \
+                      on which it is rotated. The architecture must demonstrate automated \
+                      rotation and monitoring that act on an unused, over-aged or \
+                      over-scoped credential without a periodic human review. The design \
+                      must show how a credential believed to be compromised is revoked and \
+                      replaced.",
         domain: "IdentityAndAccessManagement",
-        evaluation: "Check that credentials are inventoried on creation, evaluated \
-                     continuously for age, use and scope, and rotated or removed \
-                     automatically, with every exception expiring.",
+        evaluation: "Check that every credential the workload uses is held in a managed \
+                     store, reaches its component without being embedded, is rotated on a \
+                     defined schedule or event, and is monitored for age, use and scope \
+                     throughout its lifecycle.",
         remediation: Some(
-            "Inventory credentials as they are created, evaluate their age, use and scope \
-             continuously, and automate the rotation or removal of the ones that fail.",
+            "Hold the workload's credentials in a managed store, deliver each to the \
+             component that uses it, rotate it on a defined schedule, and monitor its \
+             age, use and scope for the whole of its lifecycle.",
         ),
     },
     AwsManagedRequirement {

@@ -13,15 +13,17 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the adverse-event requirement below). The statements the corpus has not quoted
-//! are written in this pack's published voice — a workload-design statement opening
-//! "Workloads should be designed to ..." or "Workloads that ... should ...", the
-//! enumerated specifics it includes, and a closing clause stating what the design should
-//! ensure — because that is the form every quoted statement of this pack is published in.
-//! The `domain`, `evaluation` and `remediation` beside each statement are written to the
-//! structure of the framework function the requirement belongs to, not recorded. A later
-//! recording of the exact wording replaces what is here rather than being judged equal
-//! to it.
+//! string (the adverse-event requirement and the AI-component requirement below), and where
+//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
+//! continue in this pack's voice (the compliance-driven requirement). The statements the
+//! corpus has not quoted are written in this pack's published voice — a workload-design
+//! statement opening "Workloads should be designed to ...", "Workloads that ... should ..."
+//! or "Workload architectures should ...", the enumerated specifics it includes, and a
+//! closing clause stating what the design should ensure — because that is the form every
+//! quoted statement of this pack is published in. The `domain`, `evaluation` and
+//! `remediation` beside each statement are written to the structure of the framework
+//! function the requirement belongs to, not recorded. A later recording of the exact
+//! wording replaces what is here rather than being judged equal to it.
 
 use super::AwsManagedRequirement;
 
@@ -53,36 +55,40 @@ pub const NIST_CSF_PACK_REQUIREMENTS: [AwsManagedRequirement; 37] = [
     },
     AwsManagedRequirement {
         name: "ai-component-risk-assessment-and-security-integration",
-        description: "Workloads that incorporate artificial intelligence or machine \
-                      learning components should assess the cybersecurity risk those \
-                      components introduce and manage it within the same security \
-                      program as every other component. This includes inventorying each \
-                      model together with the training and inference data it draws on and \
-                      the identities permitted to invoke it, and evaluating risks such as \
-                      data poisoning, prompt injection, model extraction, and unintended \
-                      disclosure through inference. The design should ensure that the \
-                      controls applied to each risk are demonstrable and that residual AI \
-                      risk is reported through the same risk register as the rest of the \
-                      workload.",
+        description: "Workloads that incorporate AI or machine learning components \
+                      — such as inference endpoints, LLM integrations, ML training \
+                      pipelines, or AI-assisted decision systems — should proactively \
+                      identify and address the unique security and privacy risks those \
+                      components introduce. AI systems can expand a workload's attack \
+                      surface through adversarial input manipulation, data poisoning of \
+                      training or fine-tuning datasets, model inversion attacks, and \
+                      large-scale privacy exposure from data processing. Security risk \
+                      assessment for AI components is recommended to be integrated with \
+                      the workload's broader threat model and risk management approach, \
+                      covering the full AI lifecycle from design through deployment and \
+                      ongoing evaluation.",
         domain: "Identify",
-        evaluation: "Check that every AI component is inventoried with its data sources \
-                     and invoking identities, that its risks are assessed, and that its \
-                     residual risk appears in the workload's risk register.",
+        evaluation: "Check that the security and privacy risks each AI component \
+                     introduces — adversarial input, data poisoning, model inversion and \
+                     privacy exposure — are assessed across the full AI lifecycle and \
+                     carried in the workload's own threat model and risk management.",
         remediation: Some(
-            "Inventory each AI component, assess the risk of its data, invocation path \
-             and outputs, and bring it under the controls and the risk register the rest \
-             of the workload uses.",
+            "Assess the security and privacy risk of each AI component over its whole \
+             lifecycle, from design through deployment and ongoing evaluation, and \
+             integrate the result into the workload's threat model and risk management \
+             approach.",
         ),
     },
     AwsManagedRequirement {
         name: "compliance-driven-workload-security-design",
-        description: "Workloads should be designed from the legal, regulatory, and \
-                      contractual obligations that apply to them rather than from \
-                      technology preference. This includes identifying the obligations in \
-                      scope, tracing each one to the controls that satisfy it, and \
-                      demonstrating how the evidence of that satisfaction is produced and \
-                      retained. The design should ensure that a change to the obligations \
-                      in scope triggers a reassessment of the security design.",
+        description: "Workload architectures should reflect a clear understanding of the \
+                      legal, regulatory, and contractual cybersecurity obligations \
+                      applicable to the data they process and the services they provide. \
+                      This includes identifying the obligations in scope, tracing each one \
+                      to the controls that satisfy it, and demonstrating how the evidence \
+                      of that satisfaction is produced and retained. The design should \
+                      ensure that a change to the obligations in scope triggers a \
+                      reassessment of the security design.",
         domain: "Govern",
         evaluation: "Check that the obligations in scope are recorded, that each traces to \
                      the controls satisfying it with the evidence they produce, and that a \

@@ -743,7 +743,7 @@ async fn every_managed_pack_reports_its_complete_published_requirement_set() {
 /// filed the paraphrases. A row is a pack id, a requirement name and the phrases that
 /// requirement's statement states — so a table edit that swaps a statement for other prose
 /// of the same shape fails here even though it still passes the form case above.
-const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 5] = [
+const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 9] = [
     (
         "srp-am-nist-csf",
         "adverse-event-analysis-and-threat-intelligence-integration",
@@ -770,7 +770,41 @@ const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 5] = [
     (
         "srp-am-pci-dss",
         "anti-malware-protection-for-workload-components",
-        &["protected against malicious software", "anti-malware"],
+        &[
+            "protected against malicious software",
+            "anti-malware capabilities that detect, block, or contain known malware types",
+            "maintain current threat definitions via automatic updates",
+            "(e.g., certain serverless functions or hardened containers)",
+        ],
+    ),
+    (
+        "srp-am-pci-dss",
+        "anti-phishing-controls-for-workload-communications",
+        &[
+            "technical and automated mechanisms to detect and protect against phishing \
+             attacks",
+            "anti-spoofing controls for workload-owned domains",
+        ],
+    ),
+    (
+        "srp-am-nist-csf",
+        "ai-component-risk-assessment-and-security-integration",
+        &[
+            "inference endpoints, LLM integrations, ML training pipelines, or AI-assisted \
+             decision systems",
+            "adversarial input manipulation",
+            "model inversion attacks",
+            "covering the full AI lifecycle from design through deployment and ongoing \
+             evaluation",
+        ],
+    ),
+    (
+        "srp-am-nist-csf",
+        "compliance-driven-workload-security-design",
+        &[
+            "legal, regulatory, and contractual cybersecurity obligations applicable to \
+             the data they process and the services they provide",
+        ],
     ),
     (
         "srp-am-well-architected",
@@ -785,7 +819,19 @@ const PUBLISHED_STATEMENT_PHRASES: [(&str, &str, &[&str]); 5] = [
     (
         "srp-am-well-architected",
         "automated-certificate-management-architecture",
-        &["issued, distributed, renewed and revoked automatically"],
+        &[
+            "certificate management strategy for securing data in transit using Transport \
+             Layer Security (TLS)",
+            "automated provisioning, deployment, and renewal to prevent certificate \
+             expiration incidents",
+            "eliminate manual certificate lifecycle management",
+        ],
+    ),
+    (
+        "srp-am-well-architected",
+        "automated-credential-governance-architecture",
+        &["credentials used by the workload are managed, rotated, and monitored \
+           throughout their lifecycle"],
     ),
 ];
 

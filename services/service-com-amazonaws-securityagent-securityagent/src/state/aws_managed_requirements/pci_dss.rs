@@ -12,13 +12,15 @@
 //! WHICH TEXT IS WHICH: the pack's requirement NAMES and the count of them are recorded —
 //! they are what a fresh account's `ListSecurityRequirements` reports for this pack. Where
 //! the corpus states a statement's wording, it is written here VERBATIM, as the whole
-//! string (the account-data classification requirement below). The statements the corpus
+//! string (the account-data classification and anti-malware requirements below), and where
+//! it quotes a statement's opening only, that opening is verbatim and the clauses after it
+//! continue in this pack's voice (the anti-phishing requirement). The statements the corpus
 //! has not quoted are written in this pack's published voice — a workload-scoped statement
-//! opening "Workloads that ... should ..." or "Workloads should be designed so that ...",
-//! the enumerated specifics it includes, and the clauses stating what the architecture and
-//! the design should enforce, ensure or show — because that is the form every quoted
-//! statement of this pack is published in, rather than the standard's own control
-//! language. The `domain`, `evaluation` and `remediation` beside each statement are
+//! opening "Workloads that ... should ...", "Workload system components should ..." or "The
+//! workload should ...", the enumerated specifics it includes, and the clauses stating what
+//! the architecture and the design should enforce, ensure or show — because that is the form
+//! every quoted statement of this pack is published in, rather than the standard's own
+//! control language. The `domain`, `evaluation` and `remediation` beside each statement are
 //! written to the published structure of the requirement group the entry belongs to, not
 //! recorded. A later recording of the exact wording replaces what is here rather than
 //! being judged equal to it.
@@ -54,41 +56,45 @@ pub const PCI_DSS_PACK_REQUIREMENTS: [AwsManagedRequirement; 50] = [
     },
     AwsManagedRequirement {
         name: "anti-malware-protection-for-workload-components",
-        description: "Workloads should be designed so that their components are \
-                      protected against malicious software by a mechanism matched to the \
-                      risk each component carries. The architecture should identify the \
-                      components at risk, the anti-malware or equivalent mechanism \
-                      protecting each, how its detection content is kept current, how \
-                      periodic and on-access scanning is performed, and how a user or \
-                      process is prevented from disabling or altering it. A component \
-                      judged not to be at risk should carry a documented justification \
-                      that is reviewed periodically.",
+        description: "Workload system components should be protected against malicious \
+                      software through deployment of anti-malware capabilities that \
+                      detect, block, or contain known malware types. The solution should \
+                      provide real-time or continuous protection, maintain current threat \
+                      definitions via automatic updates, and generate audit logs. \
+                      Components assessed as not susceptible to malware (e.g., certain \
+                      serverless functions or hardened containers) should be documented \
+                      with periodic re-evaluation of that determination.",
         domain: "MaintainVulnerabilityManagement",
-        evaluation: "Check that components at risk run a current anti-malware mechanism \
-                     that scans periodically and on access and cannot be disabled, and \
-                     that the components excluded carry a reviewed justification.",
+        evaluation: "Check that components susceptible to malware run an anti-malware \
+                     capability giving real-time or continuous protection, that its threat \
+                     definitions update automatically, that it generates audit logs, and \
+                     that every component assessed as not susceptible carries a documented \
+                     and periodically re-evaluated determination.",
         remediation: Some(
-            "Deploy an anti-malware mechanism to each component at risk, keep its \
-             detection content current, prevent it being disabled, and document and \
-             review every exclusion.",
+            "Deploy anti-malware capabilities that detect, block or contain known malware \
+             on the components susceptible to it, keep their threat definitions updated \
+             automatically, retain the audit logs they generate, and document and \
+             re-evaluate each component assessed as not susceptible.",
         ),
     },
     AwsManagedRequirement {
         name: "anti-phishing-controls-for-workload-communications",
-        description: "Workloads that send or receive communications on behalf of their \
-                      users and operators should protect those communications against \
-                      phishing and impersonation. The architecture should show the \
-                      mechanisms that authenticate the workload's own outbound messages \
-                      and domains, the controls that detect and block phishing reaching \
-                      its users and operators, and the reporting path a suspected phishing \
-                      attempt follows.",
+        description: "The workload should implement technical and automated mechanisms to \
+                      detect and protect against phishing attacks targeting personnel who \
+                      access in-scope system components. This includes anti-spoofing \
+                      controls for workload-owned domains and automated filtering or \
+                      inspection of inbound communications, so that a phishing attempt is \
+                      blocked before it reaches those personnel. The design should ensure \
+                      that a suspected phishing attempt follows a defined reporting path \
+                      and that the mechanisms detecting one are kept current.",
         domain: "MaintainVulnerabilityManagement",
-        evaluation: "Check that outbound messages and domains are authenticated, that \
-                     inbound phishing is detected and blocked, and that a reporting path \
-                     for a suspected attempt exists.",
+        evaluation: "Check that anti-spoofing controls cover the workload's own domains, \
+                     that inbound communications are filtered or inspected automatically, \
+                     and that a suspected phishing attempt has a reporting path.",
         remediation: Some(
-            "Authenticate the workload's outbound mail and domains, deploy phishing \
-             detection on inbound communications, and publish the reporting path.",
+            "Deploy anti-spoofing controls for the workload's domains and automated \
+             filtering or inspection of inbound communications, and publish the path a \
+             suspected phishing attempt is reported on.",
         ),
     },
     AwsManagedRequirement {
