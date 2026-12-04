@@ -722,6 +722,11 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 }) {
                     environment.insert(name, value);
                 }
+                // And the PLATFORM ENVIRONMENT the container runs with, for the same reason and
+                // in the same place: the probe runs inside the container, so it runs in the
+                // execution environment and the Region that container's own program does
+                // ([`super::container_platform_environment`]).
+                environment.extend(task_platform_environment(task));
                 environment.extend(
                     stored
                         .map(|stored| health_probe_environment(stored.environment.as_deref()))

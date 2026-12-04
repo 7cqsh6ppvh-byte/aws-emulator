@@ -379,6 +379,13 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
         {
             environment.insert(name, value);
         }
+        // And the PLATFORM ENVIRONMENT the container runs with, for the same reason and in the
+        // same place: a session inside the container runs in the execution environment and the
+        // Region the container's own program does
+        // ([`super::super::container_platform_environment`]).
+        environment.extend(
+            super::super::container_platform_environment::task_platform_environment(task),
+        );
         for pair in stored.environment.iter().flatten() {
             if let Some(key) = pair.name.clone() {
                 environment.insert(key, pair.value.clone().unwrap_or_default());

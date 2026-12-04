@@ -530,6 +530,15 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
                 ) {
                     environment.insert(name, value);
                 }
+                // And the PLATFORM ENVIRONMENT Amazon ECS runs the container with: the
+                // execution environment of the infrastructure this task was placed on, and the
+                // Region it runs in — both in the same place as the two above, so a revision
+                // that spells one of those names itself is what its process sees
+                // ([`super::container_platform_environment`]).
+                environment.extend(platform_environment(
+                    task.launch_type.as_deref(),
+                    &launch_region,
+                ));
                 environment.extend(environment_of(stored.environment.as_deref()));
                 // `ContainerOverride$environment`: "The environment variables to send to
                 // the container ... This parameter maps to Env in the docker container

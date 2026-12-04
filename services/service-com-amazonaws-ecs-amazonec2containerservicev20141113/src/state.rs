@@ -510,6 +510,12 @@ pub use task_metadata_endpoint::*;
 mod container_credentials_endpoint;
 pub use container_credentials_endpoint::*;
 
+/// The PLATFORM ENVIRONMENT Amazon ECS runs a container with, beside the variables its own
+/// definition lists: the execution environment of the infrastructure the task was placed on,
+/// and the Region the task runs in.
+mod container_platform_environment;
+pub use container_platform_environment::*;
+
 /// WHO reaches a task at the address of its own elastic network interface: the security groups
 /// on that interface.
 mod task_reachability;
