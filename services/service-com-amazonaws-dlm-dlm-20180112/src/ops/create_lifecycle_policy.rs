@@ -456,6 +456,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And, now that the policy may state a creation destination at all, the
+        // sentence relating that destination to the copy rules beside it: a
+        // schedule may copy its snapshots to another Region only when it creates
+        // them in a Region ("You can't specify cross-Region copy rules for
+        // policies that create snapshots on an Outpost or in a Local Zone").
+        // Judged per schedule and before anything is stored, so no stored policy
+        // carries the combination the model rules out.
+        if let Some(refusal) =
+            crate::state::cross_region_copy_location_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                CreateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // A caller may not SET a tag key under the reserved `aws:` prefix, here
         // or through `TagResource`, and the refusal is the same class, status and
         // prose on both paths (`crate::state::reserved_tag_key_refused`).

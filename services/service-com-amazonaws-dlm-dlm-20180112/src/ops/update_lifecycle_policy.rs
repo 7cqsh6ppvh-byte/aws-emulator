@@ -390,6 +390,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // And, as at create and for the same reason, the sentence relating a
+        // schedule's creation destination to the copy rules beside it: a
+        // schedule may copy its snapshots to another Region only when it creates
+        // them in a Region ("You can't specify cross-Region copy rules for
+        // policies that create snapshots on an Outpost or in a Local Zone").
+        // Judged per schedule, after the rules that say which members the policy
+        // may state at all and before the first write, so a refused update
+        // leaves the stored policy exactly as it was.
+        if let Some(refusal) =
+            crate::state::cross_region_copy_location_violation(input.policy_details.as_ref())
+        {
+            return Err(
+                UpdateLifecyclePolicyErrorModeled::InvalidRequestException(refusal).into(),
+            );
+        }
+
         // The documented numeric domain of a default policy's cadence, as at
         // create: the creation frequency's 1-to-7 days, the retention period's
         // 2-to-14 days, and a retention period greater than the creation

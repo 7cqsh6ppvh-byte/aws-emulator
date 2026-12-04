@@ -30,6 +30,14 @@ pub use archive_creation_frequency::{
     archive_creation_frequency_violation, ARCHIVE_CREATION_FREQUENCY_MIN_DAYS,
 };
 
+/// Where a schedule that specifies cross-Region copy rules may create the
+/// snapshots those rules copy — the sentence relating `CreateRule$Location` to
+/// the `Schedule$CrossRegionCopyRules` beside it — which both write paths judge
+/// through [`cross_region_copy_location_violation`] before their first write.
+mod cross_region_copy_location;
+
+pub use cross_region_copy_location::cross_region_copy_location_violation;
+
 /// The configuration ONE request states for the policy it writes, which the
 /// rules about WHICH members a policy may state are judged over: the two
 /// modules below are the two dimensions of them, and this is the configuration,
@@ -2492,6 +2500,13 @@ fn plural(count: usize) -> (&'static str, &'static str) {
 /// own pair of forms. A schedule rule the documentation gives no alternative
 /// forms (a `ShareRule`, a `CrossRegionCopyRule`'s own retention and deprecation
 /// rules) has no form for either of them to judge.
+///
+/// One documented cross-member rule of a schedule is NOT judged here: whether
+/// the destination its `CreateRule` creates snapshots in admits the
+/// `CrossRegionCopyRules` beside it. That one is read off a member whose own
+/// documentation admits it for some policy types only, so it is judged after the
+/// rules that say which members the policy may state at all — see
+/// [`cross_region_copy_location_violation`], which both write paths run there.
 pub fn schedule_rule_violation(details: Option<&PolicyDetails>) -> Option<InvalidRequestException> {
     details?
         .schedules
