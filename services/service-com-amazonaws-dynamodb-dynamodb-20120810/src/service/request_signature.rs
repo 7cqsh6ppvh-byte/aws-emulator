@@ -25,7 +25,10 @@
 //! * one form presents a signature with components MISSING: the answer names the
 //!   incomplete-signature class ([`INCOMPLETE_SIGNATURE`]) and states one clause per
 //!   component the request left out, so a caller reads which ones to add rather than being
-//!   told its credential is unknown;
+//!   told its credential is unknown — and a HEADER presentation's sentence closes with a
+//!   report of the `Authorization` header the request arrived with
+//!   ([`hashed_authorization`]), which is what lets a caller confirm the server read the
+//!   bytes it wrote;
 //! * the presentation is complete and the signature does not verify: the class and the
 //!   sentence `service_common::authentication_refusal` owns for that failure, answered with
 //!   the same status — what is at fault is the signature the request carried.
@@ -47,9 +50,10 @@
 //! `super::OperationScopedClauseForm`).
 //!
 //! Nothing here reads a credential, a secret or any stored state: a presentation is read
-//! from the request's own headers and query string and nothing else. Nothing of the request
-//! is echoed back either — every sentence above is fixed text — so a refusal cannot reflect
-//! the caller's own `Authorization` header to whoever sent it.
+//! from the request's own headers and query string and nothing else. The sentences are fixed
+//! text but for that one report, which is a SHA-256 digest of the header rather than the
+//! header itself: a refusal states whether the server read the same bytes without reflecting
+//! any of the caller's signature material back to whoever sent it.
 //!
 //! # Why this reads the presentation rather than calling the verifier's reader
 //!
@@ -70,13 +74,16 @@
 //!   query string ([`::service_common::query_parameter`]), which compares them as written —
 //!   a SigV4 signer spells them literally because they are part of the string it signed. The
 //!   VALUES, which are what `presigned_field` percent-decodes, are never read here: this
-//!   layer asks which components are present, never what they say.
+//!   layer asks which components are present, never what they say. A query that CARRIES the
+//!   algorithm parameter has named the mechanism even when it carries it empty
+//!   ([`query_presents_a_signature`]), which is the query form's counterpart of
+//!   `Authorization: AWS4-`: the mechanism is presented and the component is missing.
 //!
-//! WHICH presentation a request carries, and the sentence an absent one is told, are not
-//! DynamoDB's own: they are the same for every front door the emulator signs for, so they are
-//! read from the module that owns them ([`::service_common::sigv4_presentation`]). What stays
-//! here is what this endpoint alone decides — the classes it names, the status it answers a
-//! request fault with, the components it lists as missing, and the media type it answers in.
+//! The sentence an absent presentation is told is not DynamoDB's own — it is the same for
+//! every front door the emulator signs for, so it is read from the module that owns it
+//! ([`::service_common::sigv4_presentation`]). What stays here is what this endpoint alone
+//! decides — the classes it names, the status it answers a request fault with, the components
+//! it lists as missing, and the media type it answers in.
 
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse, StatusCode};
 use aws_smithy_schema_server::ProtocolError;
@@ -133,6 +140,39 @@ const HEADER_DATE_CLAUSE: &str =
 /// computed at.
 const DATE_HEADERS: [&str; 2] = ["x-amz-date", "date"];
 
+/// The fixed note that closes an incomplete HEADER presentation, ahead of the report of the
+/// `Authorization` header the request arrived with: it names the two transformations that
+/// report went through — a SHA-256 digest, written in Base64 — and then the member it is a
+/// report OF.
+///
+/// The report is what lets a caller debugging a signing mismatch confirm the server read
+/// the same `Authorization` bytes it wrote, and it is a DIGEST rather than the header
+/// itself: a request's signature material (its key id, its scope, its signature) is never
+/// reflected to whoever sent it, which is exactly why this value is hashed before it is
+/// written ([`hashed_authorization`]).
+const HASHED_AUTHORIZATION_NOTE: &str = "(Hashed with SHA-256 and encoded with Base64) \
+                                         Authorization=";
+
+/// The report of the `Authorization` header a request arrived with: its SHA-256 digest,
+/// Base64-encoded, after the note that names those two transformations.
+///
+/// Taken over the header's bytes AS RECEIVED, so the value answers the one question it is
+/// there for — whether the server read what the client wrote — and nothing of the header
+/// itself can be read back out of it.
+fn hashed_authorization(authorization: &str) -> String {
+    use ::base64::Engine as _;
+    use ::sha2::Digest as _;
+    format!(
+        "{HASHED_AUTHORIZATION_NOTE}{}",
+        ::base64::engine::general_purpose::STANDARD
+            .encode(::sha2::Sha256::digest(authorization.as_bytes()))
+    )
+}
+
+/// The query parameter whose presence makes the query string a SigV4 presentation: the
+/// algorithm it names, which is the query form's counterpart of the header's algorithm token.
+const QUERY_ALGORITHM: &str = "X-Amz-Algorithm";
+
 /// The query parameters a signature presented in the query string must carry, in the order
 /// the refusal lists the ones a request left out.
 ///
@@ -141,7 +181,7 @@ const DATE_HEADERS: [&str; 2] = ["x-amz-date", "date"];
 /// among them — it bounds how long a complete presentation stays valid rather than making
 /// one.
 const QUERY_PARAMETERS: [&str; 5] = [
-    "X-Amz-Algorithm",
+    QUERY_ALGORITHM,
     "X-Amz-Credential",
     "X-Amz-Date",
     "X-Amz-SignedHeaders",
@@ -205,17 +245,14 @@ impl SignatureFault {
 /// signature to recompute.
 #[must_use]
 pub fn presentation_fault(req: &RtRequest) -> Option<SignatureFault> {
-    // WHICH of SigV4's presentations a request carries is one rule for every front door the
-    // emulator signs for, so both halves are read through the module that owns it
-    // ([`::service_common::sigv4_presentation`]): a header naming the AWS4 family presents a
-    // signature, however incomplete the rest of it is, and one naming any other scheme
-    // presents no AWS signature at all.
+    // A header naming the AWS4 family presents a signature, however incomplete the rest of
+    // it is, and one naming any other scheme presents no AWS signature at all — one rule for
+    // every front door the emulator signs for, read through the module that owns it
+    // ([`::service_common::sigv4_presentation`]).
     let header = ::service_common::sigv4_presentation::presenting_authorization(
         req.headers().get(AUTHORIZATION),
     );
-    let presents_in_query = ::service_common::sigv4_presentation::query_presents_a_credential(
-        req.uri().split_once('?').map(|(_, query)| query),
-    );
+    let presents_in_query = query_presents_a_signature(req);
     match (header, presents_in_query) {
         (Some(_), true) => Some(SignatureFault::TwoForms),
         (None, false) => Some(SignatureFault::Absent),
@@ -224,12 +261,28 @@ pub fn presentation_fault(req: &RtRequest) -> Option<SignatureFault> {
     }
 }
 
+/// Whether `req`'s query string PRESENTS a SigV4 signature: whether it CARRIES the algorithm
+/// parameter at all ([`QUERY_ALGORITHM`]), which is the query form's counterpart of the
+/// header's algorithm token.
+///
+/// Its PRESENCE, not a value of it: a query carrying the parameter empty has named the
+/// mechanism — the query form of `Authorization: AWS4-` — rather than offered no signature at
+/// all, and what it leaves out is then listed as missing ([`incomplete_query`]). A query
+/// string that does not carry the parameter presents nothing, however many of the other
+/// signing fields it names, and a bare name with no `=` after it carries no parameter at all
+/// ([`query_parameter`]).
+fn query_presents_a_signature(req: &RtRequest) -> bool {
+    query_parameter(req, QUERY_ALGORITHM).is_some()
+}
+
 /// The fault of a header presentation that leaves components out, or `None` when it carries
 /// all of them.
 ///
 /// One clause per component, each naming the component and asking for it, in the order the
-/// clauses are listed. Nothing of the request is echoed: every clause is fixed text, and the
-/// component names are this layer's own.
+/// clauses are listed, and the sentence closes with the report of the `Authorization` header
+/// the request arrived with ([`hashed_authorization`]) — a digest of it, never the header
+/// itself, so no signature material is reflected to whoever sent it. The component names and
+/// the clauses are fixed text.
 ///
 /// The fields are read after whichever algorithm token the header names, not after the one
 /// this endpoint verifies: a complete presentation of another member of the AWS4 family
@@ -252,11 +305,20 @@ fn incomplete_header(req: &RtRequest, header: &str) -> Option<SignatureFault> {
     if clauses.is_empty() {
         return None;
     }
+    // Reported over the header AS RECEIVED, which is the question the report answers;
+    // `header` is the same value read for its components, with the surrounding space gone.
+    clauses.push(hashed_authorization(
+        req.headers().get(AUTHORIZATION).unwrap_or(header),
+    ));
     Some(SignatureFault::Incomplete(clauses.join(" ")))
 }
 
 /// The fault of a query-string presentation that leaves parameters out, or `None` when it
 /// carries all of them.
+///
+/// One clause per parameter the query does not CARRY, in the order they are listed, and the
+/// re-examine clause that closes such a sentence. A parameter carried empty is carried
+/// ([`query_parameter`]): the query stated it, so it is not among the ones it must include.
 fn incomplete_query(req: &RtRequest) -> Option<SignatureFault> {
     let mut clauses: Vec<String> = QUERY_PARAMETERS
         .iter()
@@ -291,15 +353,21 @@ fn header_field<'h>(fields: &'h str, field: &str) -> Option<&'h str> {
 }
 
 /// The value of one query parameter of `req`, or `None` for a parameter the query does not
-/// carry, carries empty, or carries as a bare name with no value: a component named without
-/// a value has not been presented.
+/// CARRY — one it does not state at all, and one it states as a bare name with no `=` after
+/// it, which states no parameter of that name to a reader of the string.
+///
+/// A parameter the query carries is read as PRESENT whatever value it carries, the empty
+/// value included: a component is presented by being written, which is how the parameter
+/// that names the mechanism is read too ([`query_presents_a_signature`]), so one reading
+/// answers both which presentation the request carries and which of its components are
+/// missing.
 ///
 /// The scan itself is the tree's one reader of a raw query string
 /// ([`::service_common::query_parameter`]), which compares the name as written — a SigV4
 /// signer spells these names literally, because they are part of the string it signed.
 fn query_parameter<'r>(req: &'r RtRequest, name: &str) -> Option<&'r str> {
     let query = req.uri().split_once('?').map(|(_, query)| query)?;
-    ::service_common::query_parameter(query, name).filter(|value| !value.is_empty())
+    ::service_common::query_parameter(query, name)
 }
 
 /// The response that refuses `req` for `fault`: the class and its sentence, in this
@@ -441,6 +509,12 @@ mod tests {
                                   &X-Amz-Date=20260101T000000Z&X-Amz-Expires=900\
                                   &X-Amz-SignedHeaders=host&X-Amz-Signature=abc";
 
+    /// A header presentation stating its credential scope and nothing else: two components
+    /// short, and a DIFFERENT header from the bare family token, which is what shows the
+    /// report that closes the sentence follows the header the request carried.
+    const SCOPE_ALONE: &str =
+        "AWS4-HMAC-SHA256 Credential=AKIDTEST/20260101/us-east-1/dynamodb/aws4_request";
+
     /// One request: the `Authorization` header it carries, the query string it was sent
     /// with, and whether it states an instant in a header.
     fn request(header: Option<&str>, query: Option<&str>, dated: bool) -> RtRequest {
@@ -469,7 +543,7 @@ mod tests {
         Option<&'static str>,
         Option<&'static str>,
         bool,
-        Option<(&'static str, Option<&'static str>)>,
+        Option<(&'static str, Option<String>)>,
     );
 
     /// Which fault each way of presenting a signature is: the class and the whole sentence,
@@ -477,7 +551,7 @@ mod tests {
     #[test]
     fn each_presentation_is_the_fault_it_states() {
         // (case, authorization, query, states an instant, the class and sentence expected)
-        let rows: [Row; 13] = [
+        let rows: [Row; 14] = [
             (
                 "a complete header presentation, which only a verifier can decide",
                 Some(COMPLETE_HEADER),
@@ -509,21 +583,21 @@ mod tests {
                 None,
                 None,
                 false,
-                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE))),
+                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
             ),
             (
                 "a header of another authentication scheme, which presents no AWS signature",
                 Some("Bearer 0123456789"),
                 None,
                 false,
-                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE))),
+                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
             ),
             (
                 "an empty header, which presents nothing either",
                 Some(""),
                 None,
                 false,
-                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE))),
+                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
             ),
             (
                 "a query string carrying a signature but not the algorithm that names the \
@@ -531,7 +605,7 @@ mod tests {
                 None,
                 Some("X-Amz-Signature=abc&X-Amz-SignedHeaders=host"),
                 false,
-                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE))),
+                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
             ),
             (
                 "a query string naming the algorithm with no value at all, which states no \
@@ -539,7 +613,26 @@ mod tests {
                 None,
                 Some("X-Amz-Algorithm&X-Amz-Signature=abc"),
                 false,
-                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE))),
+                Some((MISSING_TOKEN, Some(MISSING_TOKEN_MESSAGE.to_string()))),
+            ),
+            (
+                // The parameter CARRIED, empty: the mechanism is named, so what the query
+                // must still include is every parameter it does not carry at all.
+                "an empty algorithm parameter: the mechanism named, nothing else presented",
+                None,
+                Some("X-Amz-Algorithm="),
+                false,
+                Some((
+                    INCOMPLETE_SIGNATURE,
+                    Some(
+                        "AWS query-string parameters must include 'X-Amz-Credential'. AWS \
+                         query-string parameters must include 'X-Amz-Date'. AWS query-string \
+                         parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
+                         parameters must include 'X-Amz-Signature'. Re-examine the \
+                         query-string parameters."
+                            .to_string(),
+                    ),
+                )),
             ),
             (
                 "a bare algorithm family token: every component missing, the instant too",
@@ -548,28 +641,27 @@ mod tests {
                 false,
                 Some((
                     INCOMPLETE_SIGNATURE,
-                    Some(
+                    Some(format!(
                         "Authorization header requires 'Credential' parameter. Authorization \
                          header requires 'Signature' parameter. Authorization header \
                          requires 'SignedHeaders' parameter. Authorization header requires \
-                         existence of either a 'X-Amz-Date' or a 'Date' header.",
-                    ),
+                         existence of either a 'X-Amz-Date' or a 'Date' header. {}",
+                        hashed_authorization("AWS4-")
+                    )),
                 )),
             ),
             (
                 "a header stating its credential scope alone, dated",
-                Some(
-                    "AWS4-HMAC-SHA256 \
-                     Credential=AKIDTEST/20260101/us-east-1/dynamodb/aws4_request",
-                ),
+                Some(SCOPE_ALONE),
                 None,
                 true,
                 Some((
                     INCOMPLETE_SIGNATURE,
-                    Some(
+                    Some(format!(
                         "Authorization header requires 'Signature' parameter. Authorization \
-                         header requires 'SignedHeaders' parameter.",
-                    ),
+                         header requires 'SignedHeaders' parameter. {}",
+                        hashed_authorization(SCOPE_ALONE)
+                    )),
                 )),
             ),
             (
@@ -584,7 +676,8 @@ mod tests {
                     INCOMPLETE_SIGNATURE,
                     Some(
                         "AWS query-string parameters must include 'X-Amz-SignedHeaders'. \
-                         Re-examine the query-string parameters.",
+                         Re-examine the query-string parameters."
+                            .to_string(),
                     ),
                 )),
             ),
@@ -600,7 +693,8 @@ mod tests {
                          query-string parameters must include 'X-Amz-Date'. AWS query-string \
                          parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
                          parameters must include 'X-Amz-Signature'. Re-examine the \
-                         query-string parameters.",
+                         query-string parameters."
+                            .to_string(),
                     ),
                 )),
             ),
@@ -619,6 +713,9 @@ mod tests {
             let actual = stated
                 .as_ref()
                 .map(|(class, message)| (class.as_str(), *message));
+            let expected = expected
+                .as_ref()
+                .map(|(class, message)| (*class, message.as_deref()));
             assert_eq!(
                 actual, expected,
                 "case {case:?}: expected {expected:?}, got {actual:?}"

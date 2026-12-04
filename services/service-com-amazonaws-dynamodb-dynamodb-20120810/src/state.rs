@@ -556,7 +556,7 @@ pub const MAX_VECTOR_SEARCH_SCHEMA_ELEMENTS: usize = MAX_INDEX_KEY_ELEMENTS;
 /// "HASH - A partition key that partitions the vector index for independent scaling"
 /// (`SearchSchemaElement$SearchSchemaElementType`): ONE partition key partitions the
 /// index, so a schema naming the role twice states two partitionings of one index and is
-/// refused ([`crate::ops::create_table::DeclaredVectorIndex`] states that refusal). Every
+/// refused ([`check_search_schema_partition_keys`] states that refusal). Every
 /// other element of a search schema takes the `INLINE_FILTER` role, which has no such
 /// bound beyond the length of the schema itself.
 pub const MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS: usize = 1;

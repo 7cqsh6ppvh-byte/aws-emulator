@@ -45,6 +45,9 @@ uuid = { version = "1", features = ["v4"] }
 # stands for the same set across retries (`state::multi_item`), and fingerprints a PartiQL
 # statement (`state::partiql`).
 sha2 = { workspace = true }
+# Writes the Base64 of such a digest: an incomplete SigV4 presentation is refused with a
+# hashed report of the `Authorization` header it arrived with (`service::request_signature`).
+base64 = "0.22"
 # The CRC-32 every response reports its own body under (`x-amz-crc32`), which an SDK
 # validates each DynamoDB response against (`service::body_checksum`).
 crc32fast = "1"

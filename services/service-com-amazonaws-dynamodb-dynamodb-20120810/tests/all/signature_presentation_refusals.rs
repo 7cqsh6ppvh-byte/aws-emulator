@@ -12,7 +12,11 @@
 //!   class and its fixed sentence;
 //! * a presentation with components MISSING is refused with the incomplete-signature class,
 //!   whose sentence lists one clause for every component the request left out, and none for
-//!   a component it supplied;
+//!   a component it supplied — and a HEADER presentation's sentence closes with a report of
+//!   the `Authorization` header the request arrived with, its SHA-256 digest written in
+//!   Base64, so a caller can confirm the server read the bytes it wrote without the header
+//!   itself being reflected back; a query-string presentation closes with its own
+//!   re-examine clause and carries no such report, there being no header to report;
 //! * a request presenting its signature in BOTH of SigV4's forms names two auth mechanisms
 //!   where exactly one is allowed, and is refused with the one-member document this endpoint
 //!   answers that fault with — the signature class and nothing else — ahead of the
@@ -45,6 +49,25 @@ const MISSING_TOKEN_MESSAGE: &str = "Request is missing Authentication Token";
 
 /// The class it names a presentation with components missing.
 const INCOMPLETE_SIGNATURE: &str = "com.amazon.coral.service#IncompleteSignatureException";
+
+/// The report that closes an incomplete HEADER presentation's sentence: the fixed note
+/// naming the two transformations the `Authorization` header the request arrived with went
+/// through, and that header's SHA-256 digest written in Base64.
+///
+/// Composed here from the header the row SENT, with the maintained digest and codec, so the
+/// row asserts the value is derived from what the server read rather than restating a
+/// constant: a different header reports a different value, and a header the server never saw
+/// cannot produce one.
+fn hashed_authorization(authorization: &str) -> String {
+    use base64::Engine as _;
+    use sha2::Digest as _;
+    format!(
+        " (Hashed with SHA-256 and encoded with Base64) Authorization={}",
+        base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(
+            authorization.as_bytes()
+        ))
+    )
+}
 
 /// The class this `awsJson` endpoint names a fault in the signature a request carried, in
 /// the namespace this endpoint's SigV4 layer names its own classes in.
@@ -167,6 +190,16 @@ struct Row<'a> {
 async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for_it() {
     let (router, published) = verifying_emulator();
     let never_issued = "AKIAIOSFODNN7EXAMPLE";
+    // The two header presentations below, held so each row's expected sentence reports the
+    // digest of the header THAT row sent.
+    let bare_family = "AWS4-".to_string();
+    let scope_alone = format!(
+        "AWS4-HMAC-SHA256 Credential={never_issued}/20260101/{REGION}/dynamodb/aws4_request"
+    );
+    let scope_and_signature = format!(
+        "AWS4-HMAC-SHA256 Credential={never_issued}/20260101/{REGION}/dynamodb/aws4_request, \
+         Signature={WRONG_SIGNATURE}"
+    );
 
     let rows = vec![
         Row {
@@ -210,9 +243,30 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
             message: MISSING_TOKEN_MESSAGE.to_string(),
         },
         Row {
+            // The algorithm parameter CARRIED, empty: the mechanism is named, so the answer
+            // is the incomplete-signature class rather than the missing-token one, and what
+            // the query must still include is every parameter it does not carry at all.
+            case: "an empty algorithm parameter: the mechanism named, nothing else presented",
+            probe: Probe {
+                authorization: None,
+                query: Some("X-Amz-Algorithm=".to_string()),
+                dated: false,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: "AWS query-string parameters must include 'X-Amz-Credential'. AWS \
+                      query-string parameters must include 'X-Amz-Date'. AWS query-string \
+                      parameters must include 'X-Amz-SignedHeaders'. AWS query-string \
+                      parameters must include 'X-Amz-Signature'. Re-examine the query-string \
+                      parameters."
+                .to_string(),
+        },
+        Row {
             case: "a bare AWS4 family token: every component of the presentation missing",
             probe: Probe {
-                authorization: Some("AWS4-".to_string()),
+                authorization: Some(bare_family.clone()),
                 query: None,
                 dated: false,
                 operation: "ListTables",
@@ -220,19 +274,18 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
             },
             status: 400,
             class: INCOMPLETE_SIGNATURE,
-            message: "Authorization header requires 'Credential' parameter. Authorization \
-                      header requires 'Signature' parameter. Authorization header requires \
-                      'SignedHeaders' parameter. Authorization header requires existence of \
-                      either a 'X-Amz-Date' or a 'Date' header."
-                .to_string(),
+            message: format!(
+                "Authorization header requires 'Credential' parameter. Authorization header \
+                 requires 'Signature' parameter. Authorization header requires 'SignedHeaders' \
+                 parameter. Authorization header requires existence of either a 'X-Amz-Date' or \
+                 a 'Date' header.{}",
+                hashed_authorization(&bare_family)
+            ),
         },
         Row {
             case: "a header stating its credential scope alone, dated: two components missing",
             probe: Probe {
-                authorization: Some(format!(
-                    "AWS4-HMAC-SHA256 Credential={never_issued}/20260101/{REGION}/dynamodb/\
-                     aws4_request"
-                )),
+                authorization: Some(scope_alone.clone()),
                 query: None,
                 dated: true,
                 operation: "CreateTable",
@@ -245,9 +298,29 @@ async fn a_signature_presentation_fault_is_answered_with_the_class_aws_names_for
             },
             status: 400,
             class: INCOMPLETE_SIGNATURE,
-            message: "Authorization header requires 'Signature' parameter. Authorization \
-                      header requires 'SignedHeaders' parameter."
-                .to_string(),
+            message: format!(
+                "Authorization header requires 'Signature' parameter. Authorization header \
+                 requires 'SignedHeaders' parameter.{}",
+                hashed_authorization(&scope_alone)
+            ),
+        },
+        Row {
+            // One component short, and dated: the report still closes the sentence, over a
+            // different header, which is what shows the value follows what the server read.
+            case: "a header stating its scope and signature, dated: one component missing",
+            probe: Probe {
+                authorization: Some(scope_and_signature.clone()),
+                query: None,
+                dated: true,
+                operation: "ListTables",
+                body: json!({}),
+            },
+            status: 400,
+            class: INCOMPLETE_SIGNATURE,
+            message: format!(
+                "Authorization header requires 'SignedHeaders' parameter.{}",
+                hashed_authorization(&scope_and_signature)
+            ),
         },
         Row {
             case: "a presigned presentation missing the headers it signed: that one named",

@@ -14,6 +14,11 @@
 //!   schema partitions and filters by that attribute's VALUE, so its type has to be
 //!   declared — and the whole sentence is fixed, naming neither the index nor the
 //!   attribute, because what is wrong is that one ELEMENT of the schema has no definition;
+//! * a `SearchSchema` claiming the partitioning role more often than one index admits
+//!   ([`check_search_schema_partition_keys`]). The sentence is the constraint clause over
+//!   the `SearchSchema` member itself, echoing how many elements claimed the role and the
+//!   count that role is held to, because what is wrong is the COUNT of one member's
+//!   elements rather than any one of them;
 //! * two vector indexes over one vector attribute that disagree about how many dimensions
 //!   its vectors have ([`check_vector_dimensions_agree`]): "If multiple vector indexes
 //!   reference the same attribute, they must all use the same number of dimensions"
@@ -28,7 +33,10 @@
 //! rather than stating a copy. `super` re-exports this module, so every caller still names
 //! them `crate::state::…`.
 
-use super::{RequestError, VectorIndex, INVALID_PARAMETER_CLAUSE, MAX_VECTOR_INDEXES};
+use super::{
+    RequestError, VectorIndex, INVALID_PARAMETER_CLAUSE, MAX_VECTOR_INDEXES,
+    MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS, SEARCH_SCHEMA_PARTITION_KEY,
+};
 
 /// AWS's text for a table that would carry more vector indexes than one may:
 /// fixed throughout but for the limit, which the sentence states as the per-table limit in
@@ -59,6 +67,53 @@ pub fn check_vector_index_count(count: usize) -> Result<(), RequestError> {
 pub const SEARCH_SCHEMA_ATTRIBUTE_UNDECLARED_MESSAGE: &str =
     "One or more parameter values were invalid: One element in SearchSchema is not defined in \
      attribute definitions";
+
+/// The member a refusal of a vector index's SEARCH SCHEMA names: the schema itself, which
+/// is the member the request carried too many elements of one role in — not the table's
+/// `KeySchema`, which such a request need not have got wrong at all.
+pub const SEARCH_SCHEMA_MEMBER: &str = "SearchSchema";
+
+/// AWS's text for a search schema declaring more elements of one ROLE than the index
+/// admits: the invalid-parameter clause this service opens such a refusal with, over the
+/// constraint clause that names the member at fault, echoes the COUNT the request declared
+/// and states the count that role is held to.
+///
+/// The variable parts are the role (`SearchSchemaElementType`'s own value), the number of
+/// elements that claimed it and the limit in force; everything else is fixed. The count is
+/// echoed because a schema may carry several elements and no single one of them is at
+/// fault — what is wrong is how many claimed the role.
+pub fn search_schema_role_count_message(role: &str, declared: usize, limit: usize) -> String {
+    format!(
+        "{INVALID_PARAMETER_CLAUSE}: {}",
+        super::constraint_clause(
+            SEARCH_SCHEMA_MEMBER,
+            Some(&declared.to_string()),
+            &format!("Member must have {role} count less than or equal to {limit}"),
+        )
+    )
+}
+
+/// Hold one vector index's search schema to the partitioning elements it may declare.
+///
+/// "HASH - A partition key that partitions the vector index for independent scaling"
+/// (`SearchSchemaElement$SearchSchemaElementType`): ONE partition key partitions an index
+/// ([`MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS`]), so a schema claiming that role more often
+/// describes an index the service cannot build, and is refused over the `SearchSchema`
+/// member it was declared in. Every other element takes the `INLINE_FILTER` role, of which
+/// a schema may declare as many as it carries elements.
+///
+/// `declared` is how many of the schema's elements claimed the partitioning role, so one
+/// rule answers every surface a vector index is declared through.
+pub fn check_search_schema_partition_keys(declared: usize) -> Result<(), RequestError> {
+    if declared > MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS {
+        return Err(RequestError::Validation(search_schema_role_count_message(
+            SEARCH_SCHEMA_PARTITION_KEY,
+            declared,
+            MAX_VECTOR_SEARCH_SCHEMA_PARTITION_KEYS,
+        )));
+    }
+    Ok(())
+}
 
 /// AWS's text for two vector indexes that disagree about one vector attribute's
 /// dimensions: the attribute is named, quoted, because WHICH attribute carries the two

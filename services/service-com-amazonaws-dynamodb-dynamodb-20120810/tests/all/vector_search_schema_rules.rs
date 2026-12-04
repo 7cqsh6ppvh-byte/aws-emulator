@@ -50,13 +50,19 @@ fn element(attribute: &str, role: &str) -> Value {
     json!({"AttributeName": attribute, "SearchSchemaElementType": role})
 }
 
-/// AWS's fixed sentence for a schema declaring more elements of one ROLE than the index
-/// admits — the same sentence a key schema's second `HASH` element earns, because a search
-/// schema is what partitions and filters a vector index and the count exceeded is that
-/// role's.
-const PARTITION_KEYS_EXCEEDED_MESSAGE: &str =
-    "One or more parameter values were invalid: The KeySchema exceeds the maximum allowed \
-     number of HASH key attributes";
+/// AWS's sentence for a schema declaring more elements of one ROLE than the index admits:
+/// the constraint clause over the `SearchSchema` member the elements were declared in,
+/// echoing HOW MANY of them claimed the role and the count that role is held to.
+///
+/// The member path and the count are the sentence's only variable parts — the member is the
+/// schema at fault (never the table's own `KeySchema`, which such a request need not have
+/// got wrong), and the count is the one the request sent.
+fn partition_keys_exceeded_message(declared: usize) -> String {
+    format!(
+        "One or more parameter values were invalid: Value '{declared}' at 'SearchSchema' failed \
+         to satisfy constraint: Member must have HASH count less than or equal to 1"
+    )
+}
 
 /// The attribute definitions a table declaring `search_schema` needs: `pk`, and every
 /// attribute that schema names — "Some AttributeDefinitions are not used in any KeySchema"
@@ -90,14 +96,14 @@ async fn a_search_schema_may_declare_one_partition_key_at_most() {
 
     // Rows differ in how many elements claim the partitioning role and where they sit: a
     // schema with one, with none, with only inline filters, and with the roles mixed is
-    // accepted, while any schema naming HASH twice is refused — whichever positions the
-    // two sit in.
-    let cases: [(&str, Value, bool); 6] = [
-        ("one HASH element", json!([element("tenant", "HASH")]), true),
+    // accepted, while any schema naming HASH more than once is refused — whichever
+    // positions they sit in, and with the number that claimed the role echoed back.
+    let cases: [(&str, Value, Option<usize>); 7] = [
+        ("one HASH element", json!([element("tenant", "HASH")]), None),
         (
             "a HASH element beside an inline filter",
             json!([element("tenant", "HASH"), element("shard", "INLINE_FILTER")]),
-            true,
+            None,
         ),
         (
             "inline filters alone",
@@ -105,13 +111,13 @@ async fn a_search_schema_may_declare_one_partition_key_at_most() {
                 element("tenant", "INLINE_FILTER"),
                 element("shard", "INLINE_FILTER")
             ]),
-            true,
+            None,
         ),
-        ("no search schema at all", Value::Null, true),
+        ("no search schema at all", Value::Null, None),
         (
             "two HASH elements",
             json!([element("tenant", "HASH"), element("shard", "HASH")]),
-            false,
+            Some(2),
         ),
         (
             "two HASH elements with an inline filter between them",
@@ -120,11 +126,21 @@ async fn a_search_schema_may_declare_one_partition_key_at_most() {
                 element("shard", "INLINE_FILTER"),
                 element("pk", "HASH")
             ]),
-            false,
+            Some(2),
+        ),
+        (
+            // A third one: the count the sentence echoes is the request's, not a constant.
+            "three HASH elements",
+            json!([
+                element("tenant", "HASH"),
+                element("shard", "HASH"),
+                element("pk", "HASH")
+            ]),
+            Some(3),
         ),
     ];
 
-    for (row, (case, search_schema, accepted)) in cases.into_iter().enumerate() {
+    for (row, (case, search_schema, refused)) in cases.into_iter().enumerate() {
         // Both members that declare a vector index are held to the one rule: the table's
         // own `VectorIndexes`, and the `Create` action of an `UpdateTable`.
         for member in ["CreateTable", "UpdateTable"] {
@@ -159,7 +175,7 @@ async fn a_search_schema_may_declare_one_partition_key_at_most() {
                     .await
                 }
             };
-            if accepted {
+            if refused.is_none() {
                 assert_eq!(
                     status, 200,
                     "case {case:?} through {member}: expected the declaration to be accepted, \
@@ -180,9 +196,9 @@ async fn a_search_schema_may_declare_one_partition_key_at_most() {
             );
             assert_eq!(
                 message(&body),
-                PARTITION_KEYS_EXCEEDED_MESSAGE,
-                "case {case:?} through {member}: expected the sentence for a schema past the \
-                 partitioning count, got {body}"
+                partition_keys_exceeded_message(refused.unwrap_or_default()),
+                "case {case:?} through {member}: expected the constraint sentence over the \
+                 SearchSchema member, got {body}"
             );
         }
     }
