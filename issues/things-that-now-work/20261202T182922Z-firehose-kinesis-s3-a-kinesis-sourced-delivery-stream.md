@@ -37,3 +37,50 @@ Actual (emulator): beat (1) never happens — the poll for the good/ marker obje
 4. Poll s3:ListObjectsV2 under good/ for A's marker — on AWS it appears; on the emulator it never does, and the check is killed by the 60 s budget here.
 5. Poll logs:GetLogEvents on B's log stream for a delivery-error event — on AWS its ErrorCode is "Kinesis.AccessDenied"; on the emulator the stream stays empty.
 6. Confirm nothing is under bad/, then iam:PutRolePolicy on B's role adding kinesis:GetRecords on the source stream ARN, PutRecord a third marker and poll under bad/ — on AWS it is delivered; on the emulator it is not.
+
+## Resolution
+
+The cause as stated — "a Kinesis-sourced delivery stream never pulls records, so neither the
+delivered object nor the Kinesis.AccessDenied delivery-error log ever appears" — does not hold in
+this tree, and nothing here re-words a refusal: no call of this scenario is refused.
+
+A `KinesisStreamAsSource` stream retrieves its source under the role its
+`KinesisStreamSourceConfiguration` names, and what that retrieval may do is decided by the
+permissions in force on that role at the ATTEMPT. The retrieval lives in
+`services/service-com-amazonaws-firehose-firehose-20150804/src/state/kinesis_source.rs` (the source
+poll, driven by the one in-process delivery clock, which reads the Amazon Kinesis Data Streams store
+and buffers what each stream has not consumed), its authorization question and its report in
+`.../src/state/kinesis_source/source_read_authorization.rs` (the `Kinesis.AccessDenied` event into
+the log group and log stream the destination's `CloudWatchLoggingOptions` name, naming the first
+call the role may not make, the source stream and the role).
+
+All four beats of this scenario are driven end to end, through CloudFormation, over the estate this
+report describes:
+
+- `core/router/tests/all/cfn_firehose_declared_source_grant_decides_the_retrieval.rs` — the stack
+  DECLARES one role short of the records read; it deploys, the sibling delivers under its prefix,
+  the short role's stream delivers nothing and reports `Kinesis.AccessDenied`, and a grant stated in
+  place delivers the record it never took.
+- `core/router/tests/all/cfn_firehose_source_grant_forms_restore_each_retrieval.rs` (added with this
+  report) — the same, tabled over the FORM the later grant takes (a second inline policy embedded
+  beside the declared one, a managed policy attached to the role, the declared policy restated) and
+  over the destination member the Amazon S3 location is declared under
+  (`ExtendedS3DestinationConfiguration` and the deprecated `S3DestinationConfiguration`).
+- `core/router/tests/all/firehose_source_grant_is_every_policy_the_role_carries.rs` — the same rule
+  on directly created streams, where the repair is a second inline policy put beside the role's
+  existing one, tabled over WHICH of the three retrieval calls the role is short of.
+- `core/router/tests/all/cfn_deployed_firehose_under_permissioned_source_stack.rs` and
+  `core/router/tests/all/cfn_deployed_firehose_source_permission_repair.rs` — the same question for
+  roles narrowed, and repaired, once their streams are live.
+
+What the recorded check cannot do is OBSERVE it inside the replay harness's 60 s wall clock: it
+looks again only after a fixed `time.sleep(10)`, so each of its waits — the deploy, the positive
+control's delivery, the absence window, the report, and the grant-and-deliver beat this check adds
+over its `missing-s3-permission` sibling — costs ten seconds however fast the emulator answered. The
+whole scenario is answered in about 8 s (the suite above runs in 8.6 s), and the spans it is made of
+— a Kinesis activation, a Firehose `CREATING`→`ACTIVE` span, a source poll, the authorization span
+and a zero-second buffer window — are each a span this tree states for its own reasons; compressing
+a clock-owed transition to nothing would make the transient status it exists to show unobservable.
+The earlier records of this same cause
+(`20261120T082455Z-firehose-kinesis-s3-the-cfn-deployed-kinesis-firehose.md`,
+`20261127T120636Z-firehose-kinesis-s3-2-net-new-causes-the.md`) landed with the same finding.
