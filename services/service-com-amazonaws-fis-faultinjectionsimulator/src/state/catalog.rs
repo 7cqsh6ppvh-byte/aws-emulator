@@ -209,9 +209,10 @@ pub const FIS_ACTION_ID_CONDITION_KEY: &str = "ec2:FisActionId";
 ///   `It ` and name the command or the sources the fault is applied to (every
 ///   `aws:ecs:task-*` action), others open with the verb in the third person and name the
 ///   fault's subject the way the action's own page does (`the target pods`, for
-///   `aws:eks:pod-*-stress`) — so a row carries the string published for ITS id and
-///   never one shaped after a sibling row's, and a row whose published string is not
-///   established keeps the text it has rather than being restated to look published;
+///   `aws:eks:pod-*-stress`), and one publishes TWO sentences, the second stating what keeps
+///   running while the action does (`aws:fis:wait`) — so a row carries the string published
+///   for ITS id and never one shaped after a sibling row's, and a row whose published string
+///   is not established keeps the text it has rather than being restated to look published;
 /// * an action FIS performs through another service's agent carries that service's own
 ///   call as its permission — the `aws:ecs:task-*` actions run through SSM on the task, so
 ///   `ssm:SendCommand` is what their execution role needs, and the `aws:eks:*` actions
@@ -989,8 +990,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:fis:inject-api-internal-error",
-        description: "Injects internal errors into the API requests made with a set of IAM \
-                      roles.",
+        description: "Cause an AWS service to return internal error responses for specific \
+                      callers and operations.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1021,8 +1022,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:fis:inject-api-throttle-error",
-        description: "Injects throttling errors into the API requests made with a set of IAM \
-                      roles.",
+        description: "Cause an AWS service to return throttled responses for specific callers \
+                      and operations.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1053,8 +1054,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:fis:inject-api-unavailable-error",
-        description: "Injects unavailable errors into the API requests made with a set of IAM \
-                      roles.",
+        description: "Cause an AWS service to return unavailable error responses for specific \
+                      callers and operations.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1085,7 +1086,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:fis:wait",
-        description: "Waits for the specified duration.",
+        description: "Wait for the specified duration. Stop condition monitoring will continue \
+                      during this time.",
         parameters: &[ActionCatalogParameter {
             name: "duration",
             description: "The duration of the action, in ISO 8601 format.",
@@ -1098,8 +1100,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:kinesis:stream-expired-iterator-exception",
-        description: "Injects ExpiredIteratorException into the read requests of a Kinesis data \
-                      stream.",
+        description: "Returns expired iterator exception responses for requests for the \
+                      targeted Kinesis Data Streams.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",
@@ -1124,8 +1126,8 @@ pub const ACTION_CATALOG: &[ActionCatalogEntry] = &[
     },
     ActionCatalogEntry {
         id: "aws:kinesis:stream-provisioned-throughput-exception",
-        description: "Injects ProvisionedThroughputExceededException into the requests of a \
-                      Kinesis data stream.",
+        description: "Returns provisioned throughput exception responses for requests for the \
+                      targeted Kinesis Data Streams.",
         parameters: &[
             ActionCatalogParameter {
                 name: "duration",

@@ -5,13 +5,13 @@
 //!
 //! # The rule this module implements
 //!
-//! An action that injects an API error does not describe a fault, it IS one: "Cause API
-//! requests made with the specified IAM roles to fail with an internal error", as this
-//! service's own action catalog states it for the `aws:fis:inject-api-*` family
-//! ([`super::ACTION_CATALOG`]), and "Injects ExpiredIteratorException into the read requests
-//! of a Kinesis data stream" as it states it for the targeted-resource family. So while such
-//! an action is running, the calls it names fail — and that failure is answered by the
-//! service whose API the action is about, not by FIS.
+//! An action that injects an API error does not describe a fault, it IS one: "Cause an AWS
+//! service to return internal error responses for specific callers and operations", as the
+//! published action catalog states it for the `aws:fis:inject-api-*` family
+//! ([`super::ACTION_CATALOG`]), and "Returns expired iterator exception responses for
+//! requests for the targeted Kinesis Data Streams" as it states it for the targeted-resource
+//! family. So while such an action is running, the calls it names fail — and that failure is
+//! answered by the service whose API the action is about, not by FIS.
 //!
 //! What an action names is read off the action itself, never guessed. For the
 //! `aws:fis:inject-api-*` family that is the `service` whose API is affected, the
