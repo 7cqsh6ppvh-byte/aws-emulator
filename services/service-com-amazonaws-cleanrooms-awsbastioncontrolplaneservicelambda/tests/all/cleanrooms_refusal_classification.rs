@@ -21,6 +21,11 @@
 //! 3. A membership lookup that finds nothing reports a message composed from the
 //!    requested `membershipIdentifier` AND the resolved caller account, because
 //!    membership ids are account-scoped.
+//! 4. A request a MODELLED input constraint refuses is a `ValidationException` (400)
+//!    whose body carries all three members that shape declares: the `reason` naming the
+//!    failure's class, one `fieldList` entry per offending member, and a `message` that
+//!    states those entries' sentences inside this API's "invalid request parameter"
+//!    envelope.
 //!
 //! Every request goes over the wire through the same `MultiServiceRouter` the production
 //! router uses.
@@ -397,5 +402,378 @@ async fn a_membership_lookup_refusal_names_the_id_and_the_caller_account() {
                 error_message(&body)
             );
         }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Rule 4: a modelled input constraint is refused in the modelled `ValidationException`
+// ---------------------------------------------------------------------------------------
+
+/// The FIXED opening of this API's "invalid request parameter" message. What sits between
+/// it and the closing period is built from the request: the value each offending member
+/// held, where that member sits, and the rule it broke.
+const INVALID_PARAMETER_OPENING: &str = "The following request parameter is invalid: ";
+
+/// The one `ValidationExceptionReason` that names an input field (model shape
+/// `ValidationExceptionReason`: FIELD_VALIDATION_FAILED | INVALID_CONFIGURATION |
+/// INVALID_QUERY | IAM_SYNCHRONIZATION_DELAY).
+const FIELD_VALIDATION_FAILED: &str = "FIELD_VALIDATION_FAILED";
+
+/// An id in the form `MembershipIdentifier` declares (len 36..36, pattern
+/// `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`). No create here mints
+/// it: every row below is refused before a handler could look it up.
+const WELL_FORMED_MEMBERSHIP_ID: &str = "11111111-1111-1111-1111-111111111111";
+
+/// Thirty-six characters, so the `@length` bound passes and the `@pattern` is what fails.
+const PATTERN_BREAKING_MEMBERSHIP_ID: &str = "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz";
+
+/// `MembershipIdentifier`'s `@pattern` as a refusal advertises it: the expression the model
+/// declares (`smithy_query(query="operation",operation="ListProtectedJobs")`) without the
+/// `^`/`$` pair it writes to demand a whole-value match.
+const MEMBERSHIP_ID_PATTERN: &str =
+    "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+/// The requirement half of a `@pattern` clause for `pattern`.
+fn must_match(pattern: &str) -> String {
+    format!("Member must satisfy regular expression pattern: {pattern}")
+}
+
+/// `AnalysisTemplateArn`'s `@pattern`, as `smithy_query(query="shape",
+/// shape="ProtectedJobParameters")` reports it, and the expression a refusal advertises:
+/// the same text without the `^`/`$` pair the model writes to demand a whole-value match.
+const ANALYSIS_TEMPLATE_ARN_PATTERN: &str =
+    r"arn:aws[-a-z]*:cleanrooms:[\w]{2}-[\w]{4,9}-[\d]:[\d]{12}:membership/[\d\w-]+/analysistemplate/[\d\w-]+";
+
+/// An analysis template ARN inside that pattern and inside `@length` 0..200.
+fn passable_analysis_template_arn() -> String {
+    format!(
+        "arn:aws:cleanrooms:{REGION}:{}:membership/{WELL_FORMED_MEMBERSHIP_ID}/analysistemplate/\
+         22222222-2222-2222-2222-222222222222",
+        account_id()
+    )
+}
+
+/// A `StartProtectedJob` body whose `computeConfiguration.worker.number` is `number` and
+/// whose every other member satisfies the model.
+fn protected_job_body(number: i64) -> Value {
+    json!({
+        "type": "PYSPARK",
+        "jobParameters": { "analysisTemplateArn": passable_analysis_template_arn() },
+        "computeConfiguration": { "worker": { "type": "CR.1X", "number": number } },
+    })
+}
+
+/// One offending member, as the refusal reports it: the input parameter a `fieldList`
+/// entry names, where in the request it sits, the value it held, and the rule it broke.
+struct Offender {
+    /// The `fieldList` entry's `name`: the input parameter, with no path and no subscript.
+    name: &'static str,
+    /// The member path the clause states — the dotted trail from the input inwards.
+    path: &'static str,
+    /// The value the request carried at that member, as the clause quotes it.
+    value: String,
+    /// The requirement half of the clause, which is the shared rendering of the broken
+    /// constraint trait.
+    requirement: String,
+}
+
+impl Offender {
+    /// The sentence this member is reported with, in both the `fieldList` entry and the
+    /// message.
+    fn clause(&self) -> String {
+        format!(
+            "Value '{}' at '{}' failed to satisfy constraint: {}",
+            self.value, self.path, self.requirement
+        )
+    }
+}
+
+/// One row of the constraint table: a request, and every member its refusal must report.
+struct ConstraintCase {
+    label: &'static str,
+    method: &'static str,
+    path: String,
+    body: Option<Value>,
+    offenders: Vec<Offender>,
+}
+
+fn offender(name: &'static str, path: &'static str, value: &str, requirement: String) -> Offender {
+    Offender {
+        name,
+        path,
+        value: value.to_string(),
+        requirement,
+    }
+}
+
+/// Rows spanning what the rule generalises over: every constraint class this model puts on
+/// an input member (`@range` on both sides, `@length`, `@pattern`, an enum's value set),
+/// every place a member sits (a URI label, a query parameter, a body member, a member of a
+/// nested structure, a member reached through a union), and a request breaking two rules at
+/// once.
+fn constraint_cases() -> Vec<ConstraintCase> {
+    let jobs = format!("/memberships/{WELL_FORMED_MEMBERSHIP_ID}/protectedJobs");
+    vec![
+        ConstraintCase {
+            // `ProtectedJobWorkerComputeConfiguration$number` is @range(min 4, max 1024).
+            label: "a worker count below the range minimum, reached through a union",
+            method: "POST",
+            path: jobs.clone(),
+            body: Some(protected_job_body(3)),
+            offenders: vec![offender(
+                "number",
+                "computeConfiguration.worker.number",
+                "3",
+                "Member must have value greater than or equal to 4".to_string(),
+            )],
+        },
+        ConstraintCase {
+            label: "a worker count above the range maximum",
+            method: "POST",
+            path: jobs.clone(),
+            body: Some(protected_job_body(1025)),
+            offenders: vec![offender(
+                "number",
+                "computeConfiguration.worker.number",
+                "1025",
+                "Member must have value less than or equal to 1024".to_string(),
+            )],
+        },
+        ConstraintCase {
+            label: "an analysis template ARN outside its pattern, nested in a structure",
+            method: "POST",
+            path: jobs.clone(),
+            body: Some(json!({
+                "type": "PYSPARK",
+                "jobParameters": {
+                    "analysisTemplateArn":
+                        "arn:aws:cleanrooms:us-west-2:000000000000:analysistemplate/not-a-template",
+                },
+                "computeConfiguration": { "worker": { "type": "CR.4X", "number": 4 } },
+            })),
+            offenders: vec![offender(
+                "analysisTemplateArn",
+                "jobParameters.analysisTemplateArn",
+                "arn:aws:cleanrooms:us-west-2:000000000000:analysistemplate/not-a-template",
+                must_match(ANALYSIS_TEMPLATE_ARN_PATTERN),
+            )],
+        },
+        ConstraintCase {
+            // `ProtectedJobType`'s only value is PYSPARK.
+            label: "a job type outside the modelled value set",
+            method: "POST",
+            path: jobs.clone(),
+            body: Some(json!({
+                "type": "SQL",
+                "jobParameters": { "analysisTemplateArn": passable_analysis_template_arn() },
+                "computeConfiguration": { "worker": { "type": "CR.1X", "number": 4 } },
+            })),
+            offenders: vec![offender(
+                "type",
+                "type",
+                "SQL",
+                "Member must satisfy enum value set: [PYSPARK]".to_string(),
+            )],
+        },
+        ConstraintCase {
+            // `MaxResults` is @range(min 1, max 100), carried as a query parameter.
+            label: "a page size below the range minimum, in a query parameter",
+            method: "GET",
+            path: format!("{jobs}?maxResults=0"),
+            body: None,
+            offenders: vec![offender(
+                "maxResults",
+                "maxResults",
+                "0",
+                "Member must have value greater than or equal to 1".to_string(),
+            )],
+        },
+        ConstraintCase {
+            label: "a page size above the range maximum",
+            method: "GET",
+            path: format!("{jobs}?maxResults=101"),
+            body: None,
+            offenders: vec![offender(
+                "maxResults",
+                "maxResults",
+                "101",
+                "Member must have value less than or equal to 100".to_string(),
+            )],
+        },
+        ConstraintCase {
+            // `MembershipIdentifier` is @length(36, 36) AND @pattern, so a short id breaks
+            // both and every broken rule is reported.
+            label: "a membership id shorter than its length bound, in a URI label",
+            method: "GET",
+            path: "/memberships/short/protectedJobs".to_string(),
+            body: None,
+            offenders: vec![
+                offender(
+                    "membershipIdentifier",
+                    "membershipIdentifier",
+                    "short",
+                    "Member must have length greater than or equal to 36".to_string(),
+                ),
+                offender(
+                    "membershipIdentifier",
+                    "membershipIdentifier",
+                    "short",
+                    must_match(MEMBERSHIP_ID_PATTERN),
+                ),
+            ],
+        },
+        ConstraintCase {
+            label: "a membership id of the right length outside its pattern",
+            method: "GET",
+            path: format!("/memberships/{PATTERN_BREAKING_MEMBERSHIP_ID}/protectedJobs"),
+            body: None,
+            offenders: vec![offender(
+                "membershipIdentifier",
+                "membershipIdentifier",
+                PATTERN_BREAKING_MEMBERSHIP_ID,
+                must_match(MEMBERSHIP_ID_PATTERN),
+            )],
+        },
+        ConstraintCase {
+            label: "two members broken at once, in the label and in the body",
+            method: "POST",
+            path: format!("/memberships/{PATTERN_BREAKING_MEMBERSHIP_ID}/protectedJobs"),
+            body: Some(protected_job_body(1)),
+            offenders: vec![
+                offender(
+                    "membershipIdentifier",
+                    "membershipIdentifier",
+                    PATTERN_BREAKING_MEMBERSHIP_ID,
+                    must_match(MEMBERSHIP_ID_PATTERN),
+                ),
+                offender(
+                    "number",
+                    "computeConfiguration.worker.number",
+                    "1",
+                    "Member must have value greater than or equal to 4".to_string(),
+                ),
+            ],
+        },
+    ]
+}
+
+/// The `fieldList` of a refusal body, as the `(name, message)` pairs a client reads it as.
+fn reported_fields(label: &str, body: &Value) -> Vec<(String, String)> {
+    body.get("fieldList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("case {label:?}: expected a fieldList, got {body}"))
+        .iter()
+        .map(|entry| {
+            let member = |name: &str| {
+                entry
+                    .get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| {
+                        panic!("case {label:?}: a fieldList entry must carry {name}, got {entry}")
+                    })
+                    .to_string()
+            };
+            (member("name"), member("message"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_modelled_constraint_refusal_carries_the_reason_the_field_list_and_the_sentence() {
+    let emulator = Emulator::new();
+
+    for case in constraint_cases() {
+        let (status, error_type, body) = emulator
+            .call_with_error_type(case.method, &case.path, case.body.clone())
+            .await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected 400 for a value outside a modelled constraint, got {status} \
+             with {body}",
+            case.label
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {:?}: expected the body to name ValidationException, got {body}",
+            case.label
+        );
+        assert_eq!(
+            error_type, "ValidationException",
+            "case {:?}: expected x-amzn-errortype ValidationException, got {error_type:?} with \
+             {body}",
+            case.label
+        );
+        assert_eq!(
+            body.get("reason").and_then(Value::as_str),
+            Some(FIELD_VALIDATION_FAILED),
+            "case {:?}: a member-constraint failure must report the field-validation reason, \
+             got {body}",
+            case.label
+        );
+
+        // One `fieldList` entry per offending member, each naming the input parameter and
+        // restating that member's own sentence. Compared as a set: which member the walk
+        // reaches first is not part of the rule.
+        let reported = reported_fields(case.label, &body);
+        let mut reported_sorted = reported.clone();
+        reported_sorted.sort();
+        let mut expected: Vec<(String, String)> = case
+            .offenders
+            .iter()
+            .map(|offender| (offender.name.to_string(), offender.clause()))
+            .collect();
+        expected.sort();
+        assert_eq!(
+            reported_sorted, expected,
+            "case {:?}: expected one fieldList entry per offending member, got {body}",
+            case.label
+        );
+
+        // And the message is those same sentences inside this API's envelope: the fixed
+        // opening, the clauses the body itself reports, and the closing period.
+        let clauses: Vec<&str> = reported
+            .iter()
+            .map(|(_, message)| message.as_str())
+            .collect();
+        assert_eq!(
+            error_message(&body),
+            format!("{INVALID_PARAMETER_OPENING}{}.", clauses.join("; ")),
+            "case {:?}: the message must state every clause inside the fixed envelope, got {:?}",
+            case.label,
+            error_message(&body)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_inside_every_modelled_constraint_is_not_an_input_refusal() {
+    let emulator = Emulator::new();
+
+    // The control for the table above: the same operations, with every member inside its
+    // declared bounds — including each bound's inside edge — are judged on what they ask
+    // for, not refused on their members. None of these resolves to a stored membership, so
+    // none of them is a 400.
+    let jobs = format!("/memberships/{WELL_FORMED_MEMBERSHIP_ID}/protectedJobs");
+    let accepted: Vec<(&str, &str, String, Option<Value>)> = vec![
+        ("the minimum worker count", "POST", jobs.clone(), Some(protected_job_body(4))),
+        ("the maximum worker count", "POST", jobs.clone(), Some(protected_job_body(1024))),
+        ("the minimum page size", "GET", format!("{jobs}?maxResults=1"), None),
+        ("the maximum page size", "GET", format!("{jobs}?maxResults=100"), None),
+        ("no optional member at all", "GET", jobs.clone(), None),
+    ];
+
+    for (label, method, path, body) in accepted {
+        let (status, answer) = emulator.call(method, &path, body).await;
+        assert_ne!(
+            status, 400,
+            "case {label:?}: a request inside every modelled constraint must not be refused \
+             on its members, got {status} with {answer}"
+        );
+        assert_ne!(
+            error_code(&answer),
+            "ValidationException",
+            "case {label:?}: expected no input-validation refusal, got {answer}"
+        );
     }
 }
