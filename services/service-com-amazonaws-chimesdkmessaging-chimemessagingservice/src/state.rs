@@ -1194,6 +1194,67 @@ impl ChannelRecord {
         Ok(Some(minted_sub_channel_id))
     }
 
+    /// Record `member_arn`'s membership of this channel, answering the SUB-CHANNEL the
+    /// membership belongs to.
+    ///
+    /// ONE membership write, reached both by the single-member add and by each member of a
+    /// BATCH add, so a member added either way lands in the same [`Self::memberships`] set
+    /// — the one `DescribeChannelMembership`, `ListChannelMemberships`, `ListSubChannels`,
+    /// `SearchChannels` and the privacy and send rules all read. A batch whose response
+    /// reports a member as added is therefore a member the next read of the channel
+    /// reports.
+    ///
+    /// The three rules it applies per member:
+    ///
+    /// * a member BANNED from the channel stays out until `DeleteChannelBan` removes the
+    ///   ban, which `CreateChannelBan` documents;
+    /// * the membership is a SET, so a member the channel already holds keeps the one
+    ///   membership it has rather than gaining a second;
+    /// * a NEW membership is placed in one of an elastic channel's sub-channels
+    ///   ([`Self::assign_sub_channel`]), which is also where the two capacity refusals come
+    ///   from.
+    ///
+    /// The answer is the sub-channel the membership sits in whether this call placed it or
+    /// an earlier one did, and `None` on a channel that has no sub-channels.
+    /// `minted_sub_channel_id` is the id a sub-channel created here takes, as
+    /// [`Self::assign_sub_channel`] describes.
+    pub fn add_membership(
+        &mut self,
+        member_arn: &str,
+        membership_type: &str,
+        invited_by_arn: &str,
+        now: i64,
+        minted_sub_channel_id: String,
+    ) -> Result<Option<String>, MembershipRefusal> {
+        if self.is_banned(member_arn) {
+            return Err(MembershipRefusal::Banned);
+        }
+        if self.membership(member_arn).is_none() {
+            if self.memberships.len() >= MAX_MEMBERSHIPS_PER_CHANNEL {
+                return Err(MembershipRefusal::ChannelAtCapacity);
+            }
+            let sub_channel_id = self
+                .assign_sub_channel(member_arn, minted_sub_channel_id)
+                .map_err(MembershipRefusal::ElasticChannelAtCapacity)?;
+            self.memberships.push(ChannelMembershipRecord {
+                member_arn: member_arn.to_string(),
+                r#type: membership_type.to_string(),
+                invited_by_arn: invited_by_arn.to_string(),
+                created_millis: now,
+                last_updated_millis: now,
+                // A new membership carries no push-notification preferences until its own
+                // member sets them (`PutChannelMembershipPreferences`).
+                preferences: None,
+                // The sub-channel the channel's own configuration placed this member in,
+                // and `None` on a channel that has no sub-channels.
+                sub_channel_id,
+            });
+        }
+        Ok(self
+            .membership(member_arn)
+            .and_then(|membership| membership.sub_channel_id.clone()))
+    }
+
     /// The message with `message_id`, if this channel holds it.
     pub fn message(&self, message_id: &str) -> Option<&ChannelMessageRecord> {
         self.messages.iter().find(|m| m.message_id == message_id)
@@ -1559,6 +1620,20 @@ pub const CHANNEL_FLOW_NOT_ASSOCIATED_MESSAGE: &str =
 pub const NON_ELASTIC_SUB_CHANNEL_MESSAGE: &str =
     "Non elastic channel must not specify SubChannelId.";
 
+/// [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`]'s counterpart on the BATCH membership-add path,
+/// where Amazon Chime SDK Messaging words the same verdict about the CHANNEL rather than
+/// about the member supplied.
+///
+/// The refusal is the same one — a `SubChannelId` on a channel that carries no
+/// `ElasticChannelConfiguration`, answered with the modelled `BadRequestException` (HTTP
+/// 400, `Code` `BadRequest`) — and the sentence is likewise fixed text that names neither
+/// the sub-channel nor the channel. Which of the two sentences an operation answers is a
+/// property of the operation, taken from the AWS wire recording for that operation:
+/// `BatchCreateChannelMembership` answers this one, and the operations whose own recordings
+/// carry [`NON_ELASTIC_SUB_CHANNEL_MESSAGE`] answer that one.
+pub const NON_ELASTIC_CHANNEL_ARN_MESSAGE: &str =
+    "The Channel ARN supplied is not an Elastic Channel.";
+
 /// The `ExpirationCriterion` wire value that expires a channel on the instant of its last
 /// message — the one an ELASTIC channel cannot be given
 /// ([`expiration_settings_refusal`]). One of the two values the modelled
@@ -1680,6 +1755,54 @@ pub enum SubChannelRefusal {
     /// The channel IS elastic, so the request addresses ONE of its sub-channels — which
     /// nothing here serves ([`sub_channels_unserved`]).
     SubChannelsUnserved,
+}
+
+/// Why one member could not be added to a channel —
+/// [`ChannelRecord::add_membership`]'s verdict.
+///
+/// Stated as a value rather than as one operation's error, because the same three refusals
+/// are reported two ways: the single-member add FAILS the request with the modelled error
+/// its class owes, while a BATCH add reports the refused member in its own `Errors` list
+/// beside the members it did add. Both read the `ErrorCode` and the sentence from here, so
+/// a member refused in a batch and the same member refused on its own cannot be told
+/// apart by what the refusal says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MembershipRefusal {
+    /// The member is BANNED from the channel, so it stays out until the ban is deleted:
+    /// the family's `Forbidden` code, worded for the ban ([`BANNED_MESSAGE`]).
+    Banned,
+    /// The channel already holds as many memberships as this emulator keeps for one
+    /// ([`MAX_MEMBERSHIPS_PER_CHANNEL`]): the family's `ResourceLimitExceeded`.
+    ChannelAtCapacity,
+    /// The channel is ELASTIC and has nowhere left to place the member
+    /// ([`ElasticChannelAtCapacity`]): the family's `ResourceLimitExceeded`, worded with
+    /// the capacity the caller configured.
+    ElasticChannelAtCapacity(ElasticChannelAtCapacity),
+}
+
+impl MembershipRefusal {
+    /// The family's `ErrorCode` this refusal carries — the `Code` of the modelled error a
+    /// single-member add fails with, and the `ErrorCode` a batch add reports for the
+    /// refused member (`smithy_query(query="shape", shape="ErrorCode")`).
+    #[must_use]
+    pub fn error_code(&self) -> &'static str {
+        match self {
+            Self::Banned => "Forbidden",
+            Self::ChannelAtCapacity | Self::ElasticChannelAtCapacity(_) => "ResourceLimitExceeded",
+        }
+    }
+
+    /// The sentence this refusal states.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::Banned => BANNED_MESSAGE.to_string(),
+            Self::ChannelAtCapacity => format!(
+                "this emulator holds at most {MAX_MEMBERSHIPS_PER_CHANNEL} memberships per channel"
+            ),
+            Self::ElasticChannelAtCapacity(at_capacity) => at_capacity.message(),
+        }
+    }
 }
 
 /// An elastic channel with nowhere left to place a member: every one of its

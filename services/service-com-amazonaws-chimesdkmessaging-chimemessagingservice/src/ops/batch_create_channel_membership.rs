@@ -1,15 +1,23 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchCreateChannelMembership
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchCreateChannelMembership`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchCreateChannelMembership::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Adds every member in `MemberArns` to the stored channel named by `ChannelArn` through
+//! the ONE membership write this service has
+//! ([`crate::state::ChannelRecord::add_membership`]) — the same one `CreateChannelMembership`
+//! reaches — so a member this response reports as added is a member
+//! `DescribeChannelMembership`, `ListChannelMemberships`, `SearchChannels` and the send
+//! and privacy rules report from that moment on.
+//!
+//! The call answers for EVERY member in the request: the members the channel took come
+//! back under `BatchChannelMemberships.Members`, and a member the channel would not take
+//! is reported in `Errors`, keyed to that member's ARN with the `ErrorCode` and sentence
+//! its refusal owes ([`crate::state::MembershipRefusal`]) — so one refused member neither
+//! fails the call nor hides the members that were added. What is decided for the REQUEST as
+//! a whole, and so fails it, is what does not depend on an individual member: the channel
+//! it names, the `SubChannelId` it carries, the membership type it asks for, and whether
+//! the caller's role on the channel lets it add members at all (the rule the model states
+//! on `CreateChannelRequest`'s `Mode`).
 //!
 //! ## Shape of an operation
 //!
@@ -170,20 +178,247 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchCreateChannelMembership` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchCreateChannelMembershipErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchCreateChannelMembership"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            BatchCreateChannelMembershipErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the channel store is unavailable".to_string()),
+                },
+            )
+        })?;
+        // Every identity this response reports carries the `Name` the identity service
+        // published for it; resolved before the store is locked, so the lock order (this
+        // service's store first, the shared directory second) cannot invert.
+        let names = crate::state::identity_names(&*self.engine).ok_or_else(|| {
+            BatchCreateChannelMembershipErrorModeled::ServiceFailureException(
+                ServiceFailureException {
+                    code: Some("ServiceFailure".to_string()),
+                    message: Some("the identity name directory is unavailable".to_string()),
+                },
+            )
+        })?;
+
+        // `Type` is OPTIONAL here, unlike the single-member add that models it required: a
+        // batch that names none adds DEFAULT members, which is the type
+        // `ListChannelMemberships` reports when its own filter names none either.
+        let membership_type = input
+            .r#type
+            .clone()
+            .unwrap_or_else(|| DEFAULT_MEMBERSHIP_TYPE.to_string());
+        if !CHANNEL_MEMBERSHIP_TYPE_VALUES.contains(&membership_type.as_str()) {
+            return Err(bad_request(format!(
+                "Type must be one of {CHANNEL_MEMBERSHIP_TYPE_VALUES:?}; got {membership_type:?}"
+            )));
+        }
+        let now = crate::state::now_millis();
+        // Every ARN this request carries must name the KIND of resource its member
+        // addresses, before any channel is resolved: the `ChimeArn` pattern says only that
+        // a value is an ARN, so an ARN that names no channel, and one that names no app
+        // instance identity — any of the members addressed, or the `x-amz-chime-bearer`
+        // the call is made as — are refused on the INPUT rather than decided as access to a
+        // resource they never named. Every element of `MemberArns` is read, so the
+        // admission does not depend on where in the list the bad value sits.
+        let mut addressed = vec![
+            crate::state::ArnMember::Channel(&input.channel_arn),
+            crate::state::ArnMember::Bearer(Some(&input.chime_bearer)),
+        ];
+        addressed.extend(
+            input
+                .member_arns
+                .iter()
+                .map(|member_arn| crate::state::ArnMember::Identity(member_arn)),
+        );
+        if let Some(refusal) = crate::state::input_arn_refusal(&addressed) {
+            return Err(input_arn_refused(refusal));
+        }
+        // `MemberArns` names a SET of members: one membership per member is all this call
+        // can create, so a list that names the same member twice is a defect in the request
+        // and is refused on the input — rather than answered as if the repeat had been a
+        // second member, or reported against the member it names, which was never at fault.
+        if names_a_member_twice(&input.member_arns) {
+            return Err(bad_request(DUPLICATE_MEMBER_ARNS_MESSAGE.to_string()));
+        }
+
+        let mut store = state.lock();
+        // An ELASTIC channel places each new membership in one of its sub-channels, and may
+        // need a new sub-channel's id for each member this request adds: minted before the
+        // channel is taken for writing, one per member, and dropped wherever the placement
+        // reuses a sub-channel the channel already has.
+        let minted_sub_channel_ids: Vec<String> = input
+            .member_arns
+            .iter()
+            .map(|member_arn| store.mint_resource_id(member_arn))
+            .collect();
+        let channel = store.channels.get_mut(&input.channel_arn).ok_or_else(|| {
+            BatchCreateChannelMembershipErrorModeled::NotFoundException(NotFoundException {
+                code: Some("NotFound".to_string()),
+                message: Some(format!("channel {} not found", input.channel_arn)),
+            })
+        })?;
+        // `SubChannelId` addresses a sub-channel of the resolved channel, which only an
+        // elastic one has; memberships accepted for one would sit where no reader looks.
+        if let Err(refusal) = channel.sub_channel_admission(input.sub_channel_id.as_deref()) {
+            return Err(sub_channel_refused(refusal, Self::NAME));
+        }
+
+        // Who may add members: a moderator always, a plain member only on an UNRESTRICTED
+        // channel — the rule the model states on `CreateChannelRequest`'s `Mode`, and a
+        // property of the CALLER, so it fails the whole request rather than one member.
+        let caller_moderates = channel.is_moderator(&input.chime_bearer);
+        if !caller_moderates {
+            if channel.mode == "RESTRICTED" {
+                // Only administrators and moderators add members to a RESTRICTED channel.
+                return Err(forbidden());
+            }
+            if !channel.is_member(&input.chime_bearer) {
+                // On an UNRESTRICTED channel the caller still has to belong to it.
+                return Err(forbidden());
+            }
+        }
+        // A HIDDEN membership is the moderators' own tool, as the model's `Type`
+        // documentation states.
+        if membership_type == "HIDDEN" && !caller_moderates {
+            return Err(forbidden());
+        }
+
+        // Each member is written by the service's ONE membership write, so the batch
+        // commits to the set every reader of the channel pages — and each member is
+        // answered for on its own: the ones the channel took are reported as added, and the
+        // ones it refused are reported in `Errors` keyed to their ARN.
+        let mut added: Vec<String> = Vec::new();
+        let mut errors: Vec<BatchCreateChannelMembershipError2> = Vec::new();
+        // The sub-channel the batch's memberships were placed in, which only an ELASTIC
+        // channel has any of. The shape carries ONE id for the whole batch, so it reports
+        // the placement of the first member added — the one every member of the batch
+        // shares whenever they fit in a single sub-channel.
+        let mut placed_in: Option<String> = None;
+        for (member_arn, minted_sub_channel_id) in
+            input.member_arns.iter().zip(minted_sub_channel_ids)
+        {
+            match channel.add_membership(
+                member_arn,
+                &membership_type,
+                &input.chime_bearer,
+                now,
+                minted_sub_channel_id,
+            ) {
+                Ok(sub_channel_id) => {
+                    added.push(member_arn.clone());
+                    placed_in = placed_in.or(sub_channel_id);
+                }
+                Err(refusal) => errors.push(BatchCreateChannelMembershipError2 {
+                    member_arn: Some(member_arn.clone()),
+                    error_code: Some(refusal.error_code().to_string()),
+                    error_message: Some(refusal.message()),
+                }),
+            }
+        }
+        let channel_arn = channel.arn.clone();
+
+        let names = names.lock();
+        Ok(BatchCreateChannelMembershipOutput {
+            batch_channel_memberships: Some(BatchChannelMemberships {
+                // The caller the memberships were created by, which is the `InvitedBy` of
+                // every membership this call wrote.
+                invited_by: Some(crate::state::identity_of(&input.chime_bearer, &names)),
+                r#type: Some(membership_type),
+                members: Some(
+                    added
+                        .iter()
+                        .map(|member_arn| crate::state::identity_of(member_arn, &names))
+                        .collect(),
+                ),
+                channel_arn: Some(channel_arn),
+                sub_channel_id: placed_in,
+            }),
+            // Present even when every member was added, so a caller reads the same member
+            // whether the batch refused anything or nothing: an EMPTY list is the answer
+            // "no member was refused".
+            errors: Some(errors),
+        })
+    }
+}
+
+/// The `Message` a `MemberArns` that names the same member more than once is refused with,
+/// beside the modelled `BadRequestException` (HTTP 400, `Code` `BadRequest`).
+///
+/// Amazon Chime SDK Messaging words this refusal "Provided list of member arns contains
+/// duplicates." — fixed text, with neither the repeated ARN nor the channel in it, so the
+/// sentence is the same whichever member was repeated and however many times.
+const DUPLICATE_MEMBER_ARNS_MESSAGE: &str = "Provided list of member arns contains duplicates.";
+
+/// Whether `member_arns` names any member more than once.
+fn names_a_member_twice(member_arns: &[String]) -> bool {
+    let mut seen: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+    member_arns
+        .iter()
+        .any(|member_arn| !seen.insert(member_arn.as_str()))
+}
+
+/// The `ChannelMembershipType` a batch that names none adds its members under.
+///
+/// `Type` is modelled optional on this operation and required on the single-member add, so
+/// the batch has a default and that add does not. DEFAULT is the type the model documents
+/// as the one `ListChannelMemberships` returns without a filter ("Default members are
+/// always returned as part of ListChannelMemberships"), which is also the type
+/// `ListChannelMemberships` reads when its own `Type` filter is absent.
+const DEFAULT_MEMBERSHIP_TYPE: &str = "DEFAULT";
+
+/// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
+/// sentence a NON-elastic channel owes on this path
+/// ([`crate::state::NON_ELASTIC_CHANNEL_ARN_MESSAGE`]), or the 501 an elastic channel's
+/// unserved sub-channels owe ([`crate::state::ChannelRecord::sub_channel_admission`]).
+fn sub_channel_refused(
+    refusal: crate::state::SubChannelRefusal,
+    operation: &str,
+) -> BatchCreateChannelMembershipError {
+    match refusal {
+        crate::state::SubChannelRefusal::NonElasticChannel => {
+            bad_request(crate::state::NON_ELASTIC_CHANNEL_ARN_MESSAGE.to_string())
+        }
+        crate::state::SubChannelRefusal::SubChannelsUnserved => {
+            crate::state::sub_channels_unserved(operation)
+        }
+    }
+}
+
+/// Refuse the request with this service's own client-input error, HTTP 400.
+fn bad_request(message: String) -> BatchCreateChannelMembershipError {
+    BatchCreateChannelMembershipErrorModeled::BadRequestException(BadRequestException {
+        code: Some("BadRequest".to_string()),
+        message: Some(message),
+    })
+    .into()
+}
+
+/// Refuse the caller with the modelled 403 for an action its role on the channel does not
+/// carry.
+fn forbidden() -> BatchCreateChannelMembershipError {
+    BatchCreateChannelMembershipErrorModeled::ForbiddenException(ForbiddenException {
+        code: Some("Forbidden".to_string()),
+        message: Some(crate::state::INSUFFICIENT_ACCESS_MESSAGE.to_string()),
+    })
+    .into()
+}
+
+/// Refuse an input ARN that cannot name the resource KIND its member addresses, with the
+/// error class, `Code` and sentence that refusal owes
+/// ([`crate::state::input_arn_refusal`]).
+fn input_arn_refused(
+    refusal: crate::state::InputArnRefusal,
+) -> BatchCreateChannelMembershipError {
+    match refusal {
+        crate::state::InputArnRefusal::BadRequest(message) => bad_request(message.to_string()),
+        crate::state::InputArnRefusal::UnauthorizedClient(message) => {
+            BatchCreateChannelMembershipErrorModeled::UnauthorizedClientException(
+                UnauthorizedClientException {
+                    code: Some("Unauthorized".to_string()),
+                    message: Some(message.to_string()),
+                },
+            )
+            .into()
+        }
     }
 }

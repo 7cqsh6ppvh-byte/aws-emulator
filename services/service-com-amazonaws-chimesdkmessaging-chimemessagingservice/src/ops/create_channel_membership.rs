@@ -265,68 +265,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if input.r#type == "HIDDEN" && !caller_moderates {
             return Err(forbidden());
         }
-        // A banned member stays out until the ban is deleted, and the refusal names the
-        // ban rather than answering with the service's general insufficient-access
-        // sentence.
-        if channel.is_banned(&input.member_arn) {
-            return Err(CreateChannelMembershipErrorModeled::ForbiddenException(
-                ForbiddenException {
-                    code: Some("Forbidden".to_string()),
-                    message: Some(crate::state::BANNED_MESSAGE.to_string()),
-                },
-            )
-            .into());
-        }
-
         // Membership is a SET: adding a member the channel already holds answers with
-        // the membership it already has rather than recording a second one.
-        if channel.membership(&input.member_arn).is_none() {
-            if channel.memberships.len() >= crate::state::MAX_MEMBERSHIPS_PER_CHANNEL {
-                return Err(
-                    CreateChannelMembershipErrorModeled::ResourceLimitExceededException(
-                        ResourceLimitExceededException {
-                            code: Some("ResourceLimitExceeded".to_string()),
-                            message: Some(format!(
-                                "this emulator holds at most {} memberships per channel",
-                                crate::state::MAX_MEMBERSHIPS_PER_CHANNEL
-                            )),
-                        },
-                    )
-                    .into(),
-                );
-            }
-            let sub_channel_id = channel
-                .assign_sub_channel(&input.member_arn, minted_sub_channel_id)
-                .map_err(|at_capacity| {
-                    CreateChannelMembershipErrorModeled::ResourceLimitExceededException(
-                        ResourceLimitExceededException {
-                            code: Some("ResourceLimitExceeded".to_string()),
-                            message: Some(at_capacity.message()),
-                        },
-                    )
-                })?;
-            channel
-                .memberships
-                .push(crate::state::ChannelMembershipRecord {
-                    member_arn: input.member_arn.clone(),
-                    r#type: input.r#type,
-                    invited_by_arn: input.chime_bearer.clone(),
-                    created_millis: now,
-                    last_updated_millis: now,
-                    // A new membership carries no push-notification preferences until its
-                    // own member sets them (`PutChannelMembershipPreferences`).
-                    preferences: None,
-                    // The sub-channel the channel's own configuration placed this member
-                    // in, and `None` on a channel that has no sub-channels.
-                    sub_channel_id,
-                });
-        }
-
-        // The sub-channel the membership belongs to, which is the one it was placed in
-        // whether this call created it or an earlier one did.
+        // the membership it already has rather than recording a second one. That rule, the
+        // ban that keeps a member out and the sub-channel a new membership is placed in are
+        // the ONE membership write this service has
+        // ([`crate::state::ChannelRecord::add_membership`]), which a batch add reaches too
+        // — so a membership written either way is the same record every reader reports.
         let sub_channel_id = channel
-            .membership(&input.member_arn)
-            .and_then(|membership| membership.sub_channel_id.clone());
+            .add_membership(
+                &input.member_arn,
+                &input.r#type,
+                &input.chime_bearer,
+                now,
+                minted_sub_channel_id,
+            )
+            .map_err(membership_refused)?;
 
         let names = names.lock();
         Ok(CreateChannelMembershipOutput {
@@ -335,6 +288,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             sub_channel_id,
         })
     }
+}
+
+/// Refuse a member the channel will not take, with the error class, `Code` and sentence
+/// that refusal owes ([`crate::state::MembershipRefusal`]).
+fn membership_refused(refusal: crate::state::MembershipRefusal) -> CreateChannelMembershipError {
+    let code = Some(refusal.error_code().to_string());
+    let message = Some(refusal.message());
+    match refusal {
+        // A banned member stays out until the ban is deleted, and the refusal names the ban
+        // rather than answering with the service's general insufficient-access sentence.
+        crate::state::MembershipRefusal::Banned => {
+            CreateChannelMembershipErrorModeled::ForbiddenException(ForbiddenException {
+                code,
+                message,
+            })
+        }
+        crate::state::MembershipRefusal::ChannelAtCapacity
+        | crate::state::MembershipRefusal::ElasticChannelAtCapacity(_) => {
+            CreateChannelMembershipErrorModeled::ResourceLimitExceededException(
+                ResourceLimitExceededException { code, message },
+            )
+        }
+    }
+    .into()
 }
 
 /// Refuse a `SubChannelId` the resolved channel cannot take: the modelled 400 with the
