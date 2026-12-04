@@ -2415,8 +2415,14 @@ pub enum TaggedKind {
 }
 
 impl TaggedKind {
-    /// Every kind the tagging surface addresses, in the order the resource's own
-    /// collection URIs are listed in this crate's `OPERATIONS.md`.
+    /// Every kind the tagging surface addresses, each listed exactly once.
+    ///
+    /// This is the table [`Self::from_collection`] searches BY KEY, so what holds
+    /// of it is that it is COMPLETE over the collections this service serves a
+    /// tagged record under and that no two kinds are addressed by the same
+    /// [`Self::collection`]: the search answers the one kind whose collection
+    /// matches, wherever in the list it sits, so the order the kinds are listed in
+    /// decides nothing and is the order the enum above declares them in.
     pub const ALL: [Self; 4] = [Self::Component, Self::Form, Self::Theme, Self::CodegenJob];
 
     /// The ARN path element naming the collection that holds this kind — the same
