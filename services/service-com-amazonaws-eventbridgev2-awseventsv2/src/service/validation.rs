@@ -54,12 +54,9 @@
 //! for it ([`carries_no_token`] and [`crate::state::idempotency_token_required`], the ONE
 //! wording of that refusal), decided from the REQUEST alone — ahead of any resource the
 //! request goes on to name. A request that OMITS the member states no idempotency at all, and
-//! what that earns is decided by the CALL rather than here: the creates of a resource on an
-//! event bus require the parameter and refuse such a request in the same wording
-//! ([`crate::state::carries_no_idempotency_token`]), and the calls that do not require it
-//! serve the non-idempotent call it asks for. Every other value the model's constraints
-//! exclude keeps the constraint envelope, and an operation whose input declares no such member
-//! is held to nothing of the sort.
+//! that is served by every call that takes it, as the non-idempotent call it asks for. Every
+//! other value the model's constraints exclude keeps the constraint envelope, and an operation
+//! whose input declares no such member is held to nothing of the sort.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, Violation};
@@ -162,8 +159,9 @@ fn stated<Op: Operation>(walked: Vec<Violation>, unapplied: Vec<Violation>) -> V
 ///
 /// The member is `@idempotencyToken` and not `@required`, which is why a code-generated client
 /// fills it in: a request that OMITS it states no idempotency at all and is a legal
-/// non-idempotent call, served like any other. A request that STATES the member with a value
-/// of ZERO LENGTH — no value the member could carry, its `@length` starting at one — states a
+/// non-idempotent call, served like any other, by every call of this service that takes the
+/// member. A request that STATES the member with a value of ZERO LENGTH — no value the member
+/// could carry, its `@length` starting at one — states a
 /// parameter with nothing in it, which is the parameter being MISSING rather than carrying a
 /// value that is not valid, and that is the refusal this service words for it
 /// ([`crate::state::idempotency_token_required`]), in one place for every call that takes the
@@ -269,7 +267,8 @@ impl<Op: Operation> ModelledInputRefusal<Op> {
         // parameter it is ([`carries_no_token`]) and decided here — from the request
         // alone, before any state this service holds is looked at, so a create refused for it
         // mints nothing. A request that OMITS the member states no idempotency at all and is
-        // served: the member is `@idempotencyToken` and not `@required`.
+        // served by every call that takes it: the member is `@idempotencyToken` and not
+        // `@required`.
         if carries_no_token::<Op>(protocol, req).is_some() {
             return Some(crate::state::idempotency_token_required());
         }

@@ -226,21 +226,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // And the create has to carry the parameter it is idempotent ON. The
-        // member is `@idempotencyToken` and not `@required`, which is why a
-        // code-generated client fills it in, and a create of a resource ON a bus
-        // that carries no value in it is refused for that parameter in the
-        // missing-parameter wording of this error class
-        // ([`crate::state::carries_no_idempotency_token`]) — decided from the
-        // REQUEST alone and so answered before any resource the request names is
-        // resolved, here as in `crate::ops::create_subscriber`.
-        if crate::state::carries_no_idempotency_token(input.client_token.as_deref()) {
-            return Err(CreateEventSourceErrorModeled::InvalidInputException(
-                crate::state::idempotency_token_required(),
-            )
-            .into());
-        }
-
+        // The create is not held to STATING the parameter it is idempotent on:
+        // the member is `@idempotencyToken` and not `@required`, which is why a
+        // code-generated client fills it in, so a request that omits it asks for
+        // the non-idempotent create it is and is served. A request that STATES
+        // the member with no value in it is the missing parameter, refused for it
+        // at this service's front door (`crate::service::validation`) before any
+        // resource the request names is resolved.
+        //
         // The key a webhook configuration names has to be one KMS holds: the
         // member's own constraints cannot say whether a key EXISTS, and the
         // secret of an EventSource whose key is not there could encrypt nothing.
@@ -466,11 +459,12 @@ fn reserve(
     // lookup is per region, because an EventSource belongs to the region of
     // its bus.
     //
-    // The member is `@idempotencyToken` and not `@required`, but a call that
-    // takes it is idempotent ON it: a request carrying no value in the member
-    // was refused for that parameter before the store was taken, so a create
-    // that reaches here states one and the lookup below is what matches a retry
-    // to the record.
+    // The member is `@idempotencyToken` and not `@required`: a request that
+    // OMITS it asks for a non-idempotent create, which replays nothing and so
+    // skips the lookup below, while one that STATES the member with no value in
+    // it was refused for that parameter before the store was taken. So the
+    // lookup below runs for a create that states a usable token, and it is what
+    // matches a retry to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(source) = state.event_source_by_client_token(&region, token) {
             if !matches_stored(source, input) {

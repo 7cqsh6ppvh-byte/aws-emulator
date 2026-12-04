@@ -24,11 +24,10 @@
 //! Its two neighbours stay as they are: a value that does carry characters the member's
 //! grammar excludes is a value that is not valid, stated in AWS's constraint envelope like
 //! every other bad value, and the member OMITTED states no idempotency at all rather than a
-//! parameter with nothing in it — the member is not `@required`, so the create of a BUS
-//! serves such a call as the non-idempotent create it asks for, while a create of a resource
-//! ON a bus requires the parameter and is refused for it
+//! parameter with nothing in it — the member is not `@required`, so every create serves such
+//! a call as the non-idempotent create it asks for
 //! (`crate::an_idempotency_token_is_required` and
-//! `crate::a_create_on_a_bus_requires_an_idempotency_token` span the rule over every call
+//! `crate::a_call_omitting_the_idempotency_token_is_served` span the rule over every call
 //! taking the member). A create refused under this rule mints nothing, whichever create it
 //! is, and the refusal is reached before the bus the request names is resolved.
 //!
@@ -50,20 +49,17 @@ use service_com_amazonaws_eventbridgev2_awseventsv2 as eventsv2;
 use eventsv2::ops::create_event_bus::CreateEventBus;
 use eventsv2::ops::create_event_source::CreateEventSource;
 use eventsv2::ops::create_subscriber::CreateSubscriber;
-use eventsv2::ops::list_event_buses::ListEventBuses;
-use eventsv2::ops::list_event_sources::ListEventSources;
-use eventsv2::ops::list_subscribers::ListSubscribers;
 use eventsv2::ops::types::{
     AwsServiceEventsSourceConfiguration, CreateEventBusInput, CreateEventSourceInput,
     CreateSubscriberInput, EventSourceConfiguration, FilterConfiguration, InvokeConfiguration,
-    ListEventBusesInput, ListEventSourcesInput, ListSubscribersInput, UpdateSubscriberInput,
+    UpdateSubscriberInput,
 };
 use eventsv2::ops::update_subscriber::UpdateSubscriber;
 
 use crate::modelled_input_refusal::{
-    clause, constraint_envelope, encoded, must_match, refusal, rendered, unminted_arn, Wire,
-    CLIENT_TOKEN_MAX, CLIENT_TOKEN_PATTERN, INVALID_INPUT_EXCEPTION, REGION,
-    RESOURCE_NOT_FOUND_EXCEPTION,
+    assert_refused, bus_names, clause, constraint_envelope, encoded, must_match, refusal, rendered,
+    source_names, subscriber_names, unminted_arn, Wire, CLIENT_TOKEN_MAX, CLIENT_TOKEN_PATTERN,
+    CLIENT_TOKEN_REQUIRED, INVALID_INPUT_EXCEPTION, REGION, RESOURCE_NOT_FOUND_EXCEPTION,
 };
 
 /// The account the emulator mints ARNs under.
@@ -76,15 +72,15 @@ const ROLE_ARN: &str = "arn:aws:iam::000000000000:role/event-delivery";
 /// shape.
 const TARGET_ARN: &str = "arn:aws:sqs:us-west-2:000000000000:ordering-target";
 
-/// The member each create models as its idempotency token, and the whole `Message` of the
-/// refusal of a request that states no value in it.
+/// The member each create models as its idempotency token.
 ///
 /// Source: `smithy_query(query="operation",
 /// operation="CreateEventBus,CreateEventSource,CreateSubscriber")` — every create's input
-/// declares `ClientToken`; the text is the fixed wording of that refusal class, whose one
-/// variable part is the member name.
+/// declares `ClientToken`; the whole `Message` of the refusal of a request that states no
+/// value in it is the fixed wording of that refusal class
+/// (`crate::modelled_input_refusal::CLIENT_TOKEN_REQUIRED`), whose one variable part is this
+/// member name.
 const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
-const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
 
 /// The dotted member path a constraint clause about that member names it by.
 const CLIENT_TOKEN_PATH: &str = "clientToken";
@@ -183,80 +179,6 @@ fn unminted_subscriber(name: &str) -> String {
 // Reading the store back
 // ---------------------------------------------------------------------------
 
-/// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
-const WHOLE_PAGE: i32 = 50;
-
-/// The names of every event bus this emulator holds.
-async fn bus_names(wire: &Wire, case: &str) -> Vec<String> {
-    wire.ok::<ListEventBuses<InMemoryEngine>>(
-        case,
-        &ListEventBusesInput {
-            max_results: WHOLE_PAGE,
-            ..Default::default()
-        },
-    )
-    .await
-    .event_buses
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|held| held.name)
-    .collect()
-}
-
-/// The names of every event source on `bus`.
-async fn source_names(wire: &Wire, case: &str, bus: &str) -> Vec<String> {
-    wire.ok::<ListEventSources<InMemoryEngine>>(
-        case,
-        &ListEventSourcesInput {
-            event_bus_arn: Some(bus.to_string()),
-            max_results: WHOLE_PAGE,
-            ..Default::default()
-        },
-    )
-    .await
-    .event_sources
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|held| held.name)
-    .collect()
-}
-
-/// The names of every subscriber on `bus`.
-async fn subscriber_names(wire: &Wire, case: &str, bus: &str) -> Vec<String> {
-    wire.ok::<ListSubscribers<InMemoryEngine>>(
-        case,
-        &ListSubscribersInput {
-            event_bus_arn: Some(bus.to_string()),
-            max_results: WHOLE_PAGE,
-            ..Default::default()
-        },
-    )
-    .await
-    .subscribers
-    .unwrap_or_default()
-    .into_iter()
-    .filter_map(|held| held.name)
-    .collect()
-}
-
-/// Assert that `status` and the body are the refusal `code` carrying exactly `message`.
-fn assert_refused(case: &str, status: u16, body: &[u8], expected: u16, code: &str, message: &str) {
-    assert_eq!(
-        status, expected,
-        "case {case:?}: expected HTTP {expected}, got {status} with {:?}",
-        rendered(body)
-    );
-    let (served_code, served_message) = refusal(case, body);
-    assert_eq!(
-        served_code, code,
-        "case {case:?}: expected {code}, got {served_code:?} with {served_message:?}"
-    );
-    assert_eq!(
-        served_message, message,
-        "case {case:?}: expected the whole Message {message:?}, got {served_message:?}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // RULE 1: a bad parameter is decided before the resource the request names
 // ---------------------------------------------------------------------------
@@ -323,7 +245,14 @@ async fn a_bad_parameter_is_refused_before_the_resource_the_request_names_is_res
 
     for (case, operation, body, expected) in rows {
         let (status, body) = wire.send(operation, body).await;
-        assert_refused(case, status, &body, 400, INVALID_INPUT_EXCEPTION, expected);
+        assert_refused(
+            case,
+            status,
+            &body,
+            400,
+            INVALID_INPUT_EXCEPTION,
+            Some(expected),
+        );
     }
 
     // The complement: with its parameters valid, the SAME request is refused for the
@@ -432,7 +361,7 @@ async fn a_bad_parameter_is_refused_whether_or_not_the_bus_it_names_resolves() {
         &body,
         400,
         INVALID_INPUT_EXCEPTION,
-        PATTERN_NOT_JSON,
+        Some(PATTERN_NOT_JSON),
     );
 
     wire.await_active(case, &bus).await;
@@ -553,7 +482,14 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
             );
             continue;
         }
-        assert_refused(case, status, &body, 400, INVALID_INPUT_EXCEPTION, &expected);
+        assert_refused(
+            case,
+            status,
+            &body,
+            400,
+            INVALID_INPUT_EXCEPTION,
+            Some(&expected),
+        );
     }
 
     // Every refused create minted nothing, while the served ones did: the names the

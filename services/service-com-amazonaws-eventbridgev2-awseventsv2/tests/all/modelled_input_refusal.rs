@@ -54,12 +54,16 @@ use eventsv2::ops::describe_event_bus::DescribeEventBus;
 use eventsv2::ops::describe_event_source::DescribeEventSource;
 use eventsv2::ops::describe_subscriber::DescribeSubscriber;
 use eventsv2::ops::delete_event_bus::DeleteEventBus;
+use eventsv2::ops::list_event_buses::ListEventBuses;
+use eventsv2::ops::list_event_sources::ListEventSources;
+use eventsv2::ops::list_subscribers::ListSubscribers;
 use eventsv2::ops::put_events::PutEvents;
 use eventsv2::ops::types::{
     AwsServiceEventsSourceConfiguration, CreateEventBusInput, CreateEventSourceInput,
     CreateSubscriberInput, DeleteEventBusInput, DescribeEventBusInput, DescribeEventSourceInput,
-    DescribeSubscriberInput, EventSourceConfiguration, InvokeConfiguration, PutEventsInput,
-    PutEventsRequestEntry, StorageConfiguration,
+    DescribeSubscriberInput, EventSourceConfiguration, InvokeConfiguration, ListEventBusesInput,
+    ListEventSourcesInput, ListSubscribersInput, PutEventsInput, PutEventsRequestEntry,
+    StorageConfiguration,
 };
 
 /// The region every request below is signed for, which the minted ARNs carry.
@@ -538,6 +542,101 @@ pub(crate) fn create_subscriber(
         },
         client_token: client_token.map(str::to_string),
         ..Default::default()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Reading the store back, and stating a refusal, for every suite
+// ---------------------------------------------------------------------------
+
+/// A page size inside `MaxResults`' modelled `@range` that holds everything a case creates.
+pub(crate) const WHOLE_PAGE: i32 = 50;
+
+/// The whole `Message` of the refusal of a request that STATES the idempotency-token member
+/// with no value in it: the fixed text of the missing-parameter class, whose one variable part
+/// is the member name the model declares
+/// (`smithy_query(query="shape", shape="CreateSubscriberRequest")`).
+pub(crate) const CLIENT_TOKEN_REQUIRED: &str = "ClientToken is required";
+
+/// The names of every event bus this emulator holds.
+pub(crate) async fn bus_names(wire: &Wire, case: &str) -> Vec<String> {
+    wire.ok::<ListEventBuses<InMemoryEngine>>(
+        case,
+        &ListEventBusesInput {
+            max_results: WHOLE_PAGE,
+            ..Default::default()
+        },
+    )
+    .await
+    .event_buses
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|held| held.name)
+    .collect()
+}
+
+/// The names of every event source on `bus`.
+pub(crate) async fn source_names(wire: &Wire, case: &str, bus: &str) -> Vec<String> {
+    wire.ok::<ListEventSources<InMemoryEngine>>(
+        case,
+        &ListEventSourcesInput {
+            event_bus_arn: Some(bus.to_string()),
+            max_results: WHOLE_PAGE,
+            ..Default::default()
+        },
+    )
+    .await
+    .event_sources
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|held| held.name)
+    .collect()
+}
+
+/// The names of every subscriber on `bus`.
+pub(crate) async fn subscriber_names(wire: &Wire, case: &str, bus: &str) -> Vec<String> {
+    wire.ok::<ListSubscribers<InMemoryEngine>>(
+        case,
+        &ListSubscribersInput {
+            event_bus_arn: Some(bus.to_string()),
+            max_results: WHOLE_PAGE,
+            ..Default::default()
+        },
+    )
+    .await
+    .subscribers
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|held| held.name)
+    .collect()
+}
+
+/// Assert `status` and the body are the refusal `code`, carrying exactly `message` where the
+/// case states one — a case about the error CLASS alone (a not-found answer naming the
+/// resource the request addressed, say) states `None` and asserts the class.
+pub(crate) fn assert_refused(
+    case: &str,
+    status: u16,
+    body: &[u8],
+    expected: u16,
+    code: &str,
+    message: Option<&str>,
+) {
+    assert_eq!(
+        status, expected,
+        "case {case:?}: expected HTTP {expected}, got {status} with {:?}",
+        rendered(body)
+    );
+    let (served_code, served_message) = refusal(case, body);
+    assert_eq!(
+        served_code, code,
+        "case {case:?}: expected {code}, got {served_code:?} with {served_message:?}"
+    );
+    if let Some(message) = message {
+        assert_eq!(
+            served_message, message,
+            "case {case:?}: expected the whole Message {message:?}, got {served_message:?}"
+        );
     }
 }
 
