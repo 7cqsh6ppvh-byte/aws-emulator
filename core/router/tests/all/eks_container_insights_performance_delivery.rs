@@ -43,14 +43,14 @@ use crate::eks_wire::{cluster_body, ec2, eks, iam, role_arn, Answer, REGION};
 use crate::query_wire::elements;
 
 /// Keep this at or above `boot_serve.rs`'s stack: the same assembly runs here.
-const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
+pub(crate) const BOOT_STACK_SIZE: usize = 64 * 1024 * 1024;
 
 /// How often a clock-owed read is looked at again, and how many times in all: nothing
 /// inside the emulator sleeps for a due instant, so a condition is polled rather than
 /// waited for, with a deadline far above every span this service owes.
-const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+pub(crate) const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// See [`POLL_INTERVAL`]: 600 looks at 50ms is a 30-second deadline.
-const POLLS: usize = 600;
+pub(crate) const POLLS: usize = 600;
 
 /// How many times a row that expects NO delivery looks for one before it concludes there
 /// is none.
@@ -58,24 +58,24 @@ const POLLS: usize = 600;
 /// It is the same number of looks the rows that DO expect a delivery are answered within
 /// many times over, so a row asserting absence has given delivery every chance the others
 /// needed; it is a count of looks rather than a span of the clock.
-const ABSENCE_LOOKS: usize = 120;
+pub(crate) const ABSENCE_LOOKS: usize = 120;
 
 /// The add-on that runs the CloudWatch agent, by the name Amazon EKS publishes it under.
-const OBSERVABILITY_ADDON: &str = "amazon-cloudwatch-observability";
+pub(crate) const OBSERVABILITY_ADDON: &str = "amazon-cloudwatch-observability";
 
 /// The Kubernetes namespace that add-on installs into and the service account its agent
 /// runs as — the pair an EKS Pod Identity association binds a role to. Both are read off
 /// `DescribeAddonConfiguration`'s published pod-identity configuration in the assertions
 /// below rather than assumed here.
 const AGENT_NAMESPACE: &str = "amazon-cloudwatch";
-const AGENT_SERVICE_ACCOUNT: &str = "cloudwatch-agent";
+pub(crate) const AGENT_SERVICE_ACCOUNT: &str = "cloudwatch-agent";
 
 /// The AWS-managed policies the rows attach. The agent's is the one Amazon Web Services
 /// publishes for a CloudWatch agent (it carries `logs:CreateLogGroup`,
 /// `logs:CreateLogStream` and `logs:PutLogEvents`); the node policies are the ones the
 /// Amazon EKS node IAM role carries, neither of which grants a CloudWatch Logs write.
-const AGENT_POLICY: &str = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy";
-const WORKER_NODE_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy";
+pub(crate) const AGENT_POLICY: &str = "arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy";
+pub(crate) const WORKER_NODE_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKSWorkerNodePolicy";
 const CNI_POLICY: &str = "arn:aws:iam::aws:policy/AmazonEKS_CNI_Policy";
 
 /// The member a performance document declares its metrics under, and the member it names
@@ -89,7 +89,7 @@ fn performance_group(cluster: &str) -> String {
 }
 
 /// Drive one Amazon CloudWatch Logs operation over its awsJson1_1 wire.
-fn logs(
+pub(crate) fn logs(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     operation: &str,
@@ -124,7 +124,7 @@ fn logs(
 
 /// Poll `read` until `holds` answers true, and answer the last read; panic naming `what`
 /// when the deadline passes first.
-fn read_until(
+pub(crate) fn read_until(
     what: &str,
     mut read: impl FnMut() -> Answer,
     holds: impl Fn(&Answer) -> bool,
@@ -141,7 +141,10 @@ fn read_until(
 }
 
 /// The account's own default subnets, read from EC2 rather than invented.
-fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtime) -> Vec<String> {
+pub(crate) fn default_subnets(
+    router: &MultiServiceRouter,
+    runtime: &tokio::runtime::Runtime,
+) -> Vec<String> {
     let defaults = ec2(
         router,
         runtime,
@@ -165,7 +168,7 @@ fn default_subnets(router: &MultiServiceRouter, runtime: &tokio::runtime::Runtim
 
 /// Create the IAM role `name`, trusted by `principal` as that kind of role is, carrying
 /// the AWS-managed policies `policies` — and answer its ARN.
-fn created_role(
+pub(crate) fn created_role(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     name: &str,
@@ -198,7 +201,7 @@ fn created_role(
 }
 
 /// Attach one AWS-managed policy to a role that already exists.
-fn attach_policy(
+pub(crate) fn attach_policy(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     role_name: &str,
@@ -218,7 +221,7 @@ fn attach_policy(
 
 /// Create the cluster `name` with one node group running under `node_role`, and wait for
 /// both to be ACTIVE — the capacity the agent's own pods run on.
-fn cluster_with_a_node(
+pub(crate) fn cluster_with_a_node(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     name: &str,
@@ -276,7 +279,7 @@ fn cluster_with_a_node(
 
 /// Bind `agent_role` to the agent's `(namespace, service account)` pair through an EKS Pod
 /// Identity association, the way a client turns Container Insights on.
-fn bind_agent_role(
+pub(crate) fn bind_agent_role(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     cluster: &str,
@@ -327,7 +330,7 @@ fn install_observability_addon(
 
 /// Read the add-on back — the call a client polls while it waits for the agent, and the
 /// one that materialises what the agent's collection interval has made due.
-fn describe_addon(
+pub(crate) fn describe_addon(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     cluster: &str,
@@ -346,7 +349,7 @@ fn describe_addon(
 ///
 /// EMPTY for a group CloudWatch Logs does not hold at all, which is what a cluster that
 /// has delivered nothing leaves.
-fn performance_messages(
+pub(crate) fn performance_messages(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     cluster: &str,
@@ -372,7 +375,7 @@ fn performance_messages(
 /// Look for a delivery into `cluster`'s performance group, polling the add-on between
 /// looks so the collections its interval has made due are materialised, and answer the
 /// messages found — empty when `looks` looks found none.
-fn delivered_messages(
+pub(crate) fn delivered_messages(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     cluster: &str,
@@ -392,7 +395,7 @@ fn delivered_messages(
 }
 
 /// Assert that every message of a delivery is an EMF document about `cluster`.
-fn assert_emf_about(case: &str, cluster: &str, messages: &[String]) {
+pub(crate) fn assert_emf_about(case: &str, cluster: &str, messages: &[String]) {
     assert!(
         !messages.is_empty(),
         "case {case:?}: the performance group of {cluster:?} must receive events, got none"
@@ -489,7 +492,7 @@ const ROWS: &[Row] = &[
 /// The service account the add-on's published pod-identity configuration names, read out
 /// of `DescribeAddonConfiguration` rather than written here — so the pair the rows bind a
 /// role to is the pair Amazon EKS publishes for this add-on.
-fn published_agent_service_account(
+pub(crate) fn published_agent_service_account(
     router: &MultiServiceRouter,
     runtime: &tokio::runtime::Runtime,
     cluster: &str,
