@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macros and the namespace this module's schema is written out with are named through
+// the module that DEFINES them — hand-written, so no model refresh rewrites it — rather
+// than through a re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::{NAMESPACE, date_time_member_of, member_of};
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -30,7 +34,7 @@ pub struct ListCloudWatchAlarmTemplatesOutput {
 
 /// `CloudWatchAlarmTemplateSummary`, with its schema written out instead of derived
 /// because `CreatedAt` and `ModifiedAt` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape: same ids, same order, same
 /// indices, and the `@required` members (`Arn`, `ComparisonOperator`, `CreatedAt`,
 /// `EvaluationPeriods`, `GroupId`, `Id`, `MetricName`, `Name`, `Period`, `Statistic`,
@@ -63,45 +67,45 @@ pub struct CloudWatchAlarmTemplateSummary {
 
 impl CloudWatchAlarmTemplateSummary {
     const M_ARN: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("CloudWatchAlarmTemplateSummary", "Arn", "arn", String, 0);
+        member_of!("CloudWatchAlarmTemplateSummary", "Arn", "arn", String, 0);
     // `CloudWatchAlarmTemplateComparisonOperator` is an enum shape, which the generator
     // writes as `ShapeType::String`; so are `Statistic`, `TargetResourceType` and
     // `TreatMissingData` below.
-    const M_COMPARISON_OPERATOR: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_COMPARISON_OPERATOR: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "ComparisonOperator",
         "comparisonOperator",
         String,
         1
     );
-    const M_CREATED_AT: ::aws_smithy_schema::Schema = shared_types::date_time_member_of!(
+    const M_CREATED_AT: ::aws_smithy_schema::Schema = date_time_member_of!(
         "CloudWatchAlarmTemplateSummary",
         "CreatedAt",
         "createdAt",
         2
     );
-    const M_DATAPOINTS_TO_ALARM: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_DATAPOINTS_TO_ALARM: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "DatapointsToAlarm",
         "datapointsToAlarm",
         Integer,
         3
     );
-    const M_DESCRIPTION: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_DESCRIPTION: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "Description",
         "description",
         String,
         4
     );
-    const M_EVALUATION_PERIODS: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_EVALUATION_PERIODS: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "EvaluationPeriods",
         "evaluationPeriods",
         Integer,
         5
     );
-    const M_GROUP_ID: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_GROUP_ID: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "GroupId",
         "groupId",
@@ -109,30 +113,30 @@ impl CloudWatchAlarmTemplateSummary {
         6
     );
     const M_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("CloudWatchAlarmTemplateSummary", "Id", "id", String, 7);
-    const M_METRIC_NAME: ::aws_smithy_schema::Schema = shared_types::member_of!(
+        member_of!("CloudWatchAlarmTemplateSummary", "Id", "id", String, 7);
+    const M_METRIC_NAME: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "MetricName",
         "metricName",
         String,
         8
     );
-    const M_MODIFIED_AT: ::aws_smithy_schema::Schema = shared_types::date_time_member_of!(
+    const M_MODIFIED_AT: ::aws_smithy_schema::Schema = date_time_member_of!(
         "CloudWatchAlarmTemplateSummary",
         "ModifiedAt",
         "modifiedAt",
         9
     );
     const M_NAME: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("CloudWatchAlarmTemplateSummary", "Name", "name", String, 10);
-    const M_PERIOD: ::aws_smithy_schema::Schema = shared_types::member_of!(
+        member_of!("CloudWatchAlarmTemplateSummary", "Name", "name", String, 10);
+    const M_PERIOD: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "Period",
         "period",
         Integer,
         11
     );
-    const M_STATISTIC: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_STATISTIC: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "Statistic",
         "statistic",
@@ -140,22 +144,22 @@ impl CloudWatchAlarmTemplateSummary {
         12
     );
     const M_TAGS: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("CloudWatchAlarmTemplateSummary", "Tags", "tags", Map, 13);
-    const M_TARGET_RESOURCE_TYPE: ::aws_smithy_schema::Schema = shared_types::member_of!(
+        member_of!("CloudWatchAlarmTemplateSummary", "Tags", "tags", Map, 13);
+    const M_TARGET_RESOURCE_TYPE: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "TargetResourceType",
         "targetResourceType",
         String,
         14
     );
-    const M_THRESHOLD: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_THRESHOLD: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "Threshold",
         "threshold",
         Double,
         15
     );
-    const M_TREAT_MISSING_DATA: ::aws_smithy_schema::Schema = shared_types::member_of!(
+    const M_TREAT_MISSING_DATA: ::aws_smithy_schema::Schema = member_of!(
         "CloudWatchAlarmTemplateSummary",
         "TreatMissingData",
         "treatMissingData",
@@ -166,7 +170,7 @@ impl CloudWatchAlarmTemplateSummary {
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
             "com.amazonaws.medialive#CloudWatchAlarmTemplateSummary",
-            shared_types::NAMESPACE,
+            NAMESPACE,
             "CloudWatchAlarmTemplateSummary",
         ),
         ::aws_smithy_schema::ShapeType::Structure,

@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macro this module's schema is written out with is named through the module that
+// DEFINES it — hand-written, so no model refresh rewrites it — rather than through a
+// re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::event_bridge_rule_template_response;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -19,7 +23,7 @@ pub struct GetEventBridgeRuleTemplateInput {
 
 /// `GetEventBridgeRuleTemplateResponse`, with its schema written out instead of derived
 /// because `CreatedAt` and `ModifiedAt` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape: same ids, same order, same
 /// indices.
 #[derive(Debug, Clone, Default)]
@@ -36,7 +40,7 @@ pub struct GetEventBridgeRuleTemplateOutput {
     pub tags: Option<std::collections::HashMap<String, String>>,
 }
 
-shared_types::event_bridge_rule_template_response!(
+event_bridge_rule_template_response!(
     GetEventBridgeRuleTemplateOutput,
     GET_EVENT_BRIDGE_RULE_TEMPLATE_OUTPUT_SCHEMA,
     "GetEventBridgeRuleTemplateResponse"

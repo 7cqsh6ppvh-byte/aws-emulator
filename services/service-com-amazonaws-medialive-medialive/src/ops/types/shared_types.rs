@@ -9,23 +9,6 @@
 
 use super::*;
 
-// WHERE THE HAND-WRITTEN SCHEMA MACROS COME FROM.
-//
-// The sibling modules under `types/` write out the schema and the codec of each shape that
-// carries a `@timestampFormat("date-time")` member, through `member_of!`,
-// `date_time_member_of!` and the per-shape macros below, which they name through THIS
-// module. The macros themselves are hand-written service code and so are DEFINED in
-// `crate::service::date_time_wire` — a module the generator does not write — because this
-// file is rendered from the model and rewritten by every model update, which is what
-// erased an earlier copy of them. This re-export is the whole of the bridge: the one line
-// a refresh can drop, and dropping it breaks the build loudly rather than changing a wire
-// form silently, because the `date-time` correction itself lives at the protocol seam (see
-// that module).
-pub(crate) use crate::service::date_time_wire::{
-    cloud_watch_alarm_template_response, date_time_member_of, event_bridge_rule_template_response,
-    member_of, signal_map_response, template_group_response, template_group_summary, NAMESPACE,
-};
-
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#BadGatewayException")]
@@ -1178,6 +1161,7 @@ pub struct MediaPackageV2AbWatermarkerIrdetoSettings {
     pub poly_period: Option<i32>,
     pub profile: String,
     pub watermark_id_length: Option<String>,
+    pub vmask_profile: Option<AbWatermarkingVmaskProfile>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#AbWatermarkingCustomProfile")]
@@ -1186,6 +1170,21 @@ pub struct AbWatermarkingCustomProfile {
     pub embedding_frequency: f64,
     pub scene_cut: f64,
     pub target_psnr: f64,
+    pub frequency_mode: Option<String>,
+    pub initial_offset: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#AbWatermarkingVmaskProfile")]
+#[derive(Debug, Clone, Default)]
+pub struct AbWatermarkingVmaskProfile {
+    pub embedding_frequency: f64,
+    pub frequency_mode: Option<String>,
+    pub initial_offset: Option<i32>,
+    pub preset: String,
+    pub psnr_hf: Option<f64>,
+    pub psnr_lf: Option<f64>,
+    pub scene_cut: f64,
+    pub strength: Option<f64>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MsSmoothGroupSettings")]
@@ -1291,6 +1290,7 @@ pub struct CmafIngestAbWatermarkerIrdetoSettings {
     pub poly_period: Option<i32>,
     pub profile: String,
     pub watermark_id_length: Option<String>,
+    pub vmask_profile: Option<AbWatermarkingVmaskProfile>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#SrtGroupSettings")]
@@ -1845,6 +1845,7 @@ pub struct H265ColorSpaceSettings {
     pub rec601_settings: Option<Rec601Settings>,
     pub rec709_settings: Option<Rec709Settings>,
     pub hlg2020_settings: Option<Hlg2020Settings>,
+    pub dolby_vision84_settings: Option<DolbyVision84Settings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#DolbyVision81Settings")]
@@ -1862,6 +1863,11 @@ pub struct Hdr10Settings {
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#Hlg2020Settings")]
 #[derive(Debug, Clone, Default)]
 pub struct Hlg2020Settings {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.medialive#DolbyVision84Settings")]
+#[derive(Debug, Clone, Default)]
+pub struct DolbyVision84Settings {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#H265FilterSettings")]
@@ -2868,10 +2874,13 @@ pub struct SdiSourceMapping {
     pub sdi_source: Option<String>,
 }
 
-// `com.amazonaws.medialive#SdiSource` is declared in
-// `src/ops/types/sdi_source_types.rs` instead, against the overlay model
-// `smithy-model/local-additions.json`: AWS answers with a `Tags` member the published
-// snapshot does not declare. See `smithy-model/LOCAL-ADDITIONS.md`.
+// `SdiSource` is NOT declared here. AWS reports one member the model snapshot does not
+// declare (`Tags`), and the derive admits only members the model it is given declares, so
+// the type is declared once in `sdi_source_types`, against the small overlay model beside
+// the snapshot (`smithy-model/LOCAL-ADDITIONS.md`). `types/mod.rs` re-exports that module
+// alongside this one, so every module rendered against the snapshot resolves the shape
+// exactly as it resolves a shape declared here. A model refresh renders the overlay's
+// member list back into this file; that duplicate is removed again, leaving this comment.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medialive#MediaResource")]
 #[derive(Debug, Clone, Default)]
@@ -3049,8 +3058,16 @@ pub const AAC_VBR_QUALITY_VALUES: &[&str] = &["HIGH", "LOW", "MEDIUM_HIGH", "MED
 pub const AB_WATERMARKER_ID_LENGTH_VALUES: &[&str] = &["ID_2048", "ID_512"];
 
 
+/// The values `AbWatermarkingFrequencyMode` accepts on the wire.
+pub const AB_WATERMARKING_FREQUENCY_MODE_VALUES: &[&str] = &["FRAMES", "MILLISECONDS", "NONE", "PERIODICAL"];
+
+
 /// The values `AbWatermarkingProfile` accepts on the wire.
-pub const AB_WATERMARKING_PROFILE_VALUES: &[&str] = &["CAMCORDING", "CUSTOM", "DEFAULT", "HQ", "MEZZANINE", "ROBUST"];
+pub const AB_WATERMARKING_PROFILE_VALUES: &[&str] = &["CAMCORDING", "CUSTOM", "DEFAULT", "HQ", "MEZZANINE", "ROBUST", "VMASK"];
+
+
+/// The values `AbWatermarkingVmaskPreset` accepts on the wire.
+pub const AB_WATERMARKING_VMASK_PRESET_VALUES: &[&str] = &["CUSTOM", "LIGHT", "MEDIUM", "STRONG"];
 
 
 /// The values `Ac3AttenuationControl` accepts on the wire.

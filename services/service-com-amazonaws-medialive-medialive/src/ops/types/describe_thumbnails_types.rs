@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macros and the namespace this module's schema is written out with are named through
+// the module that DEFINES them — hand-written, so no model refresh rewrites it — rather
+// than through a re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::{NAMESPACE, date_time_member_of, member_of};
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -34,7 +38,7 @@ pub struct ThumbnailDetail {
 
 /// `Thumbnail`, with its schema written out instead of derived because `TimeStamp`
 /// targets `__timestampIso8601`, which is `@timestampFormat("date-time")`; the note in
-/// `shared_types` says why that cannot be derived here. Member for member this is the
+/// `date_time_wire` says why that cannot be derived here. Member for member this is the
 /// model's shape: same ids, same order, same indices, and every member is optional
 /// exactly as the derive has them.
 ///
@@ -51,20 +55,20 @@ pub struct Thumbnail {
 
 impl Thumbnail {
     const M_BODY: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("Thumbnail", "Body", "body", String, 0);
+        member_of!("Thumbnail", "Body", "body", String, 0);
     const M_CONTENT_TYPE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("Thumbnail", "ContentType", "contentType", String, 1);
+        member_of!("Thumbnail", "ContentType", "contentType", String, 1);
     // `ThumbnailType` is an enum shape, which the generator writes as
     // `ShapeType::String`.
     const M_THUMBNAIL_TYPE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("Thumbnail", "ThumbnailType", "thumbnailType", String, 2);
+        member_of!("Thumbnail", "ThumbnailType", "thumbnailType", String, 2);
     const M_TIME_STAMP: ::aws_smithy_schema::Schema =
-        shared_types::date_time_member_of!("Thumbnail", "TimeStamp", "timeStamp", 3);
+        date_time_member_of!("Thumbnail", "TimeStamp", "timeStamp", 3);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
             "com.amazonaws.medialive#Thumbnail",
-            shared_types::NAMESPACE,
+            NAMESPACE,
             "Thumbnail",
         ),
         ::aws_smithy_schema::ShapeType::Structure,

@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macro this module's schema is written out with is named through the module that
+// DEFINES it — hand-written, so no model refresh rewrites it — rather than through a
+// re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::template_group_summary;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -29,7 +33,7 @@ pub struct ListCloudWatchAlarmTemplateGroupsOutput {
 
 /// `CloudWatchAlarmTemplateGroupSummary`, with its schema written out instead of derived
 /// because `CreatedAt` and `ModifiedAt` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape: same ids, same order, same
 /// indices.
 ///
@@ -38,7 +42,7 @@ pub struct ListCloudWatchAlarmTemplateGroupsOutput {
 /// derive on that shape reads each element through `DeserializableStruct`.
 ///
 /// The schema, the serializer and the deserializer themselves come from
-/// `shared_types::template_group_summary!`, shared with the eventbridge rule template
+/// `date_time_wire::template_group_summary!`, shared with the eventbridge rule template
 /// group summary, which is member for member the same shape.
 #[derive(Debug, Clone)]
 pub struct CloudWatchAlarmTemplateGroupSummary {
@@ -52,7 +56,7 @@ pub struct CloudWatchAlarmTemplateGroupSummary {
     pub template_count: i32,
 }
 
-shared_types::template_group_summary!(
+template_group_summary!(
     CloudWatchAlarmTemplateGroupSummary,
     CLOUD_WATCH_ALARM_TEMPLATE_GROUP_SUMMARY_SCHEMA,
     "CloudWatchAlarmTemplateGroupSummary"

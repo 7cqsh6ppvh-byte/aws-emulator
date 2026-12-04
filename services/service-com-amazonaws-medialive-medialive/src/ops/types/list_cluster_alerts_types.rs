@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macros and the namespace this module's schema is written out with are named through
+// the module that DEFINES them — hand-written, so no model refresh rewrites it — rather
+// than through a re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::{NAMESPACE, date_time_member_of, member_of};
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -29,7 +33,7 @@ pub struct ListClusterAlertsOutput {
 
 /// `ClusterAlert`, with its schema written out instead of derived because
 /// `ClearedTimestamp` and `SetTimestamp` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape: same ids, same order, same
 /// indices, and every member is optional exactly as the derive has them.
 ///
@@ -50,28 +54,28 @@ pub struct ClusterAlert {
 
 impl ClusterAlert {
     const M_ALERT_TYPE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "AlertType", "alertType", String, 0);
+        member_of!("ClusterAlert", "AlertType", "alertType", String, 0);
     const M_CHANNEL_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "ChannelId", "channelId", String, 1);
+        member_of!("ClusterAlert", "ChannelId", "channelId", String, 1);
     const M_CLEARED_TIMESTAMP: ::aws_smithy_schema::Schema =
-        shared_types::date_time_member_of!("ClusterAlert", "ClearedTimestamp", "clearedTimestamp", 2);
+        date_time_member_of!("ClusterAlert", "ClearedTimestamp", "clearedTimestamp", 2);
     const M_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "Id", "id", String, 3);
+        member_of!("ClusterAlert", "Id", "id", String, 3);
     const M_MESSAGE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "Message", "message", String, 4);
+        member_of!("ClusterAlert", "Message", "message", String, 4);
     const M_NODE_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "NodeId", "nodeId", String, 5);
+        member_of!("ClusterAlert", "NodeId", "nodeId", String, 5);
     const M_SET_TIMESTAMP: ::aws_smithy_schema::Schema =
-        shared_types::date_time_member_of!("ClusterAlert", "SetTimestamp", "setTimestamp", 6);
+        date_time_member_of!("ClusterAlert", "SetTimestamp", "setTimestamp", 6);
     // `ClusterAlertState` is an enum shape, which the generator writes as
     // `ShapeType::String`.
     const M_STATE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("ClusterAlert", "State", "state", String, 7);
+        member_of!("ClusterAlert", "State", "state", String, 7);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
             "com.amazonaws.medialive#ClusterAlert",
-            shared_types::NAMESPACE,
+            NAMESPACE,
             "ClusterAlert",
         ),
         ::aws_smithy_schema::ShapeType::Structure,

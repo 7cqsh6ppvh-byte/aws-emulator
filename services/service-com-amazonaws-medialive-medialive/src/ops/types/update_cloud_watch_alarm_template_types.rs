@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macro this module's schema is written out with is named through the module that
+// DEFINES it — hand-written, so no model refresh rewrites it — rather than through a
+// re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::cloud_watch_alarm_template_response;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -31,7 +35,7 @@ pub struct UpdateCloudWatchAlarmTemplateInput {
 
 /// `UpdateCloudWatchAlarmTemplateResponse`, with its schema written out instead of
 /// derived because `CreatedAt` and `ModifiedAt` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape: same ids, same order, same
 /// indices — and the same shape the create and the get report, so one update and the read
 /// that follows it cannot render the same stored template differently.
@@ -56,7 +60,7 @@ pub struct UpdateCloudWatchAlarmTemplateOutput {
     pub treat_missing_data: Option<String>,
 }
 
-shared_types::cloud_watch_alarm_template_response!(
+cloud_watch_alarm_template_response!(
     UpdateCloudWatchAlarmTemplateOutput,
     UPDATE_CLOUD_WATCH_ALARM_TEMPLATE_OUTPUT_SCHEMA,
     "UpdateCloudWatchAlarmTemplateResponse"

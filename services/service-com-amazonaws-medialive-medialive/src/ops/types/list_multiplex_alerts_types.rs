@@ -8,6 +8,10 @@
 #![allow(unused_imports)]
 
 use super::*;
+// The macros and the namespace this module's schema is written out with are named through
+// the module that DEFINES them — hand-written, so no model refresh rewrites it — rather
+// than through a re-export in the `@generated` `shared_types`, which a refresh drops.
+use crate::service::date_time_wire::{NAMESPACE, date_time_member_of, member_of};
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-medialive-medialive.json");
 
@@ -29,7 +33,7 @@ pub struct ListMultiplexAlertsOutput {
 
 /// `MultiplexAlert`, with its schema written out instead of derived because
 /// `SetTimestamp` and `ClearedTimestamp` target `__timestampIso8601`, which is
-/// `@timestampFormat("date-time")`; the note in `shared_types` says why that cannot be
+/// `@timestampFormat("date-time")`; the note in `date_time_wire` says why that cannot be
 /// derived here. Member for member this is the model's shape
 /// (`smithy_query(query="shape", shape="MultiplexAlert")`): same ids, same order, same
 /// indices, and every member is optional, exactly as the derive has them.
@@ -50,31 +54,31 @@ pub struct MultiplexAlert {
 
 impl MultiplexAlert {
     const M_ALERT_TYPE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("MultiplexAlert", "AlertType", "alertType", String, 0);
+        member_of!("MultiplexAlert", "AlertType", "alertType", String, 0);
     const M_CLEARED_TIMESTAMP: ::aws_smithy_schema::Schema =
-        shared_types::date_time_member_of!(
+        date_time_member_of!(
             "MultiplexAlert",
             "ClearedTimestamp",
             "clearedTimestamp",
             1
         );
     const M_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("MultiplexAlert", "Id", "id", String, 2);
+        member_of!("MultiplexAlert", "Id", "id", String, 2);
     const M_MESSAGE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("MultiplexAlert", "Message", "message", String, 3);
+        member_of!("MultiplexAlert", "Message", "message", String, 3);
     const M_PIPELINE_ID: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("MultiplexAlert", "PipelineId", "pipelineId", String, 4);
+        member_of!("MultiplexAlert", "PipelineId", "pipelineId", String, 4);
     const M_SET_TIMESTAMP: ::aws_smithy_schema::Schema =
-        shared_types::date_time_member_of!("MultiplexAlert", "SetTimestamp", "setTimestamp", 5);
+        date_time_member_of!("MultiplexAlert", "SetTimestamp", "setTimestamp", 5);
     // `MultiplexAlertState` is an enum shape, which the generator writes as
     // `ShapeType::String`.
     const M_STATE: ::aws_smithy_schema::Schema =
-        shared_types::member_of!("MultiplexAlert", "State", "state", String, 6);
+        member_of!("MultiplexAlert", "State", "state", String, 6);
 
     pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
         ::aws_smithy_schema::ShapeId::from_static(
             "com.amazonaws.medialive#MultiplexAlert",
-            shared_types::NAMESPACE,
+            NAMESPACE,
             "MultiplexAlert",
         ),
         ::aws_smithy_schema::ShapeType::Structure,

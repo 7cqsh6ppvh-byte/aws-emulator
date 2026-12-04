@@ -36,12 +36,13 @@
 //! that invokes them stopped compiling. `src/service.rs` and the modules it declares are
 //! emitted once and never regenerated, so this is where a hand-written correction survives.
 //!
-//! The shapes themselves stay where the generator declares them, and `types/shared_types.rs`
-//! carries ONE `pub(crate) use` of the names below so those modules keep naming them exactly
-//! as they did. That re-export is the whole of what a refresh can drop, and dropping it
-//! breaks the build rather than changing a wire form, because the `date-time` correction a
-//! derived schema needs is applied at the protocol seam instead (see
-//! [`DATE_TIME_MEMBERS`]).
+//! The shapes themselves stay where the generator declares them, and each module that
+//! writes one out imports the names below FROM HERE — `use crate::service::date_time_wire::…`
+//! — so nothing it needs is reached through another generated module. The first arrangement
+//! routed them through one `pub(crate) use` in `types/shared_types.rs`; the next refresh
+//! rewrote that file and the build stopped again, because `shared_types` holds every shape
+//! more than one operation reaches and so is the file model churn rewrites most often.
+//! Naming the defining module directly removes that hop.
 //!
 //! # What is deliberately absent
 //!
@@ -61,7 +62,7 @@
 //!
 //! Remove this module when the vendored codegen learns `smithy.api#timestampFormat`: put
 //! `#[smithy_macros::smithy(shape = ...)]` back on the structures that invoke these macros,
-//! drop that one re-export, and keep only [`DATE_TIME_MEMBERS`].
+//! drop their imports of the names below, and keep only [`DATE_TIME_MEMBERS`].
 //! `tests/all/timestamp_wire_form.rs` and `tests/all/date_time_members.rs` pin the wire form
 //! and the member list, so both fail if the format stops reaching the wire.
 
