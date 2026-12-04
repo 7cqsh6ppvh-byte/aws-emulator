@@ -43,3 +43,39 @@ All other DashboardEntry members (DashboardName, DashboardArn, LastModified) mat
 3. Step task#2 calls ListDashboards (CloudWatch/monitoring, query protocol) scoped to that dashboard and reads DashboardEntries[0].
 4. Compare DashboardEntries[0].Size against the recorded response: the recording reports the size of the stored, defaults-completed dashboard document (323), while the emulator reports the length of the submitted body with one top-level default appended (130).
 5. Equivalently, PutDashboard the same logical dashboard twice with different insignificant whitespace and list it each time: the emulator's Size changes, showing it measures the request text rather than the stored document.
+
+## Disposition
+
+DECLINED, the one cause, for the third report of this one unit
+(`20261029T203422Z-…-dashboard-bodies-are-re-serialized-breaking-byte.md`,
+`20261118T152357Z-monitoring-listdashboards-reports-dashboardentry-size-as-the-raw-submitted.md`,
+`20261119T041656Z-monitoring-cloudwatch-listdashboards-reports-dashboardentry-size-from-the-submitted.md`):
+the recorded number is not a function of the dashboard document the replayed request carries, so
+only writing one recording's value into the handler for one fixture's body would reproduce it.
+
+* The rule stands as implemented and this report does not move it: `DashboardEntry$Size` ("The size
+  of the dashboard, in bytes.", a long — `smithy_query(query="shape",shape="DashboardEntry")`, which
+  states no formula) is the byte length of the document the service holds for the dashboard — the
+  text the write submitted, byte for byte, completed with the top-level members of the dashboard
+  body structure the body left to the service. One function builds that document
+  (`src/state/dashboard_document.rs`), the write counts it once (`src/ops/put_dashboard.rs`) and the
+  listing projects that count (`src/ops/list_dashboards.rs`).
+* The corpus's own arithmetic rules out any document-based rule that answers this unit's number.
+  Three recorded dashboards of ONE document family (a single text widget, spaced rendering) are
+  recorded at: 125 bytes submitted -> 149, 141 -> 165, and this unit's 106 -> 323. The first two are
+  each their own text plus the 24 bytes of `,"periodOverride":"auto"` — the member the service fills
+  in — which is what the emulator serves. No function of the document gives +24 twice and +217 once
+  for the same family, and the +24 pair also rules out the report's hypothesis directly: a service
+  that canonicalised the document, or filled a widget's layout and rendering members in before
+  measuring, could not land on a spaced 125-byte body's own length plus one top-level member.
+* The report's hypothesis is contradicted by the corpus a second way: `GetDashboard` answers the
+  submitted text byte for byte across the dashboard steps of these fixtures, so there is no
+  per-widget completion to measure.
+* Consequence: this unit still diverges on `$.DashboardEntries[0].Size` only. Status, name, ARN and
+  the entry's other members match.
+* Pinned instead, over the dimension this report is about — the GAP between the reported size and
+  the submitted body: `tests/all/dashboard_size_completion_offset.rs` walks each widget kind the
+  body structure defines, widget counts up to 30, text lengths from none to 600 bytes, multi-byte
+  text, and compact, spaced and indented renderings, asserting that the gap is one top-level member
+  for every document that leaves it to the service and zero for every document that names it — so a
+  completion that grew with the widgets, or a size counted over a re-rendering, fails here.
