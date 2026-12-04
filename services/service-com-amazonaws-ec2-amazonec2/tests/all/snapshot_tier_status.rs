@@ -24,7 +24,8 @@
 //! 7. A SNAPSHOT THAT LEAVES THE INVENTORY TAKES ITS TIER STATUS WITH IT;
 //! 8. A `SnapshotId` THE TIER CHANGE CANNOT RESOLVE IS REFUSED AS THE REQUEST PARAMETER IT IS —
 //!    one code and one sentence for every value that names no snapshot of the account, whatever
-//!    its form, and nothing recorded for any of them.
+//!    its form, and nothing recorded for any of them, whether or not the account already holds
+//!    an action.
 //!
 //! Each table row is a distinct input along what the rule generalises over — the volume's size,
 //! its encryption state, whether the snapshot is described and tagged, how many snapshots the
@@ -773,15 +774,19 @@ async fn a_snapshot_id_a_tier_change_cannot_resolve_is_refused_as_a_parameter() 
 
     // The class the rule covers: every value this call cannot resolve to a snapshot of the
     // account, along what the rule generalises over — the FORM of the value. A value that is no
-    // id at all, an id of another resource kind, either published id length, an id in upper case,
-    // the all-zero placeholder every client reaches for and a value carrying a stray character
-    // are all one cause here: the `SnapshotId` parameter names no snapshot.
+    // id at all, an id of another resource kind, either published id length, a suffix of neither
+    // length, an id in upper case, the all-zero placeholder every client reaches for in both
+    // published forms and a value carrying a stray character are all one cause here: the
+    // `SnapshotId` parameter names no snapshot.
     let unresolvable = [
         ("a value of no id form at all", "snap-bad-id"),
         ("the all-zero placeholder id", "snap-00000000000000000"),
+        ("the all-zero placeholder, short form", "snap-00000000"),
         ("a well-formed long id nothing holds", "snap-0123456789abcdef0"),
+        ("another well-formed long id nothing holds", "snap-0fedcba9876543210"),
         ("the documentation example id", "snap-1234567890abcdef0"),
         ("a short-form id nothing holds", "snap-1a2b3c4d"),
+        ("a suffix of neither published length", "snap-012345678"),
         ("an id of another resource kind", "vol-0123456789abcdef0"),
         ("a long id in upper case", "snap-0123456789ABCDEF0"),
         ("an id with a trailing space", "snap-0123456789abcdef0 "),
@@ -821,6 +826,32 @@ async fn a_snapshot_id_a_tier_change_cannot_resolve_is_refused_as_a_parameter() 
         status, 200,
         "case {case:?}: archiving {completed} must succeed, got {status} with body {body}"
     );
+    let archived = reported_ids(&router, case, &[]).await;
+    assert_eq!(
+        archived,
+        vec![completed.clone()],
+        "case {case:?}: the served archive must be the one action the account holds, got \
+         {archived:?}"
+    );
+
+    // Each unresolvable value is asked AGAIN now that the account holds an action, so the
+    // no-write claim is read against a store that is not empty: a refusal must add no action of
+    // its own and leave the one the account has exactly as it was.
+    for (row, snapshot_id) in unresolvable {
+        let (status, body) = archive(&router, snapshot_id).await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}, beside one archived snapshot: expected HTTP 400, got {status} with \
+             body {body}"
+        );
+        let reported = reported_ids(&router, row, &[]).await;
+        assert_eq!(
+            reported,
+            vec![completed.clone()],
+            "case {row:?}: a refused tier change must record no action of its own, got \
+             {reported:?}"
+        );
+    }
 }
 
 #[tokio::test]
