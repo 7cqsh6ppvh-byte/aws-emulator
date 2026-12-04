@@ -213,7 +213,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         }
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(invalid)?;
 
         // `IncludeRelated` is a `TrueFalseString`, which the model constrains only by
         // length and character class, so the two values it admits are refused here

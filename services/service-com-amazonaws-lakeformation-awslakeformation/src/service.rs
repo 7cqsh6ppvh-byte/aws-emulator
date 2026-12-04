@@ -24,8 +24,8 @@
 //!   correctly. The default returns `None`, so every request resolves through the
 //!   generated routing table. Return `Some(op)` to route one yourself.
 //! - `override_refusal` — how this service words a request the framework refused
-//!   before any handler ran. The default returns `None`, keeping the framework's
-//!   wording. See the inline note on that method for how to reword.
+//!   before any handler ran. This service takes it for ONE class: a member that had to
+//!   hold something and held nothing ([`blank_member_refusal`]).
 //! - `override_routing_error` — how this service words a request that reached it
 //!   but named no modeled operation. The default returns `None`, so the entry
 //!   renders the protocol-correct default (query -> 400 InvalidAction, awsJson ->
@@ -51,6 +51,9 @@ use smithy_server_runtime::{
 use std::sync::Arc;
 
 pub mod rest_json_error_body;
+
+/// How this service words a member the request boundary refused for holding nothing.
+pub mod blank_member_refusal;
 
 /// The members a served `DataLakeSettings` body carries that this model declares nowhere.
 pub mod served_data_lake_settings_members;
@@ -115,15 +118,14 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
         // The centralized walk calls this on a framework-level refusal (an absent
         // required member, or a value outside a declared bound) to let this
-        // service reword it. Returning `None` keeps the framework's default
-        // wording. To state a refusal the way the emulated service states it,
-        // replace this body with a `match refusal { .. }` that returns
-        // `Some(Refused { code, message })` for the cases you reword and `None`
-        // for the rest. Replace BOTH the code and the message: a client branches
-        // on the code, so a message without its matching code is worse than
-        // leaving both alone.
-        let _ = refusal;
-        None
+        // service reword it. One class is reworded: a member that had to hold
+        // something and held nothing, which this service answers with the modelled
+        // `InvalidInputException` and its own sentence for that member rather than with
+        // the framework's `ValidationException`, a shape this model declares nowhere (see
+        // [`blank_member_refusal`]). Both the code and the message are replaced: a client
+        // branches on the code, so a message without its matching code is worse than
+        // leaving both alone. Every other refusal keeps the framework's wording.
+        blank_member_refusal::blank_member(refusal)
     }
 
     fn override_routing_error(

@@ -160,7 +160,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        // The Data Catalog this call addresses: a `CatalogId` stated with no content
+        // identifies none, where an absent one is the caller's own account.
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(|message| {
+                CreateLFTagErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            })?;
         // `TagValues` is modelled required with `len 1..50`, so the boundary validator
         // already refused an absent or empty list; what the model does not express is
         // that the values are a SET.

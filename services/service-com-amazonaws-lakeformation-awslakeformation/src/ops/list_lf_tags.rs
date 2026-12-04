@@ -166,7 +166,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        // The Data Catalog this call addresses: a `CatalogId` stated with no content
+        // identifies none, where an absent one is the caller's own account.
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(|message| {
+                ListLFTagsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            })?;
         // The caller's own account catalog. A tag held by any OTHER catalog is a shared
         // ("foreign") one, which is the distinction `ResourceShareType` selects on.
         let account_catalog = ::engine::emulator_account_id();

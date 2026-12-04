@@ -150,7 +150,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // "The identifier for the Data Catalog. By default, the account ID."
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        // The Data Catalog this call addresses: a `CatalogId` stated with no content
+        // identifies none, where an absent one is the caller's own account.
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(|message| {
+                GetDataLakeSettingsErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            })?;
         let store = state.lock();
         // Reporting only: the settings last written for this catalog, else the ones a
         // catalog nothing has configured is under. A catalog with no record is not a

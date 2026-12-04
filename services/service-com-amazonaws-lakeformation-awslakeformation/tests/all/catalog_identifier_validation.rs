@@ -3,33 +3,37 @@
 //! End-to-end suite for the table a `ListDataCellsFilter` request has to name.
 //!
 //! RULE: a data cells filter listing NARROWS as far as its optional `Table` member asks — a
-//! `Table` naming a table reports that table's filters, one naming `TableWildcard` reports the
-//! database's, and a request that omits the member reports the filters of the caller's own
-//! Data Catalog. Only a `Table` that names neither a table nor the wildcard, or names both,
-//! names nothing a filter could be on and is refused with the modelled
-//! `InvalidInputException` (HTTP 400, the shape named in `x-amzn-errortype`, and the sentence
-//! of the condition it met). The Data Catalog a stated table belongs to carries the default
-//! the model documents for it: "The identifier for the Data Catalog. By default, it is the
-//! account ID of the caller."
-//! (`smithy_query(query="shape",shape="TableResource")`, member `CatalogId`), so a `Table`
-//! stating no catalog is the caller's OWN account catalog and is served from it.
+//! `Table` naming a table reports that table's filters and one naming `TableWildcard` reports
+//! the database's — and a request that states NO `Table` reports the filters of the caller's
+//! own Data Catalog, the account-id default the model documents for a catalog identifier. A
+//! STATED `Table`, though, names a table the way every other call about a data cells filter
+//! names one: by the catalog that holds it as much as by its database and its name, since
+//! `DataCellsFilter$TableCatalogId` and `GetDataCellsFilterRequest$TableCatalogId` are both
+//! `@required` (`smithy_query(query="shape",shape="DataCellsFilter")`) — no member of that
+//! identity is defaulted. So a `Table` that names neither a table nor the wildcard, names
+//! both, states no `CatalogId`, or states any of those members with no content at all names
+//! nothing a filter could be on, and is refused with the modelled `InvalidInputException`
+//! (HTTP 400, the shape named in `x-amzn-errortype`, and the sentence of the condition it
+//! met).
 //!
 //! The refused rows differ along what the rule generalises over: how the `Table` names no
-//! table (only its database, its catalog and database, both a table and the wildcard) and what
-//! else the request carries beside it (a page size, a continuation token) — none of which
-//! supplies the table.
+//! table (only its database, its catalog and database, both a table and the wildcard), how it
+//! fails to state an identifier (the member left out, empty, a space, a tab) and what else the
+//! request carries beside it (a page size, a continuation token) — none of which supplies the
+//! table.
 //!
 //! The served rows are the other half: the same listing answers the filters on the table
-//! named, whichever catalog, database and table that is, whether the catalog was stated or
-//! left to its default, whether the member was stated at all, and whether or not any filter is
-//! stored under it.
+//! named, whichever catalog, database and table that is, whether or not any filter is stored
+//! under it, and a request stating no `Table` at all is answered the caller's own catalog.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 // The one copy of the harness this crate's suites share: the Glue+LakeFormation emulator,
 // the `restJson1` wire path and the error-code extractor.
-use crate::glue_catalog::{account_catalog, emulator, error_code, lake_formation_response};
+use crate::glue_catalog::{
+    account_catalog, emulator, error_code, lake_formation_response, member_states_nothing,
+};
 
 /// The sentence this service refuses a `Table` that names neither a table nor the wildcard
 /// with: "At least one of `TableResource$Name` or `TableResource$TableWildcard` is required."
@@ -38,6 +42,24 @@ const TABLE_NAMES_NEITHER: &str = "Table must name either Name or TableWildcard"
 
 /// And the sentence it refuses a `Table` that names BOTH with.
 const TABLE_NAMES_BOTH: &str = "Table name and table wildcard cannot both be present.";
+
+/// The message a refusal body carries, under either of the two spellings a Lake Formation
+/// refusal reaches the wire under.
+///
+/// A refusal a HANDLER raised is the modelled error shape, whose own member is `Message`
+/// (`smithy_query(query="shape",shape="InvalidInputException")`); one the framework rendered
+/// before any handler ran comes out of its pre-dispatch envelope, which spells the member
+/// `message` and is not this service's to change (the note on `override_refusal` in the
+/// service's own module records why). The rule under test is about the status, the error
+/// shape and the sentence, so both spellings are read here rather than asserting the layer
+/// that answered.
+fn refusal_message(payload: &Value) -> Option<String> {
+    payload
+        .get("Message")
+        .or_else(|| payload.get("message"))
+        .and_then(Value::as_str)
+        .map(str::to_string)
+}
 
 /// One stored filter, as a `CreateDataCellsFilter` request writes it.
 fn filter(catalog: &str, database: &str, table: &str, name: &str) -> Value {
@@ -170,103 +192,161 @@ async fn a_listing_that_names_no_table_is_refused() {
 }
 
 #[tokio::test]
-async fn a_listing_whose_table_states_no_catalog_is_served_the_callers_own_catalog() {
-    // The other half of the rule: `TableResource$CatalogId` carries the account-id default
-    // the model documents for it, so a `Table` that states no catalog names the CALLER's
-    // account catalog and the listing answers the filters stored there — exactly what the
-    // same request naming that catalog outright is answered.
+async fn a_listing_whose_stated_table_states_no_catalog_is_refused() {
+    // A STATED table is identified by the catalog that holds it: no member of a data cells
+    // filter's identity is defaulted, so a `Table` that does not state a `CatalogId` with
+    // content states an identity no filter has. The rows differ along HOW the request fails
+    // to state one — the member left out, or stated with no content at all, which the
+    // modelled `@pattern` lets through as a space or a tab — along how the table it names is
+    // named, which database it is in, whether a filter is stored under it, and what else the
+    // request carries beside the member.
     let catalog = account_catalog();
-    let other = "444455556666";
     let router = emulator();
-    seeded(&router, &catalog, other).await;
+    seeded(&router, &catalog, "444455556666").await;
 
-    // (case, the table the request states WITHOUT a catalog, the filters it must report).
-    // The rows differ along which database and table the listing names, how the table is
-    // named, and whether anything is stored under what it names.
-    let rows: Vec<(&str, Value, Vec<&str>)> = vec![
+    // (case, the `Table` the request states). Each is a table that would otherwise be served.
+    let rows: Vec<(&str, Value)> = vec![
         (
-            "one table, by name",
+            "the member left out, beside a named table",
             json!({ "DatabaseName": "sales", "Name": "orders" }),
-            vec!["eu-only", "us-only"],
         ),
         (
-            "the other table of that database",
-            json!({ "DatabaseName": "sales", "Name": "returns" }),
-            vec!["all"],
-        ),
-        (
-            "every table of that database, by the wildcard",
+            "the member left out, beside the table wildcard",
             json!({ "DatabaseName": "sales", "TableWildcard": {} }),
-            vec!["all", "eu-only", "us-only"],
         ),
         (
-            "a table of another database",
+            "the member left out, for another database's table",
             json!({ "DatabaseName": "marketing", "Name": "leads" }),
-            vec!["all"],
         ),
         (
-            "a table that holds no filter",
+            "the member left out, for a table that holds no filter",
             json!({ "DatabaseName": "sales", "Name": "nothing" }),
-            Vec::new(),
         ),
         (
-            "a database that holds no filter",
-            json!({ "DatabaseName": "empty", "TableWildcard": {} }),
-            Vec::new(),
+            "a catalog of one space",
+            json!({ "CatalogId": " ", "DatabaseName": "sales", "Name": "orders" }),
+        ),
+        (
+            "a catalog of several spaces",
+            json!({ "CatalogId": "   ", "DatabaseName": "sales", "TableWildcard": {} }),
+        ),
+        (
+            // `CatalogIdString`'s own pattern admits the tab
+            // (`smithy_query(query="shape",shape="CatalogIdString")`), so it reaches this
+            // operation exactly as a space does.
+            "a catalog of one tab",
+            json!({ "CatalogId": "\t", "DatabaseName": "sales", "Name": "orders" }),
         ),
     ];
 
-    for (case, table, expected) in &rows {
-        let (status, names, payload) = listed(&router, &json!({ "Table": table })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected 200, got {status} {payload:?}"
-        );
-        assert_eq!(
-            &names, expected,
-            "case {case:?}: expected the filters {expected:?}, got {names:?} in {payload:?}"
-        );
-
-        // The default is the CALLER's catalog: the same table stated with the account's own
-        // catalog answers the same filters, and with ANOTHER catalog it does not.
-        let mut stated = table.clone();
-        stated["CatalogId"] = json!(catalog);
-        let (status, stated_names, payload) = listed(&router, &json!({ "Table": stated })).await;
-        assert_eq!(
-            (status, &stated_names),
-            (200, &names),
-            "case {case:?}: expected the stated account catalog to answer the same filters, \
-             got {status} {payload:?}"
-        );
-        let mut elsewhere = table.clone();
-        elsewhere["CatalogId"] = json!(other);
-        let (status, other_names, payload) = listed(&router, &json!({ "Table": elsewhere })).await;
-        assert_eq!(
-            status, 200,
-            "case {case:?}: expected the other catalog's listing to answer 200, got {status} \
-             {payload:?}"
-        );
-        if !names.is_empty() {
-            assert_ne!(
-                &other_names, &names,
-                "case {case:?}: expected another catalog to answer other filters, got \
-                 {other_names:?}"
+    for (case, table) in &rows {
+        // The member it fails to state is the one the refusal has to name, whatever else the
+        // request carries: on its own, with a page size, and with a continuation token the
+        // listing never reaches.
+        for (carrying, extra) in [
+            ("on its own", json!({})),
+            ("with a page size", json!({ "MaxResults": 2 })),
+            ("with a continuation token", json!({ "NextToken": "not-a-token" })),
+        ] {
+            let mut request = extra;
+            request["Table"] = table.clone();
+            let (status, names, payload) = listed(&router, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?} {carrying}: expected 400, got {status} {payload:?}"
+            );
+            let code = error_code(&payload);
+            assert_eq!(
+                code, "InvalidInputException",
+                "case {case:?} {carrying}: expected InvalidInputException, got {code:?} \
+                 {payload:?}"
+            );
+            let expected = member_states_nothing("CatalogId");
+            let actual = refusal_message(&payload);
+            assert_eq!(
+                actual.as_deref(),
+                Some(expected.as_str()),
+                "case {case:?} {carrying}: expected Message {expected:?}, got {actual:?}"
+            );
+            assert!(
+                names.is_empty(),
+                "case {case:?} {carrying}: expected no filter to be reported, got {names:?}"
             );
         }
     }
 }
 
 #[tokio::test]
-async fn a_listing_the_request_boundary_refuses_lists_nothing_either() {
-    // The modelled constraints exclude one form outright, so the request is refused before
-    // this operation's handler runs and the refusal is worded by the request boundary rather
-    // than by this service: `CatalogId` is a `CatalogIdString`,
-    // `@length(min: 1, max: 255)` (`smithy_query(query="shape",shape="CatalogIdString")`),
-    // so the EMPTY STRING is no value the member can carry — which is not the same as
-    // leaving the member out, where the documented account-id default applies. A `Table`
-    // sent as JSON null is a `Table` whose own required `DatabaseName` is unstated.
-    // Whichever side words it, the outcome the rule fixes is the same: HTTP 400, and no
-    // filter enumerated.
+async fn a_listing_whose_stated_table_states_a_blank_database_or_table_is_refused() {
+    // The same rule over the OTHER members of a stated table: `DatabaseName` and `Name`
+    // target `NameString`, `@length(min: 1, max: 255)`
+    // (`smithy_query(query="shape",shape="NameString")`), so one stated with no content
+    // names no database and no table. Each row states a catalog that WOULD be served, so
+    // what it measures is the member it leaves blank.
+    let catalog = account_catalog();
+    let router = emulator();
+    seeded(&router, &catalog, "444455556666").await;
+
+    // (case, the member the refusal must name, the `Table` the request states)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "a database of one space",
+            "DatabaseName",
+            json!({ "CatalogId": catalog, "DatabaseName": " ", "Name": "orders" }),
+        ),
+        (
+            "a database of one tab, beside the table wildcard",
+            "DatabaseName",
+            json!({ "CatalogId": catalog, "DatabaseName": "\t", "TableWildcard": {} }),
+        ),
+        (
+            "a table name of one space",
+            "Name",
+            json!({ "CatalogId": catalog, "DatabaseName": "sales", "Name": " " }),
+        ),
+        (
+            "a table name of several spaces",
+            "Name",
+            json!({ "CatalogId": catalog, "DatabaseName": "sales", "Name": "  " }),
+        ),
+    ];
+
+    for (case, member, table) in &rows {
+        let (status, names, payload) = listed(&router, &json!({ "Table": table })).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected 400, got {status} {payload:?}"
+        );
+        let code = error_code(&payload);
+        assert_eq!(
+            code, "InvalidInputException",
+            "case {case:?}: expected InvalidInputException, got {code:?} {payload:?}"
+        );
+        let expected = member_states_nothing(member);
+        let actual = refusal_message(&payload);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected.as_str()),
+            "case {case:?}: expected Message {expected:?}, got {actual:?}"
+        );
+        assert!(
+            names.is_empty(),
+            "case {case:?}: expected no filter to be reported, got {names:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_listing_the_request_boundary_refuses_states_the_same_refusal() {
+    // One form of the same failure is excluded by the modelled constraints themselves, so the
+    // request is turned away before this operation's handler runs: `CatalogId` is a
+    // `CatalogIdString`, `@length(min: 1, max: 255)`
+    // (`smithy_query(query="shape",shape="CatalogIdString")`), so the EMPTY STRING is no
+    // value the member can carry. Whichever layer catches it, the answer is the one this
+    // service's rule states — HTTP 400, the modelled `InvalidInputException` in
+    // `x-amzn-errortype`, the sentence naming the member — and no filter is enumerated. A
+    // `Table` sent as JSON null is a `Table` whose own required `DatabaseName` is unstated,
+    // which the boundary refuses for that member instead.
     let catalog = account_catalog();
     let router = emulator();
     seeded(&router, &catalog, "444455556666").await;
@@ -281,10 +361,12 @@ async fn a_listing_the_request_boundary_refuses_lists_nothing_either() {
             json!({ "Table": { "CatalogId": "", "DatabaseName": "sales", "TableWildcard": {} } }),
         ),
         (
-            // A `Table` sent as JSON null states the structure without its required
-            // `DatabaseName`, which is not the same as leaving the member out.
-            "a null Table member",
-            json!({ "Table": Value::Null }),
+            "an empty database name",
+            json!({ "Table": { "CatalogId": catalog, "DatabaseName": "", "Name": "orders" } }),
+        ),
+        (
+            "an empty table name",
+            json!({ "Table": { "CatalogId": catalog, "DatabaseName": "sales", "Name": "" } }),
         ),
     ] {
         let (status, names, payload) = listed(&router, &request).await;
@@ -292,11 +374,46 @@ async fn a_listing_the_request_boundary_refuses_lists_nothing_either() {
             status, 400,
             "case {case:?}: expected 400, got {status} {payload:?}"
         );
+        let code = error_code(&payload);
+        assert_eq!(
+            code, "InvalidInputException",
+            "case {case:?}: expected InvalidInputException, got {code:?} {payload:?}"
+        );
+        // The member the request emptied is the one named, read through the two spellings a
+        // refusal body carries it under: a handler's answer carries the error shape's own
+        // `Message` member, while the envelope the framework renders a pre-handler refusal
+        // from carries `message` (see the service's own note on that envelope).
+        let member = if request["Table"]["CatalogId"] == json!("") {
+            "CatalogId"
+        } else if request["Table"]["DatabaseName"] == json!("") {
+            "DatabaseName"
+        } else {
+            "Name"
+        };
+        let expected = member_states_nothing(member);
+        let actual = refusal_message(&payload);
+        assert_eq!(
+            actual.as_deref(),
+            Some(expected.as_str()),
+            "case {case:?}: expected Message {expected:?}, got {actual:?}"
+        );
         assert!(
             names.is_empty(),
             "case {case:?}: expected no filter to be reported, got {names:?}"
         );
     }
+
+    // A `Table` sent as JSON null carries no `DatabaseName`, so it is refused too — and
+    // lists nothing either.
+    let (status, names, payload) = listed(&router, &json!({ "Table": Value::Null })).await;
+    assert_eq!(
+        status, 400,
+        "case \"a null Table member\": expected 400, got {status} {payload:?}"
+    );
+    assert!(
+        names.is_empty(),
+        "case \"a null Table member\": expected no filter to be reported, got {names:?}"
+    );
 }
 
 #[tokio::test]

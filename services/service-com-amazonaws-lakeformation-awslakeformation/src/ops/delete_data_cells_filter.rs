@@ -164,6 +164,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
+        // A member the request STATES has to state something: a blank identifier names no
+        // filter, which is invalid input rather than an unstated member.
+        crate::state::validate_filter_identity(
+            input.table_catalog_id.as_deref(),
+            input.database_name.as_deref(),
+            input.table_name.as_deref(),
+            input.name.as_deref(),
+        )
+        .map_err(|message| {
+            DeleteDataCellsFilterErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+            })
+        })?;
+
         // Every member is modelled optional, so a request that names only some of them
         // addresses the tuple it rendered and no other — one nothing can be stored under.
         let table_catalog_id = input.table_catalog_id.unwrap_or_default();

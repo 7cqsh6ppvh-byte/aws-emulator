@@ -321,6 +321,17 @@ pub fn invalid_arn_message(identifier: &str) -> String {
     format!("Invalid ARN:ARNs must start with 'arn:': {identifier}")
 }
 
+/// The sentence Lake Formation refuses a request member that has to carry a value and
+/// carries none with: fixed text whose one variable part is that member's own name, taken
+/// from the request under validation.
+///
+/// The one copy the suites about a blank or unstated identifier compare against, spelled out
+/// here rather than read back out of the crate, so no suite can word it differently from the
+/// next.
+pub fn member_states_nothing(member: &str) -> String {
+    format!("{member} should not be null or empty")
+}
+
 /// The `PrincipalResourcePermissions` entries a `ListPermissions` body answers, asserting
 /// 200 and that the member is present (a listing that matches nothing answers an EMPTY
 /// list, not an absent member).

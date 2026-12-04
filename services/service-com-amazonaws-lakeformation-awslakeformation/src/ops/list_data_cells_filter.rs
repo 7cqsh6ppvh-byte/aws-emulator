@@ -13,11 +13,15 @@
 //! of the database.
 //!
 //! `Table` is an OPTIONAL member, so it narrows the listing rather than defining it: a
-//! request that omits it is answered the filters of the caller's own Data Catalog, which is
-//! also the catalog a stated `Table` without a `CatalogId` belongs to — the account-id
-//! default the model documents for that member. Only a `Table` that names neither a table nor
-//! the table wildcard names nothing a filter could be on, and that is refused with the
-//! modelled `InvalidInputException` before any filter is enumerated
+//! request that omits it is answered the filters of the caller's own Data Catalog — the
+//! account-id default the model documents for a catalog identifier, and the only place this
+//! operation applies it. A STATED `Table`, on the other hand, names the table a filter is
+//! on, and a filter is identified by the catalog that holds that table as much as by its
+//! database and its name (`DataCellsFilter$TableCatalogId` is `@required`), so a stated
+//! table states its `CatalogId` too. A `Table` that names neither a table nor the table
+//! wildcard, that names both, that states no catalog, or that states any of those members
+//! with no content, names nothing a filter could be on, and is refused with the modelled
+//! `InvalidInputException` before any filter is enumerated
 //! ([`crate::state::listed_table_scope`]).
 //!
 //! The filters are reported exactly as they are held, so what a listing answers for one is

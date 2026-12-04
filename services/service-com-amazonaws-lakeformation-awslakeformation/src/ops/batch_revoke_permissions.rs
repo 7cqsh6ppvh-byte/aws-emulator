@@ -191,7 +191,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(invalid)?;
 
         // The documented ceiling on the request itself, which no entry can be at fault for:
         // `BatchPermissionsRequestEntryList` carries no length constraint, so this is

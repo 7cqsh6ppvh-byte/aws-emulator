@@ -162,7 +162,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
         })?;
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        // The Data Catalog this call addresses: a `CatalogId` stated with no content
+        // identifies none, where an absent one is the caller's own account.
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(|message| {
+                UpdateLFTagErrorModeled::InvalidInputException(InvalidInputException {
+                    message: Some(message),
+                })
+            })?;
         let to_add = input.tag_values_to_add.as_deref().unwrap_or(&[]);
         let to_delete = input.tag_values_to_delete.as_deref().unwrap_or(&[]);
 

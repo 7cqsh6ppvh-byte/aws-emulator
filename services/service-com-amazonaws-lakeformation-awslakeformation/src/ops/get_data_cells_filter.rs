@@ -161,7 +161,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         // All four members are modelled required, so the boundary validator already
-        // refused a request that cannot name a filter.
+        // refused a request that cannot name a filter — and one that states a member with
+        // no content names none either.
+        crate::state::validate_filter_identity(
+            Some(input.table_catalog_id.as_str()),
+            Some(input.database_name.as_str()),
+            Some(input.table_name.as_str()),
+            Some(input.name.as_str()),
+        )
+        .map_err(|message| {
+            GetDataCellsFilterErrorModeled::InvalidInputException(InvalidInputException {
+                message: Some(message),
+            })
+        })?;
         let key = crate::state::data_cells_filter_key(
             &input.table_catalog_id,
             &input.database_name,

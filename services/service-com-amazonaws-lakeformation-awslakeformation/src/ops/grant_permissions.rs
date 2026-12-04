@@ -220,7 +220,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into()
         }
 
-        let catalog_id = crate::state::resolve_catalog_id(input.catalog_id.as_deref());
+        let catalog_id = crate::state::requested_catalog_id(input.catalog_id.as_deref())
+            .map_err(invalid)?;
 
         // What this grant asks for, read the way a BATCH entry is read (the same
         // refusals, in the same order): the values it names are permissions the model

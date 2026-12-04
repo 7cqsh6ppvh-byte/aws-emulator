@@ -26,6 +26,8 @@ use ::service_com_amazonaws_glue_awsglue::state as glue_state;
 /// What a principal EFFECTIVELY holds on one resource, and what contributed to it: the
 /// question `AnalyzeAccess` answers, computed from the records the stores below hold.
 mod access_analysis;
+/// The rule a request member supplied with NO CONTENT is held to, and the refusal it draws.
+mod blank_members;
 /// What a Data Catalog TABLE is created carrying — the grants its creation makes, beside
 /// the setting-driven [`default_database_grants`] — and how one of them is taken away.
 /// Re-exported, so a handler reaches both under `crate::state::` like every other part of
@@ -57,6 +59,7 @@ mod reported_grants;
 /// `RevokePermissions` and `BatchRevokePermissions` share.
 mod revoke_requests;
 pub use access_analysis::*;
+pub use blank_members::*;
 pub use creator_table_grants::*;
 pub use function_access::*;
 pub use grant_requests::*;
@@ -672,6 +675,15 @@ pub fn validate_column_choice(
 /// describing "certain columns on certain rows" (`smithy_query(query="shape",
 /// shape="DataCellsFilter")`) no more without its rows than without its columns.
 pub fn validate_data_cells_filter(filter: &DataCellsFilter) -> Result<(), String> {
+    // The four members that name the filter are modelled required, so the boundary
+    // validator refuses one left out or sent empty; one sent with no content is held to the
+    // same rule here ([`validate_filter_identity`]).
+    validate_filter_identity(
+        Some(filter.table_catalog_id.as_str()),
+        Some(filter.database_name.as_str()),
+        Some(filter.table_name.as_str()),
+        Some(filter.name.as_str()),
+    )?;
     validate_column_choice(
         "TableData",
         filter.column_names.as_deref(),
@@ -1438,6 +1450,10 @@ pub const RESOURCE_NAMES_NO_TYPE: &str =
 /// message names the member wherever the service's own wording does not fix the sentence
 /// ([`TABLE_NAME_AND_WILDCARD`] does), which is the rule the boundary validator follows
 /// for the constraints the model CAN express.
+///
+/// Whichever kind it names, every identifier the resource carries has to state something:
+/// a catalog, database or name supplied with no content identifies no resource
+/// ([`validate_resource_identifiers`]).
 pub fn validate_resource(resource: &Resource) -> Result<(), String> {
     let named: Vec<&str> = [
         ("AnyResource", resource.any_resource.is_some()),
@@ -1469,6 +1485,11 @@ pub fn validate_resource(resource: &Resource) -> Result<(), String> {
             ))
         }
     }
+
+    // Every identifier the named resource carries has to state something: the rule is the
+    // same whichever kind of resource it is, so it is applied to all twelve at once
+    // ([`validate_resource_identifiers`]).
+    validate_resource_identifiers(resource)?;
 
     if let Some(table) = &resource.table {
         match (table.name.is_some(), table.table_wildcard.is_some()) {
@@ -2026,44 +2047,34 @@ pub fn decode_filters_page_token(token: &str) -> Option<String> {
 /// constraint of its own — so the request's own published maximum is what bounds a page.
 pub const MAX_DATA_CELLS_FILTERS_PAGE: i32 = 1000;
 
-/// The name the model gives the Data Catalog identifier of the `Table` a filter listing
-/// names (`smithy_query(query="shape",shape="TableResource")`): the request member a refusal
-/// about that identifier names, taken from the request rather than from any one run.
-pub const TABLE_RESOURCE_CATALOG_ID: &str = "CatalogId";
-
-/// The refusal for a request member that has to carry a value and carries none: fixed text
-/// whose one variable part is the offending member's own name.
-///
-/// Lake Formation words a member stated as null, absent or empty this way — the recorded
-/// answer to a filter listing that states no Data Catalog for its table — and the member
-/// name comes from the request under validation, so the one site that has such a member
-/// cannot word it differently from the next.
-pub fn empty_member_refusal(member: &str) -> String {
-    format!("{member} should not be null or empty")
-}
-
 /// How far a filter listing is NARROWED — what a filter's own identity must carry to be
 /// inside it — or why the request names no table to list the filters of, as the message of
 /// the modelled `InvalidInputException` the reader answers with.
 ///
-/// Three rules, all about the one `Table` member:
+/// Four rules, all about the one `Table` member:
 ///
 /// * `Table` is an OPTIONAL member ("A table in the Glue Data Catalog.",
 ///   `smithy_query(query="doc",shape="ListDataCellsFilterRequest",member="Table")`), so it
 ///   NARROWS the listing rather than defining it: a request that omits it is answered the
-///   filters of the caller's own Data Catalog, not refused;
-/// * the Data Catalog a stated table belongs to carries the default the model documents for
-///   it: "The identifier for the Data Catalog. By default, it is the account ID of the
-///   caller." (`smithy_query(query="shape",shape="TableResource")`, member `CatalogId`) — so a
-///   table stated without one, or with an empty one, is the caller's own account catalog
-///   ([`resolve_catalog_id`], the one place this service applies that default), which is the
-///   same catalog an omitted `Table` leaves the listing in;
+///   filters of the caller's own Data Catalog — the account-id default
+///   ([`resolve_catalog_id`]) — not refused;
 /// * a STATED table is named one of the two ways `TableResource` states in prose: "At
 ///   least one of `TableResource$Name` or `TableResource$TableWildcard` is required."
 ///   (`smithy_query(query="doc",shape="TableResource",member="TableWildcard")`), and naming
 ///   both names no table ([`TABLE_NAME_AND_WILDCARD`]) — the same choice
 ///   [`validate_resource`] holds a grant's table to, read here because a listing names its
-///   table OUTSIDE a `Resource`.
+///   table OUTSIDE a `Resource`;
+/// * a STATED table states the Data Catalog that holds it. A data cells filter is
+///   identified by that catalog as much as by its database, its table and its own name —
+///   `DataCellsFilter$TableCatalogId` and `GetDataCellsFilterRequest$TableCatalogId` are
+///   both `@required` (`smithy_query(query="shape",shape="DataCellsFilter")`) — so no
+///   member of that identity is defaulted, and a table stated without its catalog states
+///   an identity no filter has ([`stated_catalog_id`]). The documented account-id default
+///   is what a request stating NO table is answered from, which is the only place this
+///   operation applies it;
+/// * a member the request STATES states something: a catalog, a database or a table named
+///   with no content identifies nothing and is invalid input, not an unstated member taking
+///   its default ([`validate_table_members`]).
 ///
 /// Each narrowing the request did not ask for is `None`: the database is open when no `Table`
 /// is stated, and the table is open for a `TableWildcard` too, which narrows the listing to
@@ -2088,12 +2099,19 @@ pub fn listed_table_scope(table: Option<&TableResource>) -> Result<ListedFilterS
             table_name: None,
         });
     };
-    let catalog_id = resolve_catalog_id(table.catalog_id.as_deref());
+    // WHICH table the stated member names comes first: a member that names no table at all
+    // is refused for that, whatever else it carries.
     match (table.name.is_some(), table.table_wildcard.is_some()) {
         (true, true) => return Err(TABLE_NAME_AND_WILDCARD.to_string()),
         (false, false) => return Err("Table must name either Name or TableWildcard".to_string()),
         _ => {}
     }
+    // Then every member it STATES has to state something: a blank identifier is invalid
+    // input, not an absent member taking a default.
+    validate_table_members(table)?;
+    // And the catalog that holds the table it names, which no member of a filter's identity
+    // is defaulted from.
+    let catalog_id = stated_catalog_id(table.catalog_id.as_deref())?;
     Ok(ListedFilterScope {
         catalog_id,
         database_name: Some(table.database_name.clone()),
