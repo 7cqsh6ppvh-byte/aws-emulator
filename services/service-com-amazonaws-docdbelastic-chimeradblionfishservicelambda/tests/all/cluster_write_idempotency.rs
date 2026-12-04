@@ -623,3 +623,248 @@ async fn an_update_token_remembered_against_one_cluster_does_not_answer_another(
         "case {case:?}: the second cluster's own modification must move its status, got {other}"
     );
 }
+
+/// One row of the table below: how many clusters the ONE token is sent about, the
+/// modification it carries, the form of the token, and the order the retries arrive in.
+struct SharedTokenRow {
+    case: &'static str,
+    /// The cluster names the row creates, in the order the token is sent about them.
+    names: Vec<&'static str>,
+    patch: Value,
+    token: String,
+    /// Whether the retries arrive in the reverse of the order the calls were made, so the
+    /// row does not depend on the last call being the one retried first.
+    retry_in_reverse: bool,
+}
+
+/// Rows differing along what the rule generalises over: how many clusters one token is sent
+/// about, which members the modification carries and how many, whether it carries an
+/// updatable member at all, the form of the token (a plain `String` with
+/// `idempotencyToken: true` and no length bound or pattern —
+/// `smithy_query(query="operation", operation="UpdateCluster")`), and the order the retries
+/// arrive in.
+fn shared_token_rows() -> Vec<SharedTokenRow> {
+    vec![
+        SharedTokenRow {
+            case: "two clusters, a shard capacity, a UUID token, retried in order",
+            names: vec!["shared-token-capacity-one", "shared-token-capacity-two"],
+            patch: json!({"shardCapacity": 4}),
+            token: "44444444-4444-4444-4444-444444444444".to_string(),
+            retry_in_reverse: false,
+        },
+        SharedTokenRow {
+            case: "two clusters, a shard count, a one-character token, retried in reverse",
+            names: vec!["shared-token-shards-one", "shared-token-shards-two"],
+            patch: json!({"shardCount": 2}),
+            token: "s".to_string(),
+            retry_in_reverse: true,
+        },
+        SharedTokenRow {
+            case: "three clusters, three members at once, a token outside ASCII, retried in \
+                   reverse",
+            names: vec![
+                "shared-token-several-one",
+                "shared-token-several-two",
+                "shared-token-several-three",
+            ],
+            patch: json!({
+                "shardInstanceCount": 2,
+                "preferredBackupWindow": "04:00-04:30",
+                "vpcSecurityGroupIds": ["sg-44444444"],
+            }),
+            token: "jeton-partagé-✓".to_string(),
+            retry_in_reverse: true,
+        },
+        SharedTokenRow {
+            case: "two clusters, no updatable member, a 64-character token, retried in order",
+            names: vec!["shared-token-nothing-one", "shared-token-nothing-two"],
+            patch: json!({}),
+            token: "n".repeat(64),
+            retry_in_reverse: false,
+        },
+    ]
+}
+
+#[tokio::test]
+async fn one_client_token_sent_about_several_clusters_keeps_a_retry_for_each() {
+    let router = emulator();
+    for row in shared_token_rows() {
+        let case = row.case;
+        let members: Vec<(String, Value)> = row
+            .patch
+            .as_object()
+            .expect("an object patch")
+            .iter()
+            .map(|(member, value)| (member.clone(), value.clone()))
+            .collect();
+        // A request that names no updatable member changed nothing, so it moved no status.
+        let moved_status = match members.is_empty() {
+            true => "ACTIVE",
+            false => "UPDATING",
+        };
+
+        let mut arns = Vec::new();
+        for name in &row.names {
+            let cluster = create_ok(&router, case, &create_body(name, None, &json!({}))).await;
+            arns.push(arn_of(case, &cluster));
+        }
+        for arn in &arns {
+            wait_until_active(&router, case, arn).await;
+        }
+
+        // The one token, sent about each cluster in turn: a request about another cluster is
+        // a call of its own, so each is applied to the cluster it addressed.
+        let mut applied = Vec::new();
+        for arn in &arns {
+            let answer = update_ok(&router, case, arn, &row.patch, Some(&row.token)).await;
+            assert_eq!(
+                arn_of(case, &answer),
+                *arn,
+                "case {case:?}: the update must answer the cluster it addressed ({arn}), got \
+                 {answer}"
+            );
+            for (member, value) in &members {
+                assert_eq!(
+                    &answer[member], value,
+                    "case {case:?}: the update of {arn} must leave {member} as {value}, got \
+                     {answer}"
+                );
+            }
+            assert_eq!(
+                answer["status"].as_str(),
+                Some(moved_status),
+                "case {case:?}: the update of {arn} must report {moved_status}, got {answer}"
+            );
+            applied.push(answer);
+        }
+
+        // The SDK's retry of EACH of those calls, every one of them arriving while the change
+        // it repeats is still in flight: each is answered with the cluster that call produced.
+        // A record the service remembered against the token alone would name only the cluster
+        // of the LAST call, so every earlier retry would be taken for a second modification
+        // and refused with a 409 about a change still in flight.
+        let mut retry_order: Vec<usize> = (0..arns.len()).collect();
+        if row.retry_in_reverse {
+            retry_order.reverse();
+        }
+        for index in retry_order {
+            let arn = &arns[index];
+            let (status, response) = update(&router, arn, &row.patch, Some(&row.token)).await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: the retry of the update to {arn} must answer 200, got {status} \
+                 with {response}"
+            );
+            assert_eq!(
+                response["cluster"], applied[index],
+                "case {case:?}: the retry of the update to {arn} must answer the cluster that \
+                 call produced ({}), got {response}",
+                applied[index]
+            );
+        }
+
+        // Once each cluster's clock-owed transition has been materialised, the retry answers
+        // the stored cluster and still applies nothing: a cluster reported ACTIVE here is the
+        // proof none of the retries above started a change of its own.
+        for arn in &arns {
+            let settled = wait_until_active(&router, case, arn).await;
+            let retried = update_ok(&router, case, arn, &row.patch, Some(&row.token)).await;
+            assert_eq!(
+                retried, settled,
+                "case {case:?}: the retry of the update to {arn} must answer the settled \
+                 cluster ({settled}), got {retried}"
+            );
+            assert_eq!(
+                retried["status"].as_str(),
+                Some("ACTIVE"),
+                "case {case:?}: a retry applies nothing, so it starts no transition, got \
+                 {retried}"
+            );
+        }
+
+        // Positive control: the same request about the first cluster under a FRESH token is a
+        // modification of its own, so it is applied and moves the status.
+        let fresh = update_ok(
+            &router,
+            case,
+            &arns[0],
+            &row.patch,
+            Some(&format!("{}-fresh", row.token)),
+        )
+        .await;
+        assert_eq!(
+            fresh["status"].as_str(),
+            Some(moved_status),
+            "case {case:?}: a fresh token must be a modification of its own reporting \
+             {moved_status}, got {fresh}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_token_that_served_a_create_still_serves_an_update_of_that_cluster() {
+    let router = emulator();
+    // The operation a token was sent on is part of the record too, so the create's record
+    // and the update's coexist: rows differ in the form of the token and in the member the
+    // modification carries.
+    for (case, name, token, patch) in [
+        (
+            "a UUID token",
+            "both-writes-uuid",
+            "55555555-5555-5555-5555-555555555555".to_string(),
+            json!({"shardCapacity": 8}),
+        ),
+        (
+            "a one-character token",
+            "both-writes-short",
+            "b".to_string(),
+            json!({"backupRetentionPeriod": 7}),
+        ),
+        (
+            "a token outside ASCII",
+            "both-writes-non-ascii",
+            "jeton-des-deux-écritures".to_string(),
+            json!({"preferredMaintenanceWindow": "Thu:06:30-Thu:07:00"}),
+        ),
+    ] {
+        let body = create_body(name, Some(&token), &json!({}));
+        let minted = create_ok(&router, case, &body).await;
+        let cluster_arn = arn_of(case, &minted);
+        wait_until_active(&router, case, &cluster_arn).await;
+
+        // The same token on the OTHER operation is a different request, so it is applied
+        // rather than answered with what the create produced.
+        let applied = update_ok(&router, case, &cluster_arn, &patch, Some(&token)).await;
+        for (member, value) in patch.as_object().expect("an object patch") {
+            assert_eq!(
+                &applied[member], value,
+                "case {case:?}: the update must leave {member} as {value}, got {applied}"
+            );
+        }
+        assert_eq!(
+            applied["status"].as_str(),
+            Some("UPDATING"),
+            "case {case:?}: the update must be applied and move the status, got {applied}"
+        );
+
+        // Both records are still held: the create's token answers the retry of the create,
+        // and the update's answers the retry of the update, each with the cluster as stored.
+        let retried_update = update_ok(&router, case, &cluster_arn, &patch, Some(&token)).await;
+        assert_eq!(
+            retried_update, applied,
+            "case {case:?}: the retry of the update must answer the cluster that call \
+             produced ({applied}), got {retried_update}"
+        );
+        let retried_create = create_ok(&router, case, &body).await;
+        assert_eq!(
+            retried_create, applied,
+            "case {case:?}: the retry of the create must still answer the cluster that token \
+             minted, as stored ({applied}), got {retried_create}"
+        );
+        assert_eq!(
+            clusters_named(&router, case, name).await,
+            1,
+            "case {case:?}: neither retry may have minted a second cluster"
+        );
+    }
+}

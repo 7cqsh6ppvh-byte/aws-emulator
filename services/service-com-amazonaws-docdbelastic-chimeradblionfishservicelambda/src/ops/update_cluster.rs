@@ -343,11 +343,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             state::cluster_data_plane::refresh_credentials(&guard, &input.cluster_arn);
         }
         // This call has been served, so the token it carried is what a retry of it will
-        // carry: it is remembered against the cluster it was applied to, whether or not the
-        // request named a member to change, because the retry is owed this same answer.
+        // carry: it is remembered under the identity of THIS call — the operation, the token
+        // and the cluster the request addressed — against the cluster it was applied to,
+        // whether or not the request named a member to change, because the retry is owed this
+        // same answer. Keying the record by the addressed cluster too is what keeps the same
+        // token sent about another cluster from evicting this record and leaving this call's
+        // retry to meet the change it repeats still in flight.
         guard.remember_client_token(
             Self::NAME,
             input.client_token.as_deref(),
+            Some(&input.cluster_arn),
             &input.cluster_arn,
         );
         drop(guard);

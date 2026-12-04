@@ -376,8 +376,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // port: it lives exactly as long as the cluster does.
             guard.cluster_planes.insert(&cluster_arn, plane);
             // The token this create was sent with is what a retry of it carries, so it is
-            // remembered against the cluster it minted.
-            guard.remember_client_token(Self::NAME, client_token.as_deref(), &cluster_arn);
+            // remembered against the cluster it minted. A create addresses no cluster of its
+            // own, so the record's key carries none either — the retry is looked up the same
+            // way this call was.
+            guard.remember_client_token(Self::NAME, client_token.as_deref(), None, &cluster_arn);
             cluster
         };
 
