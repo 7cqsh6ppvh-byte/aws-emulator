@@ -32,11 +32,14 @@ use super::harness::*;
 ///
 /// `ResourceShareConfiguration` declares one boolean member,
 /// `retainSharingOnAccountLeaveOrganization`
-/// (`smithy_query(query="shape",shape="ResourceShareConfiguration")`), and a share
-/// does not retain sharing unless that was asked for.
+/// (`smithy_query(query="shape",shape="ResourceShareConfiguration")`), and carries one
+/// more on the wire, `exclusiveAccountAccess`
+/// (`share_configuration_wire::WIRE_EXCLUSIVE_ACCOUNT_ACCESS_MEMBER`); a share neither
+/// retains sharing nor restricts access to its own account unless that was asked for.
 fn default_configuration() -> Value {
     json!({
         "retainSharingOnAccountLeaveOrganization": false,
+        "exclusiveAccountAccess": false,
     })
 }
 
@@ -86,6 +89,7 @@ async fn every_reported_share_carries_its_configuration_and_its_tag_list() {
             }),
             configuration: json!({
                 "retainSharingOnAccountLeaveOrganization": true,
+                "exclusiveAccountAccess": false,
             }),
             tags: vec![("team", "platform")],
         },
@@ -103,6 +107,7 @@ async fn every_reported_share_carries_its_configuration_and_its_tag_list() {
             }),
             configuration: json!({
                 "retainSharingOnAccountLeaveOrganization": true,
+                "exclusiveAccountAccess": false,
             }),
             tags: vec![("cost-center", "7"), ("team", "network")],
         },
@@ -120,6 +125,7 @@ async fn every_reported_share_carries_its_configuration_and_its_tag_list() {
             }),
             configuration: json!({
                 "retainSharingOnAccountLeaveOrganization": false,
+                "exclusiveAccountAccess": false,
             }),
             tags: vec![("cost-center", "42"), ("team", "platform")],
         },
@@ -712,6 +718,7 @@ async fn a_deleted_share_keeps_its_record_and_a_repeat_delete_is_the_same_succes
                     .unwrap_or(Value::Null),
                 json!({
                     "retainSharingOnAccountLeaveOrganization": true,
+                    "exclusiveAccountAccess": false,
                 }),
                 "case {case:?}/{selector}: the record must keep its configuration, got {share:?}"
             );

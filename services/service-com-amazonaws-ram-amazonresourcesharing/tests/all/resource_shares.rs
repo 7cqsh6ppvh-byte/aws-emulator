@@ -41,11 +41,12 @@ struct ShareCase {
     associations: Vec<(&'static str, &'static str, bool)>,
 }
 
-/// The configuration a share created without an explicit one reports: the modelled
-/// `ResourceShareConfiguration` with its member at this service's default.
+/// The configuration a share created without an explicit one reports: every member
+/// `ResourceShareConfiguration` carries on the wire at this service's default.
 fn default_configuration() -> Value {
     json!({
         "retainSharingOnAccountLeaveOrganization": false,
+        "exclusiveAccountAccess": false,
     })
 }
 
@@ -145,6 +146,7 @@ fn share_cases() -> Vec<ShareCase> {
             tags: json!([]),
             configuration: json!({
                 "retainSharingOnAccountLeaveOrganization": true,
+                "exclusiveAccountAccess": false,
             }),
             associations: vec![("RESOURCE", LOCAL_RESOURCE_TWO, false)],
         },

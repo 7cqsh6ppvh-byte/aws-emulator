@@ -102,6 +102,17 @@ pub const DEFAULT_ALLOW_EXTERNAL_PRINCIPALS: bool = true;
 /// created without an explicit one.
 pub const DEFAULT_RETAIN_SHARING_ON_ACCOUNT_LEAVE_ORGANIZATION: bool = false;
 
+/// The `exclusiveAccountAccess` a share's configuration carries when the create
+/// request names no configuration, or names one that leaves the member out.
+///
+/// The flag says whether the share grants access only inside the account that owns
+/// it, which is the opposite of what a resource share is for, so a share is not
+/// restricted that way unless it is asked for and the service default is false. It is
+/// reported like its sibling: part of the stored record, so every `ResourceShare` a
+/// read returns carries the configuration with an explicit boolean rather than an
+/// absent member a caller cannot tell from "unknown".
+pub const DEFAULT_EXCLUSIVE_ACCOUNT_ACCESS: bool = false;
+
 /// The `featureSet` of a share created through the RAM API.
 ///
 /// From the modelled `ResourceShare$featureSet` documentation: `STANDARD` is "a
@@ -1720,6 +1731,11 @@ pub fn share_configuration(
                     configuration.retain_sharing_on_account_leave_organization
                 })
                 .unwrap_or(DEFAULT_RETAIN_SHARING_ON_ACCOUNT_LEAVE_ORGANIZATION),
+        ),
+        exclusive_account_access: Some(
+            requested
+                .and_then(|configuration| configuration.exclusive_account_access)
+                .unwrap_or(DEFAULT_EXCLUSIVE_ACCOUNT_ACCESS),
         ),
     }
 }

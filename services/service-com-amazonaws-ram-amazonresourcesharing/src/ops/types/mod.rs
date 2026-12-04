@@ -48,6 +48,7 @@ pub mod reject_resource_share_invitation_types;
 pub mod replace_permission_associations_types;
 pub mod resource_type_wire;
 pub mod set_default_permission_version_types;
+pub mod share_configuration_wire;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod tag_wire;
@@ -123,6 +124,8 @@ pub use replace_permission_associations_types::*;
 pub use resource_type_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_default_permission_version_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use share_configuration_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

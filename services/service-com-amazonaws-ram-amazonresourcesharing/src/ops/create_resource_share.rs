@@ -317,8 +317,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let configuration =
             crate::state::share_configuration(input.resource_share_configuration.as_ref());
         let rendered_configuration = format!(
-            "retain={:?}",
-            configuration.retain_sharing_on_account_leave_organization
+            "retain={:?},exclusive={:?}",
+            configuration.retain_sharing_on_account_leave_organization,
+            configuration.exclusive_account_access
         );
 
         let mut store = state.lock();

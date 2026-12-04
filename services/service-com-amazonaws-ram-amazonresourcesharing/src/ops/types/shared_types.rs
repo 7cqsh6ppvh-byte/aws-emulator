@@ -203,11 +203,10 @@ pub struct ResourceSharePermissionDetail {
     pub resource_owner: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ram#ResourceShareConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct ResourceShareConfiguration {
-    pub retain_sharing_on_account_leave_organization: Option<bool>,
-}
+// `ResourceShareConfiguration` is NOT derived here: the wire carries a member on every
+// share configuration that this service's model does not declare, which the derive
+// refuses, so the shape's schema and codecs are written out by hand in
+// `super::share_configuration_wire`.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ram#ResourceShare")]
 #[derive(Debug, Clone, Default)]
