@@ -4,11 +4,10 @@
 //! modelled structure: the BODY of a tag mutation, and the association records of a
 //! TEARDOWN.
 //!
-//! * **A tag mutation answers with nothing and is read back from the share.**
-//!   `TagResourceResponse` and `UntagResourceResponse` declare no members
-//!   (`smithy_query(query="shape",shape="TagResourceResponse")`), so a successful
-//!   mutation answers with an empty body; what it changed is the share's own `tags`,
-//!   whose entries carry exactly the members `Tag` declares
+//! * **A tag mutation reports what it changed and the change is read back from the
+//!   share.** A tag call answers with the pairs it attached and an untag call with the
+//!   keys it detached, under the members the wire carries for them; what the share ends
+//!   up with is its own `tags`, whose entries carry exactly the members `Tag` declares
 //!   (`smithy_query(query="shape",shape="Tag")` declares exactly `key` and `value`) and
 //!   no structure discriminator. The rows below span the COUNT and the SHAPE of the
 //!   mutated set — the dimension the rule generalises over — which the per-pair table in
@@ -35,7 +34,7 @@ use super::harness::*;
 const DISCRIMINATOR: &str = "__type";
 
 // ---------------------------------------------------------------------------
-// A tag mutation answers with nothing; the share's own tags are plain pairs
+// A tag mutation reports what it changed; the share's own tags are plain pairs
 // ---------------------------------------------------------------------------
 
 /// A row of the tag-mutation table: how many pairs a single mutation changes, and
@@ -77,8 +76,33 @@ fn plain_key(label: &str, member: &str, entry: &Value) -> String {
         .to_string()
 }
 
+/// Assert `entry` of a tagging REPORT carries the structure name this endpoint's
+/// tagging reports name their entries with, beside the members `Tag` declares, and
+/// answer its key.
+fn reported_key(label: &str, member: &str, entry: &Value) -> String {
+    assert_eq!(
+        entry.get(DISCRIMINATOR).and_then(Value::as_str),
+        Some("Tag"),
+        "case {label:?}: a {member} entry names its own structure, got {entry:?}"
+    );
+    let object = entry
+        .as_object()
+        .unwrap_or_else(|| panic!("case {label:?}: {member} entry is not an object: {entry:?}"));
+    let allowed: BTreeSet<&str> = [DISCRIMINATOR, "key", "value"].into_iter().collect();
+    let reported: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    assert!(
+        reported.is_subset(&allowed),
+        "case {label:?}: a {member} entry carries a member no tag has: {entry:?}"
+    );
+    object
+        .get("key")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("case {label:?}: a {member} entry carries no key: {entry:?}"))
+        .to_string()
+}
+
 #[tokio::test]
-async fn a_tag_mutation_answers_empty_and_the_share_reports_plain_pairs() {
+async fn a_tag_mutation_reports_its_entries_and_the_share_reports_plain_pairs() {
     let router = emulator();
 
     // The rule generalises over the mutated SET, so the rows differ along its size
@@ -149,12 +173,11 @@ async fn a_tag_mutation_answers_empty_and_the_share_reports_plain_pairs() {
             status, 200,
             "case {case:?}: TagResource expected 200, got {status} with {tagged:?}"
         );
-        assert_eq!(
-            tagged,
-            json!({}),
-            "case {case:?}: TagResource declares no response members, so the body must be \
-             empty, got {tagged:?}"
-        );
+        // Every pair the call reports as attached carries the modelled pair and names its
+        // own structure, which a tag reported as part of the share's state does not.
+        for entry in entries(case, &tagged, "tagsCreated") {
+            reported_key(case, "tagsCreated", &entry);
+        }
 
         // What it attached is the share's own tag set — the round trip through the
         // implemented read.
@@ -206,11 +229,24 @@ async fn a_tag_mutation_answers_empty_and_the_share_reports_plain_pairs() {
             status, 200,
             "case {case:?}: UntagResource expected 200, got {status} with {untagged:?}"
         );
+        let deleted: BTreeSet<String> = entries(case, &untagged, "deletedTags")
+            .iter()
+            .map(|entry| {
+                assert!(
+                    entry.get("value").is_none(),
+                    "case {case:?}: a deleted tag carries no value, got {entry:?}"
+                );
+                reported_key(case, "deletedTags", entry)
+            })
+            .collect();
         assert_eq!(
-            untagged,
-            json!({}),
-            "case {case:?}: UntagResource declares no response members, so the body must be \
-             empty, got {untagged:?}"
+            deleted,
+            carried_before
+                .iter()
+                .filter(|key| remove.contains(&key.as_str()))
+                .cloned()
+                .collect::<BTreeSet<String>>(),
+            "case {case:?}: UntagResource must report the keys it detached, got {untagged:?}"
         );
 
         let (status, after) = get_shares(

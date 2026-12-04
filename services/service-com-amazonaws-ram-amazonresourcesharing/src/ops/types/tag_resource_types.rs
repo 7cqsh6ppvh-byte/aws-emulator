@@ -19,8 +19,7 @@ pub struct TagResourceInput {
     pub resource_arn: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ram#TagResourceResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct TagResourceOutput {
-}
+// `TagResourceOutput` is NOT derived here: the wire carries the pairs the call attached
+// in a member this service's model does not declare, which the derive refuses, so the
+// shape's schema and serializer are written out by hand in `super::tag_wire`.
 

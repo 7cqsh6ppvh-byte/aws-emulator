@@ -5,12 +5,12 @@
 //!
 //! The three rules under test, each asserted over a table rather than one case:
 //!
-//! * **A tag MUTATION answers with an empty body; a tag reported as part of a
-//!   resource's state carries the modelled pair.** `TagResourceResponse` and
-//!   `UntagResourceResponse` declare no members
-//!   (`smithy_query(query="shape",shape="TagResourceResponse")`), so a successful
-//!   mutation carries nothing, and `ResourceShare$tags` reports every stored pair with
-//!   exactly the members `Tag` declares (`smithy_query(query="shape",shape="Tag")`:
+//! * **A tag MUTATION reports the entries it changed; a tag reported as part of a
+//!   resource's state carries the modelled pair.** A tag call answers with the pairs it
+//!   attached (`key` and `value` as the request supplied them) and an untag call with the
+//!   keys it detached (`key` alone), each entry naming its own structure as this
+//!   endpoint's tagging reports do, while `ResourceShare$tags` reports every stored pair
+//!   with exactly the members `Tag` declares (`smithy_query(query="shape",shape="Tag")`:
 //!   exactly `key` and `value`) and no structure discriminator.
 //! * **Every managed-permission summary a response carries reports exactly the members
 //!   `ResourceSharePermissionSummary` declares, from the stored permission.** The
@@ -119,8 +119,23 @@ fn modelled_tag_members() -> BTreeSet<String> {
     ["key", "value"].iter().map(|m| (*m).to_string()).collect()
 }
 
+/// The members an ATTACHED pair carries in a tagging report: the modelled pair, plus the
+/// structure name every entry of such a report names itself with.
+fn reported_tag_members() -> BTreeSet<String> {
+    ["__type", "key", "value"]
+        .iter()
+        .map(|m| (*m).to_string())
+        .collect()
+}
+
+/// The members a DELETED tag carries: the tag is gone, so only its key is left to report
+/// beside the structure name.
+fn deleted_tag_members() -> BTreeSet<String> {
+    ["__type", "key"].iter().map(|m| (*m).to_string()).collect()
+}
+
 #[tokio::test]
-async fn a_tag_mutation_answers_empty_while_a_share_reports_plain_pairs() {
+async fn a_tag_mutation_reports_its_entries_while_a_share_reports_plain_pairs() {
     let router = emulator();
 
     // The rule generalises over the tag PAIR, so the rows differ along the form of the
@@ -203,8 +218,9 @@ async fn a_tag_mutation_answers_empty_while_a_share_reports_plain_pairs() {
 
         let arn = arn_of(case, &created);
 
-        // TagResource answers with nothing; what it attached is the share's own tag set,
-        // where the SAME pair is reported with the modelled members alone.
+        // TagResource reports the pairs it attached, each with the modelled pair and its
+        // structure name; the same pair is then reported inside the share with the
+        // modelled members alone.
         let tags: Vec<Value> = add
             .iter()
             .map(|(key, value)| json!({ "key": key, "value": value }))
@@ -215,11 +231,23 @@ async fn a_tag_mutation_answers_empty_while_a_share_reports_plain_pairs() {
             status, 200,
             "case {case:?}: TagResource expected 200, got {status} with {tagged:?}"
         );
+        let reported = list_of(case, &tagged, "tagsCreated");
+        for entry in &reported {
+            assert_eq!(
+                members_of(case, entry),
+                reported_tag_members(),
+                "case {case:?}: a tag TagResource reported carries the wrong members: \
+                 {entry:?}"
+            );
+        }
+        let mut expected_created: Vec<Value> = add
+            .iter()
+            .map(|(key, value)| json!({ "__type": "Tag", "key": key, "value": value }))
+            .collect();
+        expected_created.sort_by_key(|entry| entry["key"].as_str().unwrap_or("").to_string());
         assert_eq!(
-            tagged,
-            json!({}),
-            "case {case:?}: TagResource declares no response members, so the body must be \
-             empty, got {tagged:?}"
+            reported, expected_created,
+            "case {case:?}: TagResource must report the pairs it attached, got {tagged:?}"
         );
 
         let (status, listed) = get_shares(
@@ -249,8 +277,8 @@ async fn a_tag_mutation_answers_empty_while_a_share_reports_plain_pairs() {
             );
         }
 
-        // UntagResource answers with nothing either, and the keys it named are gone from
-        // the share while every other pair stays.
+        // UntagResource reports the keys it detached, and they are gone from the share
+        // while every other pair stays.
         let kept: Vec<Value> = share_entries
             .iter()
             .filter(|entry| {
@@ -270,11 +298,22 @@ async fn a_tag_mutation_answers_empty_while_a_share_reports_plain_pairs() {
             status, 200,
             "case {case:?}: UntagResource expected 200, got {status} with {untagged:?}"
         );
+        let mut expected_deleted: Vec<Value> = remove
+            .iter()
+            .map(|key| json!({ "__type": "Tag", "key": key }))
+            .collect();
+        expected_deleted.sort_by_key(|entry| entry["key"].as_str().unwrap_or("").to_string());
+        let deleted = list_of(case, &untagged, "deletedTags");
+        for entry in &deleted {
+            assert_eq!(
+                members_of(case, entry),
+                deleted_tag_members(),
+                "case {case:?}: a deleted tag carries its key and no value, got {entry:?}"
+            );
+        }
         assert_eq!(
-            untagged,
-            json!({}),
-            "case {case:?}: UntagResource declares no response members, so the body must be \
-             empty, got {untagged:?}"
+            deleted, expected_deleted,
+            "case {case:?}: UntagResource must report the keys it detached, got {untagged:?}"
         );
         let (status, after) = get_shares(
             &router,

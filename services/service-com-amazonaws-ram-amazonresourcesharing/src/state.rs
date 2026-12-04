@@ -660,18 +660,28 @@ impl ShareRecord {
     }
 
     /// Attach `tags` to this share, replacing the value of a key it already
-    /// carries, and answer whether the stored tag set changed.
+    /// carries, and answer the pairs this call actually attached, in key order:
+    /// one per distinct key the request named whose value the share was not
+    /// already carrying, with the key and the value the request supplied. A pair
+    /// the share already carried identically attaches nothing and so is not
+    /// reported — which is what lets a caller tell the pairs a tag call created
+    /// from the ones that were already there.
     ///
     /// Call it only after [`tags_rejection`] has passed, which is what guarantees
     /// every pair has a key.
-    pub fn merge_tags(&mut self, tags: &[Tag]) -> bool {
-        let mut changed = false;
+    pub fn merge_tags(&mut self, tags: &[Tag]) -> Vec<Tag> {
+        // `tag_map` keys the request's pairs, so a key named twice attaches one
+        // pair (the last value wins) and is reported once, in key order.
+        let mut attached = Vec::new();
         for (key, value) in tag_map(tags) {
-            if self.tags.insert(key, value.clone()).as_ref() != Some(&value) {
-                changed = true;
+            if self.tags.insert(key.clone(), value.clone()).as_ref() != Some(&value) {
+                attached.push(Tag {
+                    key: Some(key),
+                    value: Some(value),
+                });
             }
         }
-        changed
+        attached
     }
 
     /// Detach every key in `keys` from this share, and answer the keys that were

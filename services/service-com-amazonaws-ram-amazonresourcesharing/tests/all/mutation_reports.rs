@@ -7,9 +7,10 @@
 //!
 //! * a tag mutation changes the stored tag set and nothing else: `TagResource` leaves the
 //!   pair now in effect for every distinct key the request named, `UntagResource` drops
-//!   exactly the keys the share carried and the request named, and both answer with an
-//!   empty body, because `TagResourceResponse` and `UntagResourceResponse` declare no
-//!   members — what changed is read back through `GetResourceShares`;
+//!   exactly the keys the share carried and the request named, and each answers with the
+//!   entries it changed, named with their own structure as this endpoint's tagging
+//!   reports are — what the share ends up carrying is read back through
+//!   `GetResourceShares`;
 //! * `DisassociateResourceShare` takes an association to the terminal `DISASSOCIATED`
 //!   status and the record SURVIVES there, so a read still reports the association,
 //!   a status-filtered read selects it and a caller polling for the teardown sees it
@@ -186,11 +187,18 @@ async fn a_tag_mutation_changes_exactly_the_tag_set_it_names() {
                         status, 200,
                         "case {label:?}: TagResource expected 200, got {status} with {body:?}"
                     );
+                    // A pair the share already carries identically attaches nothing, so
+                    // the report is derived from the set the mutation meets.
+                    let expected_created: Vec<Value> = attached
+                        .iter()
+                        .filter(|(key, value)| carried.get(key.as_str()) != Some(*value))
+                        .map(|(key, value)| json!({ "__type": "Tag", "key": key, "value": value }))
+                        .collect();
                     assert_eq!(
-                        body,
-                        json!({}),
-                        "case {label:?}: TagResource declares no response members, so the body \
-                         must be empty, got {body:?}"
+                        body.get("tagsCreated").cloned().unwrap_or(Value::Null),
+                        Value::Array(expected_created),
+                        "case {label:?}: TagResource must report the pairs it attached, \
+                         got {body:?}"
                     );
                     carried.extend(attached);
                 }
@@ -204,11 +212,20 @@ async fn a_tag_mutation_changes_exactly_the_tag_set_it_names() {
                         status, 200,
                         "case {label:?}: UntagResource expected 200, got {status} with {body:?}"
                     );
+                    // Only a key the share was carrying is reported as deleted, in key
+                    // order, and the entry carries that key alone.
+                    let expected_deleted: Vec<Value> = keys
+                        .iter()
+                        .filter(|key| carried.contains_key(**key))
+                        .collect::<std::collections::BTreeSet<_>>()
+                        .into_iter()
+                        .map(|key| json!({ "__type": "Tag", "key": key }))
+                        .collect();
                     assert_eq!(
-                        body,
-                        json!({}),
-                        "case {label:?}: UntagResource declares no response members, so the \
-                         body must be empty, got {body:?}"
+                        body.get("deletedTags").cloned().unwrap_or(Value::Null),
+                        Value::Array(expected_deleted),
+                        "case {label:?}: UntagResource must report the keys it detached, \
+                         got {body:?}"
                     );
                     for key in keys {
                         carried.remove(*key);

@@ -362,37 +362,38 @@ async fn a_tag_mutation_is_what_the_next_read_reports() {
         let arn = arn_of(case, &created);
 
         for (index, step) in steps.iter().enumerate() {
-            let (status, body) = match step {
+            let (member, (status, body)) = match step {
                 TagStep::Add(pairs) => {
                     let tags: Vec<Value> = pairs
                         .iter()
                         .map(|(key, value)| json!({ "key": key, "value": value }))
                         .collect();
-                    tag_resource(
-                        &router,
-                        &json!({ "resourceShareArn": arn, "tags": tags }),
+                    (
+                        "tagsCreated",
+                        tag_resource(&router, &json!({ "resourceShareArn": arn, "tags": tags }))
+                            .await,
                     )
-                    .await
                 }
-                TagStep::Remove(keys) => {
+                TagStep::Remove(keys) => (
+                    "deletedTags",
                     untag_resource(
                         &router,
                         &json!({ "resourceShareArn": arn, "tagKeys": keys }),
                     )
-                    .await
-                }
+                    .await,
+                ),
             };
             assert_eq!(
                 status, 200,
                 "case {case:?}/step {index}: the mutation expected 200, got {status} with {body:?}"
             );
-            // `TagResourceResponse` and `UntagResourceResponse` declare no members, so a
-            // successful mutation answers with an empty body; what it changed is read
-            // back below through `GetResourceShares`.
-            assert_eq!(
-                body,
-                json!({}),
-                "case {case:?}/step {index}: expected an empty mutation body, got {body:?}"
+            // Each mutation reports the entries it changed under its own member, always as
+            // a list, so a caller reading it never finds the member missing. WHICH entries
+            // one call reports is pinned by `mutation_reports.rs`; what the share ends up
+            // carrying is read back below through `GetResourceShares`.
+            assert!(
+                body.get(member).and_then(Value::as_array).is_some(),
+                "case {case:?}/step {index}: expected a {member} list, got {body:?}"
             );
         }
 

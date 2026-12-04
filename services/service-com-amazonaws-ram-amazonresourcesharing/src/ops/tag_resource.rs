@@ -4,8 +4,12 @@
 //! Attaches tag pairs to the stored resource share named by `resourceShareArn`, so
 //! a later `GetResourceShares` reports them, and answers with the pairs it attached.
 //!
-//! `TagResourceResponse` declares no members, so a successful call answers with an
-//! empty body: what it attached is read back through `GetResourceShares`.
+//! The response reports what the call CHANGED: one entry per pair it attached, carrying
+//! the key and the value the request supplied beside its own structure name, under the
+//! `tagsCreated` member the wire carries and the model does not declare (see
+//! `super::types::tag_wire`). A pair the
+//! share already carried identically is not reported — nothing was attached — and what
+//! the share ends up carrying is read back through `GetResourceShares`.
 //!
 //! Exactly one of `resourceShareArn` and `resourceArn` may be named ("You must
 //! specify either resourceArn, or resourceShareArn, but not both"). `resourceArn`
@@ -289,10 +293,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A tag change is a change to the share, so it moves `lastUpdatedTime` -
         // but a call that attaches exactly what the share already carries changes
         // nothing, so it leaves the stamp alone.
-        if share.merge_tags(&tags) {
+        let tags_created = share.merge_tags(&tags);
+        if !tags_created.is_empty() {
             share.last_updated_time = now;
         }
 
-        Ok(TagResourceOutput {})
+        // What the call attached, read off the write it just made rather than echoed
+        // from the request: a pair the share already carried is not something this
+        // call created.
+        Ok(TagResourceOutput {
+            tags_created: tags_created.into_iter().map(ReportedTag::from).collect(),
+        })
     }
 }

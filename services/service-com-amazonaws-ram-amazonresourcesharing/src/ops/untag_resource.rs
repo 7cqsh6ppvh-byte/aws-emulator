@@ -4,8 +4,12 @@
 //! Detaches the named tag keys from the stored resource share named by
 //! `resourceShareArn`, so a later `GetResourceShares` no longer reports them.
 //!
-//! `UntagResourceResponse` declares no members, so a successful call answers with an
-//! empty body: what it detached is read back through `GetResourceShares`.
+//! The response reports what the call CHANGED: one entry per named key the share was
+//! carrying, under the `deletedTags` member the wire carries and the model does not
+//! declare (see `super::types::tag_wire`). Each entry carries that key and its own
+//! structure name but NO value -
+//! the value went with the tag - and what the share ends up carrying is read back
+//! through `GetResourceShares`.
 //!
 //! Exactly one of `resourceShareArn` and `resourceArn` may be named ("You must
 //! specify either resourceArn, or resourceShareArn, but not both"). `resourceArn`
@@ -251,6 +255,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             share.last_updated_time = now;
         }
 
-        Ok(UntagResourceOutput {})
+        // What the call detached, read off the removal it just made rather than echoed
+        // from the request: a key the share was not carrying was not deleted by this
+        // call. The entry carries the key alone, because the tag it named is gone.
+        Ok(UntagResourceOutput {
+            deleted_tags: removed.into_iter().map(ReportedTag::deleted).collect(),
+        })
     }
 }
