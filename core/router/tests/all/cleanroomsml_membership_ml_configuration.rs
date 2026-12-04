@@ -23,6 +23,13 @@
 //! names a destination at all (`MLOutputConfiguration$destination` is optional, its `roleArn`
 //! required), the Amazon S3 URI and the role the configuration carries, which membership of
 //! which collaboration it is assigned to, and the region the request is signed for.
+//!
+//! RULE on the refusal's WORDING: the sentence a not-found refusal of this service states its
+//! kind and identifier in belongs to the KIND that was looked for, and the ML-configuration
+//! kind — the one kind addressed by the membership that holds it rather than by an identifier
+//! of its own — is stated `ML Configuration not found for membership ID: <membershipIdentifier>.`
+//! by every call that resolves one, with the request's membership identifier filling the only
+//! variable slot.
 
 use std::sync::Arc;
 
@@ -415,6 +422,153 @@ async fn an_ml_configuration_is_one_per_membership_and_a_put_replaces_it() {
             "case {case:?}: a second delete has nothing to release, got {}: {:?}",
             again.status,
             again.body
+        );
+    }
+}
+
+/// The sentence a Clean Rooms ML refusal states for a membership that holds no ML
+/// configuration, as recorded for that kind: the fixed text `ML Configuration not found for
+/// membership ID: ` and the trailing `.`, with the membership identifier of the request's URI
+/// label (`GetMLConfiguration` / `DeleteMLConfiguration` bind
+/// `/memberships/{membershipIdentifier}/ml-configurations`) filling the only variable slot.
+/// `ResourceNotFoundException` models `message` and nothing else
+/// (`smithy_query(query="shape", shape="ResourceNotFoundException")`), so the sentence is the
+/// whole payload.
+fn ml_configuration_not_found_message(membership: &str) -> String {
+    format!("ML Configuration not found for membership ID: {membership}.")
+}
+
+/// Assert `answer` is the modelled `ResourceNotFoundException` (404) for a membership holding
+/// no ML configuration, worded as [`ml_configuration_not_found_message`].
+fn assert_ml_configuration_not_found(case: &str, answer: &Answer, membership: &str) {
+    assert_eq!(
+        (answer.status, answer.error_code().as_str()),
+        (404, "ResourceNotFoundException"),
+        "case {case:?}: expected 404 ResourceNotFoundException, got {} with {:?}",
+        answer.status,
+        answer.body
+    );
+    let expected = ml_configuration_not_found_message(membership);
+    assert_eq!(
+        answer.message(),
+        expected,
+        "case {case:?}: expected the refusal to read {expected:?}, got {:?}",
+        answer.message()
+    );
+}
+
+/// A call that resolves the ML configuration of a membership and finds none is refused with
+/// the sentence recorded for THAT KIND of resource, which names the identifier the request
+/// carried as a membership ID — not with the sentence another kind of this service is refused
+/// with.
+///
+/// The rows differ along what the rule generalises over: which operation resolves the
+/// configuration (the read and the delete each refuse on their own), why the membership holds
+/// none (never configured, configured and since released, released twice over, created at
+/// another region's endpoint, never created at all), which membership identifier the request
+/// carries, and which endpoint it reaches.
+#[tokio::test]
+async fn an_ml_configuration_not_found_is_worded_for_its_kind() {
+    let router = emulator();
+
+    // Configured here and released again, so the two refusals below are of a membership whose
+    // configuration is gone rather than one that never had any.
+    let (_, released) = collaboration_with_membership(&router, REGION, "released").await;
+    let assigned = put_configuration(
+        &router,
+        REGION,
+        &released,
+        output_location("CleanRoomsMLRole", Some("s3://released-output/")),
+    )
+    .await;
+    assert_eq!(
+        assigned.status, 200,
+        "expected PutMLConfiguration to assign a configuration to release, got {}: {:?}",
+        assigned.status, assigned.body
+    );
+    let first_delete = delete_configuration(&router, REGION, &released).await;
+    assert_eq!(
+        first_delete.status, 200,
+        "expected DeleteMLConfiguration to release the configuration, got {}: {:?}",
+        first_delete.status, first_delete.body
+    );
+
+    // A membership of ANOTHER region's endpoint: this endpoint holds no configuration for it.
+    let (_, elsewhere) =
+        collaboration_with_membership(&router, OTHER_REGION, "configured-elsewhere").await;
+    let assigned_elsewhere = put_configuration(
+        &router,
+        OTHER_REGION,
+        &elsewhere,
+        output_location("CleanRoomsMLRole", Some("s3://other-region-output/")),
+    )
+    .await;
+    assert_eq!(
+        assigned_elsewhere.status, 200,
+        "expected PutMLConfiguration to assign at {OTHER_REGION}, got {}: {:?}",
+        assigned_elsewhere.status, assigned_elsewhere.body
+    );
+
+    // A membership Clean Rooms never created: a `UUID` the model's pattern admits
+    // (`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`), so the request
+    // reaches the handler rather than the boundary validator.
+    let (_, never_configured) =
+        collaboration_with_membership(&router, REGION, "never-configured").await;
+    let never_created = "1f2e3d4c-5b6a-4987-8765-0123456789ab".to_string();
+
+    for (case, region, membership) in [
+        ("read-never-configured", REGION, never_configured.clone()),
+        ("read-after-release", REGION, released.clone()),
+        ("read-never-created", REGION, never_created.clone()),
+        ("read-at-another-endpoint", REGION, elsewhere.clone()),
+    ] {
+        let refused = get_configuration(&router, region, &membership).await;
+        assert_ml_configuration_not_found(case, &refused, &membership);
+    }
+
+    for (case, region, membership) in [
+        ("delete-never-configured", REGION, never_configured),
+        ("delete-twice-over", REGION, released),
+        ("delete-never-created", REGION, never_created),
+        ("delete-at-another-endpoint", REGION, elsewhere),
+    ] {
+        let refused = delete_configuration(&router, region, &membership).await;
+        assert_ml_configuration_not_found(case, &refused, &membership);
+    }
+}
+
+/// The sentence belongs to the KIND that was looked for, so another kind keeps its own: a
+/// membership Clean Rooms does not hold is stated `Membership <identifier> does not exist.`
+/// by the assignment that cannot resolve it, not as a missing ML configuration.
+#[tokio::test]
+async fn another_kinds_not_found_keeps_its_own_wording() {
+    let router = emulator();
+
+    for membership in [
+        "aaaaaaaa-1111-4222-8333-444444444444",
+        "bbbbbbbb-5555-4666-9777-888888888888",
+    ] {
+        let refused = put_configuration(
+            &router,
+            REGION,
+            membership,
+            output_location("CleanRoomsMLRole", Some("s3://no-such-membership/")),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.error_code().as_str()),
+            (400, "ValidationException"),
+            "membership {membership:?}: expected the assignment to be refused as invalid, got \
+             {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            format!("Membership {membership} does not exist."),
+            "membership {membership:?}: the membership kind keeps its own not-found wording, \
+             got {:?}",
+            refused.message()
         );
     }
 }

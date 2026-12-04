@@ -10,8 +10,10 @@
 //!
 //! The refusal's WORDING is part of that rule, and it belongs to the kind of resource the
 //! request addressed rather than to the service or to the operation: the
-//! configured-model-algorithm kind is reported `<kind>: <identifier> not found.`, and the
-//! kinds recorded with the other wording `<kind> <identifier> does not exist.`. The last
+//! configured-model-algorithm kind is reported `<kind>: <identifier> not found.`, the
+//! ML-configuration kind — the one kind addressed by the membership that holds it rather
+//! than by an identifier of its own — `<kind> not found for membership ID: <identifier>.`,
+//! and the kinds recorded with neither `<kind> <identifier> does not exist.`. The last
 //! two suites below pin that across the kinds this service resolves by identifier and
 //! across the operations that resolve them, with the algorithm kind as their anchor.
 //!
@@ -457,6 +459,10 @@ fn ml_arn(partition: &str, region: &str, account: &str, resource_path: &str) -> 
 /// words its refusal for the training-dataset kind, and a read of a sub-resource words it
 /// for the sub-resource's own kind.
 ///
+/// The ML-configuration kind is addressed by the membership that holds it rather than by an
+/// identifier of its own, and its sentence names that identifier as a membership ID:
+/// `<kind> not found for membership ID: <identifier>.`
+///
 /// The rows differ along what the rule generalises over: which kind is addressed, which
 /// operation addresses it (a read, a delete, a create that refers to another kind, a
 /// sub-resource read under a membership) and the shape of the identifier.
@@ -505,6 +511,10 @@ async fn the_not_found_refusal_words_the_kind_the_request_addressed() {
              1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9"
         ),
     );
+    // A second `UUID`, for the kind addressed by its membership alone: the ML configuration
+    // of a membership this endpoint holds none for
+    // (`GetMLConfigurationRequest$membershipIdentifier`, @length 36..36, same pattern).
+    let unconfigured_membership = "0f9e8d7c-6b5a-4493-8271-1a2b3c4d5e6f";
 
     let cases = vec![
         Refusal {
@@ -559,6 +569,22 @@ async fn the_not_found_refusal_words_the_kind_the_request_addressed() {
                 "trainingDatasetArn": dataset,
             })),
             expected: format!("Training Dataset {dataset} does not exist."),
+        },
+        Refusal {
+            case: "the ML configuration of a membership that holds none",
+            method: "GET",
+            uri: format!("/memberships/{unconfigured_membership}/ml-configurations"),
+            body: None,
+            expected: format!(
+                "ML Configuration not found for membership ID: {unconfigured_membership}."
+            ),
+        },
+        Refusal {
+            case: "the ML configuration a delete has nothing to release",
+            method: "DELETE",
+            uri: format!("/memberships/{membership}/ml-configurations"),
+            body: None,
+            expected: format!("ML Configuration not found for membership ID: {membership}."),
         },
         Refusal {
             case: "a configured model algorithm association read under a membership",
