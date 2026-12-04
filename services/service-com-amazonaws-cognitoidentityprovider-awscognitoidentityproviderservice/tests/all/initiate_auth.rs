@@ -545,10 +545,10 @@ async fn every_modeled_auth_flow_reaches_the_operation_unsigned() {
             expected: refused(400, "InvalidParameterException"),
         },
         Row {
-            case: "CUSTOM_AUTH, which needs Lambda triggers",
+            case: "CUSTOM_AUTH, a flow this app client does not enable",
             auth_flow: "CUSTOM_AUTH",
             auth_parameters: &password_parameters,
-            expected: refused(501, "NotImplemented"),
+            expected: refused(400, "InvalidParameterException"),
         },
         Row {
             case: "USER_AUTH, choice-based sign-in",

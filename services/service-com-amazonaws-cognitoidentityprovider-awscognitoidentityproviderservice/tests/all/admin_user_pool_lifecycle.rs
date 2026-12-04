@@ -1260,7 +1260,7 @@ async fn an_unmodelled_or_unimplemented_value_is_answered_by_its_own_refusal() {
 
     // A modelled auth flow this slice does not perform says so with a 501 rather
     // than answering a sign-in nothing performed.
-    for auth_flow in ["USER_PASSWORD_AUTH", "CUSTOM_AUTH", "USER_AUTH"] {
+    for auth_flow in ["USER_PASSWORD_AUTH", "USER_AUTH"] {
         let (status, payload) = call(
             &router,
             "AdminInitiateAuth",
@@ -1332,6 +1332,31 @@ async fn an_unmodelled_or_unimplemented_value_is_answered_by_its_own_refusal() {
              request missing the token, got {payload}"
         );
     }
+
+    // The custom flow IS performed too: an app client that does not enable it is answered
+    // by that flow's own refusal rather than by a 501, since the flow exists and this app
+    // client is not configured for it.
+    let (status, payload) = call(
+        &router,
+        "AdminInitiateAuth",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "ClientId": client_id,
+            "AuthFlow": "CUSTOM_AUTH",
+            "AuthParameters": { "USERNAME": "alice" },
+        }),
+    )
+    .await;
+    assert_eq!(
+        (status, error_code(&payload), payload["message"].as_str()),
+        (
+            400,
+            "InvalidParameterException",
+            Some("Auth flow not enabled for this client")
+        ),
+        "case \"CUSTOM_AUTH\": a flow this emulator performs answers its own refusal, got \
+         {payload}"
+    );
 
     // An app client the flow is not enabled for is refused, not signed in.
     let client = ok(

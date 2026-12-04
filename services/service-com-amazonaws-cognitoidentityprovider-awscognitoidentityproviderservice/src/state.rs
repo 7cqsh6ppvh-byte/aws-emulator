@@ -107,6 +107,9 @@ mod device_records;
 /// caller holds the stored password, and what the sign-in owes once it is
 /// proved.
 mod user_srp_auth;
+/// The CUSTOM authentication flow: the order the pool's own challenge functions
+/// run in, and what each answer moves.
+pub mod custom_auth;
 /// The Secure Remote Password exchange both of this service's SRP legs run: the
 /// group it runs over, its key schedule, and the claim it checks.
 mod srp;
@@ -147,6 +150,7 @@ pub use feature_plan::*;
 pub use attributes::*;
 pub use branding_validation::*;
 pub use challenge_dispatch::*;
+pub use custom_auth::*;
 pub use client_preconditions::*;
 pub use new_password_challenge::*;
 pub use risk_exceptions::*;
@@ -1701,6 +1705,16 @@ pub struct ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceS
     /// sign-in cannot grow it without limit. The ceiling and the eviction are at
     /// the growth site in `crate::state::user_srp_auth`.
     pub user_srp_exchanges: HashMap<String, UserSrpExchange>,
+    /// The custom-auth sign-ins in flight ([`CustomAuthExchange`]), keyed by the
+    /// `Session` token carrying each one's outstanding challenge: the challenge is
+    /// answerable exactly while that session lasts, so an exchange is held against
+    /// the session ([`Self::start_custom_auth_exchange`] drops the ones whose
+    /// session is gone).
+    ///
+    /// BOUNDED, like every store a caller can grow: that drop leaves at most one
+    /// entry per STORED session, so this map is held inside the sessions' own
+    /// ceiling `MAX_AUTH_SESSIONS`, which `start_session` evicts them down to.
+    pub custom_auth_exchanges: HashMap<String, CustomAuthExchange>,
     /// Every token this emulator issued, keyed by the token string, so a later
     /// operation can resolve a token back to the stored user.
     pub issued_tokens: HashMap<String, TokenRecord>,

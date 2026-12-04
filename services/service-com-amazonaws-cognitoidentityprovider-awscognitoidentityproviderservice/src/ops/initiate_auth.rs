@@ -8,7 +8,9 @@
 //! its password gets the `NEW_PASSWORD_REQUIRED` challenge with a persisted `Session`.
 //! `USER_SRP_AUTH` sends no password at all: it answers with the `PASSWORD_VERIFIER`
 //! challenge of one secure-remote-password exchange, which the challenge response
-//! proves the stored password through ([`crate::state::user_srp_auth`]).
+//! proves the stored password through ([`crate::state::user_srp_auth`]). `CUSTOM_AUTH`
+//! sends no credential either: the pool's own challenge functions decide, serve and judge
+//! everything the sign-in owes ([`crate::state::custom_auth`]).
 //! The app client's `ClientId` is what names the user pool, since this operation models
 //! no `UserPoolId`. The two admin flows are refused as the model documents, and every
 //! remaining `AuthFlow` answers 501 until it is implemented.
@@ -554,6 +556,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> InitiateAuth<Eng>
                 Ok(answer)
             }
             USER_SRP_AUTH => srp_sign_in(&state, &input.client_id, &auth_parameters, now),
+            // "`CUSTOM_AUTH` — Custom authentication with Lambda triggers"
+            // (`InitiateAuth.AuthFlow` in this service's model): this flow presents no
+            // credential at all, because the pool's own functions decide, serve and judge
+            // every challenge it owes — the one sequence both sign-in operations drive
+            // ([`crate::state::custom_auth`]).
+            CUSTOM_AUTH => {
+                custom_sign_in(
+                    &state,
+                    ctx,
+                    &input.client_id,
+                    &auth_parameters,
+                    client_metadata,
+                    caller,
+                    now,
+                )
+                .await
+            }
             REFRESH_TOKEN_AUTH | REFRESH_TOKEN => {
                 refresh_sign_in(
                     &state,
@@ -636,6 +655,10 @@ const USER_PASSWORD_AUTH: &str = "USER_PASSWORD_AUTH";
 /// `AuthFlowType`'s secure-remote-password flow, read from the one place this
 /// service names it ([`crate::state::USER_SRP_AUTH_FLOW`]).
 const USER_SRP_AUTH: &str = crate::state::USER_SRP_AUTH_FLOW;
+
+/// `AuthFlowType`'s custom flow, read from the one place this service names it
+/// ([`crate::state::CUSTOM_AUTH_FLOW`]).
+const CUSTOM_AUTH: &str = crate::state::CUSTOM_AUTH_FLOW;
 
 /// `AuthFlowType`'s refresh-token flow, and the alias the same enum carries for it.
 const REFRESH_TOKEN_AUTH: &str = "REFRESH_TOKEN_AUTH";
@@ -1126,6 +1149,168 @@ fn decide_password_sign_in(
     ))
 }
 
+/// `AuthFlow=CUSTOM_AUTH`: "Custom authentication with Lambda triggers"
+/// (`InitiateAuth.AuthFlow` in this service's model), whose one required `AuthParameter` is
+/// the `USERNAME` the sign-in is for.
+///
+/// This call presents no credential of the user at all: what the sign-in owes is decided by
+/// the pool's own define function, served by its create function and judged — once a
+/// response answers it — by its verify function, which is the one sequence both sign-in
+/// operations drive ([`crate::state::custom_auth::start_custom_auth`]). The app client the
+/// request names is what resolves the pool, and the stored user's own state refuses a user
+/// that may not sign in whatever flow it was asked for.
+async fn custom_sign_in(
+    store: &Store,
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    client_id: &str,
+    auth_parameters: &::std::collections::HashMap<String, String>,
+    client_metadata: Option<&::std::collections::HashMap<String, String>>,
+    caller: crate::state::lambda_triggers::Caller<'_>,
+    now: ::std::time::SystemTime,
+) -> Result<InitiateAuthOutput, InitiateAuthError> {
+    let username = auth_parameters
+        .get("USERNAME")
+        .ok_or_else(|| missing_auth_parameter("USERNAME"))?
+        .clone();
+
+    // The pool, the app client and the stored user are read under ONE lock, which this
+    // block RELEASES before any function of the sequence is invoked.
+    let (user_pool_id, presented) = {
+        let guard = &*store.lock();
+        let pool = guard
+            .pool_of_client(client_id)
+            .ok_or_else(|| client_not_found(client_id))?;
+        let client = pool
+            .clients
+            .get(client_id)
+            .ok_or_else(|| client_not_found(client_id))?;
+        if !client.allows_custom_auth() {
+            return Err(invalid_parameter(
+                crate::state::auth_flow_not_enabled_message(CUSTOM_AUTH),
+            ));
+        }
+        // A CONFIDENTIAL app client authenticates its caller by the secret it holds
+        // ([`SECRET_HASH`]), over the username this sign-in names plus the app client —
+        // asked before the pool is searched for that username, so a caller that does not
+        // hold the secret invokes nothing and learns nothing about the user it named.
+        if let Some(defect) = client
+            .secret_hash_defect(&username, auth_parameters.get(SECRET_HASH).map(String::as_str))
+        {
+            return Err(not_authorized(&defect.message(client_id)));
+        }
+        let user_pool_id = pool.id.clone();
+        match pool.user(&username) {
+            Some(user) => {
+                // The stored user's own state is read FIRST, as every other flow of this
+                // operation reads it ([`refuse_unusable_user`]).
+                refuse_unusable_user(user)?;
+                (user_pool_id, user.username.clone())
+            }
+            // A challenge of this flow is served to, and answered for, a STORED user: the
+            // create function's challenge is kept against that user's session and the
+            // tokens a completed sequence mints are that user's. So a name the pool holds
+            // nobody under is refused here, before any function of the pool is invoked, and
+            // which refusal it earns is the app client's own setting:
+            // `PreventUserExistenceErrors=ENABLED` "suppresses messages that might
+            // indicate a valid user exists", so the attempt is answered as the wrong
+            // credential every refused sign-in of such a client earns, while `LEGACY`
+            // answers `UserNotFoundException`.
+            None if client.hides_user_existence() => return Err(incorrect_credentials()),
+            None => return Err(user_not_found()),
+        }
+    };
+
+    // This request asked for a sign-in of a user the pool holds, so the attempt has reached
+    // the pre-authentication stage: the trigger there "can evaluate and modify user sign-in
+    // events" (`LambdaConfigType$PreAuthentication`), so nothing of the custom sequence
+    // happens until the function the pool names has allowed it — exactly as the password
+    // flow of this operation waits for it.
+    crate::state::lambda_triggers::fire_pre_authentication(
+        ctx,
+        store,
+        &user_pool_id,
+        &presented,
+        caller,
+        client_metadata,
+    )
+    .await
+    .map_err(trigger_failed)?;
+
+    match crate::state::custom_auth::start_custom_auth(
+        ctx,
+        store,
+        &user_pool_id,
+        client_id,
+        &presented,
+        caller,
+        client_metadata,
+        now,
+    )
+    .await
+    .map_err(custom_auth_refused)?
+    {
+        crate::state::CustomAuthStage::Challenge {
+            challenge_name,
+            challenge_parameters,
+            session,
+        } => Ok(InitiateAuthOutput {
+            challenge_name: Some(challenge_name),
+            session,
+            challenge_parameters: Some(challenge_parameters),
+            authentication_result: None,
+            available_challenges: None,
+        }),
+        // The pool's own function completed the sign-in, so the stages a completed sign-in
+        // reaches are reached here exactly as the password flow reaches them: the
+        // post-authentication trigger "can take custom actions after a user signs in"
+        // (`LambdaConfigType$PostAuthentication` in this service's model) and gates what
+        // this call answers, and the pre-token-generation trigger gates the tokens it mints.
+        crate::state::CustomAuthStage::Completed { username } => {
+            crate::state::lambda_triggers::fire_post_authentication(
+                ctx,
+                store,
+                &user_pool_id,
+                &username,
+                auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                caller,
+                client_metadata,
+            )
+            .await
+            .map_err(trigger_failed)?;
+            let overrides = crate::state::lambda_triggers::fire_pre_token_generation(
+                ctx,
+                store,
+                &user_pool_id,
+                &username,
+                crate::state::lambda_triggers::TokenGeneration::Authentication,
+                caller,
+                client_metadata,
+            )
+            .await
+            .map_err(trigger_failed)?;
+            let state = &mut *store.lock();
+            let mut authentication_result = state
+                .issue_tokens(
+                    &user_pool_id,
+                    client_id,
+                    &username,
+                    now,
+                    ctx.credential_store(),
+                    &overrides,
+                )
+                .ok_or_else(internal_error)?;
+            authentication_result.new_device_metadata = state.track_sign_in_device(
+                &user_pool_id,
+                &username,
+                auth_parameters.get(DEVICE_KEY).map(String::as_str),
+                &crate::state::DeviceOrigin::of(ctx.parts()),
+                now,
+            );
+            Ok(authenticated(authentication_result))
+        }
+    }
+}
+
 /// `AuthFlow=USER_SRP_AUTH`: "Username-password authentication with the Secure
 /// Remote Password (SRP) protocol" (`InitiateAuth.AuthFlow` in this service's model),
 /// whose `AuthParameters` are `USERNAME` and `SRP_A`.
@@ -1594,6 +1779,33 @@ fn user_not_found() -> InitiateAuthError {
 /// absent user gets when the client hides user existence.
 fn incorrect_credentials() -> InitiateAuthError {
     not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+}
+
+/// The refusal a step of the custom sequence earns, as that sequence decided it
+/// ([`crate::state::CustomAuthRefusal`]): the modelled error of THIS operation for each.
+///
+/// A define function that FAILED the authentication refused the credential the sign-in
+/// presented, which is the refusal every credential of this service earns
+/// ([`incorrect_credentials`]). A pool that configures no function for a stage the flow
+/// reached cannot serve the flow, which is its CONFIGURATION rather than the request:
+/// `InvalidUserPoolConfigurationException` is "thrown when the user pool configuration is
+/// not valid" (this service's model).
+fn custom_auth_refused(refusal: crate::state::CustomAuthRefusal) -> InitiateAuthError {
+    match refusal {
+        crate::state::CustomAuthRefusal::FailedAuthentication
+        | crate::state::CustomAuthRefusal::LegsExhausted
+        | crate::state::CustomAuthRefusal::AbsentUser => incorrect_credentials(),
+        crate::state::CustomAuthRefusal::TriggerNotConfigured(trigger) => {
+            InitiateAuthErrorModeled::InvalidUserPoolConfigurationException(
+                InvalidUserPoolConfigurationException {
+                    message: Some(crate::state::trigger_not_configured_message(trigger)),
+                },
+            )
+            .into()
+        }
+        crate::state::CustomAuthRefusal::Trigger(failure) => trigger_failed(failure),
+        crate::state::CustomAuthRefusal::Unresolved => internal_error(),
+    }
 }
 
 /// The refusal a presented `REFRESH_TOKEN` earns, as the store's shared reading of a

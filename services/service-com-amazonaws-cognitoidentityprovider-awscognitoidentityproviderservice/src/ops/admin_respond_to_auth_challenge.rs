@@ -33,6 +33,11 @@
 //! the `SECRET_BLOCK` it served rather than a `Session`, so its response names the
 //! exchange it answers by echoing that block and presents no session token.
 //!
+//! A `CUSTOM_CHALLENGE` response is judged by the POOL rather than by this service: the
+//! answer it carries is handed to the pool's verify function, and what the sign-in owes
+//! after it is whatever the pool's define function then decides — the next challenge, the
+//! tokens, or a refused sign-in ([`crate::state::custom_auth`]).
+//!
 //! Answering the challenge is what TERMINATES the sign-in attempt it belongs to, so this
 //! call is also the OBSERVATION of that attempt's outcome, published into the pool's
 //! `AWS/Cognito` sign-in series ([`crate::state::auth_metrics`]).
@@ -709,6 +714,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 }
             }
 
+            // A challenge the POOL's own functions served is judged by them and by
+            // nothing here: "the parameters of the challenge are determined by your
+            // Lambda function" (`ChallengeName` in this service's model), so whichever
+            // challenge such a session is waiting on, the response only has to CARRY an
+            // answer — under the `ANSWER` entry every answered challenge of this service
+            // carries its answer in — and the pool's verify function reads it. Asked
+            // before the challenges this service judges itself, because a session holding
+            // a custom exchange is one no stored credential of this service can answer.
+            // The sequence runs with the state lock released, so the leg leaves the block
+            // with what it needs to drive it ([`crate::state::custom_auth`]).
+            if guard.custom_auth_exchange(&session_token).is_some() {
+                let answer = responses
+                    .get(crate::state::ANSWER_RESPONSE)
+                    .ok_or_else(|| missing_parameter(crate::state::ANSWER_RESPONSE))?
+                    .clone();
+                // The user the session names may have been disabled, reset or deleted
+                // since the challenge was started, so the sign-in is refused on the
+                // stored user's own state before the answer reaches any function.
+                usable_session_user(guard, &session)?;
+                break 'answered Answered::Custom {
+                    session_token: session_token.clone(),
+                    session: Box::new(session),
+                    answer,
+                };
+            }
+
             // Which challenge the session is waiting on decides what ANSWERS it.
             // A second factor is answered by presenting the code that factor is
             // read off or delivered as, the choice between several factors by
@@ -943,12 +974,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             }
         };
 
+        // A CUSTOM challenge's answer is judged by the pool's own functions, which are
+        // invoked with the state lock RELEASED — so the leg the block left outstanding is
+        // driven here, and what the sequence decided is where the response leaves the
+        // sign-in: complete, refused by the pool's own define function, or waiting on the
+        // next challenge that function named
+        // ([`crate::state::custom_auth::answer_custom_challenge`]).
+        let answered = match answered {
+            Answered::Custom {
+                session_token,
+                session,
+                answer,
+            } => {
+                match crate::state::custom_auth::answer_custom_challenge(
+                    ctx,
+                    &state,
+                    &session_token,
+                    &session,
+                    &answer,
+                    // An `Admin*` operation is authorized by IAM credentials rather than
+                    // by an app client, so the event names no caller client id.
+                    crate::state::lambda_triggers::Caller::of(ctx.parts(), None),
+                    input.client_metadata.as_ref(),
+                )
+                .await
+                .map_err(custom_auth_refused)?
+                {
+                    crate::state::CustomAuthStage::Completed { username } => {
+                        Answered::Completed {
+                            username,
+                            generation:
+                                crate::state::lambda_triggers::TokenGeneration::Authentication,
+                            // A custom challenge is answered by the user, not by a device.
+                            device_key: None,
+                        }
+                    }
+                    crate::state::CustomAuthStage::Challenge {
+                        challenge_name,
+                        challenge_parameters,
+                        session,
+                    } => Answered::Next {
+                        output: Box::new(AdminRespondToAuthChallengeOutput {
+                            challenge_name: Some(challenge_name),
+                            session,
+                            challenge_parameters: Some(challenge_parameters),
+                            authentication_result: None,
+                            available_challenges: None,
+                        }),
+                        // A custom challenge delivers no one-time password of its own:
+                        // what it asks for is whatever the pool's create function served.
+                        delivered: None,
+                    },
+                }
+            }
+            answered => answered,
+        };
+
         let (username, generation, device_key) = match answered {
             Answered::Completed {
                 username,
                 generation,
                 device_key,
             } => (username, generation, device_key),
+            // Driven above, so no leg of a custom challenge is outstanding here.
+            Answered::Custom { .. } => return Err(internal_error()),
             Answered::Next { output, delivered } => {
                 // Whatever this pool's `LambdaConfig` puts over the message the one-time
                 // password of the challenge this answer STARTED travels in is fired here,
@@ -1081,6 +1170,15 @@ enum Answered {
     Next {
         output: Box<AdminRespondToAuthChallengeOutput>,
         delivered: Option<(String, String, String)>,
+    },
+    /// The response answered a CUSTOM challenge, whose answer the pool's own functions
+    /// judge: nothing about it is decided under the state lock, so the leg leaves the
+    /// locked block carrying the session it answers and the answer it carried, and the
+    /// sequence that judges it runs with the lock released.
+    Custom {
+        session_token: String,
+        session: Box<crate::state::AuthSession>,
+        answer: String,
     },
 }
 
@@ -1245,6 +1343,38 @@ fn trigger_failed(
             )
             .into()
         }
+    }
+}
+
+/// The refusal a step of the custom-challenge sequence earns, as that sequence decided it
+/// ([`crate::state::CustomAuthRefusal`]): the modelled error of THIS operation for each.
+///
+/// A define function that FAILED the authentication refused the credential the sign-in
+/// presented, which is the refusal every credential of this service earns
+/// ([`crate::state::INCORRECT_CREDENTIALS_MESSAGE`]) — the sign-in did not happen and
+/// nothing says why. A pool that configures no function for a stage the flow reached cannot
+/// serve the flow, which is its CONFIGURATION rather than the request:
+/// `InvalidUserPoolConfigurationException` is "thrown when the user pool configuration is
+/// not valid" (this service's model).
+fn custom_auth_refused(
+    refusal: crate::state::CustomAuthRefusal,
+) -> AdminRespondToAuthChallengeError {
+    match refusal {
+        crate::state::CustomAuthRefusal::FailedAuthentication
+        | crate::state::CustomAuthRefusal::LegsExhausted
+        | crate::state::CustomAuthRefusal::AbsentUser => {
+            not_authorized(crate::state::INCORRECT_CREDENTIALS_MESSAGE)
+        }
+        crate::state::CustomAuthRefusal::TriggerNotConfigured(trigger) => {
+            AdminRespondToAuthChallengeErrorModeled::InvalidUserPoolConfigurationException(
+                InvalidUserPoolConfigurationException {
+                    message: Some(crate::state::trigger_not_configured_message(trigger)),
+                },
+            )
+            .into()
+        }
+        crate::state::CustomAuthRefusal::Trigger(failure) => trigger_failed(failure),
+        crate::state::CustomAuthRefusal::Unresolved => internal_error(),
     }
 }
 

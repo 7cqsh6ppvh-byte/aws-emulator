@@ -59,6 +59,10 @@ use ::serde_json::{Map, Value};
 
 use super::{User, UserPool};
 
+/// The three triggers of the custom authentication challenge sequence, which decide, serve
+/// and judge the challenges a custom sign-in owes.
+pub mod custom_auth_challenge;
+
 /// The custom EMAIL sender trigger's own identity, whose configured function every email
 /// message of a pool that configures one is routed to instead of being mailed.
 pub mod custom_email;

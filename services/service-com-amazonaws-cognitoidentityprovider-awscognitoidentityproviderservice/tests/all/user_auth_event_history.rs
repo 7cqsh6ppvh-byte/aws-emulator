@@ -1519,8 +1519,10 @@ async fn a_flow_this_emulator_does_not_serve_logs_no_event() {
         let fixture = given_pool(&router, Some(ENFORCED)).await;
         let mut body = json!({
             "ClientId": fixture.client_id,
-            // A modelled `AuthFlowType` member this emulator has not implemented.
-            "AuthFlow": "CUSTOM_AUTH",
+            // A modelled `AuthFlowType` member neither surface has implemented: the
+            // choice-based entry point, asked for without naming a challenge either
+            // surface serves.
+            "AuthFlow": "USER_AUTH",
             "AuthParameters": { "USERNAME": USERNAME },
         });
         if signed {
