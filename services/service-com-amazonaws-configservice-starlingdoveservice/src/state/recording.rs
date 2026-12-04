@@ -55,12 +55,16 @@ pub const SQS_QUEUE_RESOURCE_TYPE: &str = "AWS::SQS::Queue";
 /// group names, so a recording group of `allSupported` records exactly these — less the
 /// GLOBAL types, which such a group covers only when it asks for them
 /// ([`super::observed_iam::is_global_resource_type`]).
-pub const OBSERVABLE_RESOURCE_TYPES: [&str; 5] = [
+pub const OBSERVABLE_RESOURCE_TYPES: [&str; 9] = [
     S3_BUCKET_RESOURCE_TYPE,
     SQS_QUEUE_RESOURCE_TYPE,
     super::observed_ec2::EC2_INSTANCE_RESOURCE_TYPE,
     super::observed_iam::IAM_ROLE_RESOURCE_TYPE,
     super::observed_iam::IAM_POLICY_RESOURCE_TYPE,
+    super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE,
+    super::observed_lightsail::LIGHTSAIL_BUCKET_RESOURCE_TYPE,
+    super::observed_lightsail::LIGHTSAIL_DISK_RESOURCE_TYPE,
+    super::observed_lightsail::LIGHTSAIL_CERTIFICATE_RESOURCE_TYPE,
 ];
 
 /// The queue attributes a configuration item records as an Amazon SQS queue's
@@ -1080,6 +1084,42 @@ async fn observed_resources(
                 super::observed_iam::observed_iam_policies(callback, region, now, only).await
             {
                 observed.push((resource_type, policies));
+            }
+        }
+        if resource_type == super::observed_lightsail::LIGHTSAIL_STATIC_IP_RESOURCE_TYPE {
+            if let Some(static_ips) =
+                super::observed_lightsail::observed_lightsail_static_ips(
+                    callback, region, now, only,
+                )
+                .await
+            {
+                observed.push((resource_type, static_ips));
+            }
+        }
+        if resource_type == super::observed_lightsail::LIGHTSAIL_BUCKET_RESOURCE_TYPE {
+            if let Some(buckets) =
+                super::observed_lightsail::observed_lightsail_buckets(callback, region, now, only)
+                    .await
+            {
+                observed.push((resource_type, buckets));
+            }
+        }
+        if resource_type == super::observed_lightsail::LIGHTSAIL_DISK_RESOURCE_TYPE {
+            if let Some(disks) =
+                super::observed_lightsail::observed_lightsail_disks(callback, region, now, only)
+                    .await
+            {
+                observed.push((resource_type, disks));
+            }
+        }
+        if resource_type == super::observed_lightsail::LIGHTSAIL_CERTIFICATE_RESOURCE_TYPE {
+            if let Some(certificates) =
+                super::observed_lightsail::observed_lightsail_certificates(
+                    callback, region, now, only,
+                )
+                .await
+            {
+                observed.push((resource_type, certificates));
             }
         }
     }

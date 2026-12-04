@@ -2703,6 +2703,12 @@ pub use observed_iam::*;
 pub mod observed_ec2;
 pub use observed_ec2::*;
 
+// What a pass OBSERVES in Amazon Lightsail — this account's static IPs, buckets, disks and
+// certificates — lives in `state/observed_lightsail.rs`, re-exported here for the same
+// reason.
+pub mod observed_lightsail;
+pub use observed_lightsail::*;
+
 // What a pass OBSERVES in AWS CloudTrail — this account's trails, and whether each is
 // logging — lives in `state/observed_cloudtrail.rs`, re-exported here for the same reason.
 pub mod observed_cloudtrail;

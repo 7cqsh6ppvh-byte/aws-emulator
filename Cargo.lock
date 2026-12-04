@@ -2184,6 +2184,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "aws-sdk-lightsail"
+version = "1.141.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7b121a3085aaf963c552e781732d519f97aae03afdfa09ed5a5aab5de79b7ef"
+dependencies = [
+ "arc-swap",
+ "aws-credential-types",
+ "aws-runtime",
+ "aws-smithy-async",
+ "aws-smithy-http",
+ "aws-smithy-json 0.65.1",
+ "aws-smithy-observability",
+ "aws-smithy-runtime",
+ "aws-smithy-runtime-api",
+ "aws-smithy-schema 1.2.0",
+ "aws-smithy-types",
+ "aws-types",
+ "fastrand",
+ "regex-lite",
+ "tracing",
+]
+
+[[package]]
 name = "aws-sdk-mediatailor"
 version = "1.143.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -14198,6 +14221,7 @@ dependencies = [
  "aws-sdk-eventbridge",
  "aws-sdk-iam",
  "aws-sdk-lambda",
+ "aws-sdk-lightsail",
  "aws-sdk-s3",
  "aws-sdk-sns",
  "aws-sdk-sqs",
@@ -14221,6 +14245,7 @@ dependencies = [
  "service-com-amazonaws-eventbridge-awsevents",
  "service-com-amazonaws-iam-awsidentitymanagementv20100508",
  "service-com-amazonaws-lambda-awsgirapiservice",
+ "service-com-amazonaws-lightsail-lightsail-20161128",
  "service-com-amazonaws-s3-amazons3",
  "service-com-amazonaws-sns-amazonsimplenotificationservice",
  "service-com-amazonaws-sqs-amazonsqs",

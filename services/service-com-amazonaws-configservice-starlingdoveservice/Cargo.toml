@@ -47,6 +47,11 @@ aws-sdk-sns = { version = "1", default-features = false }
 # EC2's own API (`state::observed_ec2`), the way it observes every other resource type it
 # records.
 aws-sdk-ec2 = { version = "1", default-features = false }
+# The AWS SDK for Amazon Lightsail, driven over the same callback: a running configuration
+# recorder observes this account's Lightsail static IPs, buckets, disks and certificates
+# through Lightsail's own API (`state::observed_lightsail`), the way it observes every other
+# resource type it records.
+aws-sdk-lightsail = { version = "1", default-features = false }
 # The AWS SDK for IAM, driven over the same in-process callback: a running configuration
 # recorder observes this account's IAM roles through IAM's own API, and an account-wide
 # managed rule reads the account's password policy from it (`state::observed_iam`), so
@@ -148,7 +153,12 @@ service-com-amazonaws-ec2-amazonec2 = { workspace = true }
 # Lambda is mounted beside Config where the suite is about a Custom Lambda rule: Config
 # INVOKES the function the rule names and the function's own run delivers the verdict back
 # with `PutEvaluations`, so without Lambda mounted there is no evaluator to invoke.
-service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }# `zip`: a function's deployment package — the .zip archive that suite writes in memory —
+service-com-amazonaws-lambda-awsgirapiservice = { workspace = true }
+# Lightsail is mounted beside Config where the suite is about the Lightsail resources a
+# recorder discovers: the recorder reads them from Lightsail's own API, so without Lightsail
+# mounted there is nothing to discover.
+service-com-amazonaws-lightsail-lightsail-20161128 = { workspace = true }
+# `zip`: a function's deployment package — the .zip archive that suite writes in memory —
 # is uploaded the way a caller uploads one.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # `base64`: a deployment package travels as base64 in `CreateFunction`'s `Code.ZipFile`.
