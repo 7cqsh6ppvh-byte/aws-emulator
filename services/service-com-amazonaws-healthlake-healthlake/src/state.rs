@@ -381,6 +381,18 @@ pub fn transformation_profile_not_found_message(profile_id: &str) -> String {
 /// its refused rows so the emulator's answer for it is pinned, not quietly assumed.
 pub const REPORTED_SOURCE_FORMATS: &[&str] = &["CSV", "HL7V2", "CCDA"];
 
+/// The `ValidationLevel` value set this service's refusal of a value outside the enum
+/// REPORTS, in the order it lists them.
+///
+/// Exactly the values the on-disk model snapshot declares
+/// (`smithy_query(query="shape",shape="ValidationLevel")` -> `values: [strict,
+/// structure-only, minimal]`), listed in the order the SERVICE lists them, which is
+/// neither the snapshot's declaration order nor alphabetical and so cannot be derived
+/// from the model. As with [`REPORTED_SOURCE_FORMATS`], only the SENTENCE is this
+/// service's: the constraint enforced is the model's, walked by the framework, and
+/// every value named here is one that enum admits.
+pub const REPORTED_VALIDATION_LEVELS: &[&str] = &["minimal", "structure-only", "strict"];
+
 /// The ONE mapping file a profile whose source data format is comma-separated values
 /// carries: the mapping config the transform reads its table, its primary key and its
 /// field rules out of ([`profile_transform`]).

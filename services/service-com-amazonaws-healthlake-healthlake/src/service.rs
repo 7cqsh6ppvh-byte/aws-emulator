@@ -80,9 +80,10 @@
 //! data-transformation endpoint carries that same sentence under. Any request
 //! the model accepts is handed straight to the generated operation. The rules enforced
 //! are therefore exactly the model's — nothing about a constraint is restated here —
-//! with two reconciliations the recorded wire requires, each in ONE place: the
-//! `SourceFormat` clause names the value set the service's own refusal REPORTS, which
-//! the snapshot's enum lags ([`reported_violations`]), and a member whose `@pattern`
+//! with two reconciliations the recorded wire requires, each in ONE place: an enum
+//! clause names the value set the service's own refusal REPORTS, which the snapshot's
+//! enum either lags or orders differently ([`reported_violations`]), and a member
+//! whose `@pattern`
 //! requires an ARN that was handed a value which is not an ARN at all is answered by
 //! the ARN parser rather than by the member's pattern ([`arn_syntax_message`]).
 //!
@@ -144,10 +145,24 @@ fn refused_for(violations: &[Violation]) -> Refused {
     }
 }
 
-/// The member path of a `SourceFormat` member, as a violation path spells a member
-/// name (lowerCamel; the member is spelled the same in every input of this service
-/// that carries it).
-const SOURCE_FORMAT_PATH: &str = "sourceFormat";
+/// The enums whose clause this service words from its OWN value set, each paired with
+/// the value set the on-disk model snapshot declares for it.
+///
+/// The snapshot's set is what IDENTIFIES the enum a violation is about: the framework's
+/// walk states the set the model declares, so an enum is recognised by the values it
+/// admits rather than by the member carrying it — which is what covers every member
+/// targeting it, at whatever depth in the request that member sits, with no member list
+/// restated here.
+const RECONCILED_ENUM_VALUE_SETS: &[(&[&str], &[&str])] = &[
+    (
+        crate::ops::types::SOURCE_FORMAT_VALUES,
+        crate::state::REPORTED_SOURCE_FORMATS,
+    ),
+    (
+        crate::ops::types::VALIDATION_LEVEL_VALUES,
+        crate::state::REPORTED_VALIDATION_LEVELS,
+    ),
+];
 
 /// The prefix an ARN starts with — and the prefix the `@pattern` of a member that
 /// requires an ARN starts with, which is how such a member is recognised.
@@ -213,8 +228,8 @@ pub(crate) fn validation_envelope(violations: &[Violation]) -> String {
 
 /// One violation as this service states it.
 ///
-/// Three classes state the member and the requirement ALONE, with no echo of what
-/// the caller sent:
+/// Four classes state the member and the requirement ALONE, with no value rendered
+/// between them:
 ///
 /// * a value outside an enumerated type's value set — an unknown enum name never
 ///   becomes a value of the modelled type, so there is no value for the refusal to
@@ -222,32 +237,28 @@ pub(crate) fn validation_envelope(violations: &[Violation]) -> String {
 /// * a value outside a member's `@pattern` — the value is the thing the pattern
 ///   rejected, and what the caller needs is the pattern, stated as the member
 ///   declares it but WITHOUT the `^`/`$` anchors, which say where the pattern is
-///   applied rather than what it admits; and
+///   applied rather than what it admits;
 /// * a value outside a member's `@length` — whichever bound it broke, and whether the
 ///   member holds a scalar, a collection or an element nested inside one: what the
 ///   caller needs is the member and the bound, which is all this service's refusals
 ///   state. Every length clause reads the same way as a result, so the member's KIND
-///   cannot change the sentence.
+///   cannot change the sentence; and
+/// * a member the shape requires that the request left out — the request carried no
+///   value at that member at all, so the clause names no value in its place.
 ///
-/// Every other class (range, uniqueness, absence) keeps the framework's own clause.
+/// Every other class (range, uniqueness) keeps the framework's own clause.
 fn clause_for(violation: &Violation) -> String {
     match &violation.kind {
-        ViolationKind::EnumValue(allowed) => format!(
-            "Value at '{}' failed to satisfy constraint: Member must satisfy enum value set: [{}]",
-            violation.path,
-            allowed.join(", ")
-        ),
         ViolationKind::Pattern(pattern) => format!(
             "Value at '{}' failed to satisfy constraint: Member must satisfy regular expression \
              pattern: {}",
             violation.path,
             unanchored(pattern)
         ),
-        ViolationKind::MinLength(_) | ViolationKind::MaxLength(_) => format!(
-            "Value at '{}' failed to satisfy constraint: {}",
-            violation.path,
-            length_requirement(&violation.kind)
-        ),
+        ViolationKind::EnumValue(_)
+        | ViolationKind::MinLength(_)
+        | ViolationKind::MaxLength(_)
+        | ViolationKind::MissingRequiredMember => member_and_requirement(violation),
         // `ViolationKind` is `#[non_exhaustive]`: anything else — including a
         // class added later — keeps the framework's wording rather than being
         // dropped or reworded on no evidence.
@@ -255,22 +266,21 @@ fn clause_for(violation: &Violation) -> String {
     }
 }
 
-/// The requirement a `@length` violation states, or `""` for a violation of any
-/// other class.
+/// `violation` as the member it is about and the requirement it broke, with nothing
+/// rendered between them.
 ///
-/// The bound is the one the framework recorded on the violation, worded as the
-/// framework words it, so the clause this file states for a length violation and the
-/// clause the framework states for every other class cannot drift apart.
-fn length_requirement(kind: &ViolationKind) -> String {
-    match kind {
-        ViolationKind::MinLength(min) => {
-            format!("Member must have length greater than or equal to {min}")
-        }
-        ViolationKind::MaxLength(max) => {
-            format!("Member must have length less than or equal to {max}")
-        }
-        _ => String::new(),
+/// The sentence is the FRAMEWORK's — the rendering it already uses for a clause that
+/// shows no value — fed the bound, the value set or the requirement the framework
+/// itself recorded on the violation, so the clause this file states and the clause the
+/// framework states for every other class cannot drift apart.
+fn member_and_requirement(violation: &Violation) -> String {
+    Violation {
+        path: violation.path.clone(),
+        kind: violation.kind.clone(),
+        value: None,
+        sensitive: true,
     }
+    .message()
 }
 
 /// `pattern` without the `^` and `$` a Smithy `@pattern` anchors it with.
@@ -287,24 +297,21 @@ fn unanchored(pattern: &str) -> &str {
     }
 }
 
-/// `violations` with the `SourceFormat` enum clause stating the value set this
-/// service REPORTS ([`crate::state::REPORTED_SOURCE_FORMATS`]).
+/// `violations` with every enum clause stating the value set this service REPORTS for
+/// that enum ([`RECONCILED_ENUM_VALUE_SETS`]).
 ///
-/// The on-disk model snapshot's `SourceFormat` enum lags the service, so the clause
-/// the framework words from the snapshot names fewer formats than the service's own
-/// refusal does, and a caller correcting its request from the refusal would not learn
-/// what to send. Only the SENTENCE is reconciled: the constraint enforced is still
-/// the model's, walked by the framework.
+/// The on-disk model snapshot states an enum's value set as it declares it, which is
+/// not always the set, or the order, the service's own refusal names — and the refusal
+/// is what a caller reads to correct its request, so it names the set the service
+/// reports. Only the SENTENCE is reconciled: the constraint enforced is still the
+/// model's, walked by the framework.
 fn reported_violations(violations: Vec<Violation>) -> Vec<Violation> {
     violations
         .into_iter()
         .map(|mut violation| {
-            if is_source_format_enum(&violation) {
+            if let Some(reported) = reported_value_set(&violation.kind) {
                 violation.kind = ViolationKind::EnumValue(
-                    crate::state::REPORTED_SOURCE_FORMATS
-                        .iter()
-                        .map(|value| (*value).to_string())
-                        .collect(),
+                    reported.iter().map(|value| (*value).to_string()).collect(),
                 );
             }
             violation
@@ -312,10 +319,29 @@ fn reported_violations(violations: Vec<Violation>) -> Vec<Violation> {
         .collect()
 }
 
-/// Whether `violation` is a value outside the `SourceFormat` member's enum.
-fn is_source_format_enum(violation: &Violation) -> bool {
-    violation.path == SOURCE_FORMAT_PATH
-        && matches!(violation.kind, ViolationKind::EnumValue(_))
+/// The value set this service REPORTS for the enum a violation of `kind` is about, or
+/// `None` when `kind` is not an enum violation or is one of an enum whose set the
+/// service reports exactly as the model declares it.
+fn reported_value_set(kind: &ViolationKind) -> Option<&'static [&'static str]> {
+    let ViolationKind::EnumValue(declared) = kind else {
+        return None;
+    };
+    RECONCILED_ENUM_VALUE_SETS
+        .iter()
+        .find(|(modelled, _)| same_values(declared, modelled))
+        .map(|(_, reported)| *reported)
+}
+
+/// Whether `stated` and `modelled` admit the same values, in any order.
+///
+/// What tells one enum from another is the set of values it admits, not the order a
+/// clause lists them in — the order is one of the things a reported set changes.
+fn same_values(stated: &[String], modelled: &[&str]) -> bool {
+    let mut stated: Vec<&str> = stated.iter().map(String::as_str).collect();
+    stated.sort_unstable();
+    let mut modelled: Vec<&str> = modelled.to_vec();
+    modelled.sort_unstable();
+    stated == modelled
 }
 
 /// The message this service answers a value outside `allowed` at the member
