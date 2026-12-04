@@ -63,7 +63,7 @@ const USER_ID: &str = "AIDAEXAMPLESOCKETUSER";
 const USER_KEY_ID: &str = "AKIAEXAMPLESOCKETKEY";
 const ROLE_NAME: &str = "socket-role";
 const SESSION_NAME: &str = "socket-session";
-const SESSION_KEY_ID: &str = "ASIAEXAMPLESOCKETKEY";
+pub(crate) const SESSION_KEY_ID: &str = "ASIAEXAMPLESOCKETKEY";
 
 /// An access key id of the shape AWS mints long-term credentials under that neither store
 /// holds a record for, which is the account's own published credential.
@@ -75,7 +75,7 @@ const SESSION_SECONDS: i32 = 3_600;
 
 /// The `$connect` handler the api fronts: it admits every connection request it is handed, so
 /// what decides a handshake below is the credential in front of it.
-const ADMITS_THE_CONNECTION: &str =
+pub(crate) const ADMITS_THE_CONNECTION: &str =
     "def lambda_handler(event, context):\n    return {'statusCode': 200}\n";
 
 /// The response template the serving route renders for the client: the identity members the
@@ -125,7 +125,7 @@ fn role_arn() -> String {
 
 /// The principal ARN the seeded session speaks for, which `AssumeRole` reports as its
 /// `AssumedRoleUser`.
-fn session_arn() -> String {
+pub(crate) fn session_arn() -> String {
     format!(
         "arn:aws:sts::{}:assumed-role/{ROLE_NAME}/{SESSION_NAME}",
         ::engine::emulator_account_id()
@@ -168,7 +168,7 @@ fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
 
 /// Record the assumed-role session [`SESSION_KEY_ID`] was minted for, the way `sts:AssumeRole`
 /// records one.
-fn given_session(engine: &Arc<engine::InMemoryEngine>) {
+pub(crate) fn given_session(engine: &Arc<engine::InMemoryEngine>) {
     let vend = sts::NewSession {
         role_arn: Some(role_arn()),
         ..sts::NewSession::new(
@@ -190,19 +190,20 @@ fn given_session(engine: &Arc<engine::InMemoryEngine>) {
 
 /// A SigV4 `Authorization` field presenting `access_key_id`, scoped to the signing name an
 /// invoke of a deployed stage is signed under. The signature is not checked on this emulator.
-fn presenting(access_key_id: &str) -> String {
+pub(crate) fn presenting(access_key_id: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 Credential={access_key_id}/20261021/us-east-1/execute-api/\
          aws4_request, SignedHeaders=host, Signature=0000"
     )
 }
 
-/// Open a connection to the deployed stage, presenting `credential` in the handshake's
+/// Open a connection to the api's `stage`, presenting `credential` in the handshake's
 /// `Authorization` field when it carries one: the established socket, or the status the
 /// handshake was refused with.
-async fn connected(
+pub(crate) async fn connected(
     case: &str,
     authority: &str,
+    stage: &str,
     credential: Option<String>,
 ) -> Result<ClientSocket, u16> {
     let stream = dial_loopback(case, authority).await.unwrap_or_else(|error| {
@@ -213,7 +214,7 @@ async fn connected(
     });
     let mut request = http::Request::builder()
         .method("GET")
-        .uri(format!("ws://{authority}/{STAGE}"))
+        .uri(format!("ws://{authority}/{stage}"))
         // The RFC 6455 §4.1 fields of an opening handshake, stated here because the client
         // library is handed a whole request rather than a URI: this suite's rows differ only
         // in the credential they add beside them.
@@ -342,6 +343,7 @@ async fn every_call_of_a_connection_reports_the_principal_the_handshake_presente
         let mut socket = connected(
             row.case,
             &api.authority,
+            STAGE,
             Some(presenting(row.access_key_id)),
         )
         .await
@@ -424,7 +426,7 @@ async fn a_handshake_presenting_no_credential_establishes_no_connection_to_repor
     );
     create_stage(&emulator, case, &api.api_id, STAGE, true).await;
 
-    let refused = connected(case, &api.authority, None).await;
+    let refused = connected(case, &api.authority, STAGE, None).await;
     match refused {
         Err(status) => assert_eq!(
             status, FORBIDDEN,
