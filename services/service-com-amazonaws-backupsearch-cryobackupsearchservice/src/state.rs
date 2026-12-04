@@ -530,9 +530,9 @@ fn live_token_holder<'a, T: TokenedRecord>(
 /// One rule behind both `Start` operations of this service — the model states the same
 /// window sentence on both `ClientToken` members — so which step runs first, what a
 /// non-matching fingerprint answers and whether a closed window falls through are decided
-/// here once instead of per handler. The operation named in the refusal and the record
-/// type it is about ([`TokenedRecord::RESOURCE_TYPE`]) are parameters of the refusal, not
-/// of the rule.
+/// here once instead of per handler. The sentence the refusal carries is the service's
+/// fixed one ([`CLIENT_TOKEN_PARAMETERS_DIFFER`]); only the record type it is about
+/// ([`TokenedRecord::RESOURCE_TYPE`]) is a parameter of the refusal, not of the rule.
 ///
 /// `Ok(None)` is a NEW request — no token, or none the store holds live — and the caller
 /// goes on to mint a record. `Ok(Some(record))` is a repeat, which the caller answers out
@@ -543,7 +543,6 @@ pub fn client_token_replay<'a, T: TokenedRecord>(
     token: Option<&str>,
     fingerprint: &str,
     now: SystemTime,
-    operation: &str,
 ) -> Result<Option<&'a T>, ConflictException> {
     let Some(token) = token else {
         return Ok(None);
@@ -553,15 +552,28 @@ pub fn client_token_replay<'a, T: TokenedRecord>(
     };
     if record.held_fingerprint() != fingerprint {
         return Err(ConflictException {
-            message: format!(
-                "ClientToken '{token}' was already used for a different {operation} request"
-            ),
+            message: CLIENT_TOKEN_PARAMETERS_DIFFER.to_string(),
             resource_id: record.record_identifier().to_string(),
             resource_type: T::RESOURCE_TYPE.to_string(),
         });
     }
     Ok(Some(record))
 }
+
+/// The text this service's `ConflictException` carries when a `ClientToken` is replayed
+/// with input parameters differing from the call that first used it.
+///
+/// The model documents `ConflictException$message` only as a generic propagation conflict,
+/// so it states no text — but the service's recordings do: this ONE request-independent
+/// sentence comes back from both `StartSearchJob` and `StartSearchResultExportJob` for a
+/// live token over a different body, whichever member differs. Carrying none of the
+/// request's data — not the token, not the operation, not the differing member — is what
+/// makes it the service's fixed template for this refusal rather than one call's example
+/// text, so [`client_token_replay`] answers with it and neither `Start` operation reflects
+/// the submitted token back to the caller.
+pub const CLIENT_TOKEN_PARAMETERS_DIFFER: &str =
+    "At least one of the input parameters is different from the previous call to the \
+     operation. This is not allowed when clientToken is provided in the input.";
 
 /// A record kind this store CAPS — the parameters the quota refusal below reads off it.
 ///
@@ -685,8 +697,18 @@ const UUID_MINT_ATTEMPTS: usize = 8;
 /// to hand the caller a resource id another record already uses.
 pub const MINT_EXHAUSTED: &str = "a unique job identifier could not be minted";
 
-/// The ARN resource segment of an export job: `export-job/<ExportJobIdentifier>`.
-pub const EXPORT_JOB_RESOURCE: &str = "export-job";
+/// The ARN resource segment of an export job: `search-export-job/<ExportJobIdentifier>`.
+///
+/// `ExportJobArn` is an `@arnReference` to this service
+/// (`smithy_query(query="shape", shape="ExportJobArn")`) and the model spells no ARN out,
+/// so the resource type is recorded behaviour: an export job's ARN is
+/// `arn:aws:backup-search:<region>:<account>:search-export-job/<id>`, beside a search
+/// job's `search-job/<id>` ([`SEARCH_JOB_RESOURCE`]). The ARN is the handle the tag APIs
+/// take, and they resolve a record by the ARN this constant built
+/// ([`ComAmazonawsBackupsearchCryobackupsearchserviceState::taggable_record`]), so the
+/// value an export job reports is the value `TagResource`, `UntagResource` and
+/// `ListTagsForResource` accept.
+pub const EXPORT_JOB_RESOURCE: &str = "search-export-job";
 
 /// The ceiling on how many export jobs this store holds, for the same reason as
 /// [`MAX_SEARCH_JOBS`]: `StartSearchResultExportJob` is the only thing that adds one and
@@ -808,7 +830,7 @@ pub fn search_job_arn(signing_name: &str, region: &str, identifier: &str) -> Str
     )
 }
 
-/// An `ExportJobArn`: `arn:aws:backup-search:<region>:<account>:export-job/<id>`.
+/// An `ExportJobArn`: `arn:aws:backup-search:<region>:<account>:search-export-job/<id>`.
 pub fn export_job_arn(signing_name: &str, region: &str, identifier: &str) -> String {
     ::engine::emulator_arn(
         signing_name,
@@ -1602,16 +1624,14 @@ impl ComAmazonawsBackupsearchCryobackupsearchserviceState {
     ///
     /// The decision is [`client_token_replay`]'s, not this method's — the same rule
     /// [`export_job_replay`](Self::export_job_replay) applies, because the model states
-    /// the window sentence on both of this service's `ClientToken` members. `operation` is
-    /// the name the refusal reads, which each handler takes from its own operation.
+    /// the window sentence on both of this service's `ClientToken` members.
     pub fn search_job_replay(
         &self,
         token: Option<&str>,
         fingerprint: &str,
         now: SystemTime,
-        operation: &str,
     ) -> Result<Option<&SearchJob>, ConflictException> {
-        client_token_replay(&self.search_jobs, token, fingerprint, now, operation)
+        client_token_replay(&self.search_jobs, token, fingerprint, now)
     }
 
     /// Whether another search job may be minted, by the cap rule every capped store of
@@ -1687,9 +1707,8 @@ impl ComAmazonawsBackupsearchCryobackupsearchserviceState {
         token: Option<&str>,
         fingerprint: &str,
         now: SystemTime,
-        operation: &str,
     ) -> Result<Option<&ExportJob>, ConflictException> {
-        client_token_replay(&self.export_jobs, token, fingerprint, now, operation)
+        client_token_replay(&self.export_jobs, token, fingerprint, now)
     }
 
     /// Whether another export job may be minted — the SAME rule
@@ -1995,6 +2014,76 @@ fn item_of_backup(item: &ResultItem, point: &IndexedRecoveryPoint) -> ResultItem
             ..file
         }),
     }
+}
+
+/// The value `BackupResourceTypes` names an Amazon S3 scope with, as the model's
+/// `ResourceType` enum spells it (`smithy_query(query="shape", shape="ResourceTypeList")`,
+/// whose member targets that enum; the values are
+/// [`crate::ops::types::RESOURCE_TYPE_VALUES`]).
+pub const S3_RESOURCE_TYPE: &str = "S3";
+
+/// The value `BackupResourceTypes` names an Amazon EBS scope with, from the same enum as
+/// [`S3_RESOURCE_TYPE`].
+pub const EBS_RESOURCE_TYPE: &str = "EBS";
+
+/// The `ItemFilters` member holding the filters for an Amazon S3 scope, as `ItemFilters`
+/// spells it (`smithy_query(query="shape", shape="ItemFilters")`). Named in the refusal
+/// below, which tells the caller which member the request was missing.
+pub const S3_ITEM_FILTERS_MEMBER: &str = "S3ItemFilters";
+
+/// The `ItemFilters` member holding the filters for an Amazon EBS scope, from the same
+/// shape as [`S3_ITEM_FILTERS_MEMBER`].
+pub const EBS_ITEM_FILTERS_MEMBER: &str = "EBSItemFilters";
+
+/// Why the submitted `ItemFilters` cannot be searched with over the submitted
+/// `SearchScope`, or `None` when they can.
+///
+/// `ItemFilters` holds ONE list per item type and its documentation says it "Contains
+/// either EBSItemFilters or S3ItemFilters", while a `SearchScope` names exactly one
+/// `BackupResourceTypes` value (`@length 1..1`, the `ResourceType` enum) — so the scope's
+/// resource type decides WHICH of the two lists the search can filter with. A request that
+/// carries item filters but none for the type its scope names could match nothing it was
+/// asked to search, so the service refuses it as invalid input
+/// (`ValidationException`, HTTP 400) and starts no search job, naming the resource type the
+/// scope asked for and the `ItemFilters` member that was missing.
+///
+/// `None` for a request whose `ItemFilters` member is absent, and for one that carries the
+/// member holding no filter at all: a filter list that is absent or empty states no
+/// requirement and admits every item ([`item_matches_filters`]), so such a request asks to
+/// filter on nothing rather than on the wrong type. `None`, too, for a resource type
+/// outside the model's enum, which the boundary validator refuses before this is reached.
+pub fn item_filters_scope_refusal(
+    scope: &SearchScope,
+    filters: Option<&ItemFilters>,
+) -> Option<String> {
+    let filters = filters?;
+    let held_s3 = filters
+        .s3_item_filters
+        .as_ref()
+        .is_some_and(|list| !list.is_empty());
+    let held_ebs = filters
+        .ebs_item_filters
+        .as_ref()
+        .is_some_and(|list| !list.is_empty());
+    if !held_s3 && !held_ebs {
+        return None;
+    }
+    scope
+        .backup_resource_types
+        .iter()
+        .find_map(|resource_type| {
+            let (held, member) = match resource_type.as_str() {
+                S3_RESOURCE_TYPE => (held_s3, S3_ITEM_FILTERS_MEMBER),
+                EBS_RESOURCE_TYPE => (held_ebs, EBS_ITEM_FILTERS_MEMBER),
+                _ => return None,
+            };
+            (!held).then(|| {
+                format!(
+                    "Invalid ItemFilters. {resource_type} resource type specified but no \
+                     {member} provided"
+                )
+            })
+        })
 }
 
 /// Whether `filters` admit `item`, i.e. whether a scan over the item layer records it as

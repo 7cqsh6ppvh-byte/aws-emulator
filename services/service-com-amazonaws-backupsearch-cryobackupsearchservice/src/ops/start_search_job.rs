@@ -45,6 +45,12 @@
 //! naming none is the modelled `ResourceNotFoundException` (404), see
 //! [`encryption_key_refusal`].
 //!
+//! The submitted `ItemFilters` are cross-checked against the scope's resource type before
+//! any of that: `ItemFilters` holds one filter list per item type and a scope names one
+//! type, so a request carrying item filters but none for the type its scope names is
+//! refused as invalid input (`ValidationException`, 400) and no job is created, see
+//! [`crate::state::item_filters_scope_refusal`].
+//!
 //! `ClientToken` is idempotent while the token's validity window is open: the same token
 //! with the same body answers with the job the first call minted, and the same token with
 //! a different body is a `ConflictException` (409). The window is the one the model
@@ -223,6 +229,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         crate::service::authorization::authorize(&*self.engine, ctx, Self::NAME)
             .map_err(StartSearchJobErrorModeled::AccessDeniedException)?;
 
+        // `ItemFilters` holds one filter list per item type and the scope names the one
+        // resource type the search covers, so the two have to agree before anything is
+        // minted: a request carrying item filters but none for the type its scope names is
+        // invalid input and no job is created
+        // (`crate::state::item_filters_scope_refusal`). Judged on the request alone, so it
+        // is taken here, ahead of every reference this call resolves.
+        if let Some(message) = crate::state::item_filters_scope_refusal(
+            &input.search_scope,
+            input.item_filters.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // `EncryptionKeyArn` is an `@arnReference` to `AWS::KMS::Key`
         // (`smithy_query(query="shape",shape="EncryptionKeyArn")`), so the member is a
         // REFERENCE the service resolves rather than a string it stores: a value naming no
@@ -266,15 +285,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // minted and creates nothing, while a different body is a conflict, because that
         // token already names another job. Past that window the token names nothing, so
         // this falls through and a new job is minted — which is what the model says a
-        // request carrying an expired token is. The refusal names THIS operation and the
-        // search-job resource type; the rule itself lives in one place.
+        // request carrying an expired token is. The refusal names the search-job resource
+        // type and carries the service's fixed parameter-mismatch sentence; the rule
+        // itself lives in one place.
         if let Some(job) = state
-            .search_job_replay(
-                input.client_token.as_deref(),
-                &fingerprint,
-                now,
-                Self::NAME,
-            )
+            .search_job_replay(input.client_token.as_deref(), &fingerprint, now)
             .map_err(StartSearchJobErrorModeled::ConflictException)?
         {
             return Ok(StartSearchJobOutput {

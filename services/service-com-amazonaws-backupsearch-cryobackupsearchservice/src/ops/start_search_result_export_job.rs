@@ -2,8 +2,8 @@
 
 //! @op StartSearchResultExportJob
 //! Mints an EXPORT JOB for a search job whose results have settled and PERSISTS it in
-//! [`crate::state`]: an opaque `ExportJobIdentifier`, the `export-job/<id>` ARN built
-//! from it, the server clock's `CreationTime`, the submitted `ExportSpecification`,
+//! [`crate::state`]: an opaque `ExportJobIdentifier`, the `search-export-job/<id>` ARN
+//! built from it, the server clock's `CreationTime`, the submitted `ExportSpecification`,
 //! `RoleArn` and `Tags`, the search job's identifier and ARN, and `Status = RUNNING`.
 //! The members it answers with are read back out of that record, so
 //! `GetSearchResultExportJob` reports the same values.
@@ -256,7 +256,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything the store decides is decided HERE, under one lock: the replay rule,
         // the lookups, the admission checks and the mint. It holds no lock across the write
         // below, because that write is an await.
-        let minted = mint_export_job(&store, &input, ctx, Self::NAME, now)?;
+        let minted = mint_export_job(&store, &input, ctx, now)?;
         let MintedExport {
             identifier: export_identifier,
             export_specification,
@@ -342,7 +342,6 @@ fn mint_export_job(
     store: &::engine::ServiceState<crate::state::ComAmazonawsBackupsearchCryobackupsearchserviceState>,
     input: &StartSearchResultExportJobInput,
     ctx: &smithy_server_runtime::OperationContext<'_>,
-    operation: &'static str,
     now: SystemTime,
 ) -> Result<MintExportOutcome, StartSearchResultExportJobError> {
     let mut state = store.lock();
@@ -372,10 +371,11 @@ fn mint_export_job(
     // the token's validity window the same body answers with the export job the first
     // call minted and creates nothing, while a different body is a conflict, because
     // that token already names another export job. Past that window the token names
-    // nothing and the call is a new request. The refusal names THIS operation and the
-    // export-job resource type; the rule itself lives in one place.
+    // nothing and the call is a new request. The refusal names the export-job resource
+    // type and carries the service's fixed parameter-mismatch sentence; the rule itself
+    // lives in one place.
     if let Some(job) = state
-        .export_job_replay(input.client_token.as_deref(), &fingerprint, now, operation)
+        .export_job_replay(input.client_token.as_deref(), &fingerprint, now)
         .map_err(StartSearchResultExportJobErrorModeled::ConflictException)?
     {
         return Ok(MintExportOutcome::Replayed(

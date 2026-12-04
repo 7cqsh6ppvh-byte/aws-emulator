@@ -60,6 +60,9 @@ csv = "1.3"
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being added
+# rather than by editing a hand-written declaration list.
+automod = { workspace = true }
 # The destination of an export, mounted BESIDE this service in the suites that assert what
 # an export writes: the results object is written into the emulator's own Amazon S3 over
 # the in-process callback, so the bucket a test creates is the bucket the export writes to.

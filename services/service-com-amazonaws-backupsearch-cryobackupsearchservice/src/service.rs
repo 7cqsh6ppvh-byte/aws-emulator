@@ -41,7 +41,7 @@
 //! do not write it; editing the entry would let this file drift from the model.
 
 use smithy_server_runtime::{
-    http, ErasedOperation, Refusal, Refused, Service,
+    http, ErasedOperation, OperationRoutingTable, Refusal, Refused, Service,
 };
 use std::sync::Arc;
 
@@ -51,6 +51,11 @@ use std::sync::Arc;
 /// service: the documents it consults are the IAM service's own.
 pub mod authorization;
 
+/// What this service states about a constraint clause the framework's walk cannot state in
+/// full — the LIST a clause about a list member is about — and the operations it serves
+/// through the layer that states it.
+mod submitted_collections;
+
 /// The `com-amazonaws-backupsearch-cryobackupsearchservice` emulated service: the generated [`ServiceDefinition`] plus
 /// the behavioral seams this file owns.
 ///
@@ -58,6 +63,14 @@ pub mod authorization;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The same modelled operations the generated table holds for the inputs that declare
+    /// a bounded collection, each served so that a constraint clause about a list member
+    /// states the list the request carried ([`submitted_collections`]). Keyed by the
+    /// routing key the protocol resolves (the key the generated table uses) and built from
+    /// the SAME shared engine, so a wrapped operation reads and writes the one store. Held
+    /// on the service because [`Service::override_operation`] hands back a borrow of
+    /// `self`.
+    quoting_submitted_collections: OperationRoutingTable,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -66,6 +79,8 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
+            quoting_submitted_collections:
+                submitted_collections::quoting_submitted_collections(&engine),
             entry: crate::ServiceDefinition::new(engine),
         }
     }
@@ -97,8 +112,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // correctly; `None` (the default) lets the generated routing table resolve
         // it. `req` is the whole request, so a decision that depends on the body —
         // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        //
+        // NOT a re-route: the operation served is the one the generated routing table
+        // names for this request, wrapped so that a constraint clause about a list member
+        // states the list the request carried (see [`submitted_collections`]). The routing
+        // DECISION stays the model's — the key is resolved by the protocol of the framing
+        // this request named, the one the generated table is read with too — and a key this
+        // table does not hold declines here, leaving the generated table and the router's
+        // routing-error path unchanged. The wrapper declares the wrapped operation's own
+        // auth schemes, so nothing about signing changes.
+        let operation = self
+            .entry
+            .wire_protocol(req)
+            .protocol()
+            .routing_key(req)
+            .ok()?;
+        self.quoting_submitted_collections.get(operation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

@@ -960,9 +960,11 @@ async fn a_client_token_is_idempotent_for_the_same_body_and_conflicts_for_a_diff
         renamed["Name"] = json!("something-else");
         variants.push(("a different Name", renamed));
         let mut rescoped = first_body.clone();
-        // A scope no row above submits, so the difference holds for every row.
-        rescoped["SearchScope"] =
-            json!({"BackupResourceTypes": ["S3"], "SourceResourceArns": ["arn:aws:s3:::gamma"]});
+        // A source-resource ARN no row above submits, so the difference holds for every
+        // row. The row's own `BackupResourceTypes` is KEPT: `ItemFilters` and the scope's
+        // resource type have to agree, so rewriting the whole scope would make the variant
+        // an invalid request rather than a differing one.
+        rescoped["SearchScope"]["SourceResourceArns"] = json!(["arn:aws:s3:::gamma"]);
         variants.push(("a different SearchScope", rescoped));
         let mut retagged = first_body.clone();
         retagged["Tags"] = json!({"env": "staging"});

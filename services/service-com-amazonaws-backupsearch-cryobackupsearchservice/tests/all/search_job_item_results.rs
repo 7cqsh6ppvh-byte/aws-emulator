@@ -308,20 +308,6 @@ fn filter_cases() -> Vec<FilterCase> {
             matched: Vec::new(),
         },
         FilterCase {
-            case: "an S3 scope filtered with EBS filters, which say nothing about objects",
-            scope: s3_scope(),
-            filters: Some(json!({"EBSItemFilters": [{
-                "FilePaths": [{"Value": "/var", "Operator": "BEGINS_WITH"}]
-            }]})),
-            to_scan: 4,
-            matched: vec![
-                "reports/2026/q1.csv",
-                "reports/2026/q2.csv",
-                "logs/app.log",
-                "reports/2025/annual.csv",
-            ],
-        },
-        FilterCase {
             case: "an EBS scope with no filters, which scans the volume's files",
             scope: ebs_scope(),
             filters: None,

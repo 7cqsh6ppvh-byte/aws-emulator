@@ -6,7 +6,9 @@
 //!
 //! The rule under test has three steps: find a held record carrying this token still
 //! inside its validity window; answer that stored record when the request's fingerprint
-//! matches it; refuse with a conflict when it does not. `StartSearchJob` and
+//! matches it; refuse with the service's fixed parameter-mismatch conflict when it does
+//! not — one sentence carrying none of the request's data, so it is the same string
+//! whichever operation, token or member the call differed in. `StartSearchJob` and
 //! `StartSearchResultExportJob` both go through it, so each assertion is made over a TABLE
 //! whose rows differ in what the rule generalises over — WHICH operation takes the token,
 //! the token's form, the request body, how the body differs, the signing region and (for
@@ -34,6 +36,14 @@ use service_com_amazonaws_backupsearch_cryobackupsearchservice::state::TokenedRe
 use crate::export_jobs::{passable_role, settled_search_job, Settled};
 use crate::search_jobs::{call, emulator_with_engine};
 
+/// The sentence this service refuses a `ClientToken` replayed over different input
+/// parameters with, as its recordings spell it. Written out here rather than read off the
+/// implementation, so the suite would fail against a service that worded it any other way
+/// — and so a reader can see it carries none of the request's data.
+const PARAMETERS_DIFFER: &str = "At least one of the input parameters is different from \
+                                 the previous call to the operation. This is not allowed \
+                                 when clientToken is provided in the input.";
+
 /// Which operation of this service takes the `ClientToken` a row is about. Both of them
 /// do, so the rule is asserted on each rather than on the one a recording happened to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,8 +53,8 @@ enum Start {
 }
 
 impl Start {
-    /// The operation name the refusal reads, which each handler takes from its own
-    /// `Operation::NAME`.
+    /// This operation's own name, which the suite reports a case with and asserts the
+    /// refusal does NOT reflect.
     fn operation(self) -> &'static str {
         match self {
             Self::SearchJob => "StartSearchJob",
@@ -297,15 +307,19 @@ async fn a_differing_body_under_a_live_token_is_the_same_conflict_for_both_start
         );
         assert_eq!(
             answer.string("message"),
-            format!(
-                "ClientToken '{}' was already used for a different {} request",
-                row.token,
-                row.start.operation()
-            ),
-            "case {:?}: the refusal names the token and the operation called, got {:?}",
+            PARAMETERS_DIFFER,
+            "case {:?}: the refusal carries the service's fixed parameter-mismatch text, got {:?}",
             row.case,
             answer.get("message")
         );
+        for reflected in [row.token, row.start.operation()] {
+            assert!(
+                !answer.string("message").contains(reflected),
+                "case {:?}: the refusal reflects none of the request's data, but {reflected:?} is in {:?}",
+                row.case,
+                answer.get("message")
+            );
+        }
         assert_eq!(
             answer.string("resourceId"),
             identifier,
@@ -379,11 +393,10 @@ fn assert_every_step<T: TokenedRecord>(
     token: &str,
     fingerprint: &str,
     identifier: &str,
-    operation: &str,
     now: SystemTime,
 ) {
     let answered = |token: Option<&str>, fingerprint: &str, at: SystemTime| {
-        match state::client_token_replay(records, token, fingerprint, at, operation) {
+        match state::client_token_replay(records, token, fingerprint, at) {
             Ok(found) => Ok(found.map(|record| record.record_identifier().to_string())),
             Err(conflict) => Err(conflict),
         }
@@ -402,8 +415,8 @@ fn assert_every_step<T: TokenedRecord>(
         });
     assert_eq!(
         conflict.message,
-        format!("ClientToken '{token}' was already used for a different {operation} request"),
-        "case {case:?}: the conflict names the token and the operation, got {:?}",
+        PARAMETERS_DIFFER,
+        "case {case:?}: the conflict carries the service's fixed parameter-mismatch text, got {:?}",
         conflict.message
     );
     assert_eq!(
@@ -502,7 +515,6 @@ async fn the_shared_replay_rule_answers_every_step_at_both_record_types() {
         search_token,
         &search_fingerprint,
         &search_identifier,
-        "StartSearchJob",
         now,
     );
 
@@ -517,7 +529,6 @@ async fn the_shared_replay_rule_answers_every_step_at_both_record_types() {
         export_token,
         &export_fingerprint,
         &export_identifier,
-        "StartSearchResultExportJob",
         now,
     );
 }

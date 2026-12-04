@@ -290,7 +290,7 @@ async fn a_started_export_job_is_persisted_and_every_member_is_read_back_out_of_
             "case {name:?}: every export job gets its own identifier, but {identifier:?} repeated"
         );
         let expected_arn = format!(
-            "arn:aws:backup-search:{region}:{}:export-job/{identifier}",
+            "arn:aws:backup-search:{region}:{}:search-export-job/{identifier}",
             engine::emulator_account_id()
         );
         assert_eq!(
