@@ -13,8 +13,9 @@
 //! 1. A post imports every form the request listed, mints an id for each, and the series
 //!    it stored is what a read of the point, a listing of the form and the asset's own
 //!    read report afterwards.
-//! 2. A form's type has to be registered: a type the domain holds, or one in the
-//!    service's own `amazon.datazone.` namespace, which no store holds. Anything else is
+//! 2. A form's type has to be registered: a type the domain holds — including the ones
+//!    the service defines in its own `amazon.datazone.` namespace, which every domain is
+//!    created holding — or another name in that namespace. Anything else is
 //!    refused, and a pinned `typeRevision` has to be a revision of the stored type.
 //! 3. A listing of a form runs from the NEWEST data point down, `startedAt`/`endedAt`
 //!    select a span of the series inclusive of both bounds, and `maxResults`/`nextToken`
@@ -32,7 +33,7 @@ use serde_json::{json, Value};
 
 /// A time series form type the SERVICE defines: a type in the `amazon.datazone.`
 /// namespace the model's `FormTypeName` pattern reserves for the service's own types
-/// (smithy_query shape="FormTypeName"), which every domain has and no store holds.
+/// (smithy_query shape="FormTypeName"), which every domain is created holding.
 const SERVICE_FORM_TYPE: &str = "amazon.datazone.DataQualityResultFormType";
 
 /// The form type the fixture REGISTERS in its domain, so a post naming it names a stored
@@ -429,13 +430,13 @@ fn form_type_cases() -> Vec<FormTypeCase> {
             expect_error: None,
         },
         FormTypeCase {
-            label: "a form type the SERVICE defines, which no store holds",
+            label: "a form type the SERVICE defines, which every domain is created holding",
             type_identifier: SERVICE_FORM_TYPE.to_string(),
             type_revision: None,
             expect_error: None,
         },
         FormTypeCase {
-            label: "another service-defined type, pinned to a revision of its own",
+            label: "another name in the service's namespace, pinned to a revision of its own",
             type_identifier: "amazon.datazone.MetricsForm".to_string(),
             type_revision: Some("3"),
             expect_error: None,

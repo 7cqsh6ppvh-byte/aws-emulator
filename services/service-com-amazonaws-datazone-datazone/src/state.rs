@@ -73,6 +73,14 @@ pub use asset_ownership::*;
 mod time_series;
 pub use time_series::*;
 
+/// The metadata form types the SERVICE defines — the `amazon.datazone.` namespace every
+/// domain is born holding — and what a call addressing one may do to it. A concern of its
+/// own, so it lives in its own module beside this one; everything it declares is
+/// re-exported here, so a handler reaches it as `crate::state::…` like the rest of the
+/// store.
+mod managed_form_types;
+pub use managed_form_types::*;
+
 /// Metadata generation runs: the record a run of business-metadata generation over one
 /// asset keeps, and the statuses the clock owes it. A concern of its own, so it lives in
 /// its own module beside this one; everything it declares is re-exported here, so a
@@ -1221,14 +1229,23 @@ pub struct FormType {
     pub name: String,
     pub domain_id: String,
     /// The project named by `owningProjectIdentifier` on the create that minted
-    /// revision 1; a later create under this name must name the same project.
-    pub owning_project_id: String,
+    /// revision 1; a later create under this name must name the same project. `None` for
+    /// a form type the SERVICE defines ([`managed_form_types`]), which no project owns
+    /// and no create brought about.
+    pub owning_project_id: Option<String>,
     /// Every revision, keyed by its number so the greatest key is the latest.
     /// Bounded by [`MAX_FORM_TYPE_REVISIONS`].
     pub revisions: BTreeMap<u32, FormTypeRevision>,
 }
 
 impl FormType {
+    /// Whether this record is one of the form types the SERVICE defines, rather than one a
+    /// caller created: decided by the catalog ([`managed_form_type`]), which is the one
+    /// place that says which names the service owns.
+    pub fn is_service_defined(&self) -> bool {
+        managed_form_type(&self.name).is_some()
+    }
+
     /// The greatest revision number stored, i.e. the one a `GetFormType` that names no
     /// `revision` reports.
     pub fn latest_revision(&self) -> Option<&FormTypeRevision> {
@@ -1254,7 +1271,9 @@ pub struct FormTypeRevision {
     pub status: String,
     pub description: Option<String>,
     pub created_at_ms: i64,
-    pub created_by: String,
+    /// The DataZone user whose create recorded this revision; `None` for a revision of a
+    /// form type the SERVICE defines, which no user created.
+    pub created_by: Option<String>,
 }
 
 impl FormTypeRevision {

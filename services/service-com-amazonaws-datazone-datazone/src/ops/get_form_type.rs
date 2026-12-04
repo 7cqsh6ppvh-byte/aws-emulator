@@ -6,9 +6,10 @@
 //! request names, or the latest one stored when it names none.
 //!
 //! `formTypeIdentifier` is the form type's NAME — the string `CreateFormType` was
-//! given — which is why its pattern admits the dots of a qualified name such as
-//! `amazon.datazone.…`. Reporting only: the sole write is the domain lifecycle the
-//! clock already owes.
+//! given, or the qualified name of one the SERVICE defines, which every domain holds from
+//! the moment it is created ([`crate::state::managed_form_types`]) — which is why its
+//! pattern admits the dots of a qualified name such as `amazon.datazone.…`. Reporting
+//! only: the sole write is the domain lifecycle the clock already owes.
 //!
 //! ## Shape of an operation
 //!
@@ -244,15 +245,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             name: form_type.name.clone(),
             revision: revision.revision_string(),
             model: Model::Smithy(revision.model_smithy.clone()),
-            owning_project_id: Some(form_type.owning_project_id.clone()),
+            owning_project_id: form_type.owning_project_id.clone(),
             // A form type created in this domain ORIGINATES here; the origin members
             // differ from the owning ones only for one imported from another domain,
-            // which this emulator has no operation to produce.
-            origin_domain_id: Some(form_type.domain_id.clone()),
-            origin_project_id: Some(form_type.owning_project_id.clone()),
+            // which this emulator has no operation to produce. A form type the SERVICE
+            // defines was created in no domain and no project at all, so it reports
+            // neither member rather than claiming this domain created it.
+            origin_domain_id: (!form_type.is_service_defined())
+                .then(|| form_type.domain_id.clone()),
+            origin_project_id: form_type.owning_project_id.clone(),
             status: Some(revision.status.clone()),
             created_at: Some(date_time(revision.created_at_ms)),
-            created_by: Some(revision.created_by.clone()),
+            created_by: revision.created_by.clone(),
             description: revision.description.clone(),
             // `imports` reports the OTHER form types this one's model pulls in. Nothing
             // in this emulator composes a form type out of others, so there are none;

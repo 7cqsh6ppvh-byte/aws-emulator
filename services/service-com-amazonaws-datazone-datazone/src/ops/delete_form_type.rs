@@ -22,6 +22,10 @@
 //! report and nothing for the clock to settle: the removal is complete when the call
 //! returns 204.
 //!
+//! A form type the SERVICE defines ([`crate::state::managed_form_type`]) is refused too,
+//! whatever uses it: the `amazon.datazone.` namespace is service-owned, so a caller
+//! unregisters nothing in it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -208,6 +212,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     message: ResourceKind::FormType.not_found_message(),
                 },
             )
+            .into());
+        }
+        // A form type the SERVICE defines is service-owned: it is registered in every
+        // domain as part of creating the domain, so no caller delete unregisters it.
+        // Refused before the dependency check below, because the refusal is about who
+        // owns the form type rather than about what uses it.
+        if crate::state::managed_form_type(&input.form_type_identifier).is_some() {
+            return Err(DeleteFormTypeErrorModeled::ConflictException(ConflictException {
+                message: crate::state::service_defined_form_type_message(
+                    &input.form_type_identifier,
+                ),
+            })
             .into());
         }
         // "The form type must not be in use by any asset types or assets." Checked

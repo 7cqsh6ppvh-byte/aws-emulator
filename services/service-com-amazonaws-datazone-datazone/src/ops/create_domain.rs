@@ -345,7 +345,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             last_updated_at_ms: now,
             status_due_ms: Some(now + LIFECYCLE_SETTLE_MS),
             projects: std::collections::BTreeMap::new(),
-            form_types: std::collections::BTreeMap::new(),
+            // A domain is born holding the metadata form types the SERVICE defines: the
+            // `amazon.datazone.` namespace is service-owned, so those types are registered
+            // as part of creating the domain and a read of one resolves without any
+            // caller-visible create. A caller's own form types are added by
+            // `CreateFormType` beside them.
+            form_types: crate::state::managed_form_types(&id, now),
             assets: std::collections::BTreeMap::new(),
             policy_grants: std::collections::BTreeMap::new(),
             glossaries: std::collections::BTreeMap::new(),

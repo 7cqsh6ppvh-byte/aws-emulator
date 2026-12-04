@@ -21,6 +21,10 @@
 //! length, rather than at the boundary: a negative lookahead and a constraint on a union
 //! member are the two the centralized request walk cannot enforce.
 //!
+//! A name the SERVICE defines ([`crate::state::managed_form_type`]) is refused: those
+//! form types are registered in every domain already, so no caller create mints one or
+//! adds a revision to it.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -317,16 +321,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // The name already in the domain decides whether this create mints the form
-        // type or appends a revision to it.
+        // type or appends a revision to it. A name the SERVICE defines is in neither
+        // case: the `amazon.datazone.` namespace is service-owned, so that form type is
+        // registered in every domain already and no caller create can mint it or add a
+        // revision to it.
+        if crate::state::managed_form_type(&input.name).is_some() {
+            return Err(CreateFormTypeErrorModeled::ConflictException(ConflictException {
+                message: crate::state::service_defined_form_type_message(&input.name),
+            })
+            .into());
+        }
         let existing = domain.form_types.get(&input.name);
         if let Some(existing) = existing {
             // "The name must be unique within the domain": the name is already taken,
             // and only the project that owns it may add to it.
-            if existing.owning_project_id != input.owning_project_identifier {
+            if existing.owning_project_id.as_deref() != Some(input.owning_project_identifier.as_str())
+            {
                 return Err(CreateFormTypeErrorModeled::ConflictException(ConflictException {
                     message: format!(
                         "metadata form type {} in domain {} is owned by project {}",
-                        input.name, input.domain_identifier, existing.owning_project_id
+                        input.name,
+                        input.domain_identifier,
+                        existing.owning_project_id.as_deref().unwrap_or_default()
                     ),
                 })
                 .into());
@@ -370,7 +386,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .unwrap_or_else(|| FORM_TYPE_STATUS_ENABLED.to_string()),
             description: input.description,
             created_at_ms: now,
-            created_by,
+            created_by: Some(created_by),
         };
         let output = CreateFormTypeOutput {
             domain_id: input.domain_identifier.clone(),
@@ -397,7 +413,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .or_insert_with(|| FormType {
                 name: input.name,
                 domain_id: input.domain_identifier,
-                owning_project_id: input.owning_project_identifier,
+                owning_project_id: Some(input.owning_project_identifier),
                 revisions: std::collections::BTreeMap::new(),
             })
             .revisions

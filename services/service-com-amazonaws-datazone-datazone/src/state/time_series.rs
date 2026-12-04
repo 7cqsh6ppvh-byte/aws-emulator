@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 
-use super::{date_time, Asset, Domain, ENTITY_TYPE_ASSET};
+use super::{date_time, Asset, Domain, ENTITY_TYPE_ASSET, SERVICE_FORM_TYPE_NAMESPACE};
 
 /// The `TimeSeriesEntityType` member that addresses the catalog's record of an entity
 /// rather than the entity itself (model enum
@@ -36,15 +36,6 @@ pub const TIME_SERIES_ENTITY_TYPE_LISTING: &str = "LISTING";
 /// which is a fraction of what `content` itself admits (max 500000) — so the summary a
 /// listing reports is the stored content cut to this many characters.
 pub const CONTENT_SUMMARY_MAX_LEN: usize = 20_000;
-
-/// The namespace of the metadata form types the SERVICE defines, which `FormTypeName`'s
-/// own pattern admits as an optional prefix (`^(amazon.datazone.)?…`, smithy_query
-/// shape="FormTypeName").
-///
-/// A type in this namespace is registered in every domain and stored in none — the
-/// built-in types are the service's own — so a form naming one is admitted with no stored
-/// form type behind it.
-pub const SERVICE_FORM_TYPE_NAMESPACE: &str = "amazon.datazone.";
 
 /// How many time series FORMS this emulator keeps for one entity.
 ///
@@ -400,12 +391,13 @@ pub fn time_series_entity_mut<'a>(domain: &'a mut Domain, entity_id: &str) -> Op
 /// A data point's form is an instance of a metadata form TYPE, so the type the form names
 /// has to be one that is registered: `typeIdentifier` is a `FormTypeIdentifier`, resolved
 /// to the form type's own name by [`super::form_type_reference_name`], and that name has
-/// to belong either to a form type the domain holds or to the service's own namespace
-/// ([`SERVICE_FORM_TYPE_NAMESPACE`], whose types are registered everywhere and stored
-/// nowhere). A pinned `typeRevision` is checked against the revision the stored form type
-/// is at, the way an asset's `typeRevision` is ([`super::asset_type_revision`]); a request
-/// that pins none takes that stored revision, or the first revision of a type the service
-/// defines, which carries no stored revision to read.
+/// to belong either to a form type the domain holds — every domain holds the ones the
+/// service defines ([`super::managed_form_types`]) — or to the service's own namespace
+/// ([`SERVICE_FORM_TYPE_NAMESPACE`]), whose types are registered everywhere. A pinned
+/// `typeRevision` is checked against the revision the stored form type is at, the way an
+/// asset's `typeRevision` is ([`super::asset_type_revision`]); a request that pins none
+/// takes that stored revision, or the first revision of a type in the service's namespace
+/// that no store holds, which carries no stored revision to read.
 ///
 /// Shared by the post that imports a point and by the replay check that decides whether a
 /// repeated `clientToken` is the same request, so the two cannot read one form
@@ -440,8 +432,8 @@ pub fn resolved_data_point(
                 None => stored_revision,
             }
         }
-        // A form type the SERVICE defines is registered in every domain and stored in
-        // none, so there is no stored revision to check a pin against or to fall back
+        // A form type in the service's namespace that no store holds is registered all
+        // the same, so there is no stored revision to check a pin against or to fall back
         // on: the pin is taken as given, and a request that pins none takes the first
         // revision.
         None if form.type_identifier.starts_with(SERVICE_FORM_TYPE_NAMESPACE) => form
