@@ -621,9 +621,12 @@ pub fn validate_trail_name(name: &str) -> Result<(), IdentifierRejection> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || TRAIL_NAME_PUNCTUATION.contains(&c))
     {
+        // The service states the charset rule as the set of character CLASSES it
+        // admits — the same shape as the adjacency sentence above — rather than by
+        // reciting the model's parenthesised ranges.
         return reject(
-            "Trail name or ARN can only contain ASCII letters (a-z, A-Z), numbers (0-9), \
-             periods (.), underscores (_), or dashes (-)."
+            "Trail name or ARN can only contain uppercase letters, lowercase letters, \
+             numbers, periods (.), hyphens (-), and underscores (_)."
                 .to_string(),
         );
     }

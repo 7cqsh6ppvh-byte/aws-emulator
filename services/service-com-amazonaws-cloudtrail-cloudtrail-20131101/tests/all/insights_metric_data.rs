@@ -137,24 +137,17 @@ async fn the_reported_series_is_the_one_the_request_names() {
     let emulator = Emulator::new();
 
     // (case, event source, event name, insight type, error code, echoed error code)
-    let rows: [SeriesRow<'_>; 5] = [
+    //
+    // Every row is a WELL-PAIRED request: `ErrorCode` travels with the error-rate type
+    // and with no other, and either half of the mis-pairing is refused rather than
+    // served — see [`super::insights_metric_data_error_code_pairing`].
+    let rows: [SeriesRow<'_>; 4] = [
         (
             "call rate, no error code",
             "iam.amazonaws.com",
             "AddUserToGroup",
             "ApiCallRateInsight",
             None,
-            None,
-        ),
-        (
-            // "Only returned if InsightType parameter was set to
-            // ApiErrorRateInsight": a code sent with the call-rate type keys
-            // nothing, so it comes back on neither.
-            "call rate with an error code",
-            "ec2.amazonaws.com",
-            "RunInstances",
-            "ApiCallRateInsight",
-            Some("AccessDenied"),
             None,
         ),
         (
@@ -218,7 +211,9 @@ async fn the_reported_series_is_the_one_the_request_names() {
 
     // "Conditionally required if the InsightType parameter is set to
     // ApiErrorRateInsight": that series counts one error, so without it there is no
-    // series to report.
+    // series to report. The wording of this refusal, and of the one for the other half
+    // of the pairing, is pinned in
+    // [`super::insights_metric_data_error_code_pairing`].
     emulator
         .call(
             "ListInsightsMetricData",

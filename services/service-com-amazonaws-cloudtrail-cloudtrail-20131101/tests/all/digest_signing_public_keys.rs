@@ -626,3 +626,114 @@ async fn a_next_token_is_reserved_and_changes_nothing() {
         );
     }
 }
+
+/// Two windows of [`a_different_window_reports_a_different_catalog`]'s table: the case, and
+/// the earlier and later window, each a `(StartTime, EndTime)` pair in milliseconds from the
+/// instant of the call.
+type WindowPair = (&'static str, (i64, i64), (i64, i64));
+
+/// WHICH keys a listing reports follows from the window asked about: two windows that cannot
+/// hold the same signing period report disjoint catalogs, and a window containing another
+/// reports everything that one did and more. So a client validating a digest file looks the
+/// digest's own time range up and finds the key of THAT range, not one fixed catalog.
+///
+/// The rows differ in how far apart the two windows sit and how wide each is, which is what
+/// the rule generalises over; the span one key signs for is read off the schedule itself (the
+/// keys a known-wide window reports) rather than written down here.
+#[tokio::test]
+async fn a_different_window_reports_a_different_catalog() {
+    let emulator = Emulator::new();
+    let now = now_millis();
+
+    // (case, the earlier window, the later window) — each pair separated by far more than
+    // one validity span, so no signing period can fall in both.
+    let pairs: [WindowPair; 3] = [
+        (
+            "two narrow windows a year apart",
+            (-700 * DAY_MILLIS, -690 * DAY_MILLIS),
+            (-100 * DAY_MILLIS, -90 * DAY_MILLIS),
+        ),
+        (
+            "two wide windows separated by half a year",
+            (-800 * DAY_MILLIS, -650 * DAY_MILLIS),
+            (-300 * DAY_MILLIS, -150 * DAY_MILLIS),
+        ),
+        (
+            "a single past instant against the instant of the call",
+            (-400 * DAY_MILLIS, -400 * DAY_MILLIS),
+            (-1_000, -1_000),
+        ),
+    ];
+
+    for (case, (earlier_start, earlier_end), (later_start, later_end)) in pairs {
+        let earlier = reported_keys(
+            &list_in(
+                &emulator,
+                HOME_REGION,
+                Some(now + earlier_start),
+                Some(now + earlier_end),
+            )
+            .await,
+            case,
+        );
+        let later = reported_keys(
+            &list_in(
+                &emulator,
+                HOME_REGION,
+                Some(now + later_start),
+                Some(now + later_end),
+            )
+            .await,
+            case,
+        );
+        for (which, keys) in [("the earlier", &earlier), ("the later", &later)] {
+            assert!(
+                !keys.is_empty(),
+                "case {case:?}: expected {which} window to select at least one key, got none"
+            );
+        }
+        for key in &earlier {
+            assert!(
+                !later.iter().any(|other| other.fingerprint == key.fingerprint),
+                "case {case:?}: expected disjoint catalogs for windows that share no \
+                 signing period, got {key:?} in both"
+            );
+        }
+    }
+
+    // A window CONTAINING another reports every key that one did, plus the periods only the
+    // wider window reaches.
+    let inner = reported_keys(
+        &list_in(
+            &emulator,
+            HOME_REGION,
+            Some(now - 200 * DAY_MILLIS),
+            Some(now - 190 * DAY_MILLIS),
+        )
+        .await,
+        "the contained window",
+    );
+    let outer = reported_keys(
+        &list_in(
+            &emulator,
+            HOME_REGION,
+            Some(now - 365 * DAY_MILLIS),
+            Some(now - 100 * DAY_MILLIS),
+        )
+        .await,
+        "the containing window",
+    );
+    for key in &inner {
+        assert!(
+            outer.contains(key),
+            "case the containing window: expected it to report {key:?} as well, got {outer:?}"
+        );
+    }
+    assert!(
+        outer.len() > inner.len(),
+        "case the containing window: expected more keys than the {} the contained window \
+         reported, got {}",
+        inner.len(),
+        outer.len()
+    );
+}

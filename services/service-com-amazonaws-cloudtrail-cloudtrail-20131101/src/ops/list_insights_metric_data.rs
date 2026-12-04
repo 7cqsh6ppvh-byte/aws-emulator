@@ -10,7 +10,11 @@
 //!
 //! * the SERIES IDENTITY (`EventSource`, `EventName`, `InsightType`, plus `ErrorCode`
 //!   for the error-rate type, which is keyed by the error it counts) is the one the
-//!   request names; the model declares all four on the response as well.
+//!   request names; the model declares all four on the response as well. `ErrorCode`
+//!   and `InsightType` are COUPLED in both directions: the error-rate type needs the
+//!   error naming the series, and every other type names no error at all, so either
+//!   half of the mis-pairing is refused with `InvalidParameterException` before any
+//!   data is served.
 //! * the WINDOW is `[StartTime, EndTime)` — the start "is inclusive", the end "is
 //!   exclusive" — defaulting to "90 days before the time of request" and to "the time
 //!   of request". A `StartTime` further in the past than the longest retention the
@@ -233,6 +237,27 @@ const DATA_TYPE_FILL_WITH_ZEROS: &str = "FillWithZeros";
 /// the type whose series is keyed by an error code as well.
 const INSIGHT_TYPE_API_ERROR_RATE: &str = "ApiErrorRateInsight";
 
+/// How CloudTrail words an `ErrorCode` missing from the one insight type whose series is
+/// keyed by an error: the fixed text for that error class around its single variable part,
+/// the `InsightType` value copied from the request.
+///
+/// `ErrorCode` is "conditionally required if the InsightType parameter is set to
+/// ApiErrorRateInsight", so the member the refusal names is `ErrorCode` and the condition it
+/// states is the insight type that was asked for.
+fn error_code_required_message(insight_type: &str) -> String {
+    format!("ErrorCode must be provided with the InsightType {insight_type}.")
+}
+
+/// How CloudTrail words an `ErrorCode` sent with an insight type whose series is not keyed by
+/// an error: the fixed text for that error class around the same single variable part.
+///
+/// `ErrorCode` is "only returned if InsightType parameter was set to ApiErrorRateInsight", so
+/// for every other value of the enum the member names nothing and carrying it is a parameter
+/// that is not valid rather than a filter the service silently drops.
+fn error_code_forbidden_message(insight_type: &str) -> String {
+    format!("ErrorCode must be empty with the InsightType {insight_type}.")
+}
+
 /// How far back a data point of `period` seconds reaches, in seconds, or `None` for
 /// a period this service does not serve. See [`PERIOD_RETENTION_DAYS`].
 fn retention_seconds(period: i32) -> Option<i64> {
@@ -402,17 +427,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let period = i64::from(requested_period);
 
-        // `ErrorCode` is "conditionally required if the InsightType parameter is set
-        // to ApiErrorRateInsight": that series counts one error, so without the
-        // error named there is no series to report. It is also "only returned if
-        // InsightType parameter was set to ApiErrorRateInsight", so a code sent with
-        // the call-rate type names nothing and is not echoed back.
+        // `ErrorCode` and `InsightType` are one COUPLED pair, and both directions of
+        // the coupling decide the call. `ErrorCode` is "conditionally required if the
+        // InsightType parameter is set to ApiErrorRateInsight": that series counts one
+        // error, so without the error named there is no series to report. It is also
+        // "only returned if InsightType parameter was set to ApiErrorRateInsight", so
+        // for every OTHER value of the enum the member names no series either — a code
+        // sent with one of those is a parameter that is not valid, not a filter to
+        // drop, because a caller that mis-paired the two would otherwise be served an
+        // unfiltered series it never asked for.
         let error_rate = input.insight_type == INSIGHT_TYPE_API_ERROR_RATE;
-        let error_code = input.error_code.clone().filter(|_| error_rate);
-        if error_rate && error_code.is_none() {
-            return Err(invalid_parameter(format!(
-                "ErrorCode is required when InsightType is {INSIGHT_TYPE_API_ERROR_RATE}."
-            )));
+        let error_code = input.error_code.clone();
+        match (error_rate, error_code.is_some()) {
+            (true, false) => {
+                return Err(invalid_parameter(error_code_required_message(
+                    &input.insight_type,
+                )))
+            }
+            (false, true) => {
+                return Err(invalid_parameter(error_code_forbidden_message(
+                    &input.insight_type,
+                )))
+            }
+            _ => {}
         }
 
         // The window: "the value specified is inclusive" for `StartTime`, "the value

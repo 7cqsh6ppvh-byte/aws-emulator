@@ -63,12 +63,12 @@ fn invalid_name_rows() -> Vec<(&'static str, String, &'static str)> {
         (
             "a space, which is outside the documented character set",
             "probe trail".to_string(),
-            "ASCII letters",
+            "can only contain",
         ),
         (
             "a non-ASCII letter",
             "prôbe-trail".to_string(),
-            "ASCII letters",
+            "can only contain",
         ),
         (
             "a leading dash",

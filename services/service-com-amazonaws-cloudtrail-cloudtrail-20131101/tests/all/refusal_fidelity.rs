@@ -331,8 +331,8 @@ async fn an_invalid_trail_name_reports_the_one_rule_it_broke() {
              Specified name length: {length} characters."
         )
     };
-    let charset = "Trail name or ARN can only contain ASCII letters (a-z, A-Z), numbers (0-9), \
-                   periods (.), underscores (_), or dashes (-)."
+    let charset = "Trail name or ARN can only contain uppercase letters, lowercase letters, \
+                   numbers, periods (.), hyphens (-), and underscores (_)."
         .to_string();
     let adjacent = "Trail name or ARN cannot have adjacent periods (.), hyphens (-), or \
                     underscores (_)."
@@ -444,6 +444,19 @@ async fn an_invalid_trail_name_reports_the_one_rule_it_broke() {
             (
                 "PutEventSelectors",
                 json!({ "TrailName": name, "EventSelectors": selectors(1) }),
+            ),
+            (
+                // A reporting operation reads a trail identifier by the same rules:
+                // `ListInsightsMetricData`'s `TrailName` is "the Amazon Resource
+                // Name(ARN) or name of the trail", so an ill-formed one is refused
+                // before any series is selected.
+                "ListInsightsMetricData",
+                json!({
+                    "TrailName": name,
+                    "EventSource": "s3.amazonaws.com",
+                    "EventName": "PutObject",
+                    "InsightType": "ApiCallRateInsight",
+                }),
             ),
         ] {
             let case = format!("{operation} with {case}");
