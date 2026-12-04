@@ -355,7 +355,6 @@ pub fn export_source_snapshot_not_found_message(resource_type: &str, identifier:
 /// The ARN resource type of a DB SNAPSHOT, as Amazon RDS spells it in an ARN
 /// (`arn:aws:rds:<region>:<account>:snapshot:<identifier>`).
 pub const EXPORT_SOURCE_DB_SNAPSHOT: &str = "snapshot";
-
 /// The ARN resource type of a DB CLUSTER snapshot
 /// (`arn:aws:rds:<region>:<account>:cluster-snapshot:<identifier>`).
 pub const EXPORT_SOURCE_DB_CLUSTER_SNAPSHOT: &str = "cluster-snapshot";

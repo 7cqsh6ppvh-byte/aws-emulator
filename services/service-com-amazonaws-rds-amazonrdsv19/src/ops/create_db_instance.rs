@@ -436,6 +436,40 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
         crate::state::check_db_instance_class(&input.db_instance_class)
             .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        // `DBName` carries a DIFFERENT rule per engine — "the meaning of this parameter
+        // differs according to the database engine you use" — so the value is held to the
+        // constraint list the engine the request names publishes: the initial database's name
+        // rule, the Oracle System ID's bound, or the SQL Server lines' "Not applicable. Must
+        // be null" ([`crate::state::check_db_name`], the one check every door that takes an
+        // initial database name for the engine the REQUEST names reads). It is held AFTER the
+        // engine itself has resolved, because the engine is what settles which rule applies,
+        // and before anything is stored — so a create AWS would never have accepted leaves
+        // neither an instance nor a database behind.
+        if let Some(db_name) = &input.db_name {
+            crate::state::check_db_name(&input.engine, db_name)
+                .map_err(CreateDBInstanceError::invalid_parameter_value)?;
+        }
+        // And each `EnableCloudwatchLogsExports` entry names a log the engine the request
+        // names actually writes: the member publishes "the following values are valid for
+        // each DB engine", so a type outside that engine's list names a log there is nothing
+        // to export from ([`crate::state::check_instance_log_exports`]). Refused here, for
+        // the same reason and at the same point as the name above, so no instance comes up
+        // exporting a log its engine does not write and no log group is provisioned for one.
+        // The refusal names the VERSION the instance would run, which is the version the
+        // request resolves to ([`crate::ops::describe_db_engine_versions::resolve_version`],
+        // the same resolution the record stores further down).
+        if let Some(values) = &input.enable_cloudwatch_logs_exports {
+            let resolved = crate::ops::describe_db_engine_versions::resolve_version(
+                &input.engine,
+                input.engine_version.as_deref(),
+            )
+            .ok()
+            .flatten()
+            .map(|entry| entry.engine_version.to_string())
+            .or_else(|| input.engine_version.clone());
+            crate::state::check_instance_log_exports(&input.engine, resolved.as_deref(), values)
+                .map_err(CreateDBInstanceError::invalid_parameter_combination)?;
+        }
         // `AllocatedStorage` is bounded by the STORAGE TYPE the volume is created on, not by
         // the engine alone: the member publishes one size range per (engine, storage type)
         // pair, and the pair the request asks for is what the volume ends up being

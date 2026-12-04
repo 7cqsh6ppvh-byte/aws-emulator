@@ -446,6 +446,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The documented constraints of the remaining values, each refused with the Query API
         // error code the real service answers it with — never with a 501.
+        if let Some(db_name) = &input.db_name {
+            // `DBName` on this operation is "the name of the database to create when the DB
+            // instance is created. Follow the naming rules specified in `CreateDBInstance`",
+            // so it is held to the SAME per-engine rule that operation's member publishes
+            // ([`crate::state::check_db_name`]) and no restore comes up with a database name
+            // a create would have refused.
+            crate::state::check_db_name(&input.engine, db_name)
+                .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
+        }
+        if let Some(values) = &input.enable_cloudwatch_logs_exports {
+            // And the log types the restored instance exports are the ones its engine writes,
+            // by the same published list ([`crate::state::check_instance_log_exports`]), with
+            // the version the restored instance would run named in the refusal.
+            let resolved = crate::ops::describe_db_engine_versions::resolve_version(
+                &input.engine,
+                input.engine_version.as_deref(),
+            )
+            .ok()
+            .flatten()
+            .map(|entry| entry.engine_version.to_string())
+            .or_else(|| input.engine_version.clone());
+            crate::state::check_instance_log_exports(&input.engine, resolved.as_deref(), values)
+                .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_combination)?;
+        }
         if let Some(username) = &input.master_username {
             crate::state::check_master_username(&input.engine, username)
                 .map_err(RestoreDBInstanceFromS3Error::invalid_parameter_value)?;
