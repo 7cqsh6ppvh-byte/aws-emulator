@@ -22,6 +22,7 @@ pub struct StartQueryExecutionInput {
     pub execution_parameters: Option<Vec<String>>,
     pub result_reuse_configuration: Option<ResultReuseConfiguration>,
     pub engine_configuration: Option<EngineConfiguration>,
+    pub engine_version: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#StartQueryExecutionOutput")]

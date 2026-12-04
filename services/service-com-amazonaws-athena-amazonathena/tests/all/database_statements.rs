@@ -24,8 +24,9 @@
 //! grammar the statement is written in, the quoting of the name, which clauses it carries,
 //! and which class of refusal the metastore answers with.
 //!
-//! Every call goes over the wire the production front door uses: Athena and Glue through
-//! `POST /` with `X-Amz-Target`, on ONE `MultiServiceRouter` over ONE shared engine, so the
+//! Every call goes over the wire the production front door uses: Athena through its own
+//! `restJson1` routes and Glue through `POST /` with `X-Amz-Target`, on ONE
+//! `MultiServiceRouter` over ONE shared engine, so the
 //! catalog Athena writes is the catalog Glue reads.
 
 use std::sync::Arc;
@@ -65,16 +66,6 @@ const ERROR_TYPE_ENTITY_NOT_FOUND: i64 = 1301;
 const DDL_TASK_FAILED: &str =
     "FAILED: Execution Error, return code 1 from org.apache.hadoop.hive.ql.exec.DDLTask.";
 
-/// A SigV4 `Authorization` header whose credential scope names `service`, which is the
-/// routing key the router claims a request by. Neither the key id nor the signature is a
-/// credential: this harness turns request authentication off, so nothing is verified.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/{service}/aws4_request, \
-         SignedHeaders=host;x-amz-target, Signature=not-verified"
-    )
-}
-
 /// Athena and Glue mounted on ONE shared engine, the way the router mounts every service.
 fn emulator() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
@@ -92,7 +83,8 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// One awsJson1_1 call to `service`, and its HTTP status and parsed body.
+/// One call to `service`, and its HTTP status and parsed body: Athena over its own
+/// `restJson1` routes, and every other service over the awsJson1_1 front door it speaks.
 async fn call(
     router: &MultiServiceRouter,
     service: &str,
@@ -100,15 +92,11 @@ async fn call(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.us-east-1.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target}.{operation}"))
-        .header("authorization", authorization(service))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = if service == "athena" {
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body)
+    } else {
+        crate::harness::aws_json_request(service, target, operation, body)
+    };
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

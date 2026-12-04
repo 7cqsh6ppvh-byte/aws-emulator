@@ -83,6 +83,10 @@ impl NamedQueryRecord {
     }
 
     /// The record as the modelled `NamedQuery` shape a read answers with.
+    ///
+    /// `CompatibilityResult` is "the result of translating the named query to DuckDB, if a
+    /// translation has been performed": nothing here performs one, so there is no translation
+    /// result to report.
     pub fn to_named_query(&self) -> NamedQuery {
         NamedQuery {
             name: self.name.clone(),
@@ -91,6 +95,7 @@ impl NamedQueryRecord {
             query_string: self.query_string.clone(),
             named_query_id: Some(self.id.clone()),
             work_group: Some(self.work_group.clone()),
+            compatibility_result: None,
         }
     }
 

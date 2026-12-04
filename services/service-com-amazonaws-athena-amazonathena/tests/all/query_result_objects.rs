@@ -18,7 +18,7 @@
 //! produced.
 //!
 //! Athena and Amazon S3 are mounted on ONE shared engine and driven over the wire the
-//! production front door uses — Athena through `POST /` with `X-Amz-Target`, S3 through its
+//! production front door uses — Athena through its own `restJson1` routes, S3 through its
 //! own REST data plane — so what is asserted is what an SDK client observes of both
 //! services.
 
@@ -82,15 +82,8 @@ pub(crate) async fn athena(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", "athena.us-east-1.amazonaws.com")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonAthena.{operation}"))
-        .header("authorization", authorization("athena"))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request =
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body);
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

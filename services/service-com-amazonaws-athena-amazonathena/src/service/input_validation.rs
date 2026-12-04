@@ -320,8 +320,15 @@ pub fn pattern_refusal(member: &str, pattern: &str, value: &str) -> Option<Strin
 /// which body is completed is decided by the error SHAPE it names rather than by the operation
 /// that was addressed, since every operation of this service states an input refusal in that
 /// one shape.
+///
+/// This wrapper is also the one seam that sees a whole rendered RESPONSE, so the service's
+/// other response-level rule is applied here too: a response whose body is a byte slice of a
+/// larger one is answered `206 Partial Content`
+/// ([`super::partial_content::with_partial_status`], which states why that cannot be decided in
+/// a handler). The two are independent — a refusal body carries no content range, and a partial
+/// success is no refusal — so the order they are applied in does not matter.
 fn stated_body(_req: &RtRequest, resp: RtResponse, _noted: Option<String>) -> RtResponse {
-    with_refusal_body(resp)
+    super::partial_content::with_partial_status(with_refusal_body(resp))
 }
 
 /// `resp` as this service answers it: a refusal body carrying its sentence in the `Message`

@@ -35,7 +35,6 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -111,24 +110,11 @@ fn emulator() -> MultiServiceRouter {
 
 /// Call one Athena operation, requiring a 200.
 ///
-/// `awsJson1_1` under the target prefix `AmazonAthena`, from that service's model's
-/// `service_info` (`sigv4Name` `athena`).
+/// Athena speaks `restJson1`, so the request is built by the shared wire module
+/// (`crate::athena_rest_wire`), which holds the method and URI its model binds each operation
+/// to.
 async fn athena(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonAthena.{operation}"))
-        .header(
-            "authorization",
-            format!(
-                "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/{REGION}/athena/aws4_request, \
-                 SignedHeaders=host, Signature=0000"
-            ),
-        )
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed: Value = if response.body().is_empty() {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! End-to-end tests for the CLASS every operation addressing ONE saved query states a miss
-//! of a `NamedQueryId` under, driven over the wire (awsJson1_1,
-//! `x-amz-target: AmazonAthena.<Operation>`) through the same router the emulator boots.
+//! of a `NamedQueryId` under, driven over the wire (`restJson1`: the method and URI the model
+//! binds each operation to) through the same router the emulator boots.
 //!
 //! THE RULE UNDER TEST: a request naming a resource this account holds none of is refused
 //! under the class of that MISS — for a saved query, `NAMED_QUERY_NOT_FOUND`, the same class
@@ -210,19 +210,20 @@ async fn every_operation_states_a_missing_saved_query_in_one_class() {
 async fn an_id_outside_the_modelled_constraints_is_a_bad_request_not_a_miss() {
     let router = router();
 
-    // One past the published upper bound, and the one form the pattern `^\S+$` excludes:
-    // the request itself is wrong, so it is refused with the class of a bad request rather
-    // than with the class of a saved query this account does not hold.
+    // One past the published upper bound, and the forms the pattern `^\S+$` excludes: the
+    // request itself is wrong, so it is refused with the class of a bad request rather than
+    // with the class of a saved query this account does not hold.
+    //
+    // An id of NO characters is not among the rows: `NamedQueryId` is a path SEGMENT on this
+    // service's REST wire, so an empty one names another route rather than these operations
+    // with an empty id.
     let malformed: Vec<(&str, String)> = vec![
         (
             "an id one character past the modelled maximum",
             id_of_length(MAX_NAMED_QUERY_ID_CHARS + 1),
         ),
-        (
-            "an id of no characters at all",
-            id_of_length(MIN_NAMED_QUERY_ID_CHARS - 1),
-        ),
         ("an id carrying whitespace", "saved query".to_string()),
+        ("an id that is only whitespace", "   ".to_string()),
     ];
     for (case, id) in &malformed {
         for (operation, request) in addressing_operations(id) {

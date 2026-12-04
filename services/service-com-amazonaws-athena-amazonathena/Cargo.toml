@@ -106,6 +106,15 @@ parquet = { version = "60.2", default-features = false, features = [
     "snap",
     "flate2-rust_backend",
 ] }
+# `arrow-array` / `arrow-schema` / `arrow-ipc`: `GetQueryResultStream` answers "the raw binary
+# stream of query result data" in "Apache Arrow Inter-Process Communication (IPC) Stream
+# format", so those bytes are written by the Apache implementation of that format rather than
+# by a flatbuffers encoder written here. The same arrow-rs release family as the `parquet`
+# above, so one version of each arrow component is linked. Pure Rust, and no compression
+# feature is enabled: the stream is written uncompressed.
+arrow-array = { version = "60.2", default-features = false }
+arrow-schema = { version = "60.2", default-features = false }
+arrow-ipc = { version = "60.2", default-features = false }
 # `apache-avro`: a table of the ICEBERG open table format is read through its metadata, and
 # the manifest list and the manifests a snapshot names its data files in are Avro containers,
 # so they are read by the Apache implementation of that format — the same one this workspace
@@ -191,6 +200,11 @@ emulator-core-build-support = { workspace = true }
 [dev-dependencies]
 # Declares one module per `tests/all/<name>.rs`, so a suite is picked up by being there.
 automod = { workspace = true }
+# `percent-encoding`: a suite writes an `@httpLabel` member into a URI path segment and an
+# `@httpQuery` member into a query value, which have to arrive escaped the way an AWS SDK sends
+# them — done by the maintained encoder this workspace already uses for that, not by an escape
+# loop of its own.
+percent-encoding = "2"
 sha2 = { workspace = true }
 # Lake Formation, mounted beside Athena, Glue and Amazon S3 on one engine in the
 # lake-formation suite: a query over a governed Data Catalog table is answered from the

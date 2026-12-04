@@ -306,16 +306,18 @@ async fn glue_ok(router: &MultiServiceRouter, case: &str, operation: &str, body:
     json_call(router, case, "glue", &format!("AWSGlue.{operation}"), body).await
 }
 
-/// One Athena call that must succeed.
+/// One Athena call that must succeed, on its own `restJson1` routes — built by the shared wire
+/// module (`crate::athena_rest_wire`).
 async fn athena_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
-    json_call(
-        router,
-        case,
-        "athena",
-        &format!("AmazonAthena.{operation}"),
-        body,
-    )
-    .await
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, &body);
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let text = String::from_utf8_lossy(response.body()).to_string();
+    assert_eq!(
+        status, 200,
+        "case {case:?}: Athena {operation} must succeed, got {status} {text}"
+    );
+    serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
 /// One Firehose call that must succeed.

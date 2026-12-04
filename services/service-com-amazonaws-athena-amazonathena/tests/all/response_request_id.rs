@@ -2,7 +2,7 @@
 
 //! The request an Athena response names itself with, end to end over the wire.
 //!
-//! Every row drives a real `awsJson1_1` request through the router the emulator mounts and
+//! Every row drives a real `restJson1` request through the router the emulator mounts and
 //! reads the RESPONSE HEADER an SDK surfaces as the call's request id — so what is asserted
 //! is what an `athena` client (and any layer relaying its answers) can observe, not an
 //! internal call.
@@ -49,7 +49,7 @@ const UNMINTED_NOTEBOOK: &str = "a3c0e8f6-4b2d-4a21-9f1c-6d5b7e8a9c04";
 struct Answer {
     /// What this row varies; named in every assertion.
     case: &'static str,
-    /// The `X-Amz-Target` operation, which for the routing-failure row names no modelled
+    /// The operation to call, which for the routing-failure row names no modelled
     /// operation at all.
     operation: &'static str,
     body: Value,
@@ -119,10 +119,13 @@ async fn answers(router: &MultiServiceRouter) -> Vec<Answer> {
         },
         Answer {
             // A constraint refusal the boundary validator raised while an operation was
-            // being served: `QueryExecutionId` is `@required`.
+            // being served: `QueryExecutionId` is 1 to 128 characters, so a longer one is
+            // refused before the handler runs. On this service's REST wire the member is a
+            // path SEGMENT, so a value outside its bound is what such a refusal is driven
+            // by — an absent segment names another route rather than this operation.
             case: "a boundary constraint refusal",
             operation: "GetQueryExecution",
-            body: json!({}),
+            body: json!({ "QueryExecutionId": "x".repeat(129) }),
             status: Some(400),
         },
         Answer {
@@ -135,11 +138,11 @@ async fn answers(router: &MultiServiceRouter) -> Vec<Answer> {
             status: Some(400),
         },
         Answer {
-            // An answer NO operation produced: a target this service's model names no
-            // operation for, rendered by the framework's routing-failure renderer. WHICH
+            // An answer NO operation produced: a method and URI this service's model binds
+            // no operation to, rendered by the framework's routing-failure renderer. WHICH
             // failure status that renderer answers is not this suite's subject, so the row
             // requires a failure and nothing narrower.
-            case: "a target naming no modelled operation",
+            case: "a request naming no modelled route",
             operation: "ThereIsNoSuchOperation",
             body: json!({}),
             status: None,

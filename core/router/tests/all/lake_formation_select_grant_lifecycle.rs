@@ -198,22 +198,24 @@ async fn glue_ok(router: &MultiServiceRouter, case: &str, operation: &str, body:
     answer
 }
 
-/// One Athena call signed with `access_key_id`.
+/// One Athena call signed with `access_key_id`, over that service's own `restJson1` routes —
+/// built by the shared wire module (`crate::athena_rest_wire`).
 async fn athena_as(
     router: &MultiServiceRouter,
     access_key_id: &str,
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    json_as(
-        router,
-        "athena",
-        "AmazonAthena",
-        access_key_id,
-        operation,
-        body,
-    )
-    .await
+    let request =
+        crate::athena_rest_wire::athena_request(REGION, access_key_id, operation, body);
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    (status, parsed)
 }
 
 /// One Lake Formation call (`restJson1`: `POST /<Operation>`), by the account's own

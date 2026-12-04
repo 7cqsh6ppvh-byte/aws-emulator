@@ -185,9 +185,22 @@ async fn json_call(
     parsed
 }
 
-/// One Athena call (`awsJson1_1` under the target prefix `AmazonAthena`).
+/// One Athena call on its own `restJson1` routes, built by the shared wire module
+/// (`crate::athena_rest_wire`).
 async fn athena(router: &MultiServiceRouter, operation: &str, body: &Value) -> Value {
-    json_call(router, "athena", "AmazonAthena", operation, body).await
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, body);
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        status, 200,
+        "case {operation}: expected 200, got {status} with {parsed:?}"
+    );
+    parsed
 }
 
 /// One Glue call (`awsJson1_1` under the target prefix `AWSGlue`).

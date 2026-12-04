@@ -94,15 +94,7 @@ async fn athena_as(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonAthena.{operation}"))
-        .header("authorization", authorization("athena", access_key_id))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = crate::harness::athena_request(access_key_id, operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = if response.body().is_empty() {

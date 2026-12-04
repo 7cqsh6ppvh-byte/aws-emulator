@@ -439,6 +439,63 @@ pub fn resolved_engine_version(requested: Option<&EngineVersion>) -> EngineVersi
     }
 }
 
+/// Whether a submission selects the Auto option for ONE query, which is the one value
+/// `StartQueryExecutionInput$EngineVersion` excludes.
+///
+/// Read without regard to surrounding space or to ASCII case, as every other name
+/// comparison of this service's engine-version catalog is
+/// ([`engine_version_category`]): the rule is about the VALUE selected, not about how it
+/// was spelled.
+#[must_use]
+pub fn selects_auto_engine_version(requested: Option<&str>) -> bool {
+    requested
+        .map(str::trim)
+        .is_some_and(|selected| selected.eq_ignore_ascii_case(ENGINE_VERSION_AUTO))
+}
+
+/// The message a submission that selects the Auto option for one query is refused with.
+///
+/// `StartQueryExecutionInput$EngineVersion` states the rule in these words: "`AUTO` is not
+/// supported." Wholly fixed text — the rule is about the value itself, so it interpolates
+/// nothing from the request.
+pub const ENGINE_VERSION_AUTO_NOT_SUPPORTED: &str = "AUTO is not supported.";
+
+/// The engine version a query submitted with `requested` runs on, in a workgroup whose
+/// configuration selected `work_group_version`.
+///
+/// `StartQueryExecutionInput$EngineVersion` documents the rule: "The engine version to run
+/// this query on, overriding the engine version of the workgroup for this query only. …
+/// If not specified, the query runs on the engine version of the workgroup." So a
+/// submission that names one is resolved as a selection of its own — the same resolution a
+/// workgroup's selection gets ([`resolved_engine_version`]), so the effective version and
+/// the engine family a read of the execution reports follow from the version it really ran
+/// on — and a submission that names none keeps the workgroup's. The override is per QUERY:
+/// nothing here writes onto the workgroup, so the next query in it still runs on the
+/// workgroup's own version.
+///
+/// A selection of the Auto option never reaches this: that value is excluded by the member
+/// itself and refused where a submission is judged
+/// ([`selects_auto_engine_version`], [`ENGINE_VERSION_AUTO_NOT_SUPPORTED`]).
+#[must_use]
+pub fn resolved_query_engine_version(
+    requested: Option<&str>,
+    work_group_version: Option<&EngineVersion>,
+) -> EngineVersion {
+    match requested
+        .map(str::trim)
+        .filter(|selected| !selected.is_empty())
+    {
+        Some(selected) => resolved_engine_version(Some(&EngineVersion {
+            selected_engine_version: Some(selected.to_string()),
+            // Both are READ ONLY on a selection: the resolution above decides them from
+            // the version selected.
+            effective_engine_version: None,
+            category: None,
+        })),
+        None => resolved_engine_version(work_group_version),
+    }
+}
+
 /// Whether any tag in `tags` carries no key.
 ///
 /// `Tag$Key` is 1 to 128 characters, so a present key is already checked at the
@@ -2233,6 +2290,19 @@ impl QueryExecutionRecord {
             execution_parameters: None,
             substatement_type: self.substatement_type.clone(),
             query_results_s3_access_grants_configuration: None,
+            // `EngineConfiguration` is "the effective engine configuration that was applied
+            // to the query, such as the minimum and maximum number of DPUs used when the
+            // query runs in a capacity reservation": no query here runs in a capacity
+            // reservation, so no engine configuration was applied to this one.
+            engine_configuration: None,
+            // `CompatibilityResult` is "the result of translating this query to DuckDB, and
+            // of validating the translated query, if performed", and `CompatibilityContext`
+            // "identifies the original query that it was translated from" for a query that
+            // ran on DuckDB as part of such a validation. Nothing here translates a
+            // statement to another dialect or runs it for validation, so neither has a value
+            // to report.
+            compatibility_result: None,
+            compatibility_context: None,
         }
     }
 
@@ -2444,6 +2514,11 @@ impl QueryExecutionRecord {
                 reused_previous_result: self.reused_from.is_some(),
             }),
             dpu_count: None,
+            // `DpuConsumedInMillis` is "the compute that the query consumed, in
+            // DPU-milliseconds (the number of DPUs multiplied by the time, in milliseconds,
+            // that they were used)": no query here is allocated DPUs — `DpuCount` reports
+            // none — so there is no DPU-millisecond total to report either.
+            dpu_consumed_in_millis: None,
         }
     }
 }

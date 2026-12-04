@@ -61,16 +61,12 @@ fn emulator() -> MultiServiceRouter {
 }
 
 /// One Athena call, and its status and parsed body.
+///
+/// Built by the shared harness, which holds this service's `restJson1` route table
+/// (`crate::harness`), so a route is spelled once for the whole binary.
 async fn athena(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", "athena.us-east-1.amazonaws.com")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonAthena.{operation}"))
-        .header("authorization", authorization("athena"))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request =
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = if response.body().is_empty() {

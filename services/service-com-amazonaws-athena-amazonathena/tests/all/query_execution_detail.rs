@@ -27,8 +27,9 @@
 //! workgroup it ran in, how that workgroup holds its results, and which failure class the
 //! statement fell into.
 //!
-//! Every call goes over the wire the production front door uses: Athena and Glue through
-//! `POST /` with `X-Amz-Target`, and Amazon S3 through its own REST data plane, all on one
+//! Every call goes over the wire the production front door uses: Athena through its own
+//! `restJson1` routes, Glue through `POST /` with `X-Amz-Target`, and Amazon S3 through its
+//! own REST data plane, all on one
 //! `MultiServiceRouter` over ONE shared engine.
 
 use std::sync::Arc;
@@ -118,7 +119,8 @@ fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// One awsJson1_1 call to `service`, and its HTTP status and parsed body.
+/// One call to `service`, and its HTTP status and parsed body: Athena over its own
+/// `restJson1` routes, and every other service over the awsJson1_1 front door it speaks.
 async fn call(
     router: &MultiServiceRouter,
     service: &str,
@@ -126,15 +128,11 @@ async fn call(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.us-east-1.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target}.{operation}"))
-        .header("authorization", authorization(service))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = if service == "athena" {
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body)
+    } else {
+        crate::harness::aws_json_request(service, target, operation, body)
+    };
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

@@ -55,10 +55,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// See [`POLL_INTERVAL`].
 const POLLS: usize = 1_200;
 
-/// The `x-amz-target` prefix of Amazon Athena: the local name of its Smithy service shape
-/// (`com.amazonaws.athena#AmazonAthena`), which is how the awsJson protocols build that header.
-const ATHENA_TARGET_PREFIX: &str = "AmazonAthena";
-
 /// The Region every stack here deploys in, which is the Region the capacity is reserved in.
 const REGION: &str = "us-west-2";
 
@@ -132,19 +128,10 @@ async fn cloudformation(
     (status, String::from_utf8_lossy(response.body()).to_string())
 }
 
-/// Call one Amazon Athena operation over the awsJson1_1 wire its model declares.
+/// Call one Amazon Athena operation over the `restJson1` wire its model declares, built by the
+/// shared wire module (`crate::athena_rest_wire`).
 async fn athena(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{ATHENA_TARGET_PREFIX}.{operation}"))
-        .header("authorization", authorization("athena"))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let payload: Value = if response.body().is_empty() {

@@ -1,38 +1,588 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The wire harness every suite of this test binary can share: one service mounted on
-//! its own engine, reached through the same `MultiServiceRouter` the emulator boots, and
-//! the few calls a query-execution test makes over it.
+//! The ONE wire form this crate's suites drive the emulator through: this service's own
+//! `restJson1` routes, and the awsJson1_1 front door the OTHER services a suite mounts beside
+//! it speak.
 //!
-//! The suites of `tests/all.rs` are modules of ONE binary, so a helper belongs here
-//! rather than beside each test that needs it.
+//! # Why a route table lives here
+//!
+//! `restJson1` names an operation by the request's HTTP method and URI rather than by an
+//! `X-Amz-Target` header, and it binds some of an operation's input members OUTSIDE the body:
+//! an `@httpLabel` member is a path segment, an `@httpQuery` member a query parameter, an
+//! `@httpHeader` member a header. So a suite cannot build a request from an operation name and
+//! a JSON object without knowing where each member goes.
+//!
+//! [`ROUTES`] is that knowledge, one row per operation this service binds, transcribed from the
+//! crate's own `OPERATIONS.md` (which is rendered from the Smithy model): the method, the URI
+//! template, the members bound to the query string and the members bound to a header. One table
+//! for the whole binary, so a route is spelled once and every suite's call goes over the same
+//! wire a client's does.
+//!
+//! [`athena_request`] turns `(operation, body)` into that request: each `{Member}` of the
+//! template is filled from the body and dropped from it, each query-bound and header-bound
+//! member likewise, and whatever members are left are the JSON body. A suite therefore still
+//! names an operation and a `json!({ … })` of its input members, exactly as it reads in the
+//! model.
 
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use service_com_amazonaws_athena_amazonathena::state::{QUERY_STATE_QUEUED, QUERY_STATE_RUNNING};
 use service_com_amazonaws_athena_amazonathena::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
-
-/// The `x-amz-target` prefix of this service: the local name of the Smithy service
-/// shape (`com.amazonaws.athena#AmazonAthena`), which is how the awsJson protocols
-/// build that header.
-const TARGET_PREFIX: &str = "AmazonAthena";
 
 /// The access key id every suite that does not care about the caller signs with: a key
 /// neither STS nor IAM holds a record for, which is the position the account's own
 /// published credential is in.
 pub const ACCOUNT_ACCESS_KEY_ID: &str = "AKIDEXAMPLE";
 
+/// Where one modelled operation's input members go on this service's `restJson1` wire.
+///
+/// `uri` carries one `{Member}` placeholder per `@httpLabel` member; `query` names the
+/// `@httpQuery`-bound members (each one's parameter name IS its member name in this model) and
+/// `headers` the `@httpHeader`-bound ones, as `(member, header)`. Every other member of the
+/// input travels in the JSON body.
+pub struct Route {
+    /// The operation's shape name, as a suite names it.
+    pub operation: &'static str,
+    /// The HTTP method the model binds the operation to.
+    pub method: &'static str,
+    /// The URI template the model binds the operation to.
+    pub uri: &'static str,
+    /// The members the model binds to the query string.
+    pub query: &'static [&'static str],
+    /// The members the model binds to a header, as `(member, header name)`.
+    pub headers: &'static [(&'static str, &'static str)],
+}
+
+/// Shorthand for a row with no query-bound and no header-bound member.
+const fn route(operation: &'static str, method: &'static str, uri: &'static str) -> Route {
+    Route {
+        operation,
+        method,
+        uri,
+        query: &[],
+        headers: &[],
+    }
+}
+
+/// Shorthand for a row whose only out-of-body members are query-bound.
+const fn paged(
+    operation: &'static str,
+    method: &'static str,
+    uri: &'static str,
+    query: &'static [&'static str],
+) -> Route {
+    Route {
+        operation,
+        method,
+        uri,
+        query,
+        headers: &[],
+    }
+}
+
+/// Every operation this service binds, and where its input members go.
+///
+/// Transcribed from `services/service-com-amazonaws-athena-amazonathena/OPERATIONS.md`, which
+/// is rendered from the Smithy model: the `Route:` line of each operation's section gives the
+/// method and the template, and its `Input:` line marks each `@httpLabel`, `@httpQuery` and
+/// `@httpHeader` member.
+pub const ROUTES: &[Route] = &[
+    route(
+        "BatchGetNamedQuery",
+        "POST",
+        "/batch-get-named-queries",
+    ),
+    route(
+        "BatchGetPreparedStatement",
+        "POST",
+        "/workgroups/{WorkGroup}/batch-get-prepared-statements",
+    ),
+    route(
+        "BatchGetQueryExecution",
+        "POST",
+        "/batch-get-query-executions",
+    ),
+    route(
+        "CancelCapacityReservation",
+        "POST",
+        "/capacity-reservations/{Name}/cancel",
+    ),
+    route("CreateCapacityReservation", "POST", "/capacity-reservations"),
+    route("CreateDataCatalog", "POST", "/data-catalogs"),
+    route("CreateNamedQuery", "POST", "/named-queries"),
+    route(
+        "CreateNotebook",
+        "POST",
+        "/workgroups/{WorkGroup}/notebooks",
+    ),
+    route(
+        "CreatePreparedStatement",
+        "POST",
+        "/workgroups/{WorkGroup}/prepared-statements",
+    ),
+    route(
+        "CreatePresignedNotebookUrl",
+        "POST",
+        "/sessions/{SessionId}/presigned-notebook-url",
+    ),
+    route(
+        "CreateSystemTableConfiguration",
+        "POST",
+        "/system-tables/configurations",
+    ),
+    route("CreateWorkGroup", "POST", "/workgroups"),
+    route(
+        "DeleteCapacityReservation",
+        "DELETE",
+        "/capacity-reservations/{Name}",
+    ),
+    paged(
+        "DeleteDataCatalog",
+        "DELETE",
+        "/data-catalogs/{Name}",
+        &["DeleteCatalogOnly"],
+    ),
+    route("DeleteNamedQuery", "DELETE", "/named-queries/{NamedQueryId}"),
+    route("DeleteNotebook", "DELETE", "/notebooks/{NotebookId}"),
+    route(
+        "DeletePreparedStatement",
+        "DELETE",
+        "/workgroups/{WorkGroup}/prepared-statements/{StatementName}",
+    ),
+    route(
+        "DeleteSystemTableConfiguration",
+        "DELETE",
+        "/system-tables/configurations/{TableName}",
+    ),
+    paged(
+        "DeleteWorkGroup",
+        "DELETE",
+        "/workgroups/{WorkGroup}",
+        &["RecursiveDeleteOption"],
+    ),
+    route("ExportNotebook", "GET", "/notebooks/{NotebookId}/export"),
+    route(
+        "GetCalculationExecution",
+        "GET",
+        "/calculations/{CalculationExecutionId}",
+    ),
+    route(
+        "GetCalculationExecutionCode",
+        "GET",
+        "/calculations/{CalculationExecutionId}/code",
+    ),
+    route(
+        "GetCalculationExecutionStatus",
+        "GET",
+        "/calculations/{CalculationExecutionId}/status",
+    ),
+    route(
+        "GetCapacityAssignmentConfiguration",
+        "GET",
+        "/capacity-reservations/{CapacityReservationName}/assignment-configuration",
+    ),
+    route("GetCapacityReservation", "GET", "/capacity-reservations/{Name}"),
+    paged(
+        "GetDatabase",
+        "GET",
+        "/data-catalogs/{CatalogName}/databases/{DatabaseName}",
+        &["WorkGroup"],
+    ),
+    paged("GetDataCatalog", "GET", "/data-catalogs/{Name}", &["WorkGroup"]),
+    route("GetNamedQuery", "GET", "/named-queries/{NamedQueryId}"),
+    route(
+        "GetNotebookMetadata",
+        "GET",
+        "/notebooks/{NotebookId}/metadata",
+    ),
+    route(
+        "GetPreparedStatement",
+        "GET",
+        "/workgroups/{WorkGroup}/prepared-statements/{StatementName}",
+    ),
+    route(
+        "GetQueryExecution",
+        "GET",
+        "/query-executions/{QueryExecutionId}",
+    ),
+    paged(
+        "GetQueryResults",
+        "GET",
+        "/query-executions/{QueryExecutionId}/results",
+        &["NextToken", "MaxResults", "QueryResultType"],
+    ),
+    Route {
+        operation: "GetQueryResultStream",
+        method: "GET",
+        uri: "/query-executions/{QueryExecutionId}/result-stream",
+        query: &[],
+        headers: &[("Range", "range")],
+    },
+    route(
+        "GetQueryRuntimeStatistics",
+        "GET",
+        "/query-executions/{QueryExecutionId}/runtime-statistics",
+    ),
+    route("GetResourceDashboard", "GET", "/resource-dashboard/{ResourceARN}"),
+    route("GetSession", "GET", "/sessions/{SessionId}"),
+    route("GetSessionEndpoint", "GET", "/sessions/{SessionId}/endpoint"),
+    route("GetSessionStatus", "GET", "/sessions/{SessionId}/status"),
+    route(
+        "GetSystemTableConfiguration",
+        "GET",
+        "/system-tables/configurations/{TableName}",
+    ),
+    paged(
+        "GetTableMetadata",
+        "GET",
+        "/data-catalogs/{CatalogName}/databases/{DatabaseName}/tables/{TableName}",
+        &["WorkGroup"],
+    ),
+    route("GetWorkGroup", "GET", "/workgroups/{WorkGroup}"),
+    route(
+        "ImportNotebook",
+        "POST",
+        "/workgroups/{WorkGroup}/notebooks/import",
+    ),
+    paged(
+        "ListApplicationDPUSizes",
+        "GET",
+        "/application-dpu-sizes",
+        &["MaxResults", "NextToken"],
+    ),
+    paged(
+        "ListCalculationExecutions",
+        "GET",
+        "/sessions/{SessionId}/calculations",
+        &["StateFilter", "MaxResults", "NextToken"],
+    ),
+    paged(
+        "ListCapacityReservations",
+        "GET",
+        "/capacity-reservations",
+        &["NextToken", "MaxResults"],
+    ),
+    paged(
+        "ListDatabases",
+        "GET",
+        "/data-catalogs/{CatalogName}/databases",
+        &["NextToken", "MaxResults", "WorkGroup", "AttributesToGet"],
+    ),
+    paged(
+        "ListDataCatalogs",
+        "GET",
+        "/data-catalogs",
+        &["NextToken", "MaxResults", "WorkGroup"],
+    ),
+    paged(
+        "ListEngineVersions",
+        "GET",
+        "/engine-versions",
+        &["NextToken", "MaxResults"],
+    ),
+    paged(
+        "ListExecutors",
+        "GET",
+        "/sessions/{SessionId}/executors",
+        &["ExecutorStateFilter", "MaxResults", "NextToken"],
+    ),
+    paged(
+        "ListNamedQueries",
+        "GET",
+        "/named-queries",
+        &["NextToken", "MaxResults", "WorkGroup"],
+    ),
+    route(
+        "ListNotebookMetadata",
+        "POST",
+        "/workgroups/{WorkGroup}/notebooks/list",
+    ),
+    paged(
+        "ListNotebookSessions",
+        "GET",
+        "/notebooks/{NotebookId}/sessions",
+        &["MaxResults", "NextToken"],
+    ),
+    paged(
+        "ListPreparedStatements",
+        "GET",
+        "/workgroups/{WorkGroup}/prepared-statements",
+        &["NextToken", "MaxResults"],
+    ),
+    paged(
+        "ListQueryExecutions",
+        "GET",
+        "/query-executions",
+        &["NextToken", "MaxResults", "WorkGroup"],
+    ),
+    paged(
+        "ListSessions",
+        "GET",
+        "/workgroups/{WorkGroup}/sessions",
+        &["StateFilter", "MaxResults", "NextToken"],
+    ),
+    paged(
+        "ListSystemTableStatuses",
+        "GET",
+        "/system-tables/statuses",
+        &["NextToken", "MaxResults"],
+    ),
+    paged(
+        "ListTableMetadata",
+        "GET",
+        "/data-catalogs/{CatalogName}/databases/{DatabaseName}/tables",
+        &[
+            "Expression",
+            "NextToken",
+            "MaxResults",
+            "WorkGroup",
+            "AttributesToGet",
+        ],
+    ),
+    paged(
+        "ListTagsForResource",
+        "GET",
+        "/tags/{ResourceARN}",
+        &["NextToken", "MaxResults"],
+    ),
+    paged(
+        "ListWorkGroups",
+        "GET",
+        "/workgroups",
+        &["NextToken", "MaxResults"],
+    ),
+    route(
+        "PutCapacityAssignmentConfiguration",
+        "PUT",
+        "/capacity-reservations/{CapacityReservationName}/assignment-configuration",
+    ),
+    route(
+        "StartCalculationExecution",
+        "POST",
+        "/sessions/{SessionId}/calculations",
+    ),
+    route("StartQueryExecution", "POST", "/query-executions"),
+    route("StartSession", "POST", "/workgroups/{WorkGroup}/sessions"),
+    route(
+        "StopCalculationExecution",
+        "POST",
+        "/calculations/{CalculationExecutionId}/stop",
+    ),
+    route(
+        "StopQueryExecution",
+        "POST",
+        "/query-executions/{QueryExecutionId}/stop",
+    ),
+    route("TagResource", "POST", "/tags/{ResourceARN}"),
+    route("TerminateSession", "POST", "/sessions/{SessionId}/terminate"),
+    paged("UntagResource", "DELETE", "/tags/{ResourceARN}", &["TagKeys"]),
+    route(
+        "UpdateCapacityReservation",
+        "PATCH",
+        "/capacity-reservations/{Name}",
+    ),
+    route("UpdateDataCatalog", "PATCH", "/data-catalogs/{Name}"),
+    route("UpdateNamedQuery", "PATCH", "/named-queries/{NamedQueryId}"),
+    route("UpdateNotebook", "PATCH", "/notebooks/{NotebookId}"),
+    route(
+        "UpdateNotebookMetadata",
+        "PATCH",
+        "/notebooks/{NotebookId}/metadata",
+    ),
+    route(
+        "UpdatePreparedStatement",
+        "PATCH",
+        "/workgroups/{WorkGroup}/prepared-statements/{StatementName}",
+    ),
+    route(
+        "UpdateSystemTableConfiguration",
+        "PATCH",
+        "/system-tables/configurations/{TableName}",
+    ),
+    route("UpdateWorkGroup", "PATCH", "/workgroups/{WorkGroup}"),
+];
+
+/// The row [`ROUTES`] holds for `operation`, or `None` when the table holds none.
+pub fn route_of(operation: &str) -> Option<&'static Route> {
+    ROUTES.iter().find(|row| row.operation == operation)
+}
+
+/// What a URI path segment or query value is percent-encoded against: everything outside RFC
+/// 3986's UNRESERVED set (`A-Z a-z 0-9 - _ . ~`) is escaped, which is what an AWS SDK sends for
+/// a non-greedy `@httpLabel` and for a query parameter, and what the SigV4 canonical request
+/// assumes. So a segment carrying a `/` or a `:` stays ONE segment, and a query value carrying a
+/// `+` or a space is read back as those characters rather than as a space.
+const URI_VALUE: &::percent_encoding::AsciiSet = &::percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+/// One value escaped against [`URI_VALUE`], through the maintained encoder this workspace
+/// already uses for exactly this.
+fn percent_encoded(value: &str) -> String {
+    ::percent_encoding::utf8_percent_encode(value, URI_VALUE).to_string()
+}
+
+/// One member's value as a URI carries it: a string as itself, every other scalar as the JSON
+/// text of it (a number, `true`, `false`), which is what the wire carries for a numeric or
+/// boolean member.
+fn uri_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Build the `restJson1` request that calls `operation` with `body`, signed for `access_key_id`.
+///
+/// Members of `body` named by the operation's template, query list or header list are routed
+/// there; the rest are the JSON body, and an operation left with no body member sends none. A
+/// member the template names but the body does not carry is filled with the empty string: an
+/// `@httpLabel` member is a path SEGMENT, so there is no way to put its absence on the wire,
+/// and what the service does with the request that leaves is what a suite asserting it sees.
+///
+/// An `operation` [`ROUTES`] holds no row for is addressed as `POST /<operation>`, a method and
+/// URI this model binds nothing to: that is what naming an operation this service does not have
+/// looks like on a REST wire, where there is no target header to carry the name.
+pub fn athena_request(
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> http::Request<bytes::Bytes> {
+    let Some(row) = route_of(operation) else {
+        return http::Request::builder()
+            .method("POST")
+            .uri(format!("/{operation}"))
+            .header("host", "athena.us-east-1.amazonaws.com")
+            .header("authorization", authorization(access_key_id))
+            .header("content-type", "application/json")
+            .body(bytes::Bytes::from(
+                serde_json::to_vec(body).expect("the request body serializes"),
+            ))
+            .expect("a well-formed request");
+    };
+    let mut members: Map<String, Value> = match body {
+        Value::Object(map) => map.clone(),
+        Value::Null => Map::new(),
+        other => panic!("the input of {operation} is a JSON object, got {other}"),
+    };
+
+    let mut path = String::new();
+    for segment in row.uri.split('/').skip(1) {
+        path.push('/');
+        match segment
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            None => path.push_str(segment),
+            Some(member) => {
+                let value = members
+                    .remove(member)
+                    .as_ref()
+                    .map(uri_value)
+                    .unwrap_or_default();
+                path.push_str(&percent_encoded(&value));
+            }
+        }
+    }
+
+    let mut parameters: Vec<String> = Vec::new();
+    for member in row.query {
+        let Some(value) = members.remove(*member) else {
+            continue;
+        };
+        // A list-valued query member travels as one parameter per element, which is how the
+        // front door reads a list off the query string.
+        match value {
+            Value::Array(elements) => {
+                for element in &elements {
+                    parameters.push(format!("{member}={}", percent_encoded(&uri_value(element))));
+                }
+            }
+            scalar => parameters.push(format!("{member}={}", percent_encoded(&uri_value(&scalar)))),
+        }
+    }
+    let uri = if parameters.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", parameters.join("&"))
+    };
+
+    let mut request = http::Request::builder()
+        .method(row.method)
+        .uri(uri)
+        .header("host", "athena.us-east-1.amazonaws.com")
+        .header("authorization", authorization(access_key_id))
+        .header("content-type", "application/json");
+    for (member, header) in row.headers {
+        if let Some(value) = members.remove(*member) {
+            request = request.header(*header, uri_value(&value));
+        }
+    }
+
+    // An operation left with no body member sends no body at all, as a client sends none for a
+    // read whose whole input is in the URI.
+    let payload = if members.is_empty() {
+        bytes::Bytes::new()
+    } else {
+        bytes::Bytes::from(
+            serde_json::to_vec(&Value::Object(members)).expect("the request body serializes"),
+        )
+    };
+    request.body(payload).expect("a well-formed request")
+}
+
+/// Build the awsJson1_1 request that calls `operation` of `service`, whose Smithy service shape
+/// is named `target` — the front door every OTHER service a suite mounts beside Athena speaks.
+pub fn aws_json_request(
+    service: &str,
+    target: &str,
+    operation: &str,
+    body: &Value,
+) -> http::Request<bytes::Bytes> {
+    aws_json_request_as(service, target, ACCOUNT_ACCESS_KEY_ID, operation, body)
+}
+
+/// The same request, signed with `access_key_id` — what names the principal the request speaks
+/// for, for a suite whose subject is which caller acted.
+pub fn aws_json_request_as(
+    service: &str,
+    target: &str,
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> http::Request<bytes::Bytes> {
+    http::Request::builder()
+        .method("POST")
+        .uri("/")
+        .header("host", format!("{service}.us-east-1.amazonaws.com"))
+        .header("authorization", authorization_for(access_key_id, service))
+        .header("x-amz-target", format!("{target}.{operation}"))
+        .header("content-type", "application/x-amz-json-1.1")
+        .body(bytes::Bytes::from(
+            serde_json::to_vec(body).expect("the request body serializes"),
+        ))
+        .expect("a well-formed request")
+}
+
 /// The router picks a service by the SigV4 credential scope's service field, so every
 /// request carries one naming `athena` (this service's `sigv4Name`). Neither the key id
 /// nor the signature is a credential: [`router`] turns request authentication off, so
 /// nothing here is verified — the key id only names the principal a request speaks for.
 fn authorization(access_key_id: &str) -> String {
+    authorization_for(access_key_id, "athena")
+}
+
+/// The same header, naming `service` as the routing key — what a call to another service
+/// mounted beside Athena carries.
+fn authorization_for(access_key_id: &str, service: &str) -> String {
     format!(
         "AWS4-HMAC-SHA256 \
-         Credential={access_key_id}/20260101/us-east-1/athena/aws4_request, \
-         SignedHeaders=host;x-amz-target, Signature=not-verified"
+         Credential={access_key_id}/20260101/us-east-1/{service}/aws4_request, \
+         SignedHeaders=host, Signature=not-verified"
     )
 }
 
@@ -94,19 +644,9 @@ pub async fn call_reported(
     operation: &str,
     body: &Value,
 ) -> (u16, smithy_server_runtime::http::HeaderMap, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", "athena.us-east-1.amazonaws.com")
-        .header("authorization", authorization(access_key_id))
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
-
-    let response = router.dispatch(request).await;
+    let response = router
+        .dispatch(athena_request(access_key_id, operation, body))
+        .await;
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let parsed = if response.body().is_empty() {
@@ -115,6 +655,23 @@ pub async fn call_reported(
         serde_json::from_slice(response.body()).unwrap_or(Value::Null)
     };
     (status, headers, parsed)
+}
+
+/// The raw BYTES one operation answered with, beside its status and headers — for a suite
+/// whose subject is a response body that is not a JSON document, as a raw result stream is.
+pub async fn call_bytes(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, smithy_server_runtime::http::HeaderMap, Vec<u8>) {
+    let response = router
+        .dispatch(athena_request(ACCOUNT_ACCESS_KEY_ID, operation, body))
+        .await;
+    (
+        response.status().as_u16(),
+        response.headers().clone(),
+        response.body().to_vec(),
+    )
 }
 
 /// Start one query and return the `QueryExecutionId` it minted.
@@ -228,8 +785,8 @@ pub async fn await_reservation_status(
     }
 }
 
-/// The wire error code (`__type`) of an error body, with the shape-id prefix the awsJson
-/// protocols may carry stripped.
+/// The wire error code (`__type`) of an error body, with the shape-id prefix a JSON envelope
+/// may carry stripped.
 pub fn error_code(body: &Value) -> String {
     let raw = body["__type"].as_str().unwrap_or("<no __type>");
     raw.rsplit(['#', '/']).next().unwrap_or(raw).to_string()

@@ -227,6 +227,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let execution_parameters = input.execution_parameters.unwrap_or_default();
 
+        // WHICH ENGINE VERSION this query runs on is settled here, out of the request alone:
+        // `EngineVersion` is "the engine version to run this query on, overriding the engine
+        // version of the workgroup for this query only … `AUTO` is not supported", so a
+        // submission selecting the Auto option is refused rather than accepted and run on
+        // some other version. A selection the submission does carry is applied where the
+        // record is built below; a submission carrying none keeps the workgroup's.
+        if crate::state::selects_auto_engine_version(input.engine_version.as_deref()) {
+            return Err(invalid_request(
+                crate::state::ENGINE_VERSION_AUTO_NOT_SUPPORTED,
+            ));
+        }
+
         let Some(state) = crate::state::service_state(&*self.engine) else {
             return Err(internal_server("Athena state is not reachable on this engine"));
         };
@@ -685,7 +697,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 managed_query_results,
                 result_reuse_configuration: input.result_reuse_configuration,
                 execution_parameters: execution_parameters.clone(),
-                engine_version: crate::state::resolved_engine_version(
+                engine_version: crate::state::resolved_query_engine_version(
+                    input.engine_version.as_deref(),
                     group
                         .as_ref()
                         .and_then(|group| group.configuration.engine_version.as_ref()),

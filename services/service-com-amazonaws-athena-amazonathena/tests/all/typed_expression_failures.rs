@@ -332,7 +332,8 @@ fn authorization(service: &str) -> String {
     )
 }
 
-/// One awsJson1_1 call to `service`, and its HTTP status and parsed body.
+/// One call to `service`, and its HTTP status and parsed body: Athena over its own
+/// `restJson1` routes, and every other service over the awsJson1_1 front door it speaks.
 async fn call(
     router: &MultiServiceRouter,
     service: &str,
@@ -340,15 +341,11 @@ async fn call(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target}.{operation}"))
-        .header("authorization", authorization(service))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = if service == "athena" {
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body)
+    } else {
+        crate::harness::aws_json_request(service, target, operation, body)
+    };
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = if response.body().is_empty() {

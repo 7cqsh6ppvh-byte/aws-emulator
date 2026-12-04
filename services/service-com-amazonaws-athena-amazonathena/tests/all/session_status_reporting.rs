@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Athena's `GetSessionStatus`, driven end to end over the same router the emulator boots
-//! (awsJson1_1, `x-amz-target: AmazonAthena.GetSessionStatus`).
+//! (`restJson1`: the method and URI the model binds each operation to).
 //!
 //! THE RULE UNDER TEST: a status read REPORTS the session the request names out of the
 //! record its start persisted — it echoes that record's `SessionId`, reports the
@@ -447,11 +447,15 @@ async fn a_status_read_refuses_an_id_no_session_is_held_under() {
                 .to_string(),
         ),
         (
-            "no id at all",
+            // On this service's REST wire `SessionId` is a path SEGMENT, so a request that
+            // names no id at all carries an EMPTY one — there is no way to leave a segment
+            // out — and it is refused by that member's own length bound rather than as an
+            // absent member.
+            "no id at all, which this wire carries as an empty path segment",
             json!({}),
             ERROR_CODE_INVALID_INPUT,
-            "1 validation error detected: Value null at 'sessionId' failed to satisfy \
-             constraint: Member must not be null"
+            "1 validation error detected: Value at 'sessionId' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1"
                 .to_string(),
         ),
     ];

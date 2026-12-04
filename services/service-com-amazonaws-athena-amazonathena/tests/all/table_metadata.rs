@@ -27,8 +27,8 @@
 //!
 //! Every table here is created over GLUE's real wire (`AWSGlue.CreateTable`) against the
 //! same shared engine both services are mounted on, exactly as a client creates one, and
-//! every Athena call goes over Athena's own wire (`POST /` with
-//! `X-Amz-Target: AmazonAthena.<Operation>` and an `awsJson1_1` body) through the same
+//! every Athena call goes over Athena's own wire (`restJson1`: the method and URI the model
+//! binds each operation to) through the same
 //! `MultiServiceRouter` the production front door uses — so what is asserted is HTTP
 //! behaviour and not a direct call into a handler.
 //!
@@ -45,16 +45,6 @@ use smithy_server_runtime::MultiServiceRouter;
 
 /// The name Athena reaches the account's AWS Glue Data Catalog by.
 pub(crate) const GLUE_CATALOG: &str = "AwsDataCatalog";
-
-/// A SigV4 `Authorization` header whose credential scope names `service`, which is the
-/// routing key the router claims a request by. The key id and signature are not
-/// credentials: this harness turns request authentication off, so nothing is verified.
-fn authorization(service: &str) -> String {
-    format!(
-        "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20260101/us-east-1/{service}/aws4_request, \
-         SignedHeaders=host;x-amz-target, Signature=not-verified"
-    )
-}
 
 /// Athena and Glue mounted on ONE shared engine, the way the router mounts every
 /// service: the catalog Glue writes is the catalog Athena reports.
@@ -74,7 +64,11 @@ pub(crate) fn emulator() -> MultiServiceRouter {
     router
 }
 
-/// Make one awsJson1_1 call to `service` and return its HTTP status and parsed body.
+/// Make one call to `service` and return its HTTP status and parsed body: Athena over its own
+/// `restJson1` routes, and every other service over the awsJson1_1 front door it speaks.
+///
+/// Both requests are built by the shared harness, which holds this service's route table
+/// (`crate::harness`), so a route is spelled once for the whole binary.
 async fn call(
     router: &MultiServiceRouter,
     service: &str,
@@ -82,14 +76,11 @@ async fn call(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = smithy_server_runtime::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target}.{operation}"))
-        .header("authorization", authorization(service))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("build the request");
+    let request = if service == "athena" {
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body)
+    } else {
+        crate::harness::aws_json_request(service, target, operation, body)
+    };
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

@@ -20,6 +20,17 @@ pub struct NamedQuery {
     pub query_string: String,
     pub named_query_id: Option<String>,
     pub work_group: Option<String>,
+    pub compatibility_result: Option<NamedQueryCompatibilityResult>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.athena#NamedQueryCompatibilityResult")]
+#[derive(Debug, Clone, Default)]
+pub struct NamedQueryCompatibilityResult {
+    pub id: Option<String>,
+    pub target_query: Option<String>,
+    pub status: Option<String>,
+    pub confidence: Option<String>,
+    pub result_summary: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#InternalServerException")]
@@ -62,73 +73,14 @@ pub struct QueryExecution {
     pub execution_parameters: Option<Vec<String>>,
     pub substatement_type: Option<String>,
     pub query_results_s3_access_grants_configuration: Option<QueryResultsS3AccessGrantsConfiguration>,
+    pub engine_configuration: Option<EngineConfiguration>,
+    pub compatibility_result: Option<CompatibilityResult>,
+    pub compatibility_context: Option<CompatibilityContext>,
 }
 
-/// How a workgroup's query results are held in Athena-owned storage: the modelled switch and
-/// encryption, plus the RETENTION a read of an execution in such a workgroup reports beside
-/// them.
-///
-/// Member set and order from
-/// `smithy_query(query="shape", shape="ManagedQueryResultsConfiguration")`, which models
-/// `Enabled` and `EncryptionConfiguration`, plus `TimeToLive` — RECORDED BEHAVIOUR rather
-/// than modelled; see [`ManagedQueryResultsTimeToLive`] and `types::recorded_member_wire` for
-/// why the shape is hand-written. The retention is the service's own
-/// ([`crate::state::managed_query_results_time_to_live`]), so the member is only ever
-/// REPORTED: a request that carries one does not set it.
-#[derive(Debug, Clone, Default)]
-pub struct ManagedQueryResultsConfiguration {
-    pub enabled: bool,
-    pub encryption_configuration: Option<ManagedQueryResultsEncryptionConfiguration>,
-    pub time_to_live: Option<ManagedQueryResultsTimeToLive>,
-}
-
-ath_schema_and_codec!(
-    ManagedQueryResultsConfiguration,
-    MANAGED_QUERY_RESULTS_CONFIGURATION_SCHEMA,
-    "com.amazonaws.athena#ManagedQueryResultsConfiguration",
-    "com.amazonaws.athena",
-    "ManagedQueryResultsConfiguration",
-    (M_ENABLED, enabled, "Enabled", 0, req, boolean),
-    (
-        M_ENCRYPTION_CONFIGURATION,
-        encryption_configuration,
-        "EncryptionConfiguration",
-        1,
-        opt,
-        struct_of(ManagedQueryResultsEncryptionConfiguration)
-    ),
-    (
-        M_TIME_TO_LIVE,
-        time_to_live,
-        "TimeToLive",
-        2,
-        out,
-        recorded(struct_of(ManagedQueryResultsTimeToLive))
-    ),
-);
-
-/// How long Athena keeps the results it holds in its own storage, as a read of an execution
-/// in such a workgroup reports it: a count and the unit it is counted in.
-///
-/// Wholly RECORDED behaviour — the on-disk model declares no such shape — so it and every
-/// member of it sit in the recorded namespace; see `types::recorded_member_wire`. The value
-/// is the service's own ([`crate::state::managed_query_results_time_to_live`]), so both
-/// members are only ever REPORTED.
-#[derive(Debug, Clone, Default)]
-pub struct ManagedQueryResultsTimeToLive {
-    pub unit: String,
-    pub value: i32,
-}
-
-ath_schema_and_codec!(
-    ManagedQueryResultsTimeToLive,
-    MANAGED_QUERY_RESULTS_TIME_TO_LIVE_SCHEMA,
-    "com.amazonaws.athena.recorded#ManagedQueryResultsTimeToLive",
-    "com.amazonaws.athena.recorded",
-    "ManagedQueryResultsTimeToLive",
-    (M_UNIT, unit, "Unit", 0, req, string),
-    (M_VALUE, value, "Value", 1, req, integer),
-);
+// `ManagedQueryResultsConfiguration` is declared in `types::managed_query_results_wire`
+// rather than here: the wire carries a member on it that the on-disk model does not
+// declare, so it cannot be rendered through the derive. See that module's own note.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#ManagedQueryResultsEncryptionConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -210,6 +162,7 @@ pub struct QueryExecutionStatistics {
     pub service_processing_time_in_millis: Option<i64>,
     pub result_reuse_information: Option<ResultReuseInformation>,
     pub dpu_count: Option<f64>,
+    pub dpu_consumed_in_millis: Option<i64>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#ResultReuseInformation")]
@@ -218,61 +171,9 @@ pub struct ResultReuseInformation {
     pub reused_previous_result: bool,
 }
 
-/// An Athena engine version: the modelled selected and effective values, plus the engine
-/// FAMILY the service names beside them.
-///
-/// Member set and order from `smithy_query(query="shape", shape="EngineVersion")`, which
-/// models `SelectedEngineVersion` and `EffectiveEngineVersion`, plus `Category` — RECORDED
-/// BEHAVIOUR rather than modelled; see `types::recorded_member_wire` for why the shape is
-/// hand-written. The family is derived from the version itself
-/// ([`crate::state::engine_version_category`]), so the member is only ever REPORTED: a
-/// request that carries one does not set it.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct EngineVersion {
-    pub selected_engine_version: Option<String>,
-    pub effective_engine_version: Option<String>,
-    pub category: Option<String>,
-}
-
-ath_schema_and_codec!(
-    EngineVersion,
-    ENGINE_VERSION_SCHEMA,
-    "com.amazonaws.athena#EngineVersion",
-    "com.amazonaws.athena",
-    "EngineVersion",
-    (
-        M_SELECTED_ENGINE_VERSION,
-        selected_engine_version,
-        "SelectedEngineVersion",
-        0,
-        opt,
-        traits(ENGINE_VERSION_NAME_STRING_TRAITS),
-        string
-    ),
-    (
-        M_EFFECTIVE_ENGINE_VERSION,
-        effective_engine_version,
-        "EffectiveEngineVersion",
-        1,
-        opt,
-        traits(ENGINE_VERSION_NAME_STRING_TRAITS),
-        string
-    ),
-    (M_CATEGORY, category, "Category", 2, out, recorded(string)),
-);
-
-/// The constraints both modelled members of [`EngineVersion`] carry: `@length(min: 1, max:
-/// 128)`, from `smithy_query(query="shape", shape="EngineVersion")`, which targets
-/// `NameString` for each. Declared here because a member schema's trait map cannot live in
-/// the `impl` block the member schemas are declared in; see `ath_member_schema!`.
-static ENGINE_VERSION_NAME_STRING_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(Some(1), Some(128)),
-        ));
-        m
-    });
+// `EngineVersion` is declared in `types::engine_version_wire` rather than here: the wire
+// carries a member on it that the on-disk model does not declare, so it cannot be rendered
+// through the derive. See that module's own note.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#QueryResultsS3AccessGrantsConfiguration")]
 #[derive(Debug, Clone, Default)]
@@ -280,6 +181,45 @@ pub struct QueryResultsS3AccessGrantsConfiguration {
     pub enable_s3_access_grants: bool,
     pub create_user_level_prefix: Option<bool>,
     pub authentication_type: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.athena#EngineConfiguration")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EngineConfiguration {
+    pub coordinator_dpu_size: Option<i32>,
+    pub max_concurrent_dpus: Option<i32>,
+    pub default_executor_dpu_size: Option<i32>,
+    pub additional_configs: Option<std::collections::HashMap<String, String>>,
+    pub spark_properties: Option<std::collections::HashMap<String, String>>,
+    pub classifications: Option<Vec<Classification>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.athena#Classification")]
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Classification {
+    pub name: Option<String>,
+    pub properties: Option<std::collections::HashMap<String, String>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.athena#CompatibilityResult")]
+#[derive(Debug, Clone, Default)]
+pub struct CompatibilityResult {
+    pub id: Option<String>,
+    pub target_query: Option<String>,
+    pub status: Option<String>,
+    pub confidence: Option<String>,
+    pub source_query_execution_id: Option<String>,
+    pub target_query_execution_id: Option<String>,
+    pub target_query_execution_attempts: Option<Vec<String>>,
+    pub result_summary: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.athena#CompatibilityContext")]
+#[derive(Debug, Clone, Default)]
+pub struct CompatibilityContext {
+    pub id: Option<String>,
+    pub source_query_execution_id: Option<String>,
+    pub source_work_group: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#Tag")]
@@ -315,233 +255,9 @@ pub struct ResourceNotFoundException {
     pub resource_name: Option<String>,
 }
 
-/// A workgroup's configuration: every modelled setting, plus the way the workgroup SCHEDULES
-/// the queries submitted to it, which a read reports beside them.
-///
-/// Member set and order from
-/// `smithy_query(query="shape", shape="WorkGroupConfiguration")`, plus `QuerySchedulingType`
-/// — RECORDED BEHAVIOUR rather than modelled; see `types::recorded_member_wire` for why the
-/// shape is hand-written. Nothing a request carries selects a scheduling type
-/// ([`crate::state::QUERY_SCHEDULING_TYPE_DEFAULT`]), so the member is only ever REPORTED.
-#[derive(Debug, Clone, Default)]
-pub struct WorkGroupConfiguration {
-    pub result_configuration: Option<ResultConfiguration>,
-    pub managed_query_results_configuration: Option<ManagedQueryResultsConfiguration>,
-    pub enforce_work_group_configuration: Option<bool>,
-    pub publish_cloud_watch_metrics_enabled: Option<bool>,
-    pub bytes_scanned_cutoff_per_query: Option<i64>,
-    pub requester_pays_enabled: Option<bool>,
-    pub engine_version: Option<EngineVersion>,
-    pub additional_configuration: Option<String>,
-    pub execution_role: Option<String>,
-    pub monitoring_configuration: Option<MonitoringConfiguration>,
-    pub engine_configuration: Option<EngineConfiguration>,
-    pub customer_content_encryption_configuration: Option<CustomerContentEncryptionConfiguration>,
-    pub enable_minimum_encryption_configuration: Option<bool>,
-    pub identity_center_configuration: Option<IdentityCenterConfiguration>,
-    pub query_results_s3_access_grants_configuration: Option<QueryResultsS3AccessGrantsConfiguration>,
-    pub system_table_statuses: Option<Vec<SystemTableStatus>>,
-    pub query_scheduling_type: Option<String>,
-}
-
-ath_schema_and_codec!(
-    WorkGroupConfiguration,
-    WORK_GROUP_CONFIGURATION_SCHEMA,
-    "com.amazonaws.athena#WorkGroupConfiguration",
-    "com.amazonaws.athena",
-    "WorkGroupConfiguration",
-    (
-        M_RESULT_CONFIGURATION,
-        result_configuration,
-        "ResultConfiguration",
-        0,
-        opt,
-        struct_of(ResultConfiguration)
-    ),
-    (
-        M_MANAGED_QUERY_RESULTS_CONFIGURATION,
-        managed_query_results_configuration,
-        "ManagedQueryResultsConfiguration",
-        1,
-        opt,
-        struct_of(ManagedQueryResultsConfiguration)
-    ),
-    (
-        M_ENFORCE_WORK_GROUP_CONFIGURATION,
-        enforce_work_group_configuration,
-        "EnforceWorkGroupConfiguration",
-        2,
-        opt,
-        boolean
-    ),
-    (
-        M_PUBLISH_CLOUD_WATCH_METRICS_ENABLED,
-        publish_cloud_watch_metrics_enabled,
-        "PublishCloudWatchMetricsEnabled",
-        3,
-        opt,
-        boolean
-    ),
-    (
-        M_BYTES_SCANNED_CUTOFF_PER_QUERY,
-        bytes_scanned_cutoff_per_query,
-        "BytesScannedCutoffPerQuery",
-        4,
-        opt,
-        traits(M_BYTES_SCANNED_CUTOFF_PER_QUERY_TRAITS),
-        long
-    ),
-    (
-        M_REQUESTER_PAYS_ENABLED,
-        requester_pays_enabled,
-        "RequesterPaysEnabled",
-        5,
-        opt,
-        boolean
-    ),
-    (
-        M_ENGINE_VERSION,
-        engine_version,
-        "EngineVersion",
-        6,
-        opt,
-        struct_of(EngineVersion)
-    ),
-    (
-        M_ADDITIONAL_CONFIGURATION,
-        additional_configuration,
-        "AdditionalConfiguration",
-        7,
-        opt,
-        traits(M_ADDITIONAL_CONFIGURATION_TRAITS),
-        string
-    ),
-    (
-        M_EXECUTION_ROLE,
-        execution_role,
-        "ExecutionRole",
-        8,
-        opt,
-        traits(M_EXECUTION_ROLE_TRAITS),
-        string
-    ),
-    (
-        M_MONITORING_CONFIGURATION,
-        monitoring_configuration,
-        "MonitoringConfiguration",
-        9,
-        opt,
-        struct_of(MonitoringConfiguration)
-    ),
-    (
-        M_ENGINE_CONFIGURATION,
-        engine_configuration,
-        "EngineConfiguration",
-        10,
-        opt,
-        struct_of(EngineConfiguration)
-    ),
-    (
-        M_CUSTOMER_CONTENT_ENCRYPTION_CONFIGURATION,
-        customer_content_encryption_configuration,
-        "CustomerContentEncryptionConfiguration",
-        11,
-        opt,
-        struct_of(CustomerContentEncryptionConfiguration)
-    ),
-    (
-        M_ENABLE_MINIMUM_ENCRYPTION_CONFIGURATION,
-        enable_minimum_encryption_configuration,
-        "EnableMinimumEncryptionConfiguration",
-        12,
-        opt,
-        boolean
-    ),
-    (
-        M_IDENTITY_CENTER_CONFIGURATION,
-        identity_center_configuration,
-        "IdentityCenterConfiguration",
-        13,
-        opt,
-        struct_of(IdentityCenterConfiguration)
-    ),
-    (
-        M_QUERY_RESULTS_S3_ACCESS_GRANTS_CONFIGURATION,
-        query_results_s3_access_grants_configuration,
-        "QueryResultsS3AccessGrantsConfiguration",
-        14,
-        opt,
-        struct_of(QueryResultsS3AccessGrantsConfiguration)
-    ),
-    (
-        M_SYSTEM_TABLE_STATUSES,
-        system_table_statuses,
-        "SystemTableStatuses",
-        15,
-        opt,
-        traits(M_SYSTEM_TABLE_STATUSES_TRAITS),
-        list_of_struct(SystemTableStatus)
-    ),
-    (
-        M_QUERY_SCHEDULING_TYPE,
-        query_scheduling_type,
-        "QuerySchedulingType",
-        16,
-        out,
-        recorded(string)
-    ),
-);
-
-/// `WorkGroupConfiguration$BytesScannedCutoffPerQuery`'s bound: `@range(min: 10000000)`, from
-/// `smithy_query(query="shape", shape="WorkGroupConfiguration")`. A workgroup's configuration
-/// is an operation INPUT, so each bound a member of it carries travels on that member's
-/// schema for the framework's validating walk to measure against; see `ath_member_schema!`.
-static M_BYTES_SCANNED_CUTOFF_PER_QUERY_TRAITS:
-    std::sync::LazyLock<::aws_smithy_schema::TraitMap> = std::sync::LazyLock::new(|| {
-    let mut m = ::aws_smithy_schema::TraitMap::new();
-    m.insert(::std::boxed::Box::new(
-        ::aws_smithy_schema_server::constraints::RangeTrait::new(Some(10000000.0), None),
-    ));
-    m
-});
-
-/// `WorkGroupConfiguration$AdditionalConfiguration`'s bound: `@length(min: 1, max: 128)`,
-/// from `smithy_query(query="shape", shape="WorkGroupConfiguration")`.
-static M_ADDITIONAL_CONFIGURATION_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(Some(1), Some(128)),
-        ));
-        m
-    });
-
-/// `WorkGroupConfiguration$ExecutionRole`'s bounds: `@length(min: 20, max: 2048)` and the
-/// role-ARN `@pattern`, from `smithy_query(query="shape", shape="WorkGroupConfiguration")`.
-static M_EXECUTION_ROLE_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(Some(20), Some(2048)),
-        ));
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new(
-                r"^arn:aws[a-z\-]*:iam::\d{12}:role/?[a-zA-Z_0-9+=,.@\-_/]+$",
-            ),
-        ));
-        m
-    });
-
-/// `WorkGroupConfiguration$SystemTableStatuses`'s bound: `@length(min: 0, max: 50)`, from
-/// `smithy_query(query="shape", shape="WorkGroupConfiguration")`.
-static M_SYSTEM_TABLE_STATUSES_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(Some(0), Some(50)),
-        ));
-        m
-    });
+// `WorkGroupConfiguration` is declared in `types::work_group_configuration_wire` rather than
+// here: the wire carries a member on it that the on-disk model does not declare, so it cannot
+// be rendered through the derive. See that module's own note.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#MonitoringConfiguration")]
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -573,24 +289,6 @@ pub struct S3LoggingConfiguration {
     pub enabled: bool,
     pub kms_key: Option<String>,
     pub log_location: Option<String>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#EngineConfiguration")]
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct EngineConfiguration {
-    pub coordinator_dpu_size: Option<i32>,
-    pub max_concurrent_dpus: Option<i32>,
-    pub default_executor_dpu_size: Option<i32>,
-    pub additional_configs: Option<std::collections::HashMap<String, String>>,
-    pub spark_properties: Option<std::collections::HashMap<String, String>>,
-    pub classifications: Option<Vec<Classification>>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.athena#Classification")]
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Classification {
-    pub name: Option<String>,
-    pub properties: Option<std::collections::HashMap<String, String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#CustomerContentEncryptionConfiguration")]
@@ -646,235 +344,10 @@ pub struct CapacityAssignment {
     pub work_group_names: Option<Vec<String>>,
 }
 
-/// A capacity reservation: every modelled member, plus the two names the wire carries the
-/// same allocation facts under beside them.
-///
-/// Member set and order from `smithy_query(query="shape", shape="CapacityReservation")`, plus
-/// `CapacityLockTime` and `LastCapacityAllocation` — RECORDED BEHAVIOUR rather than modelled;
-/// see `types::recorded_member_wire` for why the shape is hand-written. Both are projected
-/// from the same stored reservation the modelled members are
-/// ([`crate::state::CapacityReservationRecord::to_capacity_reservation`]), so the two views
-/// of one reservation can never disagree, and both are only ever REPORTED.
-#[derive(Debug, Clone)]
-pub struct CapacityReservation {
-    pub name: String,
-    pub status: String,
-    pub target_dpus: i32,
-    pub allocated_dpus: i32,
-    pub last_allocation: Option<CapacityAllocation>,
-    pub last_successful_allocation_time: Option<::aws_smithy_types::DateTime>,
-    pub creation_time: ::aws_smithy_types::DateTime,
-    pub capacity_lock_time: Option<::aws_smithy_types::DateTime>,
-    pub last_capacity_allocation: Option<CapacityAllocation>,
-}
-
-ath_schema_and_codec!(
-    CapacityReservation,
-    CAPACITY_RESERVATION_SCHEMA,
-    "com.amazonaws.athena#CapacityReservation",
-    "com.amazonaws.athena",
-    "CapacityReservation",
-    (
-        M_NAME,
-        name,
-        "Name",
-        0,
-        req,
-        traits(CAPACITY_RESERVATION_NAME_TRAITS),
-        string
-    ),
-    (
-        M_STATUS,
-        status,
-        "Status",
-        1,
-        req,
-        traits(CAPACITY_RESERVATION_STATUS_TRAITS),
-        string
-    ),
-    (
-        M_TARGET_DPUS,
-        target_dpus,
-        "TargetDpus",
-        2,
-        req,
-        traits(CAPACITY_RESERVATION_TARGET_DPUS_TRAITS),
-        integer
-    ),
-    (
-        M_ALLOCATED_DPUS,
-        allocated_dpus,
-        "AllocatedDpus",
-        3,
-        req,
-        traits(CAPACITY_RESERVATION_ALLOCATED_DPUS_TRAITS),
-        integer
-    ),
-    (
-        M_LAST_ALLOCATION,
-        last_allocation,
-        "LastAllocation",
-        4,
-        opt,
-        struct_of(CapacityAllocation)
-    ),
-    (
-        M_LAST_SUCCESSFUL_ALLOCATION_TIME,
-        last_successful_allocation_time,
-        "LastSuccessfulAllocationTime",
-        5,
-        opt,
-        date_time
-    ),
-    (M_CREATION_TIME, creation_time, "CreationTime", 6, req, date_time),
-    (
-        M_CAPACITY_LOCK_TIME,
-        capacity_lock_time,
-        "CapacityLockTime",
-        7,
-        out,
-        recorded(date_time)
-    ),
-    (
-        M_LAST_CAPACITY_ALLOCATION,
-        last_capacity_allocation,
-        "LastCapacityAllocation",
-        8,
-        out,
-        recorded(struct_of(CapacityAllocation))
-    ),
-);
-
-/// `CapacityReservation$Name`'s bounds: `@length(min: 1, max: 128)` and the reservation-name
-/// `@pattern`, from `smithy_query(query="shape", shape="CapacityReservation")`.
-static CAPACITY_RESERVATION_NAME_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::LengthTrait::new(Some(1), Some(128)),
-        ));
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::PatternTrait::new(r"^[a-zA-Z0-9._-]+$"),
-        ));
-        m
-    });
-
-/// The values `CapacityReservation$Status` takes, from
-/// `smithy_query(query="shape", shape="CapacityReservationStatus")`.
-static CAPACITY_RESERVATION_STATUS_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::EnumTrait::new(&[
-                "PENDING",
-                "ACTIVE",
-                "CANCELLING",
-                "CANCELLED",
-                "FAILED",
-                "UPDATE_PENDING",
-            ]),
-        ));
-        m
-    });
-
-/// `CapacityReservation$TargetDpus`'s bound: `@range(min: 4)`, from
-/// `smithy_query(query="shape", shape="CapacityReservation")`.
-static CAPACITY_RESERVATION_TARGET_DPUS_TRAITS:
-    std::sync::LazyLock<::aws_smithy_schema::TraitMap> = std::sync::LazyLock::new(|| {
-    let mut m = ::aws_smithy_schema::TraitMap::new();
-    m.insert(::std::boxed::Box::new(
-        ::aws_smithy_schema_server::constraints::RangeTrait::new(Some(4.0), None),
-    ));
-    m
-});
-
-/// `CapacityReservation$AllocatedDpus`'s bound: `@range(min: 0)`, from
-/// `smithy_query(query="shape", shape="CapacityReservation")`.
-static CAPACITY_RESERVATION_ALLOCATED_DPUS_TRAITS:
-    std::sync::LazyLock<::aws_smithy_schema::TraitMap> = std::sync::LazyLock::new(|| {
-    let mut m = ::aws_smithy_schema::TraitMap::new();
-    m.insert(::std::boxed::Box::new(
-        ::aws_smithy_schema_server::constraints::RangeTrait::new(Some(0.0), None),
-    ));
-    m
-});
-
-/// One allocation request for a capacity reservation: every modelled member, plus the two
-/// names the wire carries the same status and submission instant under beside them.
-///
-/// Member set and order from `smithy_query(query="shape", shape="CapacityAllocation")`, plus
-/// `LastAllocationStatus` and `SubmissionTime` — RECORDED BEHAVIOUR rather than modelled; see
-/// `types::recorded_member_wire` for why the shape is hand-written. Both are projected from
-/// the same stored allocation the modelled members are
-/// ([`crate::state::CapacityReservationRecord::last_allocation_at`]), so a client reading
-/// either name of either value reads the same allocation, and both are only ever REPORTED.
-#[derive(Debug, Clone)]
-pub struct CapacityAllocation {
-    pub status: String,
-    pub status_message: Option<String>,
-    pub request_time: ::aws_smithy_types::DateTime,
-    pub request_completion_time: Option<::aws_smithy_types::DateTime>,
-    pub last_allocation_status: Option<String>,
-    pub submission_time: Option<::aws_smithy_types::DateTime>,
-}
-
-ath_schema_and_codec!(
-    CapacityAllocation,
-    CAPACITY_ALLOCATION_SCHEMA,
-    "com.amazonaws.athena#CapacityAllocation",
-    "com.amazonaws.athena",
-    "CapacityAllocation",
-    (
-        M_STATUS,
-        status,
-        "Status",
-        0,
-        req,
-        traits(CAPACITY_ALLOCATION_STATUS_TRAITS),
-        string
-    ),
-    (M_STATUS_MESSAGE, status_message, "StatusMessage", 1, opt, string),
-    (M_REQUEST_TIME, request_time, "RequestTime", 2, req, date_time),
-    (
-        M_REQUEST_COMPLETION_TIME,
-        request_completion_time,
-        "RequestCompletionTime",
-        3,
-        opt,
-        date_time
-    ),
-    (
-        M_LAST_ALLOCATION_STATUS,
-        last_allocation_status,
-        "LastAllocationStatus",
-        4,
-        out,
-        recorded(string)
-    ),
-    (
-        M_SUBMISSION_TIME,
-        submission_time,
-        "SubmissionTime",
-        5,
-        out,
-        recorded(date_time)
-    ),
-);
-
-/// The values `CapacityAllocation$Status` takes, from
-/// `smithy_query(query="shape", shape="CapacityAllocationStatus")`.
-static CAPACITY_ALLOCATION_STATUS_TRAITS: std::sync::LazyLock<::aws_smithy_schema::TraitMap> =
-    std::sync::LazyLock::new(|| {
-        let mut m = ::aws_smithy_schema::TraitMap::new();
-        m.insert(::std::boxed::Box::new(
-            ::aws_smithy_schema_server::constraints::EnumTrait::new(&[
-                "PENDING",
-                "SUCCEEDED",
-                "FAILED",
-            ]),
-        ));
-        m
-    });
+// `CapacityReservation` and `CapacityAllocation` are declared in
+// `types::capacity_reservation_wire` rather than here: the wire carries members on them that
+// the on-disk model does not declare, so they cannot be rendered through the derive. See that
+// module's own note.
 
 #[smithy_macros::smithy(shape = "com.amazonaws.athena#Database")]
 #[derive(Debug, Clone, Default)]
@@ -939,6 +412,14 @@ pub const CAPACITY_RESERVATION_STATUS_VALUES: &[&str] = &["ACTIVE", "CANCELLED",
 
 /// The values `ColumnNullable` accepts on the wire.
 pub const COLUMN_NULLABLE_VALUES: &[&str] = &["NOT_NULL", "NULLABLE", "UNKNOWN"];
+
+
+/// The values `CompatibilityConfidence` accepts on the wire.
+pub const COMPATIBILITY_CONFIDENCE_VALUES: &[&str] = &["NO_TRANSLATION_NEEDED", "TRANSLATED_TO_TARGET_DIALECT", "TRANSLATION_NEEDS_HUMAN_REVIEW"];
+
+
+/// The values `CompatibilityStatus` accepts on the wire.
+pub const COMPATIBILITY_STATUS_VALUES: &[&str] = &["FAILED", "SUCCEEDED"];
 
 
 /// The values `ConnectionType` accepts on the wire.

@@ -3117,9 +3117,10 @@ fn pattern_call(api: &'static Api, family: Family, operation: &str) -> Call {
         api,
         family,
         operation: operation.to_string(),
-        // Every run-a-job pattern this emulator performs is over an AWS JSON service
-        // ([`RUN_A_JOB`]), so neither of its own calls carries a REST binding.
-        rest: None,
+        // A run-a-job pattern over a REST service binds each of its own calls the way
+        // that operation's own model does ([`Api::rest`]); over an AWS JSON service
+        // there is no binding to carry, and that method answers `None`.
+        rest: api.rest(operation),
         job: None,
         callback: false,
         parsed_output: false,

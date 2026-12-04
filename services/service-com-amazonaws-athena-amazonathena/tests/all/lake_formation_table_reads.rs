@@ -134,7 +134,8 @@ fn emulator() -> (Arc<engine::InMemoryEngine>, MultiServiceRouter) {
     (engine, router)
 }
 
-/// One awsJson1_1 call to `service`, signed with `access_key_id`.
+/// One call to `service`, signed with `access_key_id`: Athena over its own `restJson1`
+/// routes, and every other service over the awsJson1_1 front door it speaks.
 async fn call_as(
     router: &MultiServiceRouter,
     service: &str,
@@ -143,15 +144,11 @@ async fn call_as(
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("{service}.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{target}.{operation}"))
-        .header("authorization", authorization(service, access_key_id))
-        .body(bytes::Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = if service == "athena" {
+        crate::harness::athena_request(access_key_id, operation, body)
+    } else {
+        crate::harness::aws_json_request_as(service, target, access_key_id, operation, body)
+    };
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let parsed = if response.body().is_empty() {

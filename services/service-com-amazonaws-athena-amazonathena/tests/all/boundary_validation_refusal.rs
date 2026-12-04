@@ -25,7 +25,8 @@
 //! `smithy_query(query="operation",operation="ListTableMetadata,GetTableMetadata,BatchGetQueryExecution,StartQueryExecution,GetPreparedStatement,BatchGetNamedQuery")`
 //! and `smithy_query(query="shape",shape="QueryExecutionIdList,NamedQueryIdList,StatementName,MaxTableMetadataCount,ExpressionString,QueryExecutionContext")`.
 //!
-//! Every call goes over the wire (awsJson1_1, `x-amz-target: AmazonAthena.<Operation>`)
+//! Every call goes over the wire (`restJson1`: the method and URI the model binds each
+//! operation to)
 //! through the same router the emulator boots.
 
 use serde_json::{json, Value};
@@ -115,18 +116,29 @@ async fn a_broken_input_constraint_is_refused_with_the_class_and_awss_sentence()
                 .to_string(),
         ),
         (
-            "a required member absent",
+            // `DatabaseName` is an `@httpLabel`, so a request that names none carries an
+            // EMPTY path segment — the absence of a segment cannot be put on this wire —
+            // and it is refused by that member's own length bound.
+            "a required path member the request named none for",
             "GetTableMetadata",
             json!({ "CatalogName": "AwsDataCatalog", "TableName": "t" }),
-            "Value null at 'databaseName' failed to satisfy constraint: \
-             Member must not be null"
+            "Value at 'databaseName' failed to satisfy constraint: \
+             Member must have length greater than or equal to 1"
                 .to_string(),
         ),
         (
-            "another required member of the same operation absent",
+            // The same operation's LAST path member, past its length: a trailing segment
+            // left empty names a SHORTER route rather than this operation, so what a row
+            // about that member drives is a value outside its bound.
+            "another path member of the same operation outside its length",
             "GetTableMetadata",
-            json!({ "CatalogName": "AwsDataCatalog", "DatabaseName": "db" }),
-            "Value null at 'tableName' failed to satisfy constraint: Member must not be null"
+            json!({
+                "CatalogName": "AwsDataCatalog",
+                "DatabaseName": "db",
+                "TableName": "t".repeat(129),
+            }),
+            "Value at 'tableName' failed to satisfy constraint: \
+             Member must have length less than or equal to 128"
                 .to_string(),
         ),
         (

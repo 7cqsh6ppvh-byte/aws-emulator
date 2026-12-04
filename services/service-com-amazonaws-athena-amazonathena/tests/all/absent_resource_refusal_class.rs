@@ -3,8 +3,8 @@
 //! End-to-end tests for the one DISCRIMINATOR a client has between "the resource is not
 //! there" and "your request is wrong", across the two resources an Athena control-plane
 //! caller addresses by a single reference: a data catalog by its `Name` and a saved query by
-//! its `NamedQueryId`. Driven over the wire (awsJson1_1,
-//! `x-amz-target: AmazonAthena.<Operation>`) through the same router the emulator boots.
+//! its `NamedQueryId`. Driven over the wire (`restJson1`: the method and URI the model binds
+//! each operation to) through the same router the emulator boots.
 //!
 //! THE RULE UNDER TEST: these operations model ONE client error — `InvalidRequestException`,
 //! HTTP 400 — so every condition they refuse arrives in the same envelope and the refusal
@@ -110,6 +110,11 @@ fn resource_kinds() -> Vec<ResourceKind> {
             // What the modelled `@pattern` on `CatalogNameString` excludes (a control
             // character below `U+0020` other than the tab, and the two non-characters at
             // the end of the basic plane) and what its `@length` excludes.
+            //
+            // A reference of NO characters is not among them: `Name` is a path SEGMENT on
+            // this service's REST wire, so an empty one names another route (or none at
+            // all) rather than this operation with an empty reference, and there is no
+            // request that carries it.
             excluded: vec![
                 ("a name carrying a control character", "orders\u{1}catalog".to_string()),
                 ("a name carrying a NUL", "orders\u{0}catalog".to_string()),
@@ -119,10 +124,13 @@ fn resource_kinds() -> Vec<ResourceKind> {
                     "orders\u{ffff}catalog".to_string(),
                 ),
                 (
+                    "a name carrying the non-character U+FFFE",
+                    "orders\u{fffe}catalog".to_string(),
+                ),
+                (
                     "a name one character past the modelled maximum",
                     reference_of_length(MAX_CATALOG_NAME_CHARS + 1),
                 ),
-                ("a name of no characters at all", String::new()),
             ],
         },
         ResourceKind {
@@ -167,14 +175,18 @@ fn resource_kinds() -> Vec<ResourceKind> {
                 ),
             ],
             // What the modelled `@pattern` `^\S+$` and `@length` 1..128 exclude.
+            //
+            // A reference of NO characters is not among them: `NamedQueryId` is a path
+            // SEGMENT on this service's REST wire, so an empty one names another route
+            // rather than this operation with an empty reference.
             excluded: vec![
                 ("an id carrying a space", "saved query".to_string()),
                 ("an id carrying a tab", "saved\tquery".to_string()),
+                ("an id that is only whitespace", "   ".to_string()),
                 (
                     "an id one character past the modelled maximum",
                     reference_of_length(MAX_NAMED_QUERY_ID_CHARS + 1),
                 ),
-                ("an id of no characters at all", String::new()),
             ],
         },
     ]

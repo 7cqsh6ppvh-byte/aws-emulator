@@ -16,7 +16,8 @@
 //! * the bound belongs to ONE run: what a run spends is not charged to the next, so a run
 //!   stopped at the bound is followed by a run that gets a whole bound of its own.
 //!
-//! Driven over the wire (awsJson1_1, `x-amz-target: AmazonAthena.<Operation>`) through
+//! Driven over the wire (`restJson1`: the method and URI the model binds each operation to)
+//! through
 //! the same router the emulator boots, so every assertion is about what an SDK client
 //! observes.
 
@@ -30,19 +31,6 @@ use service_com_amazonaws_athena_amazonathena::state::{
 };
 use service_com_amazonaws_athena_amazonathena::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
-
-/// The `x-amz-target` prefix of this service: the local name of the Smithy service shape
-/// (`com.amazonaws.athena#AmazonAthena`), which is how the awsJson protocols build that
-/// header.
-const TARGET_PREFIX: &str = "AmazonAthena";
-
-/// The router picks a service by the SigV4 credential scope's service field, so every
-/// request carries one naming `athena` (this service's `sigv4Name`). Neither the key id
-/// nor the signature is a credential: the harness turns request authentication off below,
-/// so nothing here is verified.
-const AUTHORIZATION: &str = "AWS4-HMAC-SHA256 \
-     Credential=AKIDEXAMPLE/20260101/us-east-1/athena/aws4_request, \
-     SignedHeaders=host;x-amz-target, Signature=not-verified";
 
 /// Where the queries in these tests write their results. Any location satisfies the
 /// documented rule that one must be given; nothing is written to it.
@@ -97,18 +85,12 @@ fn router() -> MultiServiceRouter {
 }
 
 /// Invoke one operation and return `(status, body)`.
+///
+/// The request is built by the shared harness, which holds this service's `restJson1` route
+/// table (`crate::harness`), so a route is spelled once for the whole binary.
 async fn call(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", "athena.us-east-1.amazonaws.com")
-        .header("authorization", AUTHORIZATION)
-        .header("x-amz-target", format!("{TARGET_PREFIX}.{operation}"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .body(bytes::Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
+    let request =
+        crate::harness::athena_request(crate::harness::ACCOUNT_ACCESS_KEY_ID, operation, body);
 
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();

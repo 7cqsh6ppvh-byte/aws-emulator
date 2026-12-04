@@ -55,10 +55,6 @@ const POLLS: usize = 600;
 /// resources these stacks create and the one a tag read addresses them in.
 const ACCOUNT: &str = "000000000000";
 
-/// The `x-amz-target` prefix of Amazon Athena: the local name of its Smithy service shape
-/// (`com.amazonaws.athena#AmazonAthena`), which is how the awsJson protocols build that header.
-const ATHENA_TARGET_PREFIX: &str = "AmazonAthena";
-
 /// The longest a workgroup name may be (`WorkGroupName`, `^[a-zA-Z0-9._-]{1,128}$` in Athena's
 /// own model), which a name CloudFormation GENERATES is held to.
 const MAX_WORK_GROUP_NAME: usize = 128;
@@ -128,25 +124,15 @@ async fn cloudformation(
     (status, payload)
 }
 
-/// Call one Amazon Athena operation over the awsJson1_1 wire its model declares, signed for
-/// `region`.
+/// Call one Amazon Athena operation over the `restJson1` wire its model declares, signed for
+/// `region` — built by the shared wire module (`crate::athena_rest_wire`).
 async fn athena(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{region}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{ATHENA_TARGET_PREFIX}.{operation}"))
-        .header("authorization", authorization("athena", region))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
+    let request = crate::athena_rest_wire::athena_request(region, "AKIDEXAMPLE", operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let payload: Value = if response.body().is_empty() {

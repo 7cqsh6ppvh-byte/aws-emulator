@@ -93,8 +93,8 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{
-    applicable_tags, call_json_rpc, key_value_tag_list, Created, Readiness, Refusal, Removal,
-    AWS_JSON_1_1,
+    applicable_tags, call_rest_json, denied_by_the_service_role, key_value_tag_list, percent_encoded,
+    Created, Readiness, Refusal, Removal,
 };
 use crate::state::provisioner::tags_of;
 use crate::state::StoredResource;
@@ -121,13 +121,11 @@ pub(in crate::state) const ATHENA_CAPACITY_RESERVATION: &str =
 /// ([`crate::state::template::composite_identity_properties`]).
 pub(in crate::state) const ATHENA_PREPARED_STATEMENT: &str = "AWS::Athena::PreparedStatement";
 
-/// Amazon Athena's signing name, which is what routes the in-process call to its own handlers,
-/// and the service shape an awsJson `X-Amz-Target` names an operation under (that model's
-/// `sigv4Name: athena` and service shape `AmazonAthena`,
-/// `smithy_query(query="service_info")`). It speaks `awsJson1_1`.
+/// Amazon Athena's signing name, which is what routes the in-process call to its own handlers
+/// (that model's `sigv4Name: athena`, `smithy_query(query="service_info")`). It speaks
+/// `restJson1`, so each operation is named by the method and URI its model binds it to
+/// ([`athena_route`]) rather than by an `X-Amz-Target` header.
 const ATHENA_SIGNING_NAME: &str = "athena";
-/// See [`ATHENA_SIGNING_NAME`].
-const ATHENA_TARGET_PREFIX: &str = "AmazonAthena";
 
 /// Amazon Athena's ARN namespace, which that model carries as `awsService.arnNamespace`
 /// (`athena`, `smithy_query(query="service_info")`) — the service segment of every ARN of
@@ -1687,20 +1685,160 @@ pub(super) fn handler_error_class(
     classified
 }
 
-/// Call one Amazon Athena operation on the awsJson1_1 wire its model declares.
+/// Where one Amazon Athena operation's input members go on that service's `restJson1` wire:
+/// the HTTP method it is bound to, the URI template with one `{Member}` placeholder per
+/// `@httpLabel` member, and the members it binds to the query string.
+///
+/// Athena's model binds every operation to a method and a URI rather than to an `X-Amz-Target`
+/// header, so the arms above — which name an operation and the members its input carries — need
+/// that binding to reach it. The query-parameter name of each member listed here IS its member
+/// name in that model.
+struct AthenaRoute {
+    /// The HTTP method the model binds the operation to.
+    method: &'static str,
+    /// The URI template the model binds the operation to.
+    uri: &'static str,
+    /// The members the model binds to the query string.
+    query: &'static [&'static str],
+}
+
+/// The route Amazon Athena's model binds `operation` to, for the operations the arms above
+/// call, or `None` for an operation this module does not call.
+///
+/// Read from that service's own operation contract, which is rendered from its model
+/// (`services/service-com-amazonaws-athena-amazonathena/OPERATIONS.md`: each operation's
+/// `Route:` line, and its `Input:` line for which members are `@httpLabel` or `@httpQuery`).
+fn athena_route(operation: &str) -> Option<AthenaRoute> {
+    let route = |method, uri, query: &'static [&'static str]| {
+        Some(AthenaRoute {
+            method,
+            uri,
+            query,
+        })
+    };
+    match operation {
+        "CreateWorkGroup" => route("POST", "/workgroups", &[]),
+        "UpdateWorkGroup" => route("PATCH", "/workgroups/{WorkGroup}", &[]),
+        "DeleteWorkGroup" => {
+            route("DELETE", "/workgroups/{WorkGroup}", &["RecursiveDeleteOption"])
+        }
+        "CreateDataCatalog" => route("POST", "/data-catalogs", &[]),
+        "UpdateDataCatalog" => route("PATCH", "/data-catalogs/{Name}", &[]),
+        "DeleteDataCatalog" => route("DELETE", "/data-catalogs/{Name}", &["DeleteCatalogOnly"]),
+        "GetDataCatalog" => route("GET", "/data-catalogs/{Name}", &["WorkGroup"]),
+        "CreateNamedQuery" => route("POST", "/named-queries", &[]),
+        "DeleteNamedQuery" => route("DELETE", "/named-queries/{NamedQueryId}", &[]),
+        "CreateCapacityReservation" => route("POST", "/capacity-reservations", &[]),
+        "UpdateCapacityReservation" => route("PATCH", "/capacity-reservations/{Name}", &[]),
+        "CancelCapacityReservation" => {
+            route("POST", "/capacity-reservations/{Name}/cancel", &[])
+        }
+        "DeleteCapacityReservation" => route("DELETE", "/capacity-reservations/{Name}", &[]),
+        "ListCapacityReservations" => {
+            route("GET", "/capacity-reservations", &["NextToken", "MaxResults"])
+        }
+        "PutCapacityAssignmentConfiguration" => route(
+            "PUT",
+            "/capacity-reservations/{CapacityReservationName}/assignment-configuration",
+            &[],
+        ),
+        "CreatePreparedStatement" => {
+            route("POST", "/workgroups/{WorkGroup}/prepared-statements", &[])
+        }
+        "UpdatePreparedStatement" => route(
+            "PATCH",
+            "/workgroups/{WorkGroup}/prepared-statements/{StatementName}",
+            &[],
+        ),
+        "DeletePreparedStatement" => route(
+            "DELETE",
+            "/workgroups/{WorkGroup}/prepared-statements/{StatementName}",
+            &[],
+        ),
+        _ => None,
+    }
+}
+
+/// One input member's value as a URI carries it: a string as itself, every other scalar as the
+/// JSON text of it (a number, `true`, `false`), which is what that wire carries for a numeric
+/// or boolean member.
+fn athena_uri_value(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Call one Amazon Athena operation on the `restJson1` wire its model declares.
+///
+/// The arms above name an operation and the members its input carries, exactly as that model
+/// names them; this writes those members where the binding puts them — a `@httpLabel` member
+/// into its path segment, a `@httpQuery` member into the query string, and the rest into the
+/// JSON body, with no body at all for an operation whose whole input is in the URI.
 async fn call_athena(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,
     request: &Value,
 ) -> Result<Value, Refusal> {
-    call_json_rpc(
+    // The call is made under the stack's service role, so what that role is DENIED is not made
+    // at all — the same rule every other wire's caller applies, keyed on the operation this
+    // caller names ([`super::service_role::refusal`]).
+    if let Some(denied) = denied_by_the_service_role(ATHENA_SIGNING_NAME, Some(operation)) {
+        return Err(denied);
+    }
+    let Some(route) = athena_route(operation) else {
+        return Err(Refusal {
+            code: INTERNAL_FAILURE.to_string(),
+            message: format!("No route is known for the Amazon Athena operation {operation}."),
+        });
+    };
+
+    let mut members = match request {
+        Value::Object(map) => map.clone(),
+        _ => Map::new(),
+    };
+    let mut path = String::new();
+    for segment in route.uri.split('/').skip(1) {
+        path.push('/');
+        match segment
+            .strip_prefix('{')
+            .and_then(|rest| rest.strip_suffix('}'))
+        {
+            None => path.push_str(segment),
+            Some(member) => {
+                let value = members
+                    .remove(member)
+                    .as_ref()
+                    .map(athena_uri_value)
+                    .unwrap_or_default();
+                path.push_str(&percent_encoded(&value));
+            }
+        }
+    }
+    let mut parameters: Vec<String> = Vec::new();
+    for member in route.query {
+        if let Some(value) = members.remove(*member) {
+            parameters.push(format!(
+                "{member}={}",
+                percent_encoded(&athena_uri_value(&value))
+            ));
+        }
+    }
+    let uri = if parameters.is_empty() {
+        path
+    } else {
+        format!("{path}?{}", parameters.join("&"))
+    };
+    let body = (!members.is_empty()).then(|| Value::Object(members));
+
+    call_rest_json(
         ctx,
         ATHENA_SIGNING_NAME,
         region,
-        AWS_JSON_1_1,
-        &format!("{ATHENA_TARGET_PREFIX}.{operation}"),
-        request,
+        route.method,
+        &uri,
+        body.as_ref(),
     )
     .await
 }

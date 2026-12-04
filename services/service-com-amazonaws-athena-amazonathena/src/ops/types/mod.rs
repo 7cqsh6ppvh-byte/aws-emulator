@@ -14,12 +14,28 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
-// Declared FIRST, and with `#[macro_use]`, so the macros it holds are in textual scope for
-// every type module below it: a `macro_rules!` macro is usable only after the `#[macro_use]`
-// module that declares it. See the module's own documentation for what it is for and when it
-// goes away.
+// The schema and codec macros a structure needs when the wire carries a member the
+// on-disk model does not declare — see that module's own note. `#[macro_use]`, and
+// declared FIRST, so the macros are in the textual scope of every module below.
 #[macro_use]
 pub mod recorded_member_wire;
+
+// Declared here rather than in `shared_types` — which is rendered from the model — because
+// the wire carries a member the model does not declare on the shape; see this module's own
+// note.
+pub mod managed_query_results_wire;
+
+// Declared here rather than in `shared_types` for the same reason: the wire carries a member
+// the model does not declare on the shape; see this module's own note.
+pub mod engine_version_wire;
+
+// Declared here rather than in `shared_types` for the same reason: the wire carries members
+// the model does not declare on these shapes; see this module's own note.
+pub mod capacity_reservation_wire;
+
+// Declared here rather than in `shared_types` for the same reason: the wire carries a member
+// the model does not declare on the shape; see this module's own note.
+pub mod work_group_configuration_wire;
 
 pub mod batch_get_named_query_types;
 pub mod batch_get_prepared_statement_types;
@@ -52,6 +68,7 @@ pub mod get_named_query_types;
 pub mod get_notebook_metadata_types;
 pub mod get_prepared_statement_types;
 pub mod get_query_execution_types;
+pub mod get_query_result_stream_types;
 pub mod get_query_results_types;
 pub mod get_query_runtime_statistics_types;
 pub mod get_resource_dashboard_types;
@@ -98,6 +115,16 @@ pub mod update_prepared_statement_types;
 pub mod update_system_table_configuration_types;
 pub mod update_work_group_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use capacity_reservation_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use work_group_configuration_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use engine_version_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use managed_query_results_wire::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use recorded_member_wire::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_named_query_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -160,6 +187,8 @@ pub use get_notebook_metadata_types::*;
 pub use get_prepared_statement_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_query_execution_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_query_result_stream_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_query_results_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

@@ -53,10 +53,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(50);
 /// See [`POLL_INTERVAL`].
 const POLLS: usize = 600;
 
-/// The `x-amz-target` prefix of Amazon Athena: the local name of its Smithy service shape
-/// (`com.amazonaws.athena#AmazonAthena`), which is how the awsJson protocols build that header.
-const ATHENA_TARGET_PREFIX: &str = "AmazonAthena";
-
 /// The workgroup a saved query belongs to when its declaration names none: "if a workgroup is
 /// not specified, lists the saved queries for the primary workgroup" (`ListNamedQueries`), which
 /// is the workgroup `CreateNamedQuery` saves into as well.
@@ -123,25 +119,15 @@ async fn cloudformation(
     (status, payload)
 }
 
-/// Call one Amazon Athena operation over the awsJson1_1 wire its model declares, signed for
-/// `region`.
+/// Call one Amazon Athena operation over the `restJson1` wire its model declares, signed for
+/// `region` — built by the shared wire module (`crate::athena_rest_wire`).
 async fn athena(
     router: &MultiServiceRouter,
     region: &str,
     operation: &str,
     body: &Value,
 ) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{region}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{ATHENA_TARGET_PREFIX}.{operation}"))
-        .header("authorization", authorization("athena", region))
-        .body(Bytes::from(
-            serde_json::to_vec(body).expect("the request body serializes"),
-        ))
-        .expect("a well-formed request");
+    let request = crate::athena_rest_wire::athena_request(region, "AKIDEXAMPLE", operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let payload: Value = if response.body().is_empty() {

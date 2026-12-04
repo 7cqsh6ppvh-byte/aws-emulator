@@ -196,14 +196,22 @@ async fn glue_ok(router: &MultiServiceRouter, case: &str, operation: &str, body:
     parsed
 }
 
-/// One Amazon Athena call that must be served.
+/// One Amazon Athena call that must be served, over that service's own `restJson1` routes —
+/// built by the shared wire module (`crate::athena_rest_wire`).
 async fn athena_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     body: &Value,
 ) -> Value {
-    let (status, parsed) = json_call(router, "athena", "AmazonAthena", operation, body).await;
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, body);
+    let response = router.dispatch(request).await;
+    let status = response.status().as_u16();
+    let parsed: Value = if response.body().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(response.body()).unwrap_or(Value::Null)
+    };
     assert_eq!(
         status, 200,
         "case {case:?}: expected HTTP 200 from Athena {operation}, got {status} with {parsed}"

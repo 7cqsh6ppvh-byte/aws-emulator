@@ -11,6 +11,77 @@
 
 use super::*;
 
+/// The request bindings of the Amazon Athena operations a `Task` state's integration calls:
+/// that service speaks `restJson1`, so each operation is named by the method and URI its model
+/// binds it to rather than by an `X-Amz-Target` header.
+///
+/// Read from that service's own operation contract, which is rendered from its model
+/// (`services/service-com-amazonaws-athena-amazonathena/OPERATIONS.md`: each operation's
+/// `Route:` line, and its `Input:` line for which members are `@httpLabel` or `@httpQuery`).
+/// The four listed are the ones the query integration makes: the start a `Task` submits with,
+/// the report its poll reads ([`super::jobs`]), the stop that cancels a parked run, and the
+/// read of a finished query's results. None of them binds a member as its `httpPayload`, and
+/// none binds an output member to the status or to a header, so each request carries the
+/// members its path and its query do not ([`Body::Document`]) and each answer's body IS the
+/// operation's output document.
+const ATHENA_REST: &[Rest] = &[
+    // `http` POST `/query-executions`, with every input member in the body.
+    Rest {
+        operation: "StartQueryExecution",
+        method: "POST",
+        uri: "/query-executions",
+        request_body: Body::Document,
+        headers: &[],
+        query: &[],
+        response_body: Body::Document,
+        response_status: "",
+        response_headers: &[],
+    },
+    // `http` GET `/query-executions/{QueryExecutionId}`, `QueryExecutionId` its one member
+    // and an `httpLabel`, so the request carries no body.
+    Rest {
+        operation: "GetQueryExecution",
+        method: "GET",
+        uri: "/query-executions/{QueryExecutionId}",
+        request_body: Body::Empty,
+        headers: &[],
+        query: &[],
+        response_body: Body::Document,
+        response_status: "",
+        response_headers: &[],
+    },
+    // `http` POST `/query-executions/{QueryExecutionId}/stop`, the same one member as an
+    // `httpLabel`.
+    Rest {
+        operation: "StopQueryExecution",
+        method: "POST",
+        uri: "/query-executions/{QueryExecutionId}/stop",
+        request_body: Body::Empty,
+        headers: &[],
+        query: &[],
+        response_body: Body::Document,
+        response_status: "",
+        response_headers: &[],
+    },
+    // `http` GET `/query-executions/{QueryExecutionId}/results`, whose other three members
+    // are each an `httpQuery` under that member's own name.
+    Rest {
+        operation: "GetQueryResults",
+        method: "GET",
+        uri: "/query-executions/{QueryExecutionId}/results",
+        request_body: Body::Empty,
+        headers: &[],
+        query: &[
+            ("NextToken", "NextToken"),
+            ("MaxResults", "MaxResults"),
+            ("QueryResultType", "QueryResultType"),
+        ],
+        response_body: Body::Document,
+        response_status: "",
+        response_headers: &[],
+    },
+];
+
 /// The services a `Task` state's integration call is made to, and how a request to
 /// each is bound to HTTP ([`Wire`]) — so the document the state built IS the
 /// operation's input, wherever that protocol puts it.
@@ -29,17 +100,16 @@ pub const APIS: &[Api] = &[
     // Each entry below is a service an OPTIMIZED integration names; a service reached
     // through the AWS SDK family alone is carried in [`AWS_SDK_APIS`] instead.
     // `services/service-com-amazonaws-athena-amazonathena/smithy-model/
-    // com-amazonaws-athena-amazonathena.json`: awsJson1_1, sigv4Name `athena`,
-    // endpointPrefix `athena`, sdkId `Athena`, service shape `AmazonAthena`.
+    // com-amazonaws-athena-amazonathena.json`: restJson1, sigv4Name `athena`,
+    // endpointPrefix `athena`, sdkId `Athena`, service shape `AmazonAthena` — a REST
+    // protocol, so each operation's own bindings are what a request to it is built from
+    // ([`ATHENA_REST`]).
     Api {
         namespace: "athena",
         action_prefix: None,
         signing_name: "athena",
         endpoint_prefix: "athena",
-        wire: Wire::Json {
-            target_prefix: "AmazonAthena",
-            version: "1.1",
-        },
+        wire: Wire::Rest(ATHENA_REST),
         sdk_id: "Athena",
         error_prefix: "Athena",
         // The AWS SDK names the service `Athena`, which its own `Athena` client carries.

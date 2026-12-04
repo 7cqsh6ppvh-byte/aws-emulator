@@ -130,17 +130,10 @@ async fn s3(router: &MultiServiceRouter, method: &str, path: &str, body: &[u8]) 
     )
 }
 
-/// One `awsJson1_1` call to Athena, under the target prefix its model's `service_info` names.
+/// One call to Athena on its own `restJson1` routes, built by the shared wire module
+/// (`crate::athena_rest_wire`).
 async fn athena(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
-    let request = http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", format!("athena.{REGION}.amazonaws.com"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("AmazonAthena.{operation}"))
-        .header("authorization", authorization("athena"))
-        .body(Bytes::from(body.to_string()))
-        .expect("a well-formed request");
+    let request = crate::athena_rest_wire::athena_request(REGION, "AKIDEXAMPLE", operation, body);
     let response = router.dispatch(request).await;
     let status = response.status().as_u16();
     let bytes = response.into_body();

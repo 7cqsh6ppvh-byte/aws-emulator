@@ -225,9 +225,18 @@ async fn a_database_listing_reports_the_attributes_the_request_asked_for() {
     // (case, AttributesToGet, the members the database must report). `DatabaseAttributes`
     // has one value, and the list may also be sent empty (its length is 0 to 1), so these
     // are every list a request can send, plus the member left out.
+    //
+    // An EMPTY list is the member left out on this service's REST wire: `AttributesToGet` is
+    // bound to the query string, and a list of no elements puts no parameter there — so such
+    // a request names no attribute and the whole database is reported, exactly as for a
+    // request that carries the member not at all.
     let cases: Vec<(&str, Option<Value>, Vec<&str>)> = vec![
         ("the name", Some(json!(["NAME"])), vec!["Name"]),
-        ("an empty list", Some(json!([])), vec!["Name"]),
+        (
+            "an empty list, which this wire carries as no parameter at all",
+            Some(json!([])),
+            vec!["Description", "Name", "Parameters"],
+        ),
         (
             "no attributes named at all",
             None,

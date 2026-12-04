@@ -60,22 +60,29 @@ impl Harness {
 
     /// Invoke one Athena operation on the same emulator, and return `(status, body)`.
     ///
-    /// Athena speaks awsJson1_1 over `POST /` with `x-amz-target`, and the router picks
-    /// the service from the SigV4 credential scope, so this is the wire path an Athena
-    /// SDK client would take.
-    pub(crate) async fn athena_call(&self, operation: &str, body: Value) -> (u16, Value) {
+    /// Athena speaks `restJson1`, so an operation is named by the method and URI its model
+    /// binds it to rather than by an `x-amz-target` header — `CreateWorkGroup` is
+    /// `POST /workgroups`, with every input member in the body
+    /// (`services/service-com-amazonaws-athena-amazonathena/OPERATIONS.md`). The router picks
+    /// the service from the SigV4 credential scope, so this is the wire path an Athena SDK
+    /// client would take.
+    pub(crate) async fn athena_call(
+        &self,
+        method: &str,
+        path: &str,
+        body: Value,
+    ) -> (u16, Value) {
         let request = http::Request::builder()
-            .method("POST")
-            .uri(format!("https://athena.{REGION}.amazonaws.com/"))
+            .method(method)
+            .uri(format!("https://athena.{REGION}.amazonaws.com{path}"))
             .header(
                 "authorization",
                 format!(
                     "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20240101/{REGION}/athena/aws4_request, \
-                     SignedHeaders=host;x-amz-target, Signature=abc"
+                     SignedHeaders=host, Signature=abc"
                 ),
             )
-            .header("x-amz-target", format!("AmazonAthena.{operation}"))
-            .header("content-type", "application/x-amz-json-1.1")
+            .header("content-type", "application/json")
             .body(Bytes::from(
                 serde_json::to_vec(&body).expect("a JSON request body"),
             ))
@@ -93,7 +100,9 @@ impl Harness {
     /// Register the Athena workgroup `name` through Athena's own `CreateWorkGroup`, so
     /// a QuickSight data source may connect through it.
     pub(crate) async fn create_athena_work_group(&self, name: &str) {
-        let (status, body) = self.athena_call("CreateWorkGroup", json!({ "Name": name })).await;
+        let (status, body) = self
+            .athena_call("POST", "/workgroups", json!({ "Name": name }))
+            .await;
         assert_eq!(
             status, 200,
             "fixture {name:?}: Athena CreateWorkGroup returned {status}: {body}"

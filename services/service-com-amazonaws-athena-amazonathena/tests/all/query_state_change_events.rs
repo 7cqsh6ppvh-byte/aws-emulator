@@ -144,6 +144,11 @@ impl Pairing {
                 serde_json::to_vec(&body).expect("the request body serializes"),
             ))
             .expect("a well-formed request");
+        self.answer(request).await
+    }
+
+    /// The status and parsed body of one dispatched request.
+    async fn answer(&self, request: http::Request<bytes::Bytes>) -> (u16, Value) {
         let response = self.router.dispatch(request).await;
         let status = response.status().as_u16();
         let payload = if response.body().is_empty() {
@@ -155,9 +160,16 @@ impl Pairing {
     }
 
     /// One Athena call that must answer 200.
+    ///
+    /// Athena speaks `restJson1`, so its request is built by the shared harness, which holds
+    /// this service's route table (`crate::harness`).
     async fn athena(&self, operation: &str, body: Value) -> Value {
         let (status, payload) = self
-            .call("athena", "AmazonAthena", "1.1", operation, body)
+            .answer(crate::harness::athena_request(
+                crate::harness::ACCOUNT_ACCESS_KEY_ID,
+                operation,
+                &body,
+            ))
             .await;
         assert_eq!(
             status, 200,

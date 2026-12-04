@@ -52,14 +52,14 @@
 //! Every response this service sends names the request it answered, in the response header
 //! this protocol reports that id in (`x-amzn-RequestId`) — a success and a failure alike. It
 //! is a property of the RESPONSE, not of any modelled shape: no output or error shape of
-//! this model declares it, so no handler can set it, and the framework's awsJson1_1
+//! this model declares it, so no handler can set it, and the framework's restJson1
 //! renderers do not write it. A client reads it as the failed call's request id, and a layer
 //! that RELAYS such a failure (a Step Functions `Task` state reporting an SDK exception as
 //! its `cause`) carries that id through into the sentence it reports.
 //!
 //! That rule is not stated here: `service_common::query_error_envelope` owns it for every
 //! emulated service, and this file only chooses the report this protocol takes (the header
-//! alone — awsJson1_1 has no envelope element for the id) and wires it at the two layers
+//! alone — restJson1 has no envelope element for the id) and wires it at the two layers
 //! every response of this service passes through:
 //!
 //! * [`RequestIdReportingOperation::header`] composed AROUND the refusal-body wrapper, which
@@ -75,6 +75,11 @@
 //! the body stay as the renderer wrote them.
 
 pub mod input_validation;
+
+/// The status a response whose body is a byte SLICE of a larger one answers with. See the
+/// module docs of that file: the model binds nothing to the status, so no value a handler
+/// returns can carry `206 Partial Content`.
+pub(crate) mod partial_content;
 
 /// Serves the signed addresses `CreatePresignedNotebookUrl` hands out for a session's
 /// notebook. See the module docs of that file: the notebook file is an artifact an API
@@ -221,7 +226,8 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // routing table resolved it. Returning `None` renders the protocol-correct
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501) through the shared
-        // `RequestIdEnvelopeDefinition`, which names the request that failure answers.
+        // `RequestIdEnvelopeDefinition`. This service's protocol is restJson1, so that
+        // default is the rest one, and that wrapper names the request the failure answers.
         // Return `Some(resp)` to word that routing failure in your own envelope instead.
         let _ = req;
         None
