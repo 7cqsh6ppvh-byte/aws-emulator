@@ -124,11 +124,11 @@ impl From<ListDatasetIntegrationsErrorModeled> for ListDatasetIntegrationsError 
 /// page it allocates is decided by the server, never by the request.
 const MAX_PAGE_SIZE: usize = 100;
 
-/// A page token naming the integration id the NEXT page starts at.
+/// A page token naming the resource id the NEXT page starts at.
 ///
 /// `NextToken` is modelled opaque, so the id is hex-encoded rather than handed back in
 /// the clear — this makes the token opaque to a caller, not secret: hex is trivially
-/// reversible and the token carries nothing beyond an integration id.
+/// reversible and the token carries nothing beyond an integration's resource id.
 fn encode_page_token(id: &str) -> String {
     hex::encode(id)
 }
@@ -136,18 +136,23 @@ fn encode_page_token(id: &str) -> String {
 /// The integration id a page token names, or a 400 refusal when the token carries
 /// nothing this operation could have issued.
 ///
-/// What it can decide is the FORM: every token this operation hands out carries an id
-/// this service minted, so a token decoding to anything else
-/// (`crate::state::is_minted_resource_id`, which lives beside the generator) is one
-/// this operation never issued and is refused rather than read as a position. A
-/// well-formed id the store no longer holds is NOT refused: it names the first record
-/// a page did not return, and the next page resumes AT it, which is what lets a walk
-/// survive the integration its last page ended on being deleted between the two calls.
+/// What it can decide is the FORM: a token this operation hands out carries the resource
+/// id of a record the store holds — the account's own singleton
+/// ([`crate::state::DATASET_INTEGRATION_RESOURCE_ID`]) through the wire, and this
+/// service's own minted id form for a store filled directly — so a token decoding to
+/// anything else is one this operation never issued and is refused rather than read as a
+/// position. A well-formed id the store no longer holds is NOT refused: it names the
+/// first record a page did not return, and the next page resumes AT it, which is what
+/// lets a walk survive the integration its last page ended on being deleted between the
+/// two calls.
 fn decode_page_token(token: &str) -> Result<String, ListDatasetIntegrationsError> {
     hex::decode(token)
         .ok()
         .and_then(|bytes| String::from_utf8(bytes).ok())
-        .filter(|id| crate::state::is_minted_resource_id(id))
+        .filter(|id| {
+            id == crate::state::DATASET_INTEGRATION_RESOURCE_ID
+                || crate::state::is_minted_resource_id(id)
+        })
         .ok_or_else(|| {
             ListDatasetIntegrationsErrorModeled::ValidationException(ValidationException {
                 message: Some(
@@ -219,8 +224,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let region = crate::state::request_region(ctx.parts());
 
         let store = state.lock();
-        // The store is keyed by (region, id), so one region's integrations are one
-        // contiguous, id-ordered run: the page starts at the id the token named and
+        // The store is keyed by (region, resource id), so one region's integrations are
+        // one contiguous, id-ordered run: the page starts at the id the token named and
         // stops at the first key of another region. That order is the store's own, so
         // the pages of one sequence neither repeat nor skip an integration.
         let page_start = start.unwrap_or_default();

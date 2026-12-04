@@ -3,9 +3,10 @@
 //! End-to-end HTTP tests for the ACCOUNT-LEVEL INTEGRATION slices of this service:
 //! the S3 Table integration, and the dataset integration beside it.
 //!
-//! Both resources are shaped the same way — the create carries no identifier, so the
-//! service mints one and the ARN it goes into is the only handle a caller ever has — so
-//! the two slices are tested together, through one harness and one set of helpers.
+//! Both resources are account-level and the create of each carries no identifier — the
+//! S3 Table integration's handle is the ARN of an id the service mints, the dataset
+//! integration's is the well-known ARN of the account's one integration — so the two
+//! slices are tested together, through one harness and one set of helpers.
 //!
 //! Every case drives the real wire path — the production `MultiServiceRouter`,
 //! restJson1 serialization, the modelled-constraint walk and the handlers — through
@@ -34,8 +35,10 @@
 //! For the dataset integration:
 //!
 //! 6. `CreateDatasetIntegration` stores ONE record in the region the request was signed
-//!    for, mints the id the integration is held by and answers the ARN that id goes
-//!    into; every member `GetDatasetIntegration` and `ListDatasetIntegrations` report —
+//!    for and answers the well-known ARN of the account's one integration there — fixed
+//!    resource text under the caller's own partition, region and account, the same
+//!    string for every create and for a caller that never read a create's response;
+//!    every member `GetDatasetIntegration` and `ListDatasetIntegrations` report —
 //!    the ARN, the role, and the created and updated instants — comes from that one
 //!    record, for every request the model admits;
 //! 7. the integration is the account's ONE at the regional endpoint it was created at,
@@ -58,8 +61,8 @@
 use serde_json::{json, Value};
 use service_com_amazonaws_observabilityadmin_observabilityadmin::ops::types::INTEGRATION_STATUS_VALUES;
 use service_com_amazonaws_observabilityadmin_observabilityadmin::state::{
-    dataset_integration_arn, is_minted_resource_id, new_dataset_integration_id,
-    s3_table_integration_arn, table_bucket_arn,
+    dataset_integration_arn, is_minted_resource_id, new_resource_id, s3_table_integration_arn,
+    singleton_dataset_integration_arn, table_bucket_arn,
     ComAmazonawsObservabilityadminObservabilityadminState, StoredDatasetIntegration,
     StoredS3TableIntegration, DATASET_INTEGRATION_NOT_FOUND_MESSAGE, INTEGRATION_STATUS_ACTIVE,
     MAX_STORED_S3_TABLE_INTEGRATION_RECORDS, ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE,
@@ -561,12 +564,12 @@ fn instant(response: &Value, name: &str, case: &str) -> f64 {
 /// and answer the ARN it was stored under.
 ///
 /// A region holding SEVERAL of them is a store state the create path does not reach —
-/// the account is served one integration per regional endpoint — so the cases about the
-/// collection a listing walks fill it this way, and the record is built exactly as the
-/// create path builds one: a minted id, that id's ARN, and one instant for both of the
-/// record's own.
+/// the account is served ONE integration per regional endpoint, under that one
+/// integration's own well-known ARN — so the cases about the collection a listing walks
+/// fill it this way, each extra record under a synthetic resource id so the listing has
+/// several positions to page over.
 fn store_one_more_dataset(emulator: &Emulator, region: &str) -> String {
-    let id = new_dataset_integration_id();
+    let id = new_resource_id();
     let arn = dataset_integration_arn(region, &id);
     emulator
         .engine
@@ -729,7 +732,6 @@ async fn a_dataset_integration_create_persists_what_the_reads_report() {
         ),
     ];
 
-    let mut minted: Vec<String> = Vec::new();
     for (case, request) in rows {
         // One emulator per case: the account holds one dataset integration per regional
         // endpoint, so each create needs a region that holds none.
@@ -743,25 +745,16 @@ async fn a_dataset_integration_create_persists_what_the_reads_report() {
         );
 
         let arn = created_arn(&response);
-        let id = arn.rsplit('/').next().unwrap_or("<no id>").to_string();
-        assert!(
-            // The service's own predicate, so the test cannot drift from the site that
-            // mints the id.
-            is_minted_resource_id(&id),
-            "case {case:?}: expected the minted id to be an opaque hexadecimal token, got {id:?}"
-        );
+        // The handle is the account's own integration at this endpoint, so it is the
+        // well-known ARN whatever the request carried — built here by the service's own
+        // constructor, so the test cannot drift from the site that builds it.
         assert_eq!(
             arn,
-            dataset_integration_arn(HOME_REGION, &id),
+            singleton_dataset_integration_arn(HOME_REGION),
             "case {case:?}: expected \
-             arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:datasetintegration/<id>, got \
+             arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/default, got \
              {arn:?}"
         );
-        assert!(
-            !minted.contains(&arn),
-            "case {case:?}: expected a fresh integration ARN, got the already-minted {arn:?}"
-        );
-        minted.push(arn.clone());
 
         assert_eq!(
             member(&response, "RoleArn"),
@@ -1209,14 +1202,14 @@ async fn an_arn_that_names_no_dataset_integration_is_a_404() {
         (
             "an ARN of another account",
             format!(
-                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:datasetintegration/{id}"
+                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:dataset-integration/{id}"
             ),
             HOME_REGION,
         ),
         (
             "an ARN of another partition",
             format!(
-                "arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:datasetintegration/{id}"
+                "arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/{id}"
             ),
             HOME_REGION,
         ),
@@ -1263,4 +1256,152 @@ async fn an_arn_that_names_no_dataset_integration_is_a_404() {
             "case {case:?}: expected {arn} to still read back in {region}, got {status} {read:?}"
         );
     }
+}
+
+/// The dataset integration's handle is a CONSTANT of the caller's identity: the create
+/// answers the well-known ARN of the account's one integration at the endpoint the
+/// request was signed for — the fixed resource text under that caller's partition,
+/// region and account, with nothing generated per call — so a client that built the ARN
+/// itself, never having read a create's response, addresses the integration the create
+/// established, and a second create there is the singleton's conflict.
+#[tokio::test]
+async fn a_dataset_integration_handle_is_the_accounts_well_known_arn() {
+    /// AWS's sentence for a create while the account already holds an integration at the
+    /// endpoint, asserted here as text so the wording is pinned independently of the
+    /// constant the handler reads it from.
+    const CONFLICT_SENTENCE: &str = "Dataset integration already exists for this account.";
+
+    // The rows differ along what the rule takes from the caller — the region the request
+    // is signed for — and along the role ARN the create carries, which is the one input
+    // the operation has and which the handle does not depend on at all.
+    let rows: Vec<(&str, &str, &str)> = vec![
+        ("the home endpoint", HOME_REGION, DATASET_ROLE_ARN),
+        (
+            "another endpoint, with a role under a path",
+            OTHER_REGION,
+            "arn:aws:iam::000000000000:role/service-role/CloudWatchDataset",
+        ),
+        (
+            "an endpoint in another geography",
+            "ap-southeast-2",
+            "arn:aws:iam::000000000000:role/OtherDatasetRole",
+        ),
+        ("the partition's first endpoint", "us-east-1", DATASET_ROLE_ARN),
+    ];
+
+    for (case, region, role_arn) in rows {
+        // The ARN an AWS client builds for this account singleton, written out here
+        // rather than read back from the service: ':observabilityadmin:' and
+        // ':dataset-integration/default' are fixed text, and the partition, region and
+        // account are the caller's own.
+        let well_known =
+            format!("arn:aws:observabilityadmin:{region}:{ACCOUNT}:dataset-integration/default");
+
+        let emulator = emulator();
+        let (status, created) =
+            create_dataset(&emulator, region, &json!({ "RoleArn": role_arn })).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the modelled 201, got {status} {created:?}"
+        );
+        assert_eq!(
+            created_arn(&created),
+            well_known,
+            "case {case:?}: expected the create to answer {well_known}, got {created:?}"
+        );
+        assert_eq!(
+            created.get("RoleArn").and_then(Value::as_str),
+            Some(role_arn),
+            "case {case:?}: expected the create to echo the role it stored, got {created:?}"
+        );
+
+        // A caller that constructed the ARN itself reads the record the create stored.
+        let (status, read) = get_dataset(&emulator, region, &well_known).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected the read of {well_known} to answer 200, got {status} \
+             {read:?}"
+        );
+        for name in ["Arn", "RoleArn", "CreatedAt", "UpdatedAt"] {
+            assert_eq!(
+                member(&read, name),
+                member(&created, name),
+                "case {case:?}: expected the read's {name} to be the create's, got {read:?}"
+            );
+        }
+
+        // The listing reports that one integration under the same handle.
+        let (summaries, _) = list_datasets(&emulator, region, &json!({}), case).await;
+        assert_eq!(
+            summary_arns(&summaries),
+            vec![well_known.clone()],
+            "case {case:?}: expected the listing to report {well_known} alone, got {summaries:?}"
+        );
+
+        // A second create at the endpoint is the singleton's conflict, never a second
+        // handle, and it names the integration already stored.
+        let (status, again) =
+            create_dataset(&emulator, region, &json!({ "RoleArn": role_arn })).await;
+        assert_eq!(
+            status, 409,
+            "case {case:?}: expected the modelled 409, got {status} {again:?}"
+        );
+        assert_eq!(
+            error_code(&again),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {again:?}"
+        );
+        assert_eq!(
+            again.get("Message").and_then(Value::as_str),
+            Some(CONFLICT_SENTENCE),
+            "case {case:?}: expected {CONFLICT_SENTENCE:?}, got {again:?}"
+        );
+        assert_eq!(
+            again.get("ResourceId").and_then(Value::as_str),
+            Some(well_known.as_str()),
+            "case {case:?}: expected the refusal to name {well_known}, got {again:?}"
+        );
+
+        // Nothing about the handle is per-call: an independent store, created from
+        // another role, answers the very same ARN at the same endpoint.
+        let other = crate::telemetry_rules::emulator();
+        let (status, elsewhere) =
+            create_dataset(&other, region, &json!({ "RoleArn": DATASET_ROLE_ARN })).await;
+        assert_eq!(
+            status, 201,
+            "case {case:?}: expected the modelled 201, got {status} {elsewhere:?}"
+        );
+        assert_eq!(
+            created_arn(&elsewhere),
+            well_known,
+            "case {case:?}: expected a second, independent create to answer the same \
+             {well_known}, got {elsewhere:?}"
+        );
+    }
+
+    // The only field of the handle that varies is the region the request was signed for:
+    // two endpoints of one account differ there and nowhere else.
+    let emulator = emulator();
+    let mut minted: Vec<String> = Vec::new();
+    for region in [HOME_REGION, OTHER_REGION] {
+        let (status, created) =
+            create_dataset(&emulator, region, &json!({ "RoleArn": DATASET_ROLE_ARN })).await;
+        assert_eq!(
+            status, 201,
+            "case {region:?}: expected the modelled 201, got {status} {created:?}"
+        );
+        minted.push(created_arn(&created));
+    }
+    assert_eq!(
+        minted,
+        vec![
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/default"
+            ),
+            format!(
+                "arn:aws:observabilityadmin:{OTHER_REGION}:{ACCOUNT}:dataset-integration/default"
+            ),
+        ],
+        "expected one integration per endpoint, differing only in the ARN's region, got {minted:?}"
+    );
 }

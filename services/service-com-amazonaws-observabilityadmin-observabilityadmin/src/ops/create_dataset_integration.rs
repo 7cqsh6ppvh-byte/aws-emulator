@@ -2,9 +2,14 @@
 
 //! @op CreateDatasetIntegration
 //! IMPLEMENTED: stores ONE dataset integration record in [`crate::state`] for the
-//! region the request was signed for, mints the id the integration is held by (the
-//! operation carries no caller-supplied identifier) and answers the ARN that id goes
-//! into, beside the role it was given and the two instants the record now carries.
+//! region the request was signed for and answers the WELL-KNOWN ARN of the account's one
+//! integration at that endpoint, beside the role it was given and the two instants the
+//! record now carries.
+//!
+//! The operation carries no caller-supplied identifier and the account holds exactly one
+//! integration per regional endpoint, so the handle is not generated per call: it is
+//! [`crate::state::singleton_dataset_integration_arn`], a constant of the caller's
+//! partition, region and account.
 //!
 //! The integration is the account's ONE at that regional endpoint, so a create while a
 //! record is already there is refused with the modelled `ConflictException` and stores
@@ -234,15 +239,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // Nothing is minted until the refusal above is past, so a refused create
-        // consumes no id. `CreatedAt` and `UpdatedAt` are the one instant this create
-        // happened at; an update is what moves the second one.
+        // `CreatedAt` and `UpdatedAt` are the one instant this create happened at; an
+        // update is what moves the second one. The handle carries nothing generated: the
+        // integration is the account's single one at this endpoint, so its ARN is the
+        // fixed resource part under the caller's own partition, region and account — the
+        // ARN a caller addresses it by without having read this response.
         let created_at_ms = crate::state::now_epoch_millis();
-        let id = crate::state::new_dataset_integration_id();
-        let arn = crate::state::dataset_integration_arn(&region, &id);
+        let arn = crate::state::singleton_dataset_integration_arn(&region);
 
         let record = crate::state::StoredDatasetIntegration {
-            id,
+            id: crate::state::DATASET_INTEGRATION_RESOURCE_ID.to_string(),
             region: region.clone(),
             arn: arn.clone(),
             role_arn: input.role_arn,

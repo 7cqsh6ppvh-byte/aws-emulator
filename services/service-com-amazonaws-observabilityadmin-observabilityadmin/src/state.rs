@@ -46,10 +46,11 @@
 //! slot.
 //!
 //! The service's other account-level integration is the **dataset integration**, held
-//! in [`dataset_integrations`] and keyed the same way for the same reason: the caller
-//! names no identifier, so the service mints the id, and the ARN that id goes into is
-//! the only handle a read or an update takes. It is a singleton per account too, and the
-//! conflict a second create is refused with is what bounds its map.
+//! in [`dataset_integrations`] and keyed per region for the same reason: the caller names
+//! no identifier and the account has exactly one of them at each regional endpoint, so
+//! the handle is the well-known ARN of that one resource
+//! ([`singleton_dataset_integration_arn`]) rather than anything generated per create, and
+//! the conflict a second create is refused with is what bounds its map.
 //!
 //! The one fact in here that this service does NOT hold is the telemetry configuration of
 //! the account's own resources, which the telemetry-config audit reports: a resource belongs
@@ -1411,8 +1412,9 @@ pub struct ComAmazonawsObservabilityadminObservabilityadminState {
     /// caller on an integration (`GetS3TableIntegration$Arn`,
     /// `DeleteS3TableIntegration$Arn`), so this is how a request resolves one.
     pub s3_table_integration_arn_index: BTreeMap<String, S3TableIntegrationKey>,
-    /// Every stored dataset integration, keyed by `(region, id)`. Ordering by region
-    /// then id is what gives `ListDatasetIntegrations` a stable page sequence.
+    /// Every stored dataset integration, keyed by `(region, resource id)` — one per
+    /// regional endpoint, under the singleton's own fixed resource id. Ordering by
+    /// region then id is what gives `ListDatasetIntegrations` a stable page sequence.
     pub dataset_integrations: BTreeMap<DatasetIntegrationKey, StoredDatasetIntegration>,
     /// Dataset integration ARN -> store key. The ARN is the ONLY handle the model gives
     /// a caller on one (`GetDatasetIntegration$Arn`, `UpdateDatasetIntegration$Arn`,

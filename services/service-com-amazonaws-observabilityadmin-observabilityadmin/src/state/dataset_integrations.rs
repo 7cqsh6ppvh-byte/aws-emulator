@@ -3,23 +3,25 @@
 //! The DATASET INTEGRATION half of this service's state: the integration that gives
 //! CloudWatch, through an IAM role the caller names, the access a dataset needs.
 //!
-//! `CreateDatasetIntegration` carries no caller-supplied identifier — only a `RoleArn`
-//! and `Tags` — so the service mints the integration's id, keys the record by
-//! `(region, id)` and hands back the ARN that id goes into: that ARN is the only handle
-//! `GetDatasetIntegration`, `UpdateDatasetIntegration` and `DeleteDatasetIntegration`
-//! take, so it is indexed onto the store key the way every other minted-handle resource
-//! in this crate is.
-//!
 //! The integration is a SINGLETON: it is created "for the caller's account in the
 //! current region", and a create while one "already exists for the account" is refused
 //! with the modelled `ConflictException` ([`ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE`])
-//! rather than minting a second handle onto an account state the service cannot hold —
-//! exactly as this service's other account-level integration is held
-//! ([`ONE_INTEGRATION_PER_ACCOUNT_MESSAGE`]). That refusal is also what bounds the
-//! store: a record is keyed by the region of the caller's own credential scope, every
-//! scope naming a region AWS does not have folds onto one ([`request_region`]), and a
-//! region holds at most one record — so the map cannot grow past the regions there are
-//! and needs no cap of its own.
+//! rather than a second one being stored — exactly as this service's other account-level
+//! integration is held ([`ONE_INTEGRATION_PER_ACCOUNT_MESSAGE`]). That refusal is also
+//! what bounds the store: a record is keyed by the region of the caller's own credential
+//! scope, every scope naming a region AWS does not have folds onto one
+//! ([`request_region`]), and a region holds at most one record — so the map cannot grow
+//! past the regions there are and needs no cap of its own.
+//!
+//! Because the account holds exactly ONE of them per regional endpoint and
+//! `CreateDatasetIntegration` carries no caller-supplied identifier — only a `RoleArn`
+//! and `Tags` — the integration's handle is not generated per create: it is the
+//! WELL-KNOWN ARN of that one resource, [`singleton_dataset_integration_arn`], whose
+//! resource part is the fixed text [`DATASET_INTEGRATION_ARN_RESOURCE_PREFIX`] followed
+//! by [`DATASET_INTEGRATION_RESOURCE_ID`] and whose partition, region and account come
+//! from the caller's own identity. That is what lets a caller address the integration
+//! (`GetDatasetIntegration`, `UpdateDatasetIntegration`, `DeleteDatasetIntegration`, and
+//! an IAM condition on it) without ever having read a create's response back.
 //!
 //! No instant is stored beyond the two the model reports: the integration carries no
 //! status at all — neither `CreateDatasetIntegration` nor `GetDatasetIntegration`
@@ -32,14 +34,24 @@ use std::collections::BTreeMap;
 use super::*;
 use crate::ops::types::DatasetIntegrationSummary;
 
-/// The resource portion a dataset integration's ARN carries before its id, so the ARN
-/// reads `arn:aws:observabilityadmin:<region>:<account>:datasetintegration/<id>`.
+/// The resource portion a dataset integration's ARN carries before its resource id, so
+/// the ARN reads
+/// `arn:<partition>:observabilityadmin:<region>:<account>:dataset-integration/<id>`.
 ///
-/// The resource type is this service's own name for the resource, written as one
-/// unseparated token — the form this service's other minted integration ARN takes
-/// ([`S3_TABLE_INTEGRATION_ARN_RESOURCE_PREFIX`]) — so an ARN a caller stores, names in
-/// a policy or hands back to a read is the same string on both sides.
-pub const DATASET_INTEGRATION_ARN_RESOURCE_PREFIX: &str = "datasetintegration/";
+/// The resource type is the hyphen-separated token the published ARN of this resource
+/// carries, so an ARN a caller stores, names in a policy or hands back to a read is the
+/// same string on both sides. It is NOT the unseparated token this service's other
+/// integration ARN carries ([`S3_TABLE_INTEGRATION_ARN_RESOURCE_PREFIX`]): each
+/// resource's own published layout is what its ARN follows.
+pub const DATASET_INTEGRATION_ARN_RESOURCE_PREFIX: &str = "dataset-integration/";
+
+/// The resource id the account's ONE dataset integration is published under.
+///
+/// The resource is an account-and-region singleton the caller supplies no identifier
+/// for, so its handle carries no generated id at all: this fixed text is the id of "the
+/// dataset integration for the caller's account in the current region", which is what
+/// makes the ARN derivable from the caller's identity alone.
+pub const DATASET_INTEGRATION_RESOURCE_ID: &str = "default";
 
 /// The `ResourceType` a modelled error names the dataset integration RESOURCE by — its
 /// own API name (the noun its summary and refusal shapes use), for the reason
@@ -55,23 +67,29 @@ pub const DATASET_INTEGRATION_NOT_FOUND_MESSAGE: &str = "Dataset integration not
 /// The `ConflictException` message for a create while the account already holds a
 /// dataset integration at the regional endpoint the request was signed for: the
 /// integration is a SINGLETON ("if a dataset integration already exists for the account,
-/// this operation fails with a ConflictException"), and the whole sentence is fixed text,
-/// worded as this service words the same refusal for its other account-level integration
-/// ([`ONE_INTEGRATION_PER_ACCOUNT_MESSAGE`]) with this resource's own noun in it.
+/// this operation fails with a ConflictException"), and the whole sentence is this
+/// refusal's own fixed text, naming the resource and the scope it is one of. It carries
+/// no value of the request: the integration already stored travels as `ResourceId`, the
+/// member modelled for it.
 pub const ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE: &str =
-    "Only one dataset integration is allowed per account";
+    "Dataset integration already exists for this account.";
 
-/// A dataset integration record's store key: `(region, id)`.
+/// A dataset integration record's store key: `(region, resource id)`.
+///
+/// Through the wire the resource id is always [`DATASET_INTEGRATION_RESOURCE_ID`] — the
+/// account holds ONE integration per regional endpoint — so the key is effectively the
+/// regional scope of the caller's own credentials and nothing a create generates.
 pub type DatasetIntegrationKey = (String, String);
 
 /// One stored dataset integration, exactly as a `CreateDatasetIntegration` established
 /// it and an `UpdateDatasetIntegration` left it.
 #[derive(Debug, Clone, Default)]
 pub struct StoredDatasetIntegration {
-    /// The service-minted id the integration's ARN carries.
+    /// The resource id the integration's ARN carries, which for the account's own
+    /// integration is [`DATASET_INTEGRATION_RESOURCE_ID`].
     pub id: String,
     pub region: String,
-    /// `arn:aws:observabilityadmin:<region>:<account>:datasetintegration/<id>`.
+    /// `arn:<partition>:observabilityadmin:<region>:<account>:dataset-integration/<id>`.
     pub arn: String,
     /// `RoleArn` exactly as the caller supplied it: the IAM role that "grants Amazon
     /// CloudWatch permission to access the resources needed for the dataset
@@ -115,6 +133,11 @@ impl StoredDatasetIntegration {
 }
 
 /// The ARN of the dataset integration `id` in `region`.
+///
+/// The partition and account come from the caller's identity through
+/// `engine::emulator_arn`; the service's own integration always carries
+/// [`DATASET_INTEGRATION_RESOURCE_ID`], for which
+/// [`singleton_dataset_integration_arn`] is the one call site.
 pub fn dataset_integration_arn(region: &str, id: &str) -> String {
     ::engine::emulator_arn(
         ARN_SERVICE,
@@ -123,13 +146,14 @@ pub fn dataset_integration_arn(region: &str, id: &str) -> String {
     )
 }
 
-/// A newly minted dataset integration id.
+/// The ARN of the account's ONE dataset integration at the `region` endpoint.
 ///
-/// `CreateDatasetIntegration` carries no caller-supplied identifier, so the service
-/// mints one per create and the integration's ARN is what the caller holds it by: the id
-/// is [`new_resource_id`]'s, the one form this service's own handles take.
-pub fn new_dataset_integration_id() -> String {
-    new_resource_id()
+/// It is a constant of the caller's identity — partition, region and account, with the
+/// resource part fixed — so the create, the reads and a caller that never read a
+/// create's response all name the integration by the same string, and nothing about it
+/// is generated per call.
+pub fn singleton_dataset_integration_arn(region: &str) -> String {
+    dataset_integration_arn(region, DATASET_INTEGRATION_RESOURCE_ID)
 }
 
 impl ComAmazonawsObservabilityadminObservabilityadminState {
@@ -173,8 +197,9 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
 
     /// Store a dataset integration record and index it by ARN.
     ///
-    /// The key is `(region, id)` and the id is freshly minted per create
-    /// ([`new_dataset_integration_id`]), so an insert never lands on an occupied key.
+    /// The key is `(region, resource id)`; a create reaches this only once per regional
+    /// endpoint, because the second one is refused
+    /// ([`ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE`]) before anything is stored.
     pub fn insert_dataset_integration(&mut self, record: StoredDatasetIntegration) {
         self.dataset_integration_arn_index
             .insert(record.arn.clone(), record.key());
