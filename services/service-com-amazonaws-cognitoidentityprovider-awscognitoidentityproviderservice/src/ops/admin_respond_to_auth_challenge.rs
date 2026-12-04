@@ -507,16 +507,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                 let pool = guard
                     .pool(&input.user_pool_id)
                     .ok_or_else(|| user_pool_not_found(&input.user_pool_id))?;
-                // How an unresolved app-client lookup is worded depends on
-                // whether the `ClientId` names an app client of ANOTHER pool, a
-                // question about the whole store, asked only where the lookup
-                // has failed.
                 let Some(client) = pool.clients.get(&input.client_id) else {
-                    return Err(client_not_found(guard.app_client_lookup_refusal(
-                        &input.user_pool_id,
-                        &input.client_id,
-                        &crate::state::app_client_not_found_message(&input.client_id),
-                    )));
+                    return Err(pair_not_found());
                 };
                 // An app client that holds a secret is a CONFIDENTIAL client, and
                 // its secret is what authenticates a caller acting as it: "you
@@ -1391,14 +1383,19 @@ fn user_pool_not_found(user_pool_id: &str) -> AdminRespondToAuthChallengeError {
 }
 
 /// This operation's `ResourceNotFoundException` for an app client the named pool
-/// does not hold, carrying the sentence the store's shared app-client lookup
-/// refusal words for it: [`crate::state::app_client_not_found_message`] for a
-/// `ClientId` that names no app client at all, and
-/// [`crate::state::app_client_not_found_in_pool_message`] for one that names an
-/// app client of another pool.
-fn client_not_found(message: String) -> AdminRespondToAuthChallengeError {
+/// does not hold.
+///
+/// A challenge response resolves the user it acts for from the `USERNAME` its
+/// `ChallengeResponses` carry under the app client the request names
+/// (`smithy_query(query="operation",operation="AdminRespondToAuthChallenge")`), so a
+/// `ClientId` that resolves no app client of the pool leaves that PAIR unresolved
+/// exactly as a username the pool does not hold does — and the refusal is the one
+/// fixed sentence this service answers an unresolved pair with
+/// ([`crate::state::USERNAME_CLIENT_NOT_FOUND_MESSAGE`]), which quotes neither half
+/// and so tells a caller nothing about which of them is missing.
+fn pair_not_found() -> AdminRespondToAuthChallengeError {
     AdminRespondToAuthChallengeErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(message),
+        message: Some(crate::state::USERNAME_CLIENT_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
 }

@@ -1265,8 +1265,9 @@ pub const DEVICE_REMEMBERED_STATUS: &str = "remembered";
 
 /// Why an access token does not identify a signed-in user
 /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::signed_in_user`]).
-/// The operation that asked maps each one to a modelled error IT declares.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The operation that asked maps each one to a modelled error IT declares, and words
+/// it with the sentence this rejection carries ([`TokenRejection::message`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenRejection {
     /// Not a token this emulator issued, or not an ACCESS token.
     NotAnAccessToken,
@@ -1283,14 +1284,87 @@ pub enum TokenRejection {
     /// A live access token whose scopes do not authorize the user self-service
     /// operations ([`TokenRecord::authorizes_user_self_service`]).
     MissingRequiredScopes,
-    /// The token names a user pool this emulator no longer holds.
-    PoolGone,
-    /// The token names a user its pool no longer holds.
+    /// The token names a user pool this emulator no longer holds, by the id of
+    /// that pool: the resource the refusal reports is the pool itself.
+    PoolGone(String),
+    /// The token names an app client its pool no longer holds, by the id of that
+    /// app client: a token outlives the app client that issued it, and the
+    /// resource the refusal reports is that app client.
+    ClientGone(String),
+    /// The token names a user its pool no longer holds, and no user holds that
+    /// name now.
     UserGone,
+    /// The name the token carries belongs to ANOTHER user now — the user it was
+    /// issued to was deleted and the name taken again — so the token identifies
+    /// no signed-in user whatever the new user's state
+    /// ([`ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE`]).
+    UserReplaced,
+    /// The user the token's name resolves to never confirmed its sign-up
+    /// ([`UserStatus::Unconfirmed`]), so no self-service call of its own is
+    /// served until a confirmation completes that registration.
+    UserNotConfirmed,
+    /// The user the token names is DEACTIVATED, which authorizes nothing while it
+    /// stays deactivated — and authorizes again once the user is activated, since
+    /// the token itself is untouched ([`USER_DISABLED`]).
+    UserDisabled,
     /// The token names a user Amazon Cognito is waiting on a new password from
     /// ([`UserStatus::ResetRequired`]), which authorizes no self-service call
     /// until that password is set.
     PasswordResetRequired,
+}
+
+/// The message a self-service operation owes a value it resolves to no access
+/// token of this service at all ([`TokenRejection::NotAnAccessToken`]).
+///
+/// It names no value from the request, so every such refusal carries this one
+/// sentence; it is told apart from the refusal of a token whose signature this
+/// service could not verify ([`ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE`]) and
+/// from the one a token issued to a user that is no longer there gets
+/// ([`ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE`]).
+pub const INVALID_ACCESS_TOKEN_MESSAGE: &str = "Invalid Access Token";
+
+/// The message a self-service operation owes an access token whose lifetime the
+/// clock is past ([`TokenRejection::Expired`]). Fixed text that names no value
+/// from the request.
+pub const ACCESS_TOKEN_EXPIRED_MESSAGE: &str = "Access Token has expired";
+
+/// The message a self-service operation owes an access token whose user is no
+/// longer the user holding that name ([`TokenRejection::UserReplaced`]).
+///
+/// The token resolves, and so does the name it carries: what it no longer
+/// identifies is the user it was issued to, so the refusal reports the token as
+/// invalid for that user and names neither the user nor the pool. Only its
+/// punctuation and casing tell it from [`INVALID_ACCESS_TOKEN_MESSAGE`], which
+/// denies the value is an access token of this service at all, so neither may be
+/// edited into the other.
+pub const ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE: &str = "Invalid access token.";
+
+impl TokenRejection {
+    /// The sentence this rejection carries, which every operation that resolves
+    /// an access token words its own modelled error with — stated once here, so
+    /// no two of them can disagree about what the same state is.
+    ///
+    /// The two rejections that report a RESOURCE name it, because the caller
+    /// named no pool and no app client — the token did — and a client cannot
+    /// otherwise tell which of them is gone; every other sentence is fixed text
+    /// that carries no value of the request or of stored state.
+    #[must_use]
+    pub fn message(&self) -> String {
+        match self {
+            Self::NotAnAccessToken => INVALID_ACCESS_TOKEN_MESSAGE.to_string(),
+            Self::SignatureNotVerified => ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE.to_string(),
+            Self::Revoked => ACCESS_TOKEN_REVOKED_MESSAGE.to_string(),
+            Self::Expired => ACCESS_TOKEN_EXPIRED_MESSAGE.to_string(),
+            Self::MissingRequiredScopes => MISSING_REQUIRED_SCOPES_MESSAGE.to_string(),
+            Self::PoolGone(user_pool_id) => user_pool_not_found_message(user_pool_id),
+            Self::ClientGone(client_id) => app_client_not_found_message(client_id),
+            Self::UserGone => USER_NOT_FOUND_MESSAGE.to_string(),
+            Self::UserReplaced => ACCESS_TOKEN_NOT_THIS_USERS_MESSAGE.to_string(),
+            Self::UserNotConfirmed => USER_NOT_CONFIRMED.to_string(),
+            Self::UserDisabled => USER_DISABLED.to_string(),
+            Self::PasswordResetRequired => PASSWORD_RESET_REQUIRED_MESSAGE.to_string(),
+        }
+    }
 }
 
 /// The most groups ONE user of a pool belongs to: Amazon Cognito's published

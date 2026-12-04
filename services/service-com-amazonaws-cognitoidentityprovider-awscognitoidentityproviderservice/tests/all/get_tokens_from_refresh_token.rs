@@ -860,15 +860,21 @@ async fn the_users_own_state_decides_the_refresh() {
 
     // The stored statuses a sign-in is refused for. Each is planted, since a user in
     // either cannot sign in to be issued a token first, and restored afterwards, so the
-    // refusal is shown to come from the status and nothing else.
-    for (case, status) in [
+    // refusal is shown to come from the status and nothing else. The error CLASS is the
+    // one this operation models for that state: it declares no
+    // `PasswordResetRequiredException`
+    // (`smithy_query(query="operation",operation="GetTokensFromRefreshToken")`), so the
+    // reset it cannot act on is reported as the invalid parameter it is.
+    for (case, status, code) in [
         (
             "the token's user is in RESET_REQUIRED",
             state::UserStatus::ResetRequired,
+            "InvalidParameterException",
         ),
         (
             "the token's user is UNCONFIRMED",
             state::UserStatus::Unconfirmed,
+            "NotAuthorizedException",
         ),
     ] {
         for planted in [status, state::UserStatus::Confirmed] {
@@ -884,15 +890,7 @@ async fn the_users_own_state_decides_the_refresh() {
             if planted == state::UserStatus::Confirmed {
                 ok(&router, REFRESH, &reissued_body).await;
             } else {
-                refused(
-                    &router,
-                    case,
-                    REFRESH,
-                    &reissued_body,
-                    400,
-                    "NotAuthorizedException",
-                )
-                .await;
+                refused(&router, case, REFRESH, &reissued_body, 400, code).await;
             }
         }
     }

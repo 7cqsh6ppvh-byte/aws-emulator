@@ -2220,13 +2220,22 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         }
     }
 
-    /// Forget every session, token and passkey registration issued in
-    /// `user_pool_id`. Called when the pool they belong to is deleted.
+    /// Forget every session and passkey registration issued in `user_pool_id`.
+    /// Called when the pool they belong to is deleted.
+    ///
+    /// The tokens already ISSUED in that pool stay stored and keep naming it,
+    /// exactly as the tokens of a deleted USER do
+    /// ([`Self::forget_user_sign_in_state`]): each one is a self-contained bearer
+    /// token its holder still has, so one presented after the pool is gone
+    /// resolves its record and finds the pool it names missing — which is what
+    /// makes such a call a refusal for the pool that is gone
+    /// ([`TokenRejection::PoolGone`], which names it) rather than a rejection of
+    /// the token itself. What bounds the record map is the same thing that bounds
+    /// it for a live pool: [`Self::mint_tokens`] sweeps every record the clock
+    /// has expired and evicts the oldest at [`MAX_ISSUED_TOKENS`].
     pub fn forget_pool_credentials(&mut self, user_pool_id: &str) {
         self.auth_sessions
             .retain(|_, s| s.user_pool_id != user_pool_id);
-        self.issued_tokens
-            .retain(|_, t| t.user_pool_id != user_pool_id);
         self.web_authn_registrations
             .retain(|_, r| r.user_pool_id != user_pool_id);
     }

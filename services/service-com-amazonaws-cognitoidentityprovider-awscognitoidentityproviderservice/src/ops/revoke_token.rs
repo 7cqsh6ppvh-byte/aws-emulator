@@ -14,10 +14,11 @@
 //! second revocation of the same token changes nothing and still answers 200.
 //!
 //! A token this app client issued that is not a refresh token — an access or id token,
-//! or its machine-to-machine token — is refused as the unsupported token type it is,
-//! while a value this app client issued no token for revokes nothing and is still
-//! served. An app client whose token revocation is switched off serves this operation
-//! for no token at all.
+//! or its machine-to-machine token — is refused as the unsupported token type it is, and
+//! a refresh token ANOTHER app client issued is refused as a request that is not
+//! authorized to revoke it, while a value this emulator issued no token for revokes
+//! nothing and is still served. An app client whose token revocation is switched off
+//! serves this operation for no token at all.
 //!
 //! ## Shape of an operation
 //!
@@ -212,7 +213,8 @@ struct Revocation {
 
 /// Resolve the request against stored state: the app client, its secret, whether it
 /// serves this operation at all, and the refresh token the revocation names. `None` is
-/// a served request that revokes nothing, because the app client issued no such token.
+/// a served request that revokes nothing, because this emulator issued no token for the
+/// value it carries.
 ///
 /// A PURE read — every refusal this operation owes is decided here, before anything is
 /// written.
@@ -257,19 +259,32 @@ fn resolve(
     }
 
     // "`Token`: The refresh token that you want to revoke" (this operation's own doc),
-    // so the value is looked up among the tokens THIS app client of THIS pool issued.
+    // so the value is looked up among the tokens this emulator issued.
     //
-    // A value this app client issued no token for revokes nothing and is still served:
+    // A value this emulator issued no token for revokes nothing and is still served:
     // a revocation endpoint "responds with HTTP status code 200 if the token has been
     // revoked successfully or if the client submitted an invalid token" (RFC 7009
-    // §2.2), which is what a refresh token of another app client, or a value nothing
-    // ever handed out, is here. An already revoked refresh token resolves to its own
-    // lineage exactly as a live one does, so revoking it again is the same no-op.
-    let Some(record) = state.token(&input.token).filter(|record| {
-        record.client_id == input.client_id && record.user_pool_id == pool.id
-    }) else {
+    // §2.2), which is what a value nothing ever handed out is here. An already revoked
+    // refresh token resolves to its own lineage exactly as a live one does, so revoking
+    // it again is the same no-op.
+    let Some(record) = state.token(&input.token) else {
         return Ok(None);
     };
+
+    // A token this service DID issue, for ANOTHER app client than the request names, is
+    // not a token this request may revoke: `ClientId` is "the ID of the app client where
+    // the token that you want to revoke was issued" (this operation's own doc), so a
+    // request naming a different app client is one that did not authenticate as the
+    // client the token belongs to — `UnauthorizedException` is "thrown when the request
+    // isn't authorized" (this service's model) — and revoking it would let any app client
+    // of the account end another's sessions. The refusal reports the pair the request
+    // failed on and which half was wrong (the app client or its secret) is deliberately
+    // not disclosed ([`CLIENT_OR_SECRET_REJECTED_MESSAGE`]). Asked before the token's
+    // TYPE, because whose the token is decides whether this caller may be told anything
+    // about it at all.
+    if record.client_id != input.client_id || record.user_pool_id != pool.id {
+        return Err(unauthorized(CLIENT_OR_SECRET_REJECTED_MESSAGE));
+    }
 
     // A token of this app client that is NOT a refresh token is the one case the model
     // gives this operation an error for: `UnsupportedTokenTypeException` is "thrown when
@@ -285,6 +300,15 @@ fn resolve(
         origin: record.origin.clone(),
     }))
 }
+
+/// The message a request that may not act for the app client it names is refused with:
+/// one naming a token another app client was issued.
+///
+/// Amazon Cognito reports the credential pair the request failed on without saying which
+/// half of it was wrong — the app client or its secret — so a caller learns nothing about
+/// another app client's tokens from the refusal. Fixed text that names no value of the
+/// request.
+const CLIENT_OR_SECRET_REJECTED_MESSAGE: &str = "Invalid client or secret";
 
 /// The refusal for a `Token` of the app client the request names that is not a refresh
 /// token: `UnsupportedTokenTypeException` is "thrown when an unsupported token is passed

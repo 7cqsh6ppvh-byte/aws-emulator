@@ -247,12 +247,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// that presents NO credential at all is such a rejection, since the operation "can
 /// [be] authorize[d] ... with either the user's access token, or a session string
 /// from a challenge response" and this one presents neither. A request that names
-/// the user TWICE over is refused for the parameters it carries, and one whose pool
-/// or user is gone answers for the resource that is gone. This operation models
-/// neither `PasswordResetRequiredException` nor `UserNotFoundException`, so a user
+/// the user TWICE over is refused for the parameters it carries, and one whose pool,
+/// app client or user is gone answers for the resource that is gone, naming the pool
+/// or the app client the credential named. This operation models neither
+/// `PasswordResetRequiredException` nor `UserNotFoundException`
+/// (`smithy_query(query="operation",operation="AssociateSoftwareToken")`), so a user
 /// Amazon Cognito is waiting on a new password from is refused as unauthorized and
-/// one its pool no longer holds as a resource that cannot be found. No message names
-/// a stored value.
+/// one its pool no longer holds as a resource that cannot be found. The sentence of
+/// each rejection is the shared one ([`crate::state::TokenRejection`]).
 fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoftwareTokenError {
     match refusal {
         crate::state::SoftwareTokenRefusal::NoCredential => {
@@ -261,34 +263,19 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> AssociateSoft
         crate::state::SoftwareTokenRefusal::BothCredentials => {
             invalid_parameter(crate::state::ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE.to_string())
         }
-        crate::state::SoftwareTokenRefusal::AccessToken(rejection) => match rejection {
-            crate::state::TokenRejection::NotAnAccessToken => {
-                not_authorized("Invalid Access Token")
+        crate::state::SoftwareTokenRefusal::AccessToken(rejection) => {
+            let message = rejection.message();
+            match rejection {
+                // The caller named neither the pool nor the app client — its
+                // credential did — so these refusals name the one that is gone.
+                crate::state::TokenRejection::PoolGone(_)
+                | crate::state::TokenRejection::ClientGone(_) => resource_not_found(&message),
+                // This operation models no `UserNotFoundException`, so a user that is
+                // gone is reported as the resource that cannot be found.
+                crate::state::TokenRejection::UserGone => resource_not_found(&message),
+                _ => not_authorized(&message),
             }
-            // A token REWRITTEN after the pool signed it, or signed by a key the pool
-            // does not publish: the signature does not check out against the pool's
-            // published key set, which is told apart from a value that is no signed
-            // token of this service.
-            crate::state::TokenRejection::SignatureNotVerified => {
-                not_authorized(crate::state::ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE)
-            }
-            crate::state::TokenRejection::Revoked => {
-                not_authorized(crate::state::ACCESS_TOKEN_REVOKED_MESSAGE)
-            }
-            crate::state::TokenRejection::Expired => not_authorized("Access Token has expired"),
-            crate::state::TokenRejection::MissingRequiredScopes => {
-                not_authorized(crate::state::MISSING_REQUIRED_SCOPES_MESSAGE)
-            }
-            crate::state::TokenRejection::PasswordResetRequired => {
-                not_authorized(crate::state::PASSWORD_RESET_REQUIRED_MESSAGE)
-            }
-            // The caller named no pool and no user — its credential did — so these
-            // messages name none either.
-            crate::state::TokenRejection::PoolGone => resource_not_found("User pool does not exist."),
-            crate::state::TokenRejection::UserGone => {
-                resource_not_found(crate::state::USER_NOT_FOUND_MESSAGE)
-            }
-        },
+        }
         crate::state::SoftwareTokenRefusal::SessionExpired => {
             not_authorized(crate::state::SESSION_EXPIRED_MESSAGE)
         }

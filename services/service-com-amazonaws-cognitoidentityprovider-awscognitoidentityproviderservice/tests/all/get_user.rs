@@ -624,8 +624,13 @@ const REVOKED: &str = "revoked.access.token";
 /// An access token record planted with a lifetime the clock is already past.
 const EXPIRED: &str = "expired.access.token";
 
-/// An access token record planted against a pool this emulator does not hold.
+/// An access token record planted against a pool this emulator does not hold,
+/// which is the pool id its refusal names.
 const POOL_GONE: &str = "pool-gone.access.token";
+
+/// The pool id the planted [`POOL_GONE`] record names, which no create minted.
+/// The row for that record quotes it in the sentence it expects.
+const ABSENT_POOL_ID: &str = "us-east-1_absent";
 
 /// An access token record planted against a user its pool does not hold.
 const USER_GONE: &str = "user-gone.access.token";
@@ -675,7 +680,10 @@ const TOKEN_CASES: &[TokenCase] = &[
         token: SubmittedToken::Planted(POOL_GONE),
         status: 400,
         code: "ResourceNotFoundException",
-        message: "User pool does not exist.",
+        // The pool the TOKEN names, which the planted record below names too: the
+        // caller named no pool, so the refusal is the only way it can tell a
+        // deleted pool from a bad token.
+        message: "User pool us-east-1_absent does not exist.",
     },
     TokenCase {
         case: "an access token whose user is gone",
@@ -760,7 +768,7 @@ async fn get_user_refuses_a_token_that_names_no_signed_in_user() {
             ),
             (
                 POOL_GONE,
-                record("us-east-1_absent", "ada", &ada_sub, live, false),
+                record(ABSENT_POOL_ID, "ada", &ada_sub, live, false),
             ),
             (
                 USER_GONE,

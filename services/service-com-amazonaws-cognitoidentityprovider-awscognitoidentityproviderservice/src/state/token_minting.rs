@@ -38,6 +38,14 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
     ///
     /// A PURE read: a token the clock has already expired is refused where it
     /// stands rather than swept, so asking changes nothing a later caller sees.
+    ///
+    /// What the token NAMES is then resolved in one order — the pool, the app
+    /// client, the user, that user's own state, and last the token's own state —
+    /// so every operation authorized by an access token tells a caller the same
+    /// thing about the same state, and a refusal reports the resource that is
+    /// gone, or the user state a caller has to act on, rather than the token
+    /// ([`TokenRejection`], whose order this is; it is the order the refresh
+    /// surfaces read a refresh token in too, [`RefreshTokenRefusal`]).
     pub fn signed_in_user(
         &self,
         access_token: &str,
@@ -54,34 +62,65 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         if !record.is_access_token() {
             return Err(TokenRejection::NotAnAccessToken);
         }
-        // A record this emulator issued and has since REVOKED — a sign-out of its
-        // user, or a revocation of its sign-in lineage — is refused AS revoked,
-        // which is a different answer from the one a value this service cannot
-        // resolve to an access token at all gets.
-        if record.revoked {
-            return Err(TokenRejection::Revoked);
-        }
-        if record.expires_at <= now {
-            return Err(TokenRejection::Expired);
-        }
         // A live access token still has to AUTHORIZE this half of the API: one
         // whose scopes do not include the self-service scope identifies no
         // signed-in user here, whoever it was issued to.
         if !record.authorizes_user_self_service() {
             return Err(TokenRejection::MissingRequiredScopes);
         }
+        // The pool the token NAMES is resolved before the user it names: a token
+        // is a self-contained credential whose issuer is one pool of this service
+        // ([`UserPool::issuer`]), so a token presented after that pool was
+        // deleted resolves no pool — the resource the refusal then reports, by
+        // the id the token carries ([`TokenRejection::PoolGone`]), rather than
+        // reporting the token itself as one this service cannot resolve.
         let pool = self
             .pool(&record.user_pool_id)
-            .ok_or(TokenRejection::PoolGone)?;
-        let user = pool
-            .user(&record.username)
-            .ok_or(TokenRejection::UserGone)?;
+            .ok_or_else(|| TokenRejection::PoolGone(record.user_pool_id.clone()))?;
+        // Then the APP CLIENT it names, for the same reason: an access token is
+        // issued for one app client of that pool and its claims name it, and
+        // deleting an app client ends what its tokens authorize — so a token of a
+        // deleted app client identifies no signed-in user, whatever the user it
+        // names is doing.
+        if !pool.clients.contains_key(&record.client_id) {
+            return Err(TokenRejection::ClientGone(record.client_id.clone()));
+        }
         // The record points at the user by name, and a name can be taken again:
         // the stored user it finds is the one this token was issued to only when
-        // it still carries the same id, so a token outliving its user resolves to
-        // no user rather than to a later namesake.
-        if user.sub != record.sub {
+        // it still carries the same id. A name NOTHING holds any more resolves no
+        // user at all, while a name a LATER user holds resolves that user — whose
+        // own state is what the refusal reports, because that is the state a
+        // caller has to act on: a registration waiting on its confirmation is
+        // reported as one, and any other user holding the name means the token is
+        // simply not that user's.
+        let Some(user) = pool.user(&record.username) else {
             return Err(TokenRejection::UserGone);
+        };
+        if user.sub != record.sub {
+            return Err(if user.status == UserStatus::Unconfirmed {
+                TokenRejection::UserNotConfirmed
+            } else {
+                TokenRejection::UserReplaced
+            });
+        }
+        // A DEACTIVATED user authorizes nothing while it stays deactivated:
+        // `AdminDisableUser` "deactivates a user profile and revokes all access
+        // tokens for the user" (this service's model). Its own state is reported
+        // AHEAD of the token's, for the reason the refresh reading states
+        // ([`RefreshTokenRefusal`]): a caller told only that its token was revoked
+        // would re-authenticate, which this same state refuses, while the user's
+        // state tells it what has to change. Activating the user again leaves the
+        // tokens that deactivation revoked revoked, so the refusal that follows is
+        // the token's own.
+        if !user.enabled {
+            return Err(TokenRejection::UserDisabled);
+        }
+        // A registration the user never confirmed authorizes no self-service call
+        // of its own either, and the operations that resolve a token declare
+        // `UserNotConfirmedException` — "thrown when a user isn't confirmed
+        // successfully" (this service's model) — for exactly that state.
+        if user.status == UserStatus::Unconfirmed {
+            return Err(TokenRejection::UserNotConfirmed);
         }
         // A user Amazon Cognito is waiting on a new password from authorizes no
         // self-service call until that password is set: a live access token
@@ -92,6 +131,17 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
         // once, rather than by each of them.
         if user.status == UserStatus::ResetRequired {
             return Err(TokenRejection::PasswordResetRequired);
+        }
+        // Last, the TOKEN's own state: a record this emulator issued and has since
+        // REVOKED — a sign-out of its user, or a revocation of its sign-in lineage
+        // — is refused AS revoked, which is a different answer from the one a
+        // value this service cannot resolve to an access token at all gets; and a
+        // record the clock is past is refused for its lifetime.
+        if record.revoked {
+            return Err(TokenRejection::Revoked);
+        }
+        if record.expires_at <= now {
+            return Err(TokenRejection::Expired);
         }
         Ok((pool, user))
     }

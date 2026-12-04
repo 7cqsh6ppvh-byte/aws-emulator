@@ -14,8 +14,9 @@
 //! * TOKEN TYPE. "`Token`: The refresh token that you want to revoke" and
 //!   `UnsupportedTokenTypeException` is "thrown when an unsupported token is passed to
 //!   an operation" (this service's model), so a token this app client issued that is
-//!   not a refresh token is refused, while a value it issued no token for revokes
-//!   nothing and is still served.
+//!   not a refresh token is refused, a refresh token ANOTHER app client was issued is
+//!   refused as a request that may not revoke it, and a value this emulator issued no
+//!   token for revokes nothing and is still served.
 //! * REFUSED AS REVOKED. A revoked refresh token is told apart from a value this
 //!   emulator cannot resolve at all, by both operations a refresh token authorizes.
 //! * APP CLIENT. "`ClientSecret`: The client secret of the requested app client, if the
@@ -685,13 +686,17 @@ struct TokenTypeRow {
     case: &'static str,
     token: Presented,
     /// Whether the call is refused as an unsupported token type, rather than served as
-    /// the no-op a token this app client did not issue is.
+    /// the no-op a value this emulator issued no token for is.
     unsupported: bool,
+    /// Whether the call is refused because the token belongs to ANOTHER app client, so
+    /// this request did not authenticate as the client it was issued to.
+    refused_as_another_clients: bool,
 }
 
 /// A token of this app client that is not a refresh token is refused as the unsupported
-/// token type it is, while a value this app client issued no token for revokes nothing
-/// and is still served.
+/// token type it is, a refresh token of another app client is refused as a request that
+/// may not revoke it, and a value this emulator issued no token for revokes nothing and
+/// is still served.
 #[tokio::test]
 async fn only_a_refresh_token_of_this_app_client_is_revocable() {
     let rows = [
@@ -699,21 +704,25 @@ async fn only_a_refresh_token_of_this_app_client_is_revocable() {
             case: "a value this emulator never issued",
             token: Presented::Unissued,
             unsupported: false,
+            refused_as_another_clients: false,
         },
         TokenTypeRow {
             case: "the sign-in's access token",
             token: Presented::SignInMember("AccessToken"),
             unsupported: true,
+            refused_as_another_clients: false,
         },
         TokenTypeRow {
             case: "the sign-in's id token",
             token: Presented::SignInMember("IdToken"),
             unsupported: true,
+            refused_as_another_clients: false,
         },
         TokenTypeRow {
             case: "a refresh token of another app client of the same pool",
             token: Presented::OtherClientRefreshToken,
             unsupported: false,
+            refused_as_another_clients: true,
         },
     ];
 
@@ -747,6 +756,22 @@ async fn only_a_refresh_token_of_this_app_client_is_revocable() {
                 400,
                 "UnsupportedTokenTypeException",
                 "Unsupported token type",
+            )
+            .await;
+        } else if row.refused_as_another_clients {
+            // The token is one this service issued, for an app client this request is
+            // not: `ClientId` is "the ID of the app client where the token that you want
+            // to revoke was issued", so the request did not authenticate as the client
+            // the token belongs to, and the refusal discloses neither which app client
+            // that is nor which half of the pair was wrong.
+            refused(
+                &router,
+                case,
+                REVOKE,
+                &body,
+                400,
+                "UnauthorizedException",
+                "Invalid client or secret",
             )
             .await;
         } else {
@@ -1085,8 +1110,8 @@ async fn an_app_client_without_the_feature_refuses_with_the_fixed_sentence() {
         if revocation_activated(&row) {
             // With the feature activated the submitted value decides: a refresh token of
             // this app client is revoked, a token of another type is the unsupported type
-            // it is, and a value this app client issued no token for is served as a
-            // no-op.
+            // it is, one of another app client is a request that may not revoke it, and a
+            // value this emulator issued no token for is served as a no-op.
             match row.token {
                 GatedToken::Access | GatedToken::Id => {
                     refused(
@@ -1105,8 +1130,23 @@ async fn an_app_client_without_the_feature_refuses_with_the_fixed_sentence() {
                     ok(&router, REVOKE, &body).await;
                     access_token_revoked(&router, case, &access_token).await;
                 }
-                GatedToken::Unissued | GatedToken::OtherClientRefresh => {
+                GatedToken::Unissued => {
                     ok(&router, REVOKE, &body).await;
+                    access_token_identifies(&router, case, &access_token, "alice").await;
+                }
+                // A refresh token of another app client is one this request may not
+                // revoke at all, whatever this app client's own configuration says.
+                GatedToken::OtherClientRefresh => {
+                    refused(
+                        &router,
+                        case,
+                        REVOKE,
+                        &body,
+                        400,
+                        "UnauthorizedException",
+                        "Invalid client or secret",
+                    )
+                    .await;
                     access_token_identifies(&router, case, &access_token, "alice").await;
                 }
             }

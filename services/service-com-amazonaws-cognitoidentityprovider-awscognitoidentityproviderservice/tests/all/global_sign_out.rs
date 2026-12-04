@@ -60,6 +60,9 @@ const GOOD_PASSWORD: &str = "Passw0rd!2024";
 /// The error class every rejection of the token itself carries.
 const NOT_AUTHORIZED: &str = "NotAuthorizedException";
 
+/// The error class a token naming a resource this service no longer holds carries.
+const RESOURCE_NOT_FOUND: &str = "ResourceNotFoundException";
+
 /// The sentence a call authorized by a token a sign-out invalidated is refused with:
 /// "Amazon Cognito returns an `Access Token has been revoked` error when your app
 /// attempts to authorize a user pools API request with a revoked access token"
@@ -639,10 +642,10 @@ enum Presented {
     AlreadySignedOut,
     /// A live access token whose user has since been deleted.
     UserDeleted,
-    /// A live access token whose pool has since been deleted. Deleting a pool
-    /// forgets every token it issued, so the value presented resolves to no access
-    /// token of this service at all — which is the same answer the rest of the
-    /// self-service surface gives it.
+    /// A live access token whose pool has since been deleted. The token stays the
+    /// self-contained credential its holder has, so it resolves its own record and
+    /// finds the pool it names gone — which is the resource the refusal reports, by
+    /// the id the token carries.
     PoolDeleted,
     /// A live access token of a user Amazon Cognito is waiting on a new password from.
     PasswordResetRequired,
@@ -656,7 +659,17 @@ struct RefusalCase {
     case: &'static str,
     presented: Presented,
     error_code: &'static str,
-    message: &'static str,
+    message: Refusal,
+}
+
+/// The sentence one row of the refusal table expects.
+enum Refusal {
+    /// Fixed text, which the row states in full.
+    Fixed(&'static str),
+    /// The sentence for a pool this service no longer holds, which names the pool the
+    /// token carries — a value the row cannot state, since the pool's id is minted by
+    /// the create the fixture makes.
+    PoolNotFound,
 }
 
 /// The rows span the rejection classes this operation tells apart, each with the error
@@ -666,57 +679,71 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         case: "a value this service never issued",
         presented: Presented::NeverIssued,
         error_code: NOT_AUTHORIZED,
-        message: INVALID_ACCESS_TOKEN,
+        message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
     RefusalCase {
         case: "the id token of a live sign-in",
         presented: Presented::IdToken,
         error_code: NOT_AUTHORIZED,
-        message: INVALID_ACCESS_TOKEN,
+        message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
     RefusalCase {
         case: "the refresh token of a live sign-in",
         presented: Presented::RefreshToken,
         error_code: NOT_AUTHORIZED,
-        message: INVALID_ACCESS_TOKEN,
+        message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
     RefusalCase {
         case: "an access token an earlier sign-out already invalidated",
         presented: Presented::AlreadySignedOut,
         error_code: NOT_AUTHORIZED,
-        message: ACCESS_TOKEN_REVOKED,
+        message: Refusal::Fixed(ACCESS_TOKEN_REVOKED),
     },
     RefusalCase {
         case: "an access token whose user has been deleted",
         presented: Presented::UserDeleted,
         error_code: NOT_AUTHORIZED,
-        message: INVALID_ACCESS_TOKEN,
+        message: Refusal::Fixed(INVALID_ACCESS_TOKEN),
     },
     RefusalCase {
         case: "an access token whose pool has been deleted",
         presented: Presented::PoolDeleted,
-        error_code: NOT_AUTHORIZED,
-        message: INVALID_ACCESS_TOKEN,
+        error_code: RESOURCE_NOT_FOUND,
+        message: Refusal::PoolNotFound,
     },
     RefusalCase {
         case: "an access token of a user waiting on a new password",
         presented: Presented::PasswordResetRequired,
         error_code: PASSWORD_RESET_REQUIRED_EXCEPTION,
-        message: PASSWORD_RESET_REQUIRED,
+        message: Refusal::Fixed(PASSWORD_RESET_REQUIRED),
     },
     RefusalCase {
         case: "the machine-to-machine access token of an app client",
         presented: Presented::MachineToMachine,
         error_code: NOT_AUTHORIZED,
-        message: MISSING_REQUIRED_SCOPES,
+        message: Refusal::Fixed(MISSING_REQUIRED_SCOPES),
     },
 ];
 
+/// What one row of the refusal table presents: the value the sign-out carries as its
+/// `AccessToken`, and the pool the row deleted, whose id its refusal names.
+struct Presentation {
+    token: String,
+    deleted_pool: Option<String>,
+}
+
 /// Build the fixture `presented` describes, in its own pool, and return the value the
 /// sign-out presents as its `AccessToken`.
-async fn token_to_present(emulator: &Emulator, case: &str, presented: Presented) -> String {
+async fn token_to_present(
+    emulator: &Emulator,
+    case: &str,
+    presented: Presented,
+) -> Presentation {
     if presented == Presented::NeverIssued {
-        return NEVER_ISSUED_TOKEN.to_string();
+        return Presentation {
+            token: NEVER_ISSUED_TOKEN.to_string(),
+            deleted_pool: None,
+        };
     }
     if presented == Presented::MachineToMachine {
         let user_pool_id = pool(emulator, "m2m-pool", json!({})).await;
@@ -750,10 +777,13 @@ async fn token_to_present(emulator: &Emulator, case: &str, presented: Presented)
             &json!({ "ClientId": client_id, "Secret": CLIENT_SECRET }),
         )
         .await;
-        return granted["ClientAuthenticationResult"]["AccessToken"]
-            .as_str()
-            .unwrap_or_else(|| panic!("case {case:?}: the grant issues an access token"))
-            .to_string();
+        return Presentation {
+            token: granted["ClientAuthenticationResult"]["AccessToken"]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {case:?}: the grant issues an access token"))
+                .to_string(),
+            deleted_pool: None,
+        };
     }
 
     let user_pool_id = pool(emulator, "refusal-pool", json!({})).await;
@@ -776,7 +806,7 @@ async fn token_to_present(emulator: &Emulator, case: &str, presented: Presented)
         &username,
     )
     .await;
-    match presented {
+    let token = match presented {
         Presented::IdToken => tokens.id_token,
         Presented::RefreshToken => tokens.refresh_token,
         Presented::AlreadySignedOut => {
@@ -809,7 +839,10 @@ async fn token_to_present(emulator: &Emulator, case: &str, presented: Presented)
                 &json!({ "UserPoolId": &user_pool_id }),
             )
             .await;
-            tokens.access_token
+            return Presentation {
+                token: tokens.access_token,
+                deleted_pool: Some(user_pool_id),
+            };
         }
         Presented::PasswordResetRequired => {
             ok(
@@ -823,6 +856,10 @@ async fn token_to_present(emulator: &Emulator, case: &str, presented: Presented)
         Presented::NeverIssued | Presented::MachineToMachine => {
             unreachable!("case {case:?}: handled above")
         }
+    };
+    Presentation {
+        token,
+        deleted_pool: None,
     }
 }
 
@@ -854,7 +891,21 @@ async fn a_sign_out_whose_token_names_no_signed_in_user_is_refused_and_revokes_n
         )
         .await;
 
-        let token = token_to_present(&emulator, case, row.presented).await;
+        let Presentation {
+            token,
+            deleted_pool,
+        } = token_to_present(&emulator, case, row.presented).await;
+        // The sentence this row owes: the one it states, or the one naming the pool it
+        // deleted, whose id the create minted.
+        let expected_message = match (&row.message, &deleted_pool) {
+            (Refusal::Fixed(message), _) => (*message).to_string(),
+            (Refusal::PoolNotFound, Some(user_pool_id)) => {
+                format!("User pool {user_pool_id} does not exist.")
+            }
+            (Refusal::PoolNotFound, None) => {
+                panic!("case {case:?}: this row has to delete the pool it names")
+            }
+        };
         let (status, payload) = dispatch(
             &emulator,
             "GlobalSignOut",
@@ -864,10 +915,10 @@ async fn a_sign_out_whose_token_names_no_signed_in_user_is_refused_and_revokes_n
         .await;
         assert_eq!(
             (status, error_code(&payload), error_message(&payload)),
-            (400, row.error_code, row.message),
-            "case {case:?}: expected a 400 {} saying {:?}, got {status} with {payload}",
-            row.error_code,
-            row.message
+            (400, row.error_code, expected_message.as_str()),
+            "case {case:?}: expected a 400 {} saying {expected_message:?}, got {status} \
+             with {payload}",
+            row.error_code
         );
 
         still_authorizes(
@@ -880,9 +931,9 @@ async fn a_sign_out_whose_token_names_no_signed_in_user_is_refused_and_revokes_n
         .await;
 
         // A token of a pool that is gone is the one row whose answer is decided by the
-        // pool's deletion forgetting the tokens it issued rather than by this
-        // operation's own error set, so it is also checked against a reader of the same
-        // self-service surface: both resolve the same value to no access token.
+        // pool the token NAMES rather than by this operation's own error set, so it is
+        // also checked against a reader of the same self-service surface: both report
+        // the pool that is gone, by its id.
         if row.presented == Presented::PoolDeleted {
             let (reader_status, reader_payload) = dispatch(
                 &emulator,
@@ -897,7 +948,7 @@ async fn a_sign_out_whose_token_names_no_signed_in_user_is_refused_and_revokes_n
                     error_code(&reader_payload),
                     error_message(&reader_payload)
                 ),
-                (400, row.error_code, row.message),
+                (400, row.error_code, expected_message.as_str()),
                 "case {case:?}: the self-service reader must refuse the same token the same \
                  way, got {reader_status} with {reader_payload}"
             );

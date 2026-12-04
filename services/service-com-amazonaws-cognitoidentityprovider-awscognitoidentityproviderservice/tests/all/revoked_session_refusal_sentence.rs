@@ -584,6 +584,11 @@ struct RevokerRow {
     /// Whether the lineage is refreshed first, so the token presented afterwards is the
     /// one a refresh minted rather than the one the sign-in did.
     refresh_first: bool,
+    /// The sentence an ACCESS token of the revoked session is refused with: the revoked
+    /// one for a row that only invalidated the token, and the user's own state for the
+    /// row that deactivated the user — a deactivated profile is reported ahead of the
+    /// token it revoked, because that is the state a caller has to act on.
+    access_refusal: &'static str,
     /// The sentence the REFRESH token of the same lineage is refused with afterwards: the
     /// revoked one for a row that invalidated the token, and the user's own state for the
     /// row that deactivated the user — a refresh reports the state of the user it was
@@ -593,10 +598,11 @@ struct RevokerRow {
 }
 
 /// RULE, over what revoked the session: the sentence an ACCESS token of the revoked
-/// session is refused with is the same fixed text whatever invalidated it — a revocation
-/// of its refresh token, either sign-out, or deactivating its user — and whichever token
-/// of the lineage is presented; the refresh token of the lineage carries its own fixed
-/// sentence for why a refresh is refused.
+/// session is refused with is the same fixed text whatever invalidated the token — a
+/// revocation of its refresh token or either sign-out — and whichever token of the
+/// lineage is presented, while deactivating its user is reported as that user's own
+/// state; the refresh token of the lineage carries its own fixed sentence for why a
+/// refresh is refused.
 #[tokio::test]
 async fn the_revoked_sentence_is_the_same_whatever_revoked_the_session() {
     let rows = [
@@ -604,36 +610,42 @@ async fn the_revoked_sentence_is_the_same_whatever_revoked_the_session() {
             case: "the refresh token's revocation, the sign-in's own access token",
             revoker: Revoker::RevokeToken,
             refresh_first: false,
+            access_refusal: ACCESS_TOKEN_REVOKED,
             refresh_refusal: REFRESH_TOKEN_REVOKED,
         },
         RevokerRow {
             case: "the refresh token's revocation, the access token a refresh minted",
             revoker: Revoker::RevokeToken,
             refresh_first: true,
+            access_refusal: ACCESS_TOKEN_REVOKED,
             refresh_refusal: REFRESH_TOKEN_REVOKED,
         },
         RevokerRow {
             case: "the self-service sign-out",
             revoker: Revoker::GlobalSignOut,
             refresh_first: false,
+            access_refusal: ACCESS_TOKEN_REVOKED,
             refresh_refusal: REFRESH_TOKEN_REVOKED,
         },
         RevokerRow {
             case: "the self-service sign-out, the access token a refresh minted",
             revoker: Revoker::GlobalSignOut,
             refresh_first: true,
+            access_refusal: ACCESS_TOKEN_REVOKED,
             refresh_refusal: REFRESH_TOKEN_REVOKED,
         },
         RevokerRow {
             case: "the administrative sign-out",
             revoker: Revoker::AdminUserGlobalSignOut,
             refresh_first: false,
+            access_refusal: ACCESS_TOKEN_REVOKED,
             refresh_refusal: REFRESH_TOKEN_REVOKED,
         },
         RevokerRow {
             case: "deactivating the user",
             revoker: Revoker::AdminDisableUser,
             refresh_first: false,
+            access_refusal: USER_DISABLED,
             refresh_refusal: USER_DISABLED,
         },
     ];
@@ -714,7 +726,7 @@ async fn the_revoked_sentence_is_the_same_whatever_revoked_the_session() {
                 case,
                 operation,
                 &body,
-                ACCESS_TOKEN_REVOKED,
+                row.access_refusal,
                 &named,
             )
             .await;

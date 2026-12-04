@@ -120,6 +120,14 @@ fn error_code(payload: &Value) -> &str {
         .unwrap_or("<no __type>")
 }
 
+/// The `message` of an error body.
+fn error_message(payload: &Value) -> &str {
+    payload
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("<no message>")
+}
+
 /// Create a pool and return its minted `UserPoolId`. `case_sensitive` sets
 /// `UsernameConfiguration.CaseSensitive`; `None` creates a pool that configures
 /// none. Every name in `custom_schema` is added to `CreateUserPool.Schema`,
@@ -610,12 +618,14 @@ async fn a_deleted_profile_is_not_restored_by_creating_its_username_again() {
         "re-creating the username must mint a different user, got sub {second_sub} for both"
     );
 
-    // The deleted profile is gone for good: the token issued to it resolves to
-    // no user rather than to its namesake.
+    // The deleted profile is gone for good: the token issued to it names no
+    // signed-in user. The NAME it carries belongs to another user now, so what the
+    // refusal reports is that the token is not that user's — told apart from the
+    // user-not-found answer a name no user of the pool holds at all earns.
     let (status, payload) = get_user(&router, &token).await;
     assert_eq!(
-        (status, error_code(&payload)),
-        (400, "UserNotFoundException"),
+        (status, error_code(&payload), error_message(&payload)),
+        (400, "NotAuthorizedException", "Invalid access token."),
         "the deleted user's token must not name the user created after it, \
          got {status} with {payload}"
     );

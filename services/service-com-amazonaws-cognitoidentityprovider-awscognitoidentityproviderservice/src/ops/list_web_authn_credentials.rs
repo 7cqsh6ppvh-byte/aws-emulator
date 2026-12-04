@@ -260,37 +260,27 @@ fn listing_key(credential: &crate::state::WebAuthnCredential) -> String {
 /// message names a stored value, so the refusal reports why the call was not
 /// served and nothing else.
 fn token_rejected(rejection: crate::state::TokenRejection) -> ListWebAuthnCredentialsError {
+    let message = rejection.message();
     match rejection {
-        // A token this emulator issued and a sign-out or a revocation has since
-        // invalidated, which is told apart from a value that resolves to no access
-        // token at all.
-        crate::state::TokenRejection::Revoked => {
-            not_authorized(crate::state::ACCESS_TOKEN_REVOKED_MESSAGE)
-        }
-        crate::state::TokenRejection::Expired => not_authorized("Access Token has expired"),
-        // The token is live and authorizes this operation, but the user it names
-        // has to set a new password before any self-service call of its own is
-        // served, which this operation declares its own error for.
         crate::state::TokenRejection::PasswordResetRequired => {
             ListWebAuthnCredentialsErrorModeled::PasswordResetRequiredException(
                 PasswordResetRequiredException {
-                    message: Some(crate::state::PASSWORD_RESET_REQUIRED_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into()
         }
-        crate::state::TokenRejection::MissingRequiredScopes => {
-            not_authorized(crate::state::MISSING_REQUIRED_SCOPES_MESSAGE)
-        }
+        // This operation models no error for a pool, an app client or a user that is
+        // gone, nor for a user that cannot be served for its own state, so a token
+        // naming one is refused as the token it is.
         crate::state::TokenRejection::NotAnAccessToken
-        | crate::state::TokenRejection::PoolGone
-        | crate::state::TokenRejection::UserGone => not_authorized("Invalid Access Token"),
-        // A token REWRITTEN after the pool signed it, or signed by a key the pool does
-        // not publish: the signature does not check out against the pool's published key
-        // set, which is told apart from a value that is no signed token of this service.
-        crate::state::TokenRejection::SignatureNotVerified => {
-            not_authorized(crate::state::ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE)
+        | crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_)
+        | crate::state::TokenRejection::UserGone
+        | crate::state::TokenRejection::UserNotConfirmed => {
+            not_authorized(crate::state::INVALID_ACCESS_TOKEN_MESSAGE)
         }
+        _ => not_authorized(&message),
     }
 }
 

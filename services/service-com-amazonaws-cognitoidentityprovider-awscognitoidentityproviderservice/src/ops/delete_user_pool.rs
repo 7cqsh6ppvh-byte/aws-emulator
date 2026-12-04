@@ -192,7 +192,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid_parameter(DELETION_PROTECTION_MESSAGE.to_string()));
         }
         guard.user_pools.remove(&input.user_pool_id);
-        // The pool's sessions and tokens go with the pool they belong to.
+        // The pool's outstanding sessions go with the pool they belong to; the
+        // tokens it already issued stay stored and keep naming it, so a call made
+        // with one is refused for the pool that is gone.
         guard.forget_pool_credentials(&input.user_pool_id);
         Ok(DeleteUserPoolOutput)
     }

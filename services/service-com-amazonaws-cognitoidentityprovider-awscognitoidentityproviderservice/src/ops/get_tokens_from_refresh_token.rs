@@ -458,6 +458,14 @@ fn resolve(
 /// The refusal a presented `RefreshToken` earns, as the store's shared reading of a
 /// refresh decided it ([`crate::state::RefreshTokenRefusal`]): the modelled error of THIS
 /// operation for each, carrying that reading's own sentence.
+///
+/// This operation models no `PasswordResetRequiredException`
+/// (`smithy_query(query="operation",operation="GetTokensFromRefreshToken")`), so the one
+/// refusal that reports a password reset is raised as the error this operation does
+/// declare for a request it cannot act on — `InvalidParameterException`, "thrown when the
+/// Amazon Cognito service encounters an invalid parameter" (this service's model) — rather
+/// than as an authorization failure, which would send a caller to re-authenticate instead
+/// of into the reset flow. The sentence is the shared one either way.
 fn refresh_refused(
     refusal: crate::state::RefreshTokenRefusal,
 ) -> GetTokensFromRefreshTokenError {
@@ -466,8 +474,22 @@ fn refresh_refused(
         // that has been invalidated by refresh-token rotation" (this service's model),
         // which is its own modelled error rather than an authorization failure.
         crate::state::RefreshTokenRefusal::ReuseDetected => refresh_token_reuse(),
+        crate::state::RefreshTokenRefusal::PasswordResetRequired => {
+            invalid_parameter(refusal.message())
+        }
         other => not_authorized(other.message()),
     }
+}
+
+/// This operation's `InvalidParameterException`, carrying `message`.
+fn invalid_parameter(message: &str) -> GetTokensFromRefreshTokenError {
+    GetTokensFromRefreshTokenErrorModeled::InvalidParameterException(InvalidParameterException {
+        message: Some(message.to_string()),
+        // `reasonCode` is AWS's own classification of the bad parameter and this
+        // service's model documents no value for it, so nothing is invented here.
+        reason_code: None,
+    })
+    .into()
 }
 
 /// This operation's `ResourceNotFoundException` for a `ClientId` no stored pool holds.

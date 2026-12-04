@@ -212,44 +212,49 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
 /// This operation's answer to an `AccessToken` that names no signed-in user.
 ///
-/// Every rejection of the token itself answers `NotAuthorizedException`, which "is
-/// thrown when a user isn't authorized" (this service's model). This operation
-/// declares no `UserNotFoundException`, so a token whose pool or user has since been
-/// deleted names no signed-in user to sign out and is a rejection of the token too.
-/// No message names a stored value, so the refusal reports why the token was not
-/// accepted and nothing else.
+/// The rejection the shared token resolution hands back decides which modelled error
+/// THIS operation raises, and carries the sentence it is worded with
+/// ([`crate::state::TokenRejection`], which states both once). A pool the token names
+/// and this service no longer holds is the resource that cannot be found; this
+/// operation declares no `UserNotFoundException`
+/// (`smithy_query(query="operation",operation="GlobalSignOut")`), so a token naming a
+/// user no profile holds names no signed-in user to sign out and is a rejection of the
+/// token too; a registration waiting on its confirmation and a user owing a new
+/// password are the errors the model declares for those states; and every remaining
+/// rejection answers `NotAuthorizedException`, which "is thrown when a user isn't
+/// authorized" (this service's model).
 fn token_rejected(rejection: crate::state::TokenRejection) -> GlobalSignOutError {
+    let message = rejection.message();
     match rejection {
-        crate::state::TokenRejection::NotAnAccessToken
-        | crate::state::TokenRejection::PoolGone
-        | crate::state::TokenRejection::UserGone => not_authorized("Invalid Access Token"),
-        // A token REWRITTEN after the pool signed it, or signed by a key the pool does
-        // not publish: the signature does not check out against the pool's published key
-        // set, which is told apart from a value that is no signed token of this service.
-        crate::state::TokenRejection::SignatureNotVerified => {
-            not_authorized(crate::state::ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE)
+        // The caller named neither the pool nor the app client — the token did — so
+        // these refusals name the one that is gone.
+        crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_) => {
+            GlobalSignOutErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+                message: Some(message),
+            })
+            .into()
         }
-        // A token this emulator issued and a sign-out or a revocation has since
-        // invalidated: signing out again revokes nothing further, and the refusal
-        // reports that the token presented is no longer live.
-        crate::state::TokenRejection::Revoked => {
-            not_authorized(crate::state::ACCESS_TOKEN_REVOKED_MESSAGE)
+        crate::state::TokenRejection::UserNotConfirmed => {
+            GlobalSignOutErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
+                message: Some(message),
+            })
+            .into()
         }
-        crate::state::TokenRejection::Expired => not_authorized("Access Token has expired"),
-        // The token is live and authorizes this operation, but the user it names has
-        // to set a new password before any self-service call of its own is served,
-        // which this operation declares its own error for.
         crate::state::TokenRejection::PasswordResetRequired => {
             GlobalSignOutErrorModeled::PasswordResetRequiredException(
                 PasswordResetRequiredException {
-                    message: Some(crate::state::PASSWORD_RESET_REQUIRED_MESSAGE.to_string()),
+                    message: Some(message),
                 },
             )
             .into()
         }
-        crate::state::TokenRejection::MissingRequiredScopes => {
-            not_authorized(crate::state::MISSING_REQUIRED_SCOPES_MESSAGE)
+        // A token naming a user the pool no longer holds has no modelled error of its
+        // own here, so it is refused as the token it is.
+        crate::state::TokenRejection::UserGone => {
+            not_authorized(crate::state::INVALID_ACCESS_TOKEN_MESSAGE)
         }
+        _ => not_authorized(&message),
     }
 }
 

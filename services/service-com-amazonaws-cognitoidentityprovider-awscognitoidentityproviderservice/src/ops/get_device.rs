@@ -218,43 +218,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// This operation's answer to an `AccessToken` that names no signed-in user,
 /// which is also what an absent one gets: this operation acts on "a remembered
 /// device for the current user", and without a token there is no current user.
+/// The rejection the shared token resolution hands back decides which modelled
+/// error is raised, and carries the sentence it is worded with
+/// ([`crate::state::TokenRejection`]).
 fn token_rejected(rejection: crate::state::TokenRejection) -> GetDeviceError {
+    let message = rejection.message();
     match rejection {
-        crate::state::TokenRejection::NotAnAccessToken => not_authorized("Invalid Access Token"),
-        // A token REWRITTEN after the pool signed it, or signed by a key the pool does
-        // not publish: the signature does not check out against the pool's published key
-        // set, which is told apart from a value that is no signed token of this service.
-        crate::state::TokenRejection::SignatureNotVerified => {
-            not_authorized(crate::state::ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE)
-        }
-        // A token this emulator issued and a sign-out or a revocation has since
-        // invalidated, which is told apart from a value that resolves to no access
-        // token at all.
-        crate::state::TokenRejection::Revoked => {
-            not_authorized(crate::state::ACCESS_TOKEN_REVOKED_MESSAGE)
-        }
-        crate::state::TokenRejection::Expired => not_authorized("Access Token has expired"),
-        // The token is live and authorizes this operation, but the user it names
-        // has to set a new password before any self-service call of its own is
-        // served, which this operation declares its own error for.
-        crate::state::TokenRejection::PasswordResetRequired => {
-            GetDeviceErrorModeled::PasswordResetRequiredException(PasswordResetRequiredException {
-                message: Some(crate::state::PASSWORD_RESET_REQUIRED_MESSAGE.to_string()),
-            })
-            .into()
-        }
-        crate::state::TokenRejection::MissingRequiredScopes => {
-            not_authorized(crate::state::MISSING_REQUIRED_SCOPES_MESSAGE)
-        }
-        crate::state::TokenRejection::PoolGone => {
+        // The caller named neither the pool nor the app client — the token did — so
+        // these refusals name the one that is gone.
+        crate::state::TokenRejection::PoolGone(_)
+        | crate::state::TokenRejection::ClientGone(_) => {
             GetDeviceErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-                // The caller named no pool — the token did — so this message
-                // names none either.
-                message: Some("User pool does not exist.".to_string()),
+                message: Some(message),
             })
             .into()
         }
         crate::state::TokenRejection::UserGone => user_not_found(),
+        crate::state::TokenRejection::UserNotConfirmed => {
+            GetDeviceErrorModeled::UserNotConfirmedException(UserNotConfirmedException {
+                message: Some(message),
+            })
+            .into()
+        }
+        crate::state::TokenRejection::PasswordResetRequired => {
+            GetDeviceErrorModeled::PasswordResetRequiredException(PasswordResetRequiredException {
+                message: Some(message),
+            })
+            .into()
+        }
+        _ => not_authorized(&message),
     }
 }
 

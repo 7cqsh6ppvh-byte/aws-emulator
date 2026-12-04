@@ -179,7 +179,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // "Deactivates a user profile and revokes all access tokens for the
         // user" (this operation in this service's model), so no token already
-        // issued to it authorizes a later request.
+        // issued to it authorizes a later request — and a revoked record stays
+        // revoked when the profile is activated again, which is why a token
+        // presented after that reports its own revocation rather than being
+        // served. While the profile stays deactivated, the refusal reports the
+        // USER's state instead ([`crate::state::TokenRejection::UserDisabled`]),
+        // because that is the state a caller has to act on.
         guard.revoke_user_tokens(&input.user_pool_id, &stored_username);
         Ok(AdminDisableUserOutput {})
     }

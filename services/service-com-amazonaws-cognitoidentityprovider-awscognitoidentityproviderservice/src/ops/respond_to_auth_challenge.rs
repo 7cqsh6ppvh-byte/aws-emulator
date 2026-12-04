@@ -533,7 +533,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             // mean anything.
             let user_pool_id = guard
                 .pool_of_client(&input.client_id)
-                .ok_or_else(|| client_not_found(&input.client_id))?
+                .ok_or_else(pair_not_found)?
                 .id
                 .clone();
             // An app client that holds a secret is a CONFIDENTIAL client, and its
@@ -548,7 +548,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             if let Some(defect) = guard
                 .pool(&user_pool_id)
                 .and_then(|pool| pool.clients.get(&input.client_id))
-                .ok_or_else(|| client_not_found(&input.client_id))?
+                .ok_or_else(pair_not_found)?
                 .secret_hash_defect(
                     responses.get(USERNAME).map_or("", String::as_str),
                     responses.get(SECRET_HASH).map(String::as_str),
@@ -756,9 +756,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> RespondToAuthChal
             // bound to a sign-in this response is not part of, which is the refusal a
             // session of another app client earns too.
             if let Some(named) = responses.get(USERNAME) {
-                let pool = guard
-                    .pool(&user_pool_id)
-                    .ok_or_else(|| client_not_found(&input.client_id))?;
+                let pool = guard.pool(&user_pool_id).ok_or_else(pair_not_found)?;
                 if pool.user_storage_key(named) != pool.user_storage_key(&session.username) {
                     return Err(session_not_for_this_request());
                 }
@@ -1477,9 +1475,18 @@ fn trigger_failed(
 }
 
 /// This operation's `ResourceNotFoundException` for a `ClientId` no stored pool holds.
-fn client_not_found(client_id: &str) -> RespondToAuthChallengeError {
+///
+/// This operation models no `UserPoolId` and resolves the user it acts for from the
+/// `USERNAME` its response carries under the app client the request names
+/// (`smithy_query(query="operation",operation="RespondToAuthChallenge")`), so a
+/// `ClientId` that resolves no app client leaves that PAIR unresolved exactly as a
+/// username no pool of that client holds does — and the refusal is the one fixed sentence
+/// this service answers an unresolved pair with
+/// ([`crate::state::USERNAME_CLIENT_NOT_FOUND_MESSAGE`], which quotes neither half and so
+/// discloses which of them is missing to nobody).
+fn pair_not_found() -> RespondToAuthChallengeError {
     RespondToAuthChallengeErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::app_client_not_found_message(client_id)),
+        message: Some(crate::state::USERNAME_CLIENT_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
 }

@@ -21,15 +21,17 @@
 //!    ([`RefreshTokenRefusal::DifferentClient`]) — a token of another app client is one
 //!    this service did issue, so the refusal says so rather than denying it was ever
 //!    issued;
-//! 3. whether its USER may sign in at all: a disabled user, one in `RESET_REQUIRED`
+//! 3. whether the USER it names is there, and may sign in at all: a token naming a
+//!    profile the pool no longer holds ([`RefreshTokenRefusal::UserGone`]), a disabled
+//!    user, one in `RESET_REQUIRED`
 //!    and one that never confirmed its sign-up are refused for their own state, which
 //!    no token of theirs can authorize around. This precedes the token's own state
 //!    because deactivating a user also "revokes all access tokens for the user"
 //!    (`AdminDisableUser` in this service's model): a caller told its token was revoked
 //!    would re-authenticate, which that same state refuses, while the user's state tells
 //!    it to stop;
-//! 4. the TOKEN's own state: one this service revoked, one the clock has expired, one a
-//!    rotation has replaced, and one whose user is gone.
+//! 4. the TOKEN's own state: one this service revoked, one the clock has expired and one a
+//!    rotation has replaced.
 //!
 //! Each surface words its own refusal from the [`RefreshTokenRefusal`] it is handed and
 //! raises its own modelled error, because the error SHAPES differ between them; the
@@ -58,8 +60,13 @@ pub enum RefreshTokenRefusal {
     Revoked,
     /// A refresh token refresh-token rotation has already replaced.
     ReuseDetected,
+    /// A refresh token naming a user its pool no longer holds: the profile the
+    /// token was issued to was deleted, or the name it carries belongs to another
+    /// user now ([`REFRESH_TOKEN_USER_DELETED`]).
+    UserGone,
     /// A refresh token this service issued for this app client that still does not
-    /// authorize a refresh: one past its expiry, and one naming a user that is gone.
+    /// authorize a refresh: one past its expiry, and one presented without the
+    /// confirmed device key the pool requires.
     Unauthorized,
 }
 
@@ -92,6 +99,17 @@ pub const USER_DISABLED: &str = "User is disabled.";
 /// The message a refresh of a user that never confirmed its sign-up is refused with.
 pub const USER_NOT_CONFIRMED: &str = "User is not confirmed.";
 
+/// The message a refresh whose token names a user its pool no longer holds is refused
+/// with.
+///
+/// The token resolves and belongs to the app client the request names: what is gone is
+/// the USER it was issued to, so the refusal reports that rather than denying the token
+/// ([`INVALID_REFRESH_TOKEN`]) or reporting it as one that does not authorize this request
+/// ([`UNAUTHORIZED_REFRESH_TOKEN`]) — a caller cannot act on either of those, and can act
+/// on this. Fixed text that names neither the user nor the token.
+pub const REFRESH_TOKEN_USER_DELETED: &str =
+    "The user has been deleted for the associated refresh token";
+
 impl RefreshTokenRefusal {
     /// The sentence this refusal carries, which every refresh surface words it with.
     #[must_use]
@@ -104,6 +122,7 @@ impl RefreshTokenRefusal {
             Self::UserNotConfirmed => USER_NOT_CONFIRMED,
             Self::Revoked => REFRESH_TOKEN_REVOKED,
             Self::ReuseDetected => REFRESH_TOKEN_REUSE,
+            Self::UserGone => REFRESH_TOKEN_USER_DELETED,
             Self::Unauthorized => UNAUTHORIZED_REFRESH_TOKEN,
         }
     }
@@ -147,7 +166,7 @@ impl ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState {
             .pool(user_pool_id)
             .and_then(|pool| pool.user(&record.username))
             .filter(|user| user.sub == record.sub)
-            .ok_or(RefreshTokenRefusal::Unauthorized)?;
+            .ok_or(RefreshTokenRefusal::UserGone)?;
         if !user.enabled {
             return Err(RefreshTokenRefusal::UserDisabled);
         }

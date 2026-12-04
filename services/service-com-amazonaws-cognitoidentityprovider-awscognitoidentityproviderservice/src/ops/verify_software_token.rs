@@ -320,49 +320,45 @@ fn caller_rejected(refusal: crate::state::SoftwareTokenRefusal) -> VerifySoftwar
         crate::state::SoftwareTokenRefusal::BothCredentials => {
             invalid_parameter(crate::state::ONE_SOFTWARE_TOKEN_CREDENTIAL_MESSAGE.to_string())
         }
-        crate::state::SoftwareTokenRefusal::AccessToken(rejection) => match rejection {
-            crate::state::TokenRejection::NotAnAccessToken => {
-                not_authorized("Invalid Access Token")
+        crate::state::SoftwareTokenRefusal::AccessToken(rejection) => {
+            let message = rejection.message();
+            match rejection {
+                // The caller named neither the pool nor the app client — its
+                // credential did — so these refusals name the one that is gone.
+                crate::state::TokenRejection::PoolGone(_)
+                | crate::state::TokenRejection::ClientGone(_) => {
+                    VerifySoftwareTokenErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            message: Some(message),
+                        },
+                    )
+                    .into()
+                }
+                crate::state::TokenRejection::UserGone => {
+                    VerifySoftwareTokenErrorModeled::UserNotFoundException(UserNotFoundException {
+                        message: Some(message),
+                    })
+                    .into()
+                }
+                crate::state::TokenRejection::UserNotConfirmed => {
+                    VerifySoftwareTokenErrorModeled::UserNotConfirmedException(
+                        UserNotConfirmedException {
+                            message: Some(message),
+                        },
+                    )
+                    .into()
+                }
+                crate::state::TokenRejection::PasswordResetRequired => {
+                    VerifySoftwareTokenErrorModeled::PasswordResetRequiredException(
+                        PasswordResetRequiredException {
+                            message: Some(message),
+                        },
+                    )
+                    .into()
+                }
+                _ => not_authorized(&message),
             }
-            // A token REWRITTEN after the pool signed it, or signed by a key the pool
-            // does not publish: the signature does not check out against the pool's
-            // published key set, which is told apart from a value that is no signed
-            // token of this service.
-            crate::state::TokenRejection::SignatureNotVerified => {
-                not_authorized(crate::state::ACCESS_TOKEN_SIGNATURE_UNVERIFIED_MESSAGE)
-            }
-            crate::state::TokenRejection::Revoked => {
-                not_authorized(crate::state::ACCESS_TOKEN_REVOKED_MESSAGE)
-            }
-            crate::state::TokenRejection::Expired => not_authorized("Access Token has expired"),
-            crate::state::TokenRejection::MissingRequiredScopes => {
-                not_authorized(crate::state::MISSING_REQUIRED_SCOPES_MESSAGE)
-            }
-            crate::state::TokenRejection::PasswordResetRequired => {
-                VerifySoftwareTokenErrorModeled::PasswordResetRequiredException(
-                    PasswordResetRequiredException {
-                        message: Some(crate::state::PASSWORD_RESET_REQUIRED_MESSAGE.to_string()),
-                    },
-                )
-                .into()
-            }
-            // The caller named no pool and no user — its credential did — so these
-            // messages name none either.
-            crate::state::TokenRejection::PoolGone => {
-                VerifySoftwareTokenErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some("User pool does not exist.".to_string()),
-                    },
-                )
-                .into()
-            }
-            crate::state::TokenRejection::UserGone => {
-                VerifySoftwareTokenErrorModeled::UserNotFoundException(UserNotFoundException {
-                    message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
-                })
-                .into()
-            }
-        },
+        }
         crate::state::SoftwareTokenRefusal::SessionExpired => {
             not_authorized(crate::state::SESSION_EXPIRED_MESSAGE)
         }
