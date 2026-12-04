@@ -2551,3 +2551,550 @@ async fn a_multi_valued_attribute_designates_at_most_one_primary_entry() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// `User$Extensions`, the map member of the modelled `User` that
+// `UpdateUserRequest$Operations` points at ("for more information on the attributes that
+// can be added, replaced, or removed, see User"). Two `AttributePath` forms name it and
+// the modelled pattern admits both: `extensions` names the WHOLE map, and the
+// three-colon form names ONE entry by its `ExtensionName`.
+// ---------------------------------------------------------------------------
+
+/// The extension name the model's own `Extensions` doc calls the supported one
+/// (`smithy_query(query="doc",shape="CreateUserRequest",member="Extensions")`).
+const ENTERPRISE: &str = "aws:identitystore:enterprise";
+
+/// A second name the modelled `ExtensionName` pattern admits
+/// (`^aws:identitystore:[a-z]{1,20}$`,
+/// `smithy_query(query="shape",shape="ExtensionName")`), so a case can tell the entry an
+/// operation named from the entries it did not. It is not a name the report behind these
+/// cases cited.
+const DIRECTORY: &str = "aws:identitystore:directory";
+
+/// The lower bound of the part the modelled `ExtensionName` pattern leaves free:
+/// `[a-z]{1,20}`.
+const EXTENSION_SUFFIX_MIN_LEN: usize = 1;
+
+/// The upper bound of that same free part.
+const EXTENSION_SUFFIX_MAX_LEN: usize = 20;
+
+/// The most extensions one user carries: `User$Extensions` is modelled `length 1..10`,
+/// as is `CreateUserRequest$Extensions`.
+const MAX_EXTENSIONS: usize = 10;
+
+/// An extension name whose free part is `len` letters.
+fn extension_name_of(len: usize) -> String {
+    format!("aws:identitystore:{}", text('e', len))
+}
+
+/// `count` distinct extension names: the free part is one letter, which the modelled
+/// pattern admits.
+fn extension_names(count: usize) -> Vec<String> {
+    ('a'..='z')
+        .take(count)
+        .map(|letter| format!("aws:identitystore:{letter}"))
+        .collect()
+}
+
+/// The `Extensions` map a case expects or sends, keyed by extension name.
+fn extensions(entries: &[(&str, Value)]) -> Value {
+    Value::Object(
+        entries
+            .iter()
+            .map(|(name, data)| ((*name).to_string(), data.clone()))
+            .collect(),
+    )
+}
+
+/// One operation naming `path`, carrying `value` only when the row gives one — an
+/// operation WITHOUT an `AttributeValue` is what removes an attribute.
+fn operation(path: &str, value: Option<&Value>) -> Value {
+    match value {
+        Some(value) => json!([{ "AttributePath": path, "AttributeValue": value }]),
+        None => json!([{ "AttributePath": path }]),
+    }
+}
+
+/// `DescribeUser`'s report of the extensions stored under `names`.
+///
+/// `User$Extensions` is "a map of explicitly requested attribute extensions", so a read
+/// names the ones it wants and a name the user does not carry is simply not reported —
+/// which is how a removal is observed.
+async fn described_extensions(
+    router: &MultiServiceRouter,
+    user: &str,
+    names: &[String],
+    case: &str,
+) -> Value {
+    let described = ok(
+        router,
+        "DescribeUser",
+        json!({ "IdentityStoreId": STORE, "UserId": user, "Extensions": names }),
+        case,
+    )
+    .await;
+    described
+        .get("Extensions")
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// Assert the extensions the user carries under `names` are exactly `expected`; an empty
+/// `expected` means the member is reported absent ("not populated if the user has no
+/// requested extensions").
+async fn assert_extensions(
+    router: &MultiServiceRouter,
+    user: &str,
+    names: &[String],
+    expected: &Value,
+    case: &str,
+) {
+    let actual = described_extensions(router, user, names, case).await;
+    if expected.as_object().is_some_and(|map| map.is_empty()) {
+        assert!(
+            actual.is_null(),
+            "case {case:?}: expected no Extensions, got {actual}"
+        );
+    } else {
+        assert_eq!(
+            &actual, expected,
+            "case {case:?}: expected Extensions {expected}, got {actual}"
+        );
+    }
+}
+
+/// An operation whose `AttributePath` is an `ExtensionName` sets or removes THAT entry of
+/// the user's `Extensions`, leaving the other entries where they are.
+///
+/// The rows differ along which name the path spells (both published bounds of the free
+/// part included), whether the operation carries a value at all, and the JSON type of the
+/// extension's data — which the model types as an unconstrained `document`, so every type
+/// is stored as it arrived.
+#[tokio::test]
+async fn an_operation_naming_one_extension_sets_or_removes_it() {
+    let router = emulator();
+    let shortest = extension_name_of(EXTENSION_SUFFIX_MIN_LEN);
+    let longest = extension_name_of(EXTENSION_SUFFIX_MAX_LEN);
+    let names = vec![
+        ENTERPRISE.to_string(),
+        DIRECTORY.to_string(),
+        shortest.clone(),
+        longest.clone(),
+    ];
+    let stored = json!({ "CostCenter": "4100" });
+    // (case, the AttributePath, the AttributeValue it carries, the extensions the user
+    // must then report)
+    let rows: Vec<(&str, &str, Option<Value>, Value)> = vec![
+        (
+            "replace the stored extension wholesale",
+            ENTERPRISE,
+            Some(json!({ "Division": "Research" })),
+            extensions(&[(ENTERPRISE, json!({ "Division": "Research" }))]),
+        ),
+        (
+            "add a second extension beside it",
+            DIRECTORY,
+            Some(json!({ "Ou": "engineering" })),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (DIRECTORY, json!({ "Ou": "engineering" })),
+            ]),
+        ),
+        ("remove the stored extension", ENTERPRISE, None, json!({})),
+        (
+            "remove it with an explicit null",
+            ENTERPRISE,
+            Some(Value::Null),
+            json!({}),
+        ),
+        (
+            "remove a name the user does not carry",
+            DIRECTORY,
+            None,
+            extensions(&[(ENTERPRISE, json!({ "CostCenter": "4100" }))]),
+        ),
+        (
+            "the shortest name the pattern admits, holding a string",
+            shortest.as_str(),
+            Some(json!("tier one")),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (shortest.as_str(), json!("tier one")),
+            ]),
+        ),
+        (
+            "the longest name the pattern admits, holding an array",
+            longest.as_str(),
+            Some(json!([1, 2, 3])),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (longest.as_str(), json!([1, 2, 3])),
+            ]),
+        ),
+        (
+            "extension data nested several levels deep",
+            DIRECTORY,
+            Some(json!({ "Ou": { "Path": ["eng", "research"], "Depth": 2, "Primary": true } })),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (
+                    DIRECTORY,
+                    json!({ "Ou": { "Path": ["eng", "research"], "Depth": 2, "Primary": true } }),
+                ),
+            ]),
+        ),
+        (
+            "extension data that is a bare number",
+            DIRECTORY,
+            Some(json!(42)),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (DIRECTORY, json!(42)),
+            ]),
+        ),
+        (
+            "extension data that is a bare boolean",
+            DIRECTORY,
+            Some(json!(false)),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "4100" })),
+                (DIRECTORY, json!(false)),
+            ]),
+        ),
+    ];
+
+    for (index, (case, path, value, expected)) in rows.iter().enumerate() {
+        let user = create_user(
+            &router,
+            json!({
+                "UserName": user_name(case, index),
+                "Extensions": extensions(&[(ENTERPRISE, stored.clone())]),
+            }),
+            case,
+        )
+        .await;
+        let (revision, _) = update(&router, &user, operation(path, value.as_ref()), case).await;
+        assert_eq!(
+            revision, "2",
+            "case {case:?}: expected the update to move the revision on"
+        );
+        assert_extensions(&router, &user, &names, expected, case).await;
+    }
+}
+
+/// An operation whose `AttributePath` is `extensions` replaces the WHOLE map, exactly as
+/// an operation naming a multi-valued attribute replaces all of its entries: an entry the
+/// new map does not name is gone, and an operation carrying no value removes the map.
+///
+/// The rows differ along the case of the path, how many entries the new map carries, and
+/// whether the operation carries a value.
+#[tokio::test]
+async fn an_operation_naming_the_extensions_map_replaces_all_of_it() {
+    let router = emulator();
+    let names = vec![ENTERPRISE.to_string(), DIRECTORY.to_string()];
+    let before = extensions(&[
+        (ENTERPRISE, json!({ "CostCenter": "4100" })),
+        (DIRECTORY, json!({ "Ou": "engineering" })),
+    ]);
+    // (case, the AttributePath, the AttributeValue, the extensions the user must then
+    // report)
+    let rows: Vec<(&str, &str, Option<Value>, Value)> = vec![
+        (
+            "one extension replaces both",
+            "extensions",
+            Some(extensions(&[(ENTERPRISE, json!({ "CostCenter": "5200" }))])),
+            extensions(&[(ENTERPRISE, json!({ "CostCenter": "5200" }))]),
+        ),
+        (
+            "the path in the model's case",
+            "Extensions",
+            Some(extensions(&[(DIRECTORY, json!({ "Ou": "research" }))])),
+            extensions(&[(DIRECTORY, json!({ "Ou": "research" }))]),
+        ),
+        (
+            "the path upper-cased",
+            "EXTENSIONS",
+            Some(extensions(&[(DIRECTORY, json!({ "Ou": "research" }))])),
+            extensions(&[(DIRECTORY, json!({ "Ou": "research" }))]),
+        ),
+        (
+            "both entries replaced in one operation",
+            "extensions",
+            Some(extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "5200" })),
+                (DIRECTORY, json!({ "Ou": "research" })),
+            ])),
+            extensions(&[
+                (ENTERPRISE, json!({ "CostCenter": "5200" })),
+                (DIRECTORY, json!({ "Ou": "research" })),
+            ]),
+        ),
+        ("no value removes the whole map", "extensions", None, json!({})),
+        (
+            "an explicit null removes the whole map",
+            "extensions",
+            Some(Value::Null),
+            json!({}),
+        ),
+    ];
+
+    for (index, (case, path, value, expected)) in rows.iter().enumerate() {
+        let user = create_user(
+            &router,
+            json!({ "UserName": user_name(case, index), "Extensions": before.clone() }),
+            case,
+        )
+        .await;
+        let (revision, _) = update(&router, &user, operation(path, value.as_ref()), case).await;
+        assert_eq!(
+            revision, "2",
+            "case {case:?}: expected the update to move the revision on"
+        );
+        assert_extensions(&router, &user, &names, expected, case).await;
+    }
+}
+
+/// The map takes as many entries as the model allows and no more: `User$Extensions` is
+/// `length 1..10`, so a request that would leave the user carrying an eleventh is refused
+/// whichever path form it uses, and the stored map is untouched.
+#[tokio::test]
+async fn the_extensions_map_is_bounded_by_the_modelled_length() {
+    let router = emulator();
+    let case = "the extensions bound";
+    let filled = extension_names(MAX_EXTENSIONS);
+    let full: Vec<(&str, Value)> = filled
+        .iter()
+        .map(|name| (name.as_str(), json!({ "Ou": name })))
+        .collect();
+    let expected = extensions(&full);
+    let user = create_user(
+        &router,
+        json!({
+            "UserName": user_name(case, 0),
+            "Extensions": extensions(&[(ENTERPRISE, json!({ "CostCenter": "4100" }))]),
+        }),
+        case,
+    )
+    .await;
+
+    // The published maximum is accepted, and replaces what was there.
+    update(&router, &user, set("extensions", expected.clone()), case).await;
+    assert_extensions(&router, &user, &filled, &expected, case).await;
+    assert_extensions(
+        &router,
+        &user,
+        &[ENTERPRISE.to_string()],
+        &json!({}),
+        "the replaced entry is gone",
+    )
+    .await;
+
+    // One past it is refused, whether the request sends the whole map or names one more
+    // entry on a user already holding the maximum.
+    let eleventh = extension_names(MAX_EXTENSIONS + 1);
+    let overflowing: Vec<(&str, Value)> = eleventh
+        .iter()
+        .map(|name| (name.as_str(), json!({ "Ou": name })))
+        .collect();
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "a map one entry past the modelled maximum",
+            set("extensions", extensions(&overflowing)),
+        ),
+        (
+            "one more entry on a user already at the maximum",
+            set(
+                eleventh.last().expect("the row carries a name"),
+                json!({ "Ou": "one too many" }),
+            ),
+        ),
+    ];
+    for (row, operations) in &rows {
+        refused(
+            &router,
+            "UpdateUser",
+            json!({ "IdentityStoreId": STORE, "UserId": user, "Operations": operations }),
+            400,
+            "ValidationException",
+            row,
+        )
+        .await;
+        assert_extensions(&router, &user, &filled, &expected, row).await;
+    }
+}
+
+/// A path that is not an attribute of a user, and a value the modelled `Extensions` map
+/// does not admit, are refused with `ValidationException` — and the stored user is left
+/// exactly as it was.
+///
+/// The rows differ along which half of the operation is at fault: the path (a three-colon
+/// form that is no `ExtensionName`, a path INTO the map or into one extension, which AWS
+/// resolves with JMESPath) and the value (its JSON type, its entry count, and keys
+/// outside the modelled `ExtensionName`).
+#[tokio::test]
+async fn an_operation_the_extensions_map_does_not_admit_is_refused() {
+    let router = emulator();
+    let case = "extensions refusals";
+    let names = vec![ENTERPRISE.to_string(), DIRECTORY.to_string()];
+    let stored = extensions(&[(ENTERPRISE, json!({ "CostCenter": "4100" }))]);
+    let user = create_user(
+        &router,
+        json!({ "UserName": user_name(case, 0), "Extensions": stored.clone() }),
+        case,
+    )
+    .await;
+    let before = describe(&router, &user, case).await;
+    let past_the_free_part = extension_name_of(EXTENSION_SUFFIX_MAX_LEN + 1);
+
+    // (case, the Operations list)
+    let rows: Vec<(&str, Value)> = vec![
+        // The map is a map: the model types the member as one, so nothing else is
+        // repaired into it.
+        (
+            "the map sent as an array",
+            set("extensions", json!([{ "Ou": "engineering" }])),
+        ),
+        ("the map sent as a string", set("extensions", json!("enterprise"))),
+        ("the map sent as a number", set("extensions", json!(7))),
+        ("the map sent as a boolean", set("extensions", json!(true))),
+        // The member is modelled with a minimum length of 1, so an empty map is not a
+        // value it admits: removal omits the AttributeValue instead.
+        (
+            "an empty map where the model requires one entry",
+            set("extensions", json!({})),
+        ),
+        // Keys outside the modelled `ExtensionName` (`^aws:identitystore:[a-z]{1,20}$`),
+        // which is the key type a create of the member is held to as well.
+        (
+            "a key that is a bare name",
+            set("extensions", extensions(&[("enterprise", json!({}))])),
+        ),
+        (
+            "a key in another case",
+            set(
+                "extensions",
+                extensions(&[("aws:identitystore:Enterprise", json!({}))]),
+            ),
+        ),
+        (
+            "a key whose free part is empty",
+            set("extensions", extensions(&[("aws:identitystore:", json!({}))])),
+        ),
+        (
+            "a key one letter past the free part's maximum",
+            set(
+                "extensions",
+                extensions(&[(past_the_free_part.as_str(), json!({}))]),
+            ),
+        ),
+        (
+            "a key carrying a digit",
+            set(
+                "extensions",
+                extensions(&[("aws:identitystore:en1", json!({}))]),
+            ),
+        ),
+        (
+            "a key under another namespace",
+            set("extensions", extensions(&[("aws:sso:enterprise", json!({}))])),
+        ),
+        // Paths: a three-colon form the modelled `AttributePath` admits but that names no
+        // extension, and a path INTO the map or into one extension's data.
+        ("a three-colon path under no namespace", set("foo:bar:baz", json!({}))),
+        (
+            "an extension path in another case",
+            set("aws:identitystore:Enterprise", json!({ "CostCenter": "5200" })),
+        ),
+        (
+            "an extension path one letter past the maximum",
+            set(past_the_free_part.as_str(), json!({ "CostCenter": "5200" })),
+        ),
+        (
+            "a sub-attribute of the extensions map",
+            set("extensions.enterprise", json!({ "CostCenter": "5200" })),
+        ),
+        (
+            "a sub-attribute of one extension",
+            set("aws:identitystore:enterprise.costcenter", json!("5200")),
+        ),
+        // An operation the map does not admit after one that would have applied: nothing
+        // is written.
+        (
+            "a valid operation followed by an invalid one",
+            json!([
+                { "AttributePath": DIRECTORY, "AttributeValue": { "Ou": "engineering" } },
+                { "AttributePath": "extensions", "AttributeValue": [] },
+            ]),
+        ),
+    ];
+
+    for (row, operations) in &rows {
+        refused(
+            &router,
+            "UpdateUser",
+            json!({ "IdentityStoreId": STORE, "UserId": user, "Operations": operations }),
+            400,
+            "ValidationException",
+            row,
+        )
+        .await;
+        assert_extensions(&router, &user, &names, &stored, row).await;
+        assert_eq!(
+            describe(&router, &user, row).await,
+            before,
+            "case {row:?}: expected a refused update to leave the user unchanged"
+        );
+    }
+}
+
+/// An operation naming an extension changes the extensions and NOTHING else, and an
+/// operation naming another attribute leaves the extensions alone.
+#[tokio::test]
+async fn an_extension_operation_leaves_the_users_other_attributes_alone() {
+    let router = emulator();
+    let case = "extensions beside the other attributes";
+    let kept = ["UserName", "DisplayName", "Emails"];
+    let emails = json!([{ "Value": "ada@example.invalid" }]);
+    let user = create_user(
+        &router,
+        json!({
+            "UserName": user_name(case, 0),
+            "DisplayName": "Ada Lovelace",
+            "Emails": emails.clone(),
+            "Extensions": extensions(&[(ENTERPRISE, json!({ "CostCenter": "4100" }))]),
+        }),
+        case,
+    )
+    .await;
+    let names = vec![ENTERPRISE.to_string(), DIRECTORY.to_string()];
+
+    let (revision, _) = update(
+        &router,
+        &user,
+        set(DIRECTORY, json!({ "Ou": "engineering" })),
+        case,
+    )
+    .await;
+    assert_eq!(
+        revision, "2",
+        "case {case:?}: expected the extension update to move the revision on"
+    );
+    let described = describe(&router, &user, case).await;
+    assert_member(&described, "DisplayName", &json!("Ada Lovelace"), case);
+    assert_member(&described, "Emails", &emails, case);
+    assert_only_member(&described, &kept, case);
+
+    // An update of ANOTHER attribute leaves both extensions where they are.
+    update(&router, &user, set("displayName", json!("Ada L")), case).await;
+    assert_extensions(
+        &router,
+        &user,
+        &names,
+        &extensions(&[
+            (ENTERPRISE, json!({ "CostCenter": "4100" })),
+            (DIRECTORY, json!({ "Ou": "engineering" })),
+        ]),
+        case,
+    )
+    .await;
+}

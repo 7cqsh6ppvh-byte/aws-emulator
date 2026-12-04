@@ -395,6 +395,49 @@ impl User {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The NAMES a user's `Extensions` map is keyed by, shared by the door that stores a
+// whole map (`CreateUser`, where the request boundary applies the modelled map key
+// traits) and the door that changes one (`UpdateUser`, where the value travels in an
+// unconstrained `document` and so nothing has checked it).
+// ---------------------------------------------------------------------------
+
+/// The most extensions one user carries: the upper bound of `User$Extensions`'
+/// modelled `@length(1..10)` (`smithy_query(query="shape",shape="User")`), which is also
+/// the bound `CreateUserRequest$Extensions` declares.
+pub const MAX_EXTENSIONS_PER_USER: usize = 10;
+
+/// The fixed opening of every `ExtensionName`: the modelled pattern is
+/// `^aws:identitystore:[a-z]{1,20}$` (`smithy_query(query="shape",shape="ExtensionName")`).
+const EXTENSION_NAME_PREFIX: &str = "aws:identitystore:";
+
+/// The longest the part after [`EXTENSION_NAME_PREFIX`] may be, from that same pattern.
+/// The two together stay inside the shape's `@length(1..50)`, so the pattern is the
+/// binding constraint on an extension name.
+const EXTENSION_NAME_SUFFIX_MAX: usize = 20;
+
+/// The `ExtensionName` pattern as this service REPORTS it, which is the expression it
+/// applies: Smithy pattern semantics are a find, so the model's anchors are not part of
+/// it (the rule [`crate::service::validation`] states for every reported pattern).
+pub const EXTENSION_NAME_PATTERN: &str = "aws:identitystore:[a-z]{1,20}";
+
+/// Whether `name` is an `ExtensionName` — the name of one entry of a user's `Extensions`
+/// map.
+///
+/// The modelled pattern admits ONE spelling of such a name (its letters are `[a-z]`), so
+/// a differently-cased string is not an extension name at all rather than another
+/// spelling of one: the set of names admitted here is exactly the set the request
+/// boundary admits as a key of `CreateUserRequest$Extensions`, so a name a create of the
+/// member refuses an update of it refuses too, and every stored key is one a
+/// `DescribeUser` or `ListUsers` can ask for.
+pub fn is_extension_name(name: &str) -> bool {
+    name.strip_prefix(EXTENSION_NAME_PREFIX)
+        .is_some_and(|suffix| {
+            (1..=EXTENSION_NAME_SUFFIX_MAX).contains(&suffix.len())
+                && suffix.bytes().all(|byte| byte.is_ascii_lowercase())
+        })
+}
+
 /// One stored group: what `CreateGroup` was given plus the id, ARN and revision the
 /// service minted for it.
 #[derive(Debug, Clone)]

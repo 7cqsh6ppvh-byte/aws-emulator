@@ -13,12 +13,24 @@
 //! * an operation WITH an `AttributeValue` sets that attribute to the value — a
 //!   multi-valued attribute (`emails`, `phoneNumbers`, `addresses`, `photos`, `roles`)
 //!   is replaced wholesale by the array it is given, since the modelled
-//!   `AttributePath` admits only letters and dots and so cannot name one element of a
-//!   list;
+//!   `AttributePath` carries no index and so cannot name one element of a list;
 //! * an operation WITHOUT one (or with an explicit `null`) REMOVES it, which is the
 //!   third thing `AttributeOperation` documents it "might" do ("these operations might
 //!   add, replace, or remove an attribute"); an EMPTY array is not a removal — every
 //!   multi-valued member is modelled with a minimum length of 1, so it is refused.
+//!
+//! The changeable attributes are the members of the modelled `User`
+//! (`UpdateUserRequest$Operations` is "a list of AttributeOperation objects to apply to
+//! the requested user … For more information on the attributes that can be added,
+//! replaced, or removed, see User"), so the `Extensions` map is one of them. Two path
+//! forms name it, and the modelled `AttributePath` pattern admits both: `extensions`
+//! names the WHOLE map, replaced wholesale by the object it is given, and the
+//! three-colon form — the only attribute name of this API that is not a dotted path —
+//! names ONE entry of it by its `ExtensionName`, set or removed on its own while the
+//! other entries stay. An extension's DATA is a `document` the model constrains in no
+//! way, so any JSON value is stored as it arrived; its NAME is held to the modelled
+//! `ExtensionName` (`crate::state::is_extension_name`), and the map to the 1..10 entries
+//! the member admits.
 //!
 //! A replaced element is the element the request supplied and nothing more: a
 //! sub-attribute the `AttributeValue` does not name is absent from the stored element,
@@ -261,6 +273,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             change.apply(&mut updated);
         }
 
+        // `User$Extensions` is modelled `@length(1..10)`, and an operation naming ONE
+        // extension by its name adds an entry to whatever the user already carries, so
+        // whether the map stays inside that bound is only answerable against the stored
+        // user. A request that would take it past the bound is refused here, and — like
+        // every other refusal of this operation — leaves the stored user as it was.
+        let extensions = updated.extensions.len();
+        if extensions > crate::state::MAX_EXTENSIONS_PER_USER {
+            return Err(UpdateUserErrorModeled::ValidationException(
+                crate::state::validation(format!(
+                    "the requested operations would leave the user carrying {extensions} \
+                     extensions, past the {} the model allows",
+                    crate::state::MAX_EXTENSIONS_PER_USER
+                )),
+            )
+            .into());
+        }
+
         // `UserName` is a uniqueness claim within the identity store, so an update
         // taking one another user already holds conflicts instead of storing a
         // duplicate. The claim is asked for the NAME rather than for one spelling of it
@@ -412,16 +441,40 @@ fn planned_changes(
 /// `value` is `None` for an operation that carries no `AttributeValue`, which removes
 /// the attribute; an explicit JSON `null` means the same thing.
 ///
+/// Every CALLER-SUPPLIED member of the modelled `User` is named here, which is the set
+/// `UpdateUserRequest$Operations` points at ("see User"): the `Extensions` map both as a
+/// whole and one entry of it at a time, the `Name` object and each of its sub-attributes,
+/// every string attribute, the status, and each multi-valued attribute.
+///
 /// A path this operation does not own — one the service mints or an identity provider
 /// owns (`userId`, `userArn`, `identityStoreId`, `revision`, `externalIds`, the audit
-/// members), an attribute a user does not have, or a path INTO a multi-valued attribute,
-/// which AWS resolves with JMESPath over the stored entries and this slice does not
-/// evaluate — is refused with the message AWS builds from the requested path, and
-/// nothing is applied.
+/// members), an attribute a user does not have, or a path INTO a multi-valued attribute
+/// or into one extension's data, which AWS resolves with JMESPath over the stored value
+/// and this slice does not evaluate — is refused with the message AWS builds from the
+/// requested path, and nothing is applied.
 fn plan(
     path: &str,
     value: Option<&::aws_smithy_types::Document>,
 ) -> Result<PlannedChange, String> {
+    // One ENTRY of the user's `Extensions` map, named by its own `ExtensionName`: the
+    // modelled `AttributePath` pattern carries a three-colon alternative, which is the
+    // form `ExtensionName` declares and the only attribute name of this API that is not
+    // a dotted path. Read before the fold below, because that name has exactly one
+    // spelling (`crate::state::is_extension_name`).
+    if crate::state::is_extension_name(path) {
+        let name = path.to_string();
+        let data = extension_data(value);
+        return Ok(PlannedChange::new(move |user| match data {
+            // Any JSON value: an extension's data is a `document`, which the model
+            // constrains in no way, so it is stored as it arrived.
+            Some(data) => {
+                user.extensions.insert(name, data);
+            }
+            None => {
+                user.extensions.remove(&name);
+            }
+        }));
+    }
     // SCIM attribute names are case-insensitive, and the modelled `AttributePath`
     // pattern admits only letters and dots, so folding the path is enough to normalise
     // it.
@@ -504,6 +557,13 @@ fn plan(
         "photos" => {
             let photos = entries(value, path, PHOTOS_MAX, "Photo", PHOTO_MEMBERS, photo)?;
             PlannedChange::new(move |user| user.photos = photos)
+        }
+        // The WHOLE `Extensions` map, replaced by the object it is given exactly as a
+        // multi-valued attribute is replaced by its array: an entry the new map does not
+        // name is gone from the user.
+        "extensions" => {
+            let extensions = extensions(value, path)?;
+            PlannedChange::new(move |user| user.extensions = extensions)
         }
         // Every other path is one an update does not own: the attributes the service
         // mints or an identity provider owns, a path into a multi-valued attribute, and
@@ -744,6 +804,67 @@ fn entries<T: crate::state::PrimaryDesignation>(
         .collect::<Result<Vec<T>, String>>()?;
     crate::state::single_primary_designation(&decoded)?;
     Ok(decoded)
+}
+
+/// The DATA one extension carries: the `AttributeValue` as it arrived, or `None` when the
+/// operation removes that extension (no value at all, or an explicit `null`).
+///
+/// `Extensions`' map value targets `AttributeValue`, which the model declares as a
+/// `document` with no constraints of its own, so every JSON value is admitted — an
+/// object, an array or a scalar — and none of it is reshaped on the way in.
+fn extension_data(
+    value: Option<&::aws_smithy_types::Document>,
+) -> Option<::aws_smithy_types::Document> {
+    value
+        .filter(|value| !matches!(value, ::aws_smithy_types::Document::Null))
+        .cloned()
+}
+
+/// The whole `Extensions` map an operation sets: a full replacement, since the map is one
+/// attribute of the user and the path that names it names all of it.
+///
+/// An absent value or a `null` leaves the user with no extensions, which is how the
+/// member is reported absent. The model gives `Extensions` a length of 1..10, so a map
+/// the request DOES carry holds between one and [`crate::state::MAX_EXTENSIONS_PER_USER`]
+/// entries: an empty object is refused, and removal is what the valueless operation is
+/// for — the same rule the multi-valued attributes above are held to. Each key must be an
+/// `ExtensionName`, the modelled key type, so an update stores only names a create of the
+/// member could have stored and a later read can ask for.
+fn extensions(
+    value: Option<&::aws_smithy_types::Document>,
+    path: &str,
+) -> Result<::std::collections::HashMap<String, ::aws_smithy_types::Document>, String> {
+    use ::aws_smithy_types::Document;
+    let Some(value) = value.filter(|value| !matches!(value, Document::Null)) else {
+        return Ok(::std::collections::HashMap::new());
+    };
+    let Document::Object(entries) = value else {
+        return Err(format!(
+            "the AttributeValue for {path} must be an object keyed by extension name, got {}",
+            kind(value)
+        ));
+    };
+    let max = crate::state::MAX_EXTENSIONS_PER_USER;
+    if !(1..=max).contains(&entries.len()) {
+        return Err(format!(
+            "the AttributeValue for {path} carries {} entries, outside the 1..{max} \
+             the model allows: omit the AttributeValue to remove the attribute",
+            entries.len()
+        ));
+    }
+    entries
+        .iter()
+        .map(|(name, data)| {
+            if !crate::state::is_extension_name(name) {
+                return Err(format!(
+                    "the AttributeValue for {path} carries {name:?}, which is not an \
+                     extension name (expected one matching {})",
+                    crate::state::EXTENSION_NAME_PATTERN
+                ));
+            }
+            Ok((name.clone(), data.clone()))
+        })
+        .collect()
 }
 
 /// One `Email` entry.
