@@ -227,6 +227,26 @@ async fn every_minted_identifier_is_a_well_formed_uuid() {
     for row in MINTED_ID_CASES {
         let case = row.case;
         let ses = Ses::new();
+        // An export job draws on the account's Virtual Deliverability Manager data,
+        // whichever source type it exports, so it is created only while that feature is
+        // on (`tests/all/export_job_vdm_gate.rs` pins the gate itself). These cases are
+        // about the FORM of the id a create mints, so the switch is turned on through the
+        // API first and every row's create is one the account would serve.
+        let vdm = ses
+            .call(
+                "PUT",
+                "/v2/email/account/vdm",
+                Some(json!({"VdmAttributes": {"VdmEnabled": "ENABLED"}})),
+            )
+            .await;
+        assert_eq!(
+            vdm.status,
+            200,
+            "case {case:?}: the account's VDM switch must be turned on, got {} {} {:?}",
+            vdm.status,
+            vdm.error_code(),
+            vdm.body
+        );
         let mut minted: Vec<String> = Vec::new();
 
         for index in 0..MINTS_PER_ROW {

@@ -70,6 +70,28 @@ pub fn export_source_type(
     }
 }
 
+/// Whether an export of `source_type` draws on the account's Virtual Deliverability
+/// Manager data, and so is created only while that feature is enabled
+/// ([`super::vdm_is_enabled`]).
+///
+/// Both values the model's `ExportSourceType` declares name a Virtual Deliverability
+/// Manager surface: the metrics export reads the VDM namespace
+/// (`MetricsDataSource$Namespace`), and the Message Insights export is the Message
+/// Insights data of that same feature — the data this service's own read of it answers
+/// from (`crate::ops::get_message_insights`), which the SAME gate refuses while the
+/// feature is off. So neither export has anything to draw on while the account's VDM
+/// configuration is off, and a create of either is refused rather than minted.
+///
+/// Keyed on the SOURCE TYPE rather than on which member the request carried, so the one
+/// statement of the rule covers every data source this operation can be asked for and
+/// the next source type is weighed here rather than in a handler.
+pub fn export_source_requires_vdm(source_type: &str) -> bool {
+    matches!(
+        source_type,
+        EXPORT_SOURCE_METRICS_DATA | EXPORT_SOURCE_MESSAGE_INSIGHTS
+    )
+}
+
 /// How this service words `BadRequestException` for an `ExportDataSource` that
 /// selects no one data source.
 ///
@@ -116,8 +138,53 @@ pub fn export_window(
     }
 }
 
+/// The lengths of the five hyphen-separated groups of the text of a UUID, which is the
+/// form this service mints an export job's `JobId` in
+/// ([`super::minted_uuid`], through
+/// [`super::ComAmazonawsSesv2SimpleemailserviceV2State::next_export_job_id`]).
+const EXPORT_JOB_ID_GROUP_LENGTHS: [usize; 5] = [8, 4, 4, 4, 12];
+
+/// Whether `job_id` is spelled as a `JobId` this service MINTS an export job under.
+///
+/// `JobId` carries no modelled pattern (`smithy_query(query="shape",shape="JobId")`
+/// reports a `length: min 1` string), and the id this service hands an export job back
+/// under is a UUID, so a value outside that text form names no job the service could ever
+/// have minted: there is nothing for a lookup to resolve, which is what lets an operation
+/// addressing a job by its id tell an id it never issued from a job that is not there.
+///
+/// The TEXT form is read — five hyphen-separated groups of hexadecimal characters of the
+/// widths above — rather than parsed through `uuid`, whose parse also accepts the
+/// hyphen-less and `urn:` spellings of the same value, which a `JobId` never takes.
+/// Hexadecimal text is case-insensitive, so a group's characters are read in either case:
+/// what this reads is the LAYOUT of the value, and which job an id of that layout names is
+/// then the store's to answer.
+pub fn names_an_export_job_id(job_id: &str) -> bool {
+    let groups: Vec<&str> = job_id.split('-').collect();
+    groups.len() == EXPORT_JOB_ID_GROUP_LENGTHS.len()
+        && groups
+            .iter()
+            .zip(EXPORT_JOB_ID_GROUP_LENGTHS)
+            .all(|(group, length)| {
+                group.len() == length && group.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+}
+
+/// How this service words `BadRequestException` for a `JobId` outside the form an export
+/// job's id takes ([`names_an_export_job_id`]).
+///
+/// Wholly FIXED text, and the one wording for every operation that addresses an export job
+/// by its id: what is wrong is the FORM of the value, which the sentence names as the
+/// member it arrived in, so nothing of the request is echoed back into it.
+pub fn invalid_export_job_id() -> String {
+    "Invalid JobId".to_string()
+}
+
 /// How this service words `NotFoundException` for a `JobId` the account holds no export
 /// job for, stated once for every operation that addresses an export job by its id.
+///
+/// Only an id of the form this service mints one in reaches this sentence
+/// ([`names_an_export_job_id`]): a value outside that form names no job at all and is
+/// answered as invalid input instead ([`invalid_export_job_id`]).
 ///
 /// `NotFoundException` is documented only as "the resource you attempted to access
 /// doesn't exist", which names no resource, so the fixed text is the one a recording of

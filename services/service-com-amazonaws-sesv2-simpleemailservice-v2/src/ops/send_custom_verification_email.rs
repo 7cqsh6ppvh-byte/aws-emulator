@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SendCustomVerificationEmail
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SendCustomVerificationEmail`'s real behaviour. Implement it here — this is
+//! Sends the account's stored custom verification email to one address and adds that
+//! address to the account's email identities, with its verification only started: the
+//! message this call sends IS a stored custom verification email template
+//! ([`crate::state::CustomVerificationEmailTemplateRecord`]), so a `TemplateName` the
+//! account holds nothing under is refused — "to use this operation, you must first create
+//! a custom verification email template" — and a refused call adds no identity at all, so
+//! the address it named is still one no read of the account's identities reports. An
+//! accepted call appends the message to this service's outbound-message log with a fresh
+//! unique `MessageId`, which is what it answers with, and records the address exactly as
+//! `CreateEmailIdentity` records one it is asked to verify: `PENDING` until the move the
+//! clock owes it falls due, and so not yet an identity anything may send FROM. This is
 //! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SendCustomVerificationEmail::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
 //!
 //! ## Shape of an operation
 //!
@@ -87,6 +90,7 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use crate::state::{DkimState, EmailIdentityRecord, IdentityKind};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -162,18 +166,247 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SendCustomVerificationEmail` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SendCustomVerificationEmailErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SendCustomVerificationEmail"))
+        // SES identities are per Region, so the Region the call executes in is the one
+        // the address is recorded in and the one the sender's check is reported against.
+        let region = crate::state::request_region(ctx.parts());
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            // The engine is not the shared in-memory engine, so this service has no
+            // store at all. That is not a modelled SES state: answer the scaffold's 501
+            // rather than a modelled error that reads as one.
+            return Err(crate::scaffolded::Scaffolded::not_implemented(
+                "SendCustomVerificationEmail without the shared emulator state",
+            ));
+        };
+
+        // `EmailAddress` is modelled as a plain string, so a value that names no mailbox
+        // reaches here: the verification message could be sent to nobody, and no identity
+        // such a value names could ever be verified. Read as the mailbox it names
+        // ([`crate::state::addr_spec`]), the way every send of this service reads one, and
+        // refused in the words this service reports that reading with.
+        if let Some(defect) = crate::state::send_validation::address_defect(&input.email_address) {
+            return Err(bad_request(defect));
+        }
+        let address = crate::state::addr_spec(&input.email_address).to_string();
+
+        let now = ::std::time::SystemTime::now();
+        let mut store = state.lock();
+        // One instant for the whole call, with whatever the clock already owes this
+        // account's records materialised against it — the verification move each identity
+        // is waiting on among them — so the sender gate below reads the status a caller
+        // reading the same identity at this instant is reported.
+        store.settle(now);
+
+        // The account-level sending switch (`GetAccount`'s `SendingEnabled`, which
+        // `PutAccountSendingAttributes` sets) gates every message this account sends, so
+        // it is read before anything about this particular message: while it is off the
+        // account has no ability to send, whatever the request names.
+        if !store.account.sending_enabled {
+            return Err(
+                SendCustomVerificationEmailErrorModeled::SendingPausedException(
+                    SendingPausedException {
+                        message: Some(
+                            "The message can't be sent because the account's ability to send \
+                             email is currently paused."
+                                .to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Name of a configuration set to use when sending the verification email": a
+        // resource of this account, resolved and then gated on its own sending switch
+        // exactly as a single send resolves and gates the set it names
+        // (`crate::ops::send_email`) — the verification message is a message of this
+        // account like any other.
+        if let Some(set_name) = input.configuration_set_name.as_deref() {
+            let Some(configuration_set) = store.configuration_sets.get(set_name) else {
+                return Err(SendCustomVerificationEmailErrorModeled::NotFoundException(
+                    NotFoundException {
+                        message: Some(crate::state::configuration_set_not_found(set_name)),
+                    },
+                )
+                .into());
+            };
+            if !configuration_set.sending_enabled {
+                return Err(
+                    SendCustomVerificationEmailErrorModeled::SendingPausedException(
+                        SendingPausedException {
+                            message: Some(crate::state::configuration_set_sending_paused(set_name)),
+                        },
+                    )
+                    .into(),
+                );
+            }
+        }
+
+        // "To use this operation, you must first create a custom verification email
+        // template": the message this call sends IS that template, so a name the account
+        // holds nothing under leaves this operation nothing to send — a precondition on
+        // what the request carries rather than a resource the call addresses, which is why
+        // it is answered with this operation's input error, in the one sentence this
+        // service states such a template's absence with. Taken before anything is written,
+        // so a refused call records no identity and logs no message.
+        let Some(template) = store
+            .custom_verification_email_templates
+            .get(&input.template_name)
+        else {
+            return Err(bad_request(
+                crate::state::custom_verification_email_template_not_found(&input.template_name),
+            ));
+        };
+        // The parts of the stored template this send needs, copied out before the store is
+        // written to: the address the message is sent FROM, its subject and its content.
+        let from_email_address = template.from_email_address.clone();
+        let subject = template.subject.clone();
+        let content = template.content.clone();
+
+        // The template's own sender is the identity this message is sent from, and "the
+        // address that you specify has to be verified": the same reading of a verified
+        // sender as every other send of this service, so a verified domain covers its
+        // mailboxes here too, and the same sentence reporting the identities that failed
+        // the check. The RECIPIENT is not weighed — verifying it is what this call is for —
+        // so the sender alone is handed to the check.
+        if let Some(failed) = store.identities_refusing_send(&region, &from_email_address, &[], None)
+        {
+            let named: Vec<&str> = failed.iter().map(String::as_str).collect();
+            return Err(
+                SendCustomVerificationEmailErrorModeled::MessageRejected(MessageRejected {
+                    message: Some(crate::state::unverified_identities_message(&region, &named)),
+                })
+                .into(),
+            );
+        }
+
+        // The verification message has one recipient, and it counts against the account's
+        // 24-hour sending quota like every other message this account sends: the counter
+        // `settle` above recomputed from the log is the one view of it.
+        let charged = store.send_counters.sent_last_24h;
+        let quota = store.send_counters.max_24h;
+        if charged + 1.0 > quota {
+            return Err(
+                SendCustomVerificationEmailErrorModeled::TooManyRequestsException(
+                    TooManyRequestsException {
+                        message: Some(crate::state::daily_quota_exceeded(charged, quota)),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // "Adds an email address to the list of identities for your Amazon SES account in
+        // the current Amazon Web Services Region and attempts to verify it": the same list
+        // and the same record `CreateEmailIdentity` writes for an identity it is asked to
+        // verify — `PENDING`, with the move to verified owed by the clock — so the address
+        // reads and lists exactly like one created through that operation. An address the
+        // account already holds an identity for keeps the record it has: this call states
+        // nothing new about it. The account's documented identity quota still applies, so
+        // a send cannot grow the identity list past what `CreateEmailIdentity` would
+        // admit.
+        let key = crate::state::identity_key(&address);
+        if !store.identities.contains_key(&key) {
+            if store.identities.len() >= crate::state::MAX_IDENTITIES {
+                return Err(
+                    SendCustomVerificationEmailErrorModeled::LimitExceededException(
+                        LimitExceededException {
+                            message: Some(format!(
+                                "The account already holds the maximum of {} email identities.",
+                                crate::state::MAX_IDENTITIES
+                            )),
+                        },
+                    )
+                    .into(),
+                );
+            }
+            let mut record = EmailIdentityRecord::new(
+                &address,
+                // The value names a mailbox (read above), so what this records is an
+                // email-address identity, which DKIM signing does not apply to.
+                IdentityKind::of(&address),
+                DkimState::not_started(),
+                now,
+            );
+            record.region = Some(region.clone());
+            // Published to the account's identity registry as well as to this service's
+            // own table, so the classic SES surface reports the identity this call
+            // recorded from the moment it returns. The registry lock is taken while this
+            // service's store is held, which is this service's lock order. A publication
+            // the registry refuses is the account at the same documented identity quota
+            // refused above, counted over every API that records an identity.
+            match crate::state::identity_registry(&*self.engine) {
+                Some(registry) => {
+                    if registry
+                        .lock()
+                        .publish(crate::state::registry_record(&record))
+                        .is_none()
+                    {
+                        return Err(
+                            SendCustomVerificationEmailErrorModeled::LimitExceededException(
+                                LimitExceededException {
+                                    message: Some(format!(
+                                        "The account already holds the maximum of {} email \
+                                         identities.",
+                                        ::service_common::ses_identities::MAX_REGISTERED_IDENTITIES
+                                    )),
+                                },
+                            )
+                            .into(),
+                        );
+                    }
+                    record.registered = true;
+                }
+                // No registry on this engine at all, so there is no other surface to
+                // publish to: the identity is this service's own.
+                None => record.registered = false,
+            }
+            store.identities.insert(key, record);
+        }
+
+        // The message is accepted: mint its id, log it, and answer with the id that was
+        // stored — never one computed from the request. The subject and the body are the
+        // template's, because the message this call sends is that template.
+        let message_id = store.next_message_id(now);
+        store.record_sent(crate::state::SentMessage {
+            message_id: message_id.clone(),
+            from: Some(from_email_address),
+            to: vec![address],
+            cc: Vec::new(),
+            bcc: Vec::new(),
+            subject: Some(subject),
+            body: Some(
+                crate::state::ComAmazonawsSesv2SimpleemailserviceV2State::retained_body(&content),
+            ),
+            body_html: None,
+            configuration_set_name: input.configuration_set_name,
+            // A verification message is the ACCOUNT's own, sent through no tenant: this
+            // operation models no tenant to send it through.
+            tenant_name: None,
+            reply_to: Vec::new(),
+            feedback_forwarding: None,
+            email_tags: Vec::new(),
+            headers: Vec::new(),
+            sent_at: now,
+        });
+        // The recipient of this message counts against the account's sending quota. The
+        // counter is a view of the log the send just extended, so settling again
+        // recomputes it from the log rather than tallying.
+        store.settle(now);
+
+        Ok(SendCustomVerificationEmailOutput {
+            // "The unique message identifier returned from the
+            // SendCustomVerificationEmail operation": the id minted for the logged
+            // message.
+            message_id: Some(message_id),
+        })
     }
+}
+
+/// Refuse the request with this operation's input error — "the input you provided is
+/// invalid".
+fn bad_request(message: impl Into<String>) -> SendCustomVerificationEmailError {
+    SendCustomVerificationEmailErrorModeled::BadRequestException(BadRequestException {
+        message: Some(message.into()),
+    })
+    .into()
 }

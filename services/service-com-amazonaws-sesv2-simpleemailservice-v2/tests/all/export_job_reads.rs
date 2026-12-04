@@ -1392,25 +1392,24 @@ async fn a_job_id_the_account_holds_no_export_job_for_is_not_found() {
     let stored = ses
         .create(insights_source(json!({})), CSV)
         .await;
-    // Ids of several forms, none of which a stored job carries: the refusal is the
-    // same whatever the id looks like, and the one part of it that varies is the id
-    // the request asked for.
+    // Ids OF THE FORM this service mints one in, none of which a stored job carries: the
+    // refusal is the same whatever such an id looks like, and the one part of it that
+    // varies is the id the request asked for. A value OUTSIDE that form names no job at
+    // all and is answered as invalid input instead
+    // (`tests/all/export_job_id_form.rs`).
     let cases: Vec<(&str, String)> = vec![
         (
             "an id no create ever minted",
             "00000000-0000-4000-8000-000000000000".to_string(),
         ),
-        ("the stored id with one character more", format!("{stored}0")),
         (
-            "the stored id with one character fewer",
-            stored[..stored.len() - 1].to_string(),
+            "the last group of the stored id replaced",
+            format!("{}cafecafecafe", &stored[..stored.len() - 12]),
         ),
-        ("the shortest id the model admits", "x".to_string()),
         (
-            "an id of another form entirely",
-            "EXPORT-JOB-0000000001".to_string(),
+            "an id whose every digit is the highest",
+            "ffffffff-ffff-4fff-bfff-ffffffffffff".to_string(),
         ),
-        ("an id far longer than a minted one", "j".repeat(256)),
     ];
     for (case, job_id) in cases {
         let reply = ses.get(&job_id).await;

@@ -23,8 +23,9 @@
 //!   in its own right — an `ExportDataSource` selecting no one source, a caller-supplied
 //!   `ExportDestination$S3Url`, a window whose end precedes its start — keeps its own
 //!   refusal whatever the switch says.
-//! * The switch withdraws the metrics surface only: a Message Insights export is served
-//!   whichever status the account's VDM switch is in.
+//! * The gate covers EVERY export source type the model declares, the Message Insights
+//!   export included: that export is the Message Insights data of the same feature, so
+//!   while the switch is off it is refused in the same sentence and stores nothing.
 //!
 //! The tables span what the rules generalise over: every `FeatureStatus` the switch
 //! takes and both directions between them, the dimension names and counts a metrics
@@ -36,7 +37,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_sesv2_simpleemailservice_v2::ops::types::{
-    DATA_FORMAT_VALUES, FEATURE_STATUS_VALUES,
+    DATA_FORMAT_VALUES, EXPORT_SOURCE_TYPE_VALUES, FEATURE_STATUS_VALUES,
 };
 use service_com_amazonaws_sesv2_simpleemailservice_v2::state::{
     custom_s3_url_is_not_supported, enable_vdm_to_use_this_feature, invalid_export_data_source,
@@ -620,13 +621,79 @@ async fn a_malformed_create_keeps_its_own_refusal_whatever_the_vdm_switch_says()
     }
 }
 
-/// RULE: the switch withdraws the metrics surface, so a Message Insights export is
-/// created whichever status the account's VDM switch is in.
+/// RULE: every export source type this service exports draws on the account's Virtual
+/// Deliverability Manager data, so while the account's VDM switch is off a create of ANY
+/// of them — the Message Insights export included — is refused 400 `BadRequestException`
+/// with the one sentence naming the feature to enable and stores nothing, and is served
+/// again as soon as the switch is back on.
 #[tokio::test]
-async fn a_message_insights_export_is_created_whatever_the_vdm_switch_says() {
-    let ses = Ses::new();
-    let mut created: Vec<String> = Vec::new();
+async fn an_export_of_every_source_type_is_created_only_while_the_account_vdm_is_enabled() {
+    // One asked-for export per row: which source type it selects, the data source
+    // document and the format the file is written in. The rows differ along what the rule
+    // generalises over — the source type, the filters and result ceiling a Message
+    // Insights source carries, the dimensions and metrics a metrics source carries, both
+    // `DataFormat` values and windows of a day, of one second and of no time at all.
+    struct SourceRow {
+        case: &'static str,
+        source_type: &'static str,
+        data_source: Value,
+        data_format: &'static str,
+    }
 
+    let rows: Vec<SourceRow> = vec![
+        SourceRow {
+            case: "a Message Insights export with no filters, JSON, a window of one day",
+            source_type: MESSAGE_INSIGHTS,
+            data_source: insights_source(DAY_START, DAY_END),
+            data_format: "JSON",
+        },
+        SourceRow {
+            case: "a Message Insights export filtering on an outcome, CSV, three days",
+            source_type: MESSAGE_INSIGHTS,
+            // `MessageInsightsFilters`'s members and `MessageInsightsExportMaxResults`'s
+            // range (smithy_query(query="shape",shape="MessageInsightsDataSource")).
+            data_source: json!({
+                "MessageInsightsDataSource": {
+                    "StartDate": DAY_START,
+                    "EndDate": DAY_START + 3 * 86_400,
+                    "Include": {"LastDeliveryEvent": ["DELIVERY"]},
+                    "Exclude": {"LastEngagementEvent": ["OPEN"]},
+                    "MaxResults": 10_000,
+                }
+            }),
+            data_format: "CSV",
+        },
+        SourceRow {
+            case: "a Message Insights export over a window of no time at all, JSON",
+            source_type: MESSAGE_INSIGHTS,
+            data_source: insights_source(DAY_START, DAY_START),
+            data_format: "JSON",
+        },
+        SourceRow {
+            case: "a metrics export, one metric, CSV, a window of one second",
+            source_type: METRICS_DATA,
+            data_source: metrics_source(
+                json!({"ISP": ["gmail"]}),
+                json!([{"Name": "SEND", "Aggregation": "VOLUME"}]),
+                DAY_START,
+                DAY_START + 1,
+            ),
+            data_format: "CSV",
+        },
+    ];
+
+    // The rows span the modelled set of export source types, so no export this service
+    // can be asked for goes untested.
+    for source_type in EXPORT_SOURCE_TYPE_VALUES {
+        assert!(
+            rows.iter().any(|row| row.source_type == *source_type),
+            "case {source_type:?}: the rows must cover every published export source \
+             type, got {:?}",
+            EXPORT_SOURCE_TYPE_VALUES
+        );
+    }
+
+    let ses = Ses::new();
     for leg in LEGS {
         if let Some(status) = leg.set {
             let put = ses.put_vdm(status).await;
@@ -636,11 +703,45 @@ async fn a_message_insights_export_is_created_whatever_the_vdm_switch_says() {
                 leg.case, put.status, put.body
             );
         }
-        for data_format in DATA_FORMAT_VALUES {
-            let case = format!("{} / {data_format}", leg.case);
-            let reply = ses
-                .create(insights_source(DAY_START, DAY_END), data_format)
-                .await;
+
+        for row in &rows {
+            let case = format!("{} / {}", leg.case, row.case);
+            let before = ses.listed_job_ids(row.source_type).await;
+            let stored_before = ses.stored_count();
+            let reply = ses.create(row.data_source.clone(), row.data_format).await;
+
+            if !leg.served {
+                assert_eq!(
+                    (reply.status, reply.error_code().as_str()),
+                    (400, "BadRequestException"),
+                    "case {case:?}: expected the feature refusal, got {} {:?}",
+                    reply.status,
+                    reply.body
+                );
+                assert_eq!(
+                    reply.message(),
+                    enable_vdm_to_use_this_feature(),
+                    "case {case:?}: expected the sentence naming the feature to enable, got {:?}",
+                    reply.message()
+                );
+                assert!(
+                    reply.job_id().is_empty(),
+                    "case {case:?}: a refused create mints no job id, got {:?}",
+                    reply.job_id()
+                );
+                let listed = ses.listed_job_ids(row.source_type).await;
+                assert_eq!(
+                    listed, before,
+                    "case {case:?}: a refused create leaves the listed jobs alone, got {listed:?}"
+                );
+                let stored = ses.stored_count();
+                assert_eq!(
+                    stored, stored_before,
+                    "case {case:?}: a refused create stores nothing, got {stored} stored jobs"
+                );
+                continue;
+            }
+
             assert_eq!(
                 reply.status, 200,
                 "case {case:?}: expected the create to be served, got {} {:?}",
@@ -652,20 +753,72 @@ async fn a_message_insights_export_is_created_whatever_the_vdm_switch_says() {
                 "case {case:?}: expected the minted JobId, got {:?}",
                 reply.body
             );
-            created.push(job_id);
+            let mut expected = before;
+            expected.push(job_id.clone());
+            expected.sort();
+            let listed = ses.listed_job_ids(row.source_type).await;
+            assert_eq!(
+                listed, expected,
+                "case {case:?}: expected the served create's job to be listed, got {listed:?}"
+            );
+            let stored = ses.stored_count();
+            assert_eq!(
+                stored,
+                stored_before + 1,
+                "case {case:?}: expected the served create to store one job, got {stored} \
+                 stored jobs"
+            );
+        }
+    }
+}
+
+/// RULE: the one sentence reports the feature, not the export: the refusal a Message
+/// Insights create gets while the switch is off is the same status, code and sentence the
+/// metrics create gets, whichever `DataFormat` the file is asked for in.
+#[tokio::test]
+async fn every_export_source_type_is_refused_in_the_same_sentence_while_vdm_is_off() {
+    let ses = Ses::new();
+    let off = ses.put_vdm(FEATURE_DISABLED).await;
+    assert_eq!(
+        off.status, 200,
+        "expected 200 from the VDM put, got {} {:?}",
+        off.status, off.body
+    );
+
+    for data_format in DATA_FORMAT_VALUES {
+        for (case, data_source) in [
+            ("the Message Insights export", insights_source(DAY_START, DAY_END)),
+            ("the metrics export", one_metric_source()),
+        ] {
+            let case = format!("{case} / {data_format}");
+            let reply = ses.create(data_source, data_format).await;
+            assert_eq!(
+                (reply.status, reply.error_code().as_str()),
+                (400, "BadRequestException"),
+                "case {case:?}: expected the feature refusal, got {} {:?}",
+                reply.status,
+                reply.body
+            );
+            assert_eq!(
+                reply.message(),
+                enable_vdm_to_use_this_feature(),
+                "case {case:?}: expected the sentence naming the feature to enable, got {:?}",
+                reply.message()
+            );
         }
     }
 
-    created.sort();
-    let listed_insights = ses.listed_job_ids(MESSAGE_INSIGHTS).await;
+    let stored = ses.stored_count();
     assert_eq!(
-        listed_insights, created,
-        "expected every created Message Insights job to be listed, got {listed_insights:?}"
+        stored, 0,
+        "these cases created nothing, got {stored} stored jobs"
     );
-    let listed_metrics = ses.listed_job_ids(METRICS_DATA).await;
-    assert_eq!(
-        listed_metrics,
-        Vec::<String>::new(),
-        "these cases created no metrics export, got {listed_metrics:?}"
-    );
+    for source_type in EXPORT_SOURCE_TYPE_VALUES {
+        let listed = ses.listed_job_ids(source_type).await;
+        assert_eq!(
+            listed,
+            Vec::<String>::new(),
+            "case {source_type:?}: a refused create leaves no job behind, got {listed:?}"
+        );
+    }
 }

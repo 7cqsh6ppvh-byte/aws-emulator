@@ -645,14 +645,15 @@ async fn repeating_a_cancellation_is_accepted_and_changes_nothing() {
 async fn a_job_id_the_account_holds_no_job_for_is_not_found() {
     let ses = Ses::new();
     // One stored job, so the refusal is about the id asked for rather than an empty
-    // account; then ids of several forms that no stored job carries.
+    // account; then ids OF THE MINTED FORM that no stored job carries — the form is what
+    // decides whether there is anything to look up at all, so a value outside it is
+    // answered as invalid input instead (`tests/all/export_job_id_form.rs`), and what
+    // these cases pin is the absence of a job for an id the service could have minted.
     let stored = ses.create(&JOB_ROWS[0]).await;
     let unknown = [
-        "x",
         "ef5f5e16-0d39-4e07-9cd9-1b50ee4a4f3a",
-        "EXPORT-JOB-0000000001",
-        &format!("{stored}-suffix"),
-        &"j".repeat(256),
+        "00000000-0000-4000-8000-000000000000",
+        "ffffffff-ffff-4fff-bfff-ffffffffffff",
     ];
     for job_id in unknown {
         let reply = ses.cancel(job_id).await;

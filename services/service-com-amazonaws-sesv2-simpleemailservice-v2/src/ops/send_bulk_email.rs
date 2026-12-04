@@ -434,25 +434,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
-            // The configuration set the request names is a resource of this account,
-            // and the set's own sending switch gates every message sent with it: while
-            // it is off, a send naming the set has no ability to send, whatever the
-            // account-wide switch says.
+            // The configuration set the request names is a resource of this account, so
+            // a name the account holds nothing under is refused for the set — resolved
+            // here, ahead of the gates on sending, exactly as the tenant above is: a
+            // call naming a set that is not there is refused for that set and for
+            // nothing else. The set's own sending switch is a GATE rather than a
+            // resolution, and is weighed below.
             if let Some(set_name) = input.configuration_set_name.as_deref() {
-                let Some(configuration_set) = store.configuration_sets.get(set_name) else {
+                if !store.configuration_sets.contains_key(set_name) {
                     return Err(SendBulkEmailErrorModeled::NotFoundException(
                         NotFoundException {
                             message: Some(crate::state::configuration_set_not_found(set_name)),
-                        },
-                    )
-                    .into());
-                };
-                if !configuration_set.sending_enabled {
-                    return Err(SendBulkEmailErrorModeled::SendingPausedException(
-                        SendingPausedException {
-                            message: Some(crate::state::configuration_set_sending_paused(
-                                set_name,
-                            )),
                         },
                     )
                     .into());
@@ -469,6 +461,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // address its bounce and complaint notifications are forwarded to. One failed
             // identity refuses the CALL, so nothing of it is sent and the refusal names
             // every identity that failed rather than reporting them entry by entry.
+            //
+            // Weighed BEFORE the configuration set's sending switch below, which is the
+            // ordering a recording of THIS operation shows: a bulk send from an identity
+            // the account has not verified is refused for the SENDER whether or not the
+            // set it names is paused, so a client reading the refusal is told the reason
+            // resuming the set would not remove.
             if let Some(failed) = store.identities_refusing_send(
                 &region,
                 &from,
@@ -482,6 +480,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )),
                 })
                 .into());
+            }
+
+            // The set's own sending switch (`SendingOptions$SendingEnabled`, which
+            // `PutConfigurationSetSendingOptions` writes and `GetConfigurationSet`
+            // reports) gates every message sent with that set: while it is off, a send
+            // naming the set has no ability to send, whatever the account-wide switch
+            // says. Read AFTER the identities of the call have passed their gate, so the
+            // paused set does not shadow a refusal the caller would have to fix first,
+            // and still before anything is minted or logged, so a send refused for it
+            // leaves the account exactly as it was.
+            if let Some(set_name) = input.configuration_set_name.as_deref() {
+                if store
+                    .configuration_sets
+                    .get(set_name)
+                    .is_some_and(|configuration_set| !configuration_set.sending_enabled)
+                {
+                    return Err(SendBulkEmailErrorModeled::SendingPausedException(
+                        SendingPausedException {
+                            message: Some(crate::state::configuration_set_sending_paused(
+                                set_name,
+                            )),
+                        },
+                    )
+                    .into());
+                }
             }
 
             // The TAGS this call states, the default set and each entry's replacement set:

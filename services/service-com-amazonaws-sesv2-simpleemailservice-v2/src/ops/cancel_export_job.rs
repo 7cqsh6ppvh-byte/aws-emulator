@@ -144,6 +144,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         let now = ::std::time::SystemTime::now();
+        // The `JobId` this cancellation addresses a job by has to be an id this service
+        // could have minted ([`crate::state::names_an_export_job_id`]): a value outside
+        // that form names no job at all, so it is answered as invalid input rather than as
+        // a job that is not there, and nothing of the store is read or written for it.
+        if !crate::state::names_an_export_job_id(&input.job_id) {
+            return Err(CancelExportJobErrorModeled::BadRequestException(
+                BadRequestException {
+                    message: Some(crate::state::invalid_export_job_id()),
+                },
+            )
+            .into());
+        }
         let mut store = state.lock();
         // Whatever progress the stored runs had already made at `now` was due whether or
         // not anybody called, so a cancellation acts on the run as it stands at `now`:
