@@ -1009,6 +1009,18 @@ impl Provisioner {
             Self::GameLiftScript => {
                 Box::pin(describe_gamelift_script(ctx, region, physical_resource_id)).await
             }
+            // That service's own read of the game-hosting resource the declaration addresses:
+            // its `Describe…` of the handle the stack published, or — for a resource it
+            // publishes no read of ONE of, and for one whose named read refuses an identifier
+            // it does not hold — the listing the record is found in. Boxed, as the arms that
+            // reach a service through another of this emulator's own are.
+            Self::GameLiftEstate(resource_kind) => Box::pin(describe_gamelift_estate_resource(
+                ctx,
+                region,
+                resource_kind,
+                physical_resource_id,
+            ))
+            .await,
             // AWS HealthLake's own reads: the data store by the `DatastoreId` it minted for
             // it, and the profile by the `ProfileId` inside the ARN the stack published.
             Self::HealthLakeFhirDatastore => {

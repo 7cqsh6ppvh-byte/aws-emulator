@@ -37,8 +37,12 @@ use super::*;
 /// Amazon GameLift Servers' signing name and `X-Amz-Target` prefix, from its model
 /// (`sigv4Name: gamelift`, service shape `GameLift`, protocol `awsJson1_1`) — the wire these
 /// calls are written on, as that service's own suites drive it.
-const GAMELIFT_SIGNING_NAME: &str = "gamelift";
-const GAMELIFT_TARGET_PREFIX: &str = "GameLift";
+///
+/// `pub(super)` because the game-hosting ESTATE arms beside these are written on the same wire
+/// ([`super::gamelift_estate`]): one service has one signing name and one target prefix, so a
+/// second copy of either could drift from this one with nothing failing.
+pub(super) const GAMELIFT_SIGNING_NAME: &str = "gamelift";
+pub(super) const GAMELIFT_TARGET_PREFIX: &str = "GameLift";
 
 /// The operations this module calls, as Amazon GameLift Servers' own model names them.
 const CREATE_BUILD: &str = "CreateBuild";
@@ -52,8 +56,9 @@ const DESCRIBE_SCRIPT: &str = "DescribeScript";
 
 /// The error code that service answers for a build or a script it does not hold
 /// (`NotFoundException`, the modelled refusal of every call that names one: "the requested
-/// resource was not found").
-const GAMELIFT_NOT_FOUND: &str = "NotFoundException";
+/// resource was not found"). `pub(super)` for the reason the wire constants above are: it is
+/// the one code every call of that service reports an absent resource with.
+pub(super) const GAMELIFT_NOT_FOUND: &str = "NotFoundException";
 
 /// The properties `CreateBuild` takes as the member of the SAME name, which is every property
 /// of `AWS::GameLift::Build` but its `Tags` ([`tags_of`] reads those). `StorageLocation`'s own
@@ -470,7 +475,10 @@ async fn reported_record(
 
 /// Call one Amazon GameLift Servers operation in process, on the awsJson wire that service
 /// publishes.
-async fn call_gamelift(
+///
+/// `pub(super)` so the game-hosting ESTATE arms beside these make their calls through the SAME
+/// one ([`super::gamelift_estate`]): one wire, written once.
+pub(super) async fn call_gamelift(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
     operation: &str,

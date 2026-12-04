@@ -1184,6 +1184,19 @@ pub(super) fn declared_name_property(resource_type: &str) -> Option<&'static str
         LOCATION_ROUTE_CALCULATOR => Some("CalculatorName"),
         LOCATION_GEOFENCE_COLLECTION => Some("CollectionName"),
         LOCATION_API_KEY => Some("KeyName"),
+        // Amazon GameLift Servers takes a game session queue's, a matchmaking rule set's and a
+        // matchmaking configuration's own name as the plain `Name` member of each create — the
+        // handle every call of that service on one takes, and what each type's `Ref` returns —
+        // so each type publishes `Name`, where the types' last segments are
+        // `GameSessionQueue`, `MatchmakingRuleSet` and `MatchmakingConfiguration`: the
+        // convention would look for `GameSessionQueueName` first, and a generated
+        // `<stack>-<logical id>-<unique id>` would name no resource that service holds. (A
+        // custom LOCATION's `LocationName` IS the convention, its last segment being
+        // `Location`; an ALIAS's and a FLEET's `Name` is only what the resource is CALLED,
+        // since that service mints their identity.)
+        GAMELIFT_GAME_SESSION_QUEUE
+        | GAMELIFT_MATCHMAKING_RULE_SET
+        | GAMELIFT_MATCHMAKING_CONFIGURATION => Some("Name"),
         // Amazon Bedrock Data Automation's `CreateDataAutomationProject` takes a `projectName`
         // and `CreateDataAutomationLibrary` a `libraryName`, so each type takes `ProjectName` /
         // `LibraryName`, where the types' last segments are `DataAutomationProject` and

@@ -2906,6 +2906,73 @@ pub const GAMELIFT_ARN_ATTRIBUTE: &str = "Arn";
 pub const GAMELIFT_BUILD_ID_ATTRIBUTE: &str = "BuildId";
 pub const GAMELIFT_ID_ATTRIBUTE: &str = "Id";
 
+/// The six OTHER `AWS::GameLift::*` types a template declares — the game-hosting ESTATE
+/// beside the code a build and a script ship. The middle segment is that model's own
+/// `awsService.cloudFormationName` (`GameLift`) again.
+///
+/// * an ALIAS — the routing indirection `CreateAlias` records, which "Ref returns the alias
+///   ID" for and `Fn::GetAtt` reads the `AliasId` and the `AliasArn` off;
+/// * a custom LOCATION — the `custom-…` location `CreateLocation` records, identified by the
+///   `LocationName` the declaration states (what its `Ref` returns), with `LocationArn` as
+///   its one read-only value;
+/// * a FLEET — the hosting fleet `CreateFleet` records, which "Ref returns the fleet ID" for
+///   and `Fn::GetAtt` reads the `FleetId` and the `FleetArn` off;
+/// * a GAME SESSION QUEUE, a matchmaking RULE SET and a matchmaking CONFIGURATION — each
+///   identified by the `Name` its declaration states (what its `Ref` returns), each
+///   publishing the one ARN that service builds around that name as `Arn`.
+///
+/// Amazon GameLift Servers MINTS an alias's and a fleet's identity — neither `CreateAlias`
+/// nor `CreateFleet` takes an identifier, and each answers the `alias-…`/`fleet-…` id it drew
+/// (`Alias$AliasId`: `^alias-\S+$`, `FleetAttributes$FleetId`:
+/// `^[a-z]*fleet-[a-zA-Z0-9\-]+$`) — so [`identity_is_service_assigned`] names those two and
+/// neither value can be recomputed from the template. The other four are identified by the
+/// name the declaration states, which is what every call of that service on one takes.
+pub const GAMELIFT_ALIAS: &str = "AWS::GameLift::Alias";
+pub const GAMELIFT_LOCATION: &str = "AWS::GameLift::Location";
+pub const GAMELIFT_FLEET: &str = "AWS::GameLift::Fleet";
+pub const GAMELIFT_GAME_SESSION_QUEUE: &str = "AWS::GameLift::GameSessionQueue";
+pub const GAMELIFT_MATCHMAKING_RULE_SET: &str = "AWS::GameLift::MatchmakingRuleSet";
+pub const GAMELIFT_MATCHMAKING_CONFIGURATION: &str = "AWS::GameLift::MatchmakingConfiguration";
+
+/// The resource paths those six ARNs carry before the identifier, from the ARN patterns that
+/// model publishes (`Alias$AliasArn`: `^arn:.*:alias\/alias-\S+$`,
+/// `LocationModel$LocationArn`: `^arn:.*:location\/custom-\S+$`,
+/// `FleetAttributes$FleetArn`: `^arn:.*:[a-z]*fleet\/[a-z]*fleet-[a-zA-Z0-9\-]+$`,
+/// `GameSessionQueue$GameSessionQueueArn`: `^arn:.*:gamesessionqueue\/[a-zA-Z0-9-]+$`,
+/// `MatchmakingRuleSet$RuleSetArn`: `^arn:.*:matchmakingruleset\/[a-zA-Z0-9-\.]*$`,
+/// `MatchmakingConfiguration$ConfigurationArn`:
+/// `^arn:.*:matchmakingconfiguration\/[a-zA-Z0-9-\.]*$`).
+pub(super) const GAMELIFT_ALIAS_PATH: &str = "alias";
+pub(super) const GAMELIFT_LOCATION_PATH: &str = "location";
+pub(super) const GAMELIFT_FLEET_PATH: &str = "fleet";
+pub(super) const GAMELIFT_GAME_SESSION_QUEUE_PATH: &str = "gamesessionqueue";
+pub(super) const GAMELIFT_MATCHMAKING_RULE_SET_PATH: &str = "matchmakingruleset";
+pub(super) const GAMELIFT_MATCHMAKING_CONFIGURATION_PATH: &str = "matchmakingconfiguration";
+
+/// The prefix each of the two MINTED ids carries, which the STAND-IN computed before the
+/// create carries as well.
+pub(super) const GAMELIFT_ALIAS_ID_PREFIX: &str = "alias-";
+pub(super) const GAMELIFT_FLEET_ID_PREFIX: &str = "fleet-";
+
+/// Every `Fn::GetAtt` attribute each of the six types publishes, in the sorted order a
+/// resource's own attribute map holds them in: the identity that service minted beside the ARN
+/// built around it for an alias and a fleet, and the single ARN for each of the four types the
+/// declaration names.
+pub(super) const GAMELIFT_ALIAS_ATTRIBUTES: &[&str] =
+    &[GAMELIFT_ALIAS_ARN_ATTRIBUTE, GAMELIFT_ALIAS_ID_ATTRIBUTE];
+pub(super) const GAMELIFT_LOCATION_ATTRIBUTES: &[&str] = &[GAMELIFT_LOCATION_ARN_ATTRIBUTE];
+pub(super) const GAMELIFT_FLEET_ATTRIBUTES: &[&str] =
+    &[GAMELIFT_FLEET_ARN_ATTRIBUTE, GAMELIFT_FLEET_ID_ATTRIBUTE];
+pub(super) const GAMELIFT_NAMED_ATTRIBUTES: &[&str] = &[GAMELIFT_ARN_ATTRIBUTE];
+
+/// Those attributes by name, so the arms that compute a stand-in and the provisioner that
+/// re-points them at what the create really answered cannot spell them differently.
+pub const GAMELIFT_ALIAS_ID_ATTRIBUTE: &str = "AliasId";
+pub const GAMELIFT_ALIAS_ARN_ATTRIBUTE: &str = "AliasArn";
+pub const GAMELIFT_LOCATION_ARN_ATTRIBUTE: &str = "LocationArn";
+pub const GAMELIFT_FLEET_ID_ATTRIBUTE: &str = "FleetId";
+pub const GAMELIFT_FLEET_ARN_ATTRIBUTE: &str = "FleetArn";
+
 /// The seven AWS End User Messaging SMS and Voice resource types a template declares, under
 /// the `SMSVOICE` namespace the CloudFormation resource and property types reference
 /// publishes them under. The owning service's own model is `Pinpoint SMS Voice V2`

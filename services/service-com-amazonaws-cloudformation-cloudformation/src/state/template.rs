@@ -2956,6 +2956,14 @@ pub fn name_is_create_only(resource_type: &str) -> bool {
             // names do not need to be unique", so the name is not an identity at all.
             | GAMELIFT_BUILD
             | GAMELIFT_SCRIPT
+            // An Amazon GameLift Servers ALIAS and FLEET are in that position too: each is
+            // identified by the id that service minted for it, and `UpdateAlias` takes that
+            // `AliasId` with a new `Name` while `UpdateFleetAttributes` takes that `FleetId`
+            // with a new `Name`. Renaming one is a modification of the resource, not a
+            // recreation — and "Alias names do not need to be unique" and "Fleet names do not
+            // need to be unique", so neither name is an identity at all.
+            | GAMELIFT_ALIAS
+            | GAMELIFT_FLEET
             // The two AWS Direct Connect types are in that position too: each resource is
             // identified by the id that service minted for it, and `UpdateDirectConnectGateway`
             // takes that `directConnectGatewayId` with a new required
@@ -3245,6 +3253,16 @@ pub const IMPLEMENTED_RESOURCE_TYPES: &[&str] = &[
     // id that service mints for it and the ARN built around that id.
     GAMELIFT_BUILD,
     GAMELIFT_SCRIPT,
+    // The six Amazon GameLift Servers game-hosting ESTATE types: the alias and the fleet each
+    // publishing the id that service mints and the ARN around it, and the custom location, the
+    // game session queue, the matchmaking rule set and the matchmaking configuration each
+    // publishing the one ARN that service names the resource by.
+    GAMELIFT_ALIAS,
+    GAMELIFT_LOCATION,
+    GAMELIFT_FLEET,
+    GAMELIFT_GAME_SESSION_QUEUE,
+    GAMELIFT_MATCHMAKING_RULE_SET,
+    GAMELIFT_MATCHMAKING_CONFIGURATION,
     CLOUDFRONT_CACHE_POLICY,
     CLOUDFRONT_CONNECTION_FUNCTION,
     CLOUDFRONT_CONNECTION_GROUP,

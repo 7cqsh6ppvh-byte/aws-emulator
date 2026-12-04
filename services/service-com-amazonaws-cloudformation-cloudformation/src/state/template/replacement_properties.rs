@@ -343,6 +343,47 @@ pub fn replacement_properties(resource_type: &str) -> &'static [&'static str] {
         // for a different script. (Its `Name` is renamable in place through
         // [`name_is_create_only`], as a build's is.)
         GAMELIFT_SCRIPT => &["NodeJsVersion"],
+        // An Amazon GameLift Servers ALIAS keeps nothing: `UpdateAlias` takes the `AliasId`
+        // that service minted with a new name, description and routing strategy, which is
+        // every property the type declares, so no change to one replaces it.
+        GAMELIFT_ALIAS => &[],
+        // A custom LOCATION is its NAME: `CreateLocation` takes that name and nothing else but
+        // tags, and that service publishes no update of a location — so the only change that
+        // can be asked for is a rename, which [`name_is_create_only`] already replaces.
+        GAMELIFT_LOCATION => &[],
+        // A hosting FLEET keeps what its create made it with: `UpdateFleetAttributes` takes a
+        // fleet's id with a new name, description, protection policy, creation-limit policy,
+        // metric groups and Anywhere configuration
+        // (`smithy_query(query="operation",operation="UpdateFleetAttributes")`), so every
+        // OTHER property of the type is one `CreateFleet` alone takes and a declaration
+        // restating it asks for a DIFFERENT fleet.
+        GAMELIFT_FLEET => &[
+            "BuildId",
+            "CertificateConfiguration",
+            "ComputeType",
+            "EC2InboundPermissions",
+            "EC2InstanceType",
+            "FleetType",
+            "InstanceRoleARN",
+            "InstanceRoleCredentialsProvider",
+            "Locations",
+            "LogPaths",
+            "PeerVpcAwsAccountId",
+            "PeerVpcId",
+            "RuntimeConfiguration",
+            "ScriptId",
+            "ServerLaunchParameters",
+            "ServerLaunchPath",
+        ],
+        // A game session QUEUE and a matchmaking CONFIGURATION each keep only their NAME:
+        // `UpdateGameSessionQueue` and `UpdateMatchmakingConfiguration` each take that name as
+        // the handle they address the resource by and every other property of the type as the
+        // new configuration, so only a rename replaces either ([`name_is_create_only`]).
+        GAMELIFT_GAME_SESSION_QUEUE | GAMELIFT_MATCHMAKING_CONFIGURATION => &[],
+        // A matchmaking RULE SET keeps its BODY: that service publishes no update of a rule
+        // set at all — a rule set is created, read and deleted — so a declaration restating
+        // the body asks for a DIFFERENT rule set, which CloudFormation replaces.
+        GAMELIFT_MATCHMAKING_RULE_SET => &["RuleSetBody"],
         // Amazon VPC Lattice publishes an update for a resource gateway's SECURITY GROUPS
         // (`UpdateResourceGateway` takes `securityGroupIds` and nothing else) and for a
         // configuration's port ranges and allowed sharing (`UpdateResourceConfiguration`), so

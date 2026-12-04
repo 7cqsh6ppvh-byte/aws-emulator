@@ -723,6 +723,20 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // Each `Update…` that service publishes for a game-hosting type takes the handle
+            // it addresses the resource by with the members the declaration now states: an
+            // alias's name, description and routing strategy, a fleet's attributes, and a
+            // queue's and a matchmaking configuration's whole configuration. A custom location
+            // and a matchmaking rule set have no update at all, so a changed declaration of
+            // either replaces the resource ([`super::template::replacement_properties`]).
+            Self::GameLiftEstate(resource_kind) => Box::pin(update_gamelift_estate_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+                declared,
+            ))
+            .await,
             // Either `Update…` of AWS Direct Connect renames the resource the stack created,
             // by the identifier that service minted for it — the one thing either call
             // changes — so a declaration stating another name is applied to the gateway or

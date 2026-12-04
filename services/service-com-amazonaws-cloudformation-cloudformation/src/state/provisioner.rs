@@ -1684,6 +1684,15 @@ pub(super) enum Provisioner {
     /// ([`gamelift_resources`]).
     GameLiftBuild,
     GameLiftScript,
+    /// The six `AWS::GameLift::*` game-hosting ESTATE types: the routing ALIAS, a custom
+    /// LOCATION, a hosting FLEET, a game session QUEUE, a matchmaking RULE SET and a
+    /// matchmaking CONFIGURATION, each created by that service's own `Create…`, read back by
+    /// its own read, changed by its own `Update…` where it publishes one and removed by its own
+    /// `Delete…`. That service MINTS an alias's and a fleet's identity — neither create takes
+    /// an identifier, and each answers the `alias-…`/`fleet-…` id it drew — while the other
+    /// four are addressed by the NAME their declaration states. Each value names which of the
+    /// six the declaration is, so the one set of arms serves them all ([`gamelift_estate`]).
+    GameLiftEstate(gamelift_estate::Resource),
     /// `AWS::HealthLake::FHIRDatastore`: the FHIR-enabled data store AWS HealthLake's own
     /// `CreateFHIRDatastore` makes and `DeleteFHIRDatastore` removes. That service MINTS the
     /// `DatastoreId` the type's `Ref` returns, and the ARN and the FHIR endpoint built around
@@ -2575,6 +2584,11 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             .or_else(|| {
                 location_resources::resource_of(resource_type)
                     .map(Provisioner::LocationResource)
+            })
+            // The six Amazon GameLift Servers game-hosting ESTATE types are catalogued beside
+            // their own arms the same way ([`gamelift_estate`]).
+            .or_else(|| {
+                gamelift_estate::resource_of(resource_type).map(Provisioner::GameLiftEstate)
             }),
     }
 }
@@ -3621,6 +3635,16 @@ impl Provisioner {
             Self::GameLiftScript => {
                 Box::pin(delete_gamelift_script(ctx, region, physical_resource_id)).await
             }
+            // Each game-hosting resource is removed by the handle it was created under: the id
+            // that service minted for an alias or a fleet, and the name the declaration gave a
+            // custom location, a queue, a rule set or a matchmaking configuration.
+            Self::GameLiftEstate(resource_kind) => Box::pin(delete_gamelift_estate_resource(
+                ctx,
+                region,
+                resource_kind,
+                physical_resource_id,
+            ))
+            .await,
             // The delete addresses the data store by the `DatastoreId` HealthLake minted for
             // it, which is this resource's physical id, and the profile by the `ProfileId`
             // inside the ARN that is the profile resource's physical id.
@@ -4456,6 +4480,15 @@ use cloudhsm_clusters::*;
 /// the stack publishes.
 mod gamelift_resources;
 use gamelift_resources::*;
+/// The Amazon GameLift Servers game-hosting ESTATE arms: the routing alias, the custom
+/// location, the hosting fleet, the game session queue, the matchmaking rule set and the
+/// matchmaking configuration a template declares, each created in the service that owns it so
+/// a client's own read resolves the identity the stack published. Visible to the rest of this
+/// service's state because the catalogue of declarable types and the return-value catalogue
+/// each key an entry for the types these arms provision, and because the `Resource` these arms
+/// are reached through travels on the `Provisioner` variant the catalogue decides.
+pub(in crate::state) mod gamelift_estate;
+use gamelift_estate::*;
 use backup_gateway_hypervisors::*;
 use amplify_ui_builder::*;
 use amplify_apps::*;

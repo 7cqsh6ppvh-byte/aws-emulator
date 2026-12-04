@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeFleetLocationAttributes
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeFleetLocationAttributes`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeFleetLocationAttributes::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the remote locations one stored fleet deploys to, and each location's own
+//! life-cycle status, out of the one record `CreateFleet` wrote — so this read and every
+//! other read of the same fleet can only agree.
 //!
 //! ## Shape of an operation
 //!
@@ -180,20 +175,116 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        ctx: &smithy_server_runtime::OperationContext<'_>,
+        _ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeFleetLocationAttributes` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeFleetLocationAttributesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeFleetLocationAttributes"))
+        let invalid = |message: String| -> Self::Error {
+            DescribeFleetLocationAttributesErrorModeled::InvalidRequestException(
+                InvalidRequestException {
+                    message: Some(message),
+                },
+            )
+            .into()
+        };
+
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(
+                DescribeFleetLocationAttributesErrorModeled::InternalServiceException(
+                    InternalServiceException {
+                        message: Some("the GameLift emulator state is unavailable".to_string()),
+                    },
+                )
+                .into(),
+            );
+        };
+        let mut state = state.lock();
+        state.tick(::std::time::SystemTime::now());
+
+        // No page is ever handed out below (`Limit`'s own doc: "This limit is not currently
+        // enforced", so the whole set is answered and no token is issued), which makes any
+        // token the request carries one this service did not mint. The sentence is the one
+        // every paginated reader of this service answers that with
+        // (`describe_fleet_attributes`, `list_locations`, `describe_game_session_queues`), so
+        // one refusal class reads the same whichever operation was called. Refused BEFORE the
+        // fleet is looked up, so the refusal is about the request rather than the resource.
+        if input.next_token.is_some() {
+            return Err(invalid(
+                "NextToken is not a pagination token this service issued.".to_string(),
+            ));
+        }
+
+        // "A unique identifier for the fleet to retrieve remote locations for. You can use
+        // either the fleet ID or ARN value": both forms select the same fleet, and a fleet
+        // this service does not hold is the modelled `NotFoundException`.
+        let not_found = || -> Self::Error {
+            DescribeFleetLocationAttributesErrorModeled::NotFoundException(NotFoundException {
+                message: Some(crate::state::fleet_not_found_message(&input.fleet_id)),
+            })
+            .into()
+        };
+        let fleet_id = state
+            .resolve_fleet_id(&input.fleet_id)
+            .ok_or_else(not_found)?;
+        let fleet = state.fleets.get(&fleet_id).ok_or_else(not_found)?;
+
+        // "Retrieves information on a fleet's REMOTE locations": the fleet's home Region is
+        // not a remote location of it, so it is no part of what this operation reports — the
+        // asymmetry its own model states, since `CreateFleetOutput$LocationStates` is
+        // documented the other way ("This list includes an entry for the fleet's home
+        // Region"). So a request that names the home Region reports nothing for it, exactly as
+        // one naming a location the fleet does not have does.
+        let remote = |location: &&crate::state::FleetLocation| -> bool {
+            location.location != fleet.home_location
+        };
+
+        // "To get data for specific locations, provide a fleet identifier and a list of
+        // locations. Location data is returned in the order that it is requested… If the fleet
+        // does not have a requested location, no information is returned." "To get data for
+        // all locations, provide a fleet identifier only."
+        let attributes: Vec<LocationAttributes> = match input.locations.as_deref() {
+            Some(requested) => requested
+                .iter()
+                .filter_map(|location| {
+                    fleet
+                        .locations
+                        .iter()
+                        .find(|held| &held.location == location)
+                        .filter(remote)
+                })
+                .map(location_attributes)
+                .collect(),
+            None => fleet
+                .locations
+                .iter()
+                .filter(|location| remote(location))
+                .map(location_attributes)
+                .collect(),
+        };
+
+        Ok(DescribeFleetLocationAttributesOutput {
+            fleet_id: Some(fleet.fleet_id.clone()),
+            fleet_arn: Some(fleet.fleet_arn.clone()),
+            location_attributes: Some(attributes),
+            next_token: None,
+        })
+    }
+}
+
+/// What this operation reports for ONE location of the fleet: "a fleet location and its
+/// current life-cycle state", which is the stored location's own status.
+///
+/// `StoppedActions` is "a list of fleet actions that have been suspended in the fleet
+/// location" and `UpdateStatus` says that "`StopFleetActions` or `StartFleetActions` has been
+/// requested but the update has not yet been completed for the location" — neither of those
+/// calls is served by this emulator, so no location has a suspended action or a pending update
+/// and neither value is reported.
+fn location_attributes(location: &crate::state::FleetLocation) -> LocationAttributes {
+    LocationAttributes {
+        location_state: Some(LocationState {
+            location: Some(location.location.clone()),
+            status: Some(location.status.clone()),
+            player_gateway_status: None,
+        }),
+        stopped_actions: None,
+        update_status: None,
     }
 }

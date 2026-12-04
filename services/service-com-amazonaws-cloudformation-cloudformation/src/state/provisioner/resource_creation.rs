@@ -1286,6 +1286,21 @@ impl Provisioner {
             Self::GameLiftScript => {
                 Box::pin(create_gamelift_script(ctx, region, resource, propagated)).await
             }
+            // Each taggable game-hosting type publishes `Tags` as the `[{Key, Value}]` list
+            // its own create's `Tags` member takes, so a resource a stack creates carries the
+            // tags CloudFormation gives it beside the ones its declaration asks for. A FLEET
+            // publishes no `Tags` property at all, so its create carries none. Boxed, as the
+            // arms that reach a service through another of this emulator's own are.
+            Self::GameLiftEstate(resource_kind) => {
+                Box::pin(create_gamelift_estate_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::HealthLake::FHIRDatastore` publishes `Tags` as the `[{Key, Value}]` list
             // `CreateFHIRDatastore`'s own `Tags` member takes, and
             // `AWS::HealthLake::DataTransformationProfile` publishes it as the map

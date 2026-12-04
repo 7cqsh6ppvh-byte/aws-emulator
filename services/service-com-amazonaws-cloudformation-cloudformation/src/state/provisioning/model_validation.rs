@@ -297,7 +297,88 @@ pub(super) const REQUIRED_PROPERTIES: &[RequiredProperties] = &[
         resource_type: "AWS::StepFunctions::StateMachine",
         required: &["RoleArn"],
     },
+    // The six Amazon GameLift Servers game-hosting types, each carrying the members its own
+    // create declares `@required`
+    // (`smithy_query(query="operation",operation="CreateAlias,CreateLocation,CreateFleet,\
+    // CreateGameSessionQueue,CreateMatchmakingRuleSet,CreateMatchmakingConfiguration")`),
+    // which is what each type's reference publishes "Required: Yes" for it. None of the six
+    // names is one CloudFormation generates: an alias's and a fleet's `Name` is a descriptive
+    // label its create cannot be built without, and the other four names ARE the resource —
+    // the handle every call of that service on one takes — so a generated
+    // `<stack>-<logical id>-<unique id>` would name no resource the declaration asked for.
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_ALIAS,
+        required: &["Name", "RoutingStrategy"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_LOCATION,
+        required: &["LocationName"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_FLEET,
+        required: &["Name"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_GAME_SESSION_QUEUE,
+        required: &["Name"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_MATCHMAKING_RULE_SET,
+        required: &["Name", "RuleSetBody"],
+    },
+    RequiredProperties {
+        resource_type: crate::state::template::GAMELIFT_MATCHMAKING_CONFIGURATION,
+        required: &[
+            "AcceptanceRequired",
+            "Name",
+            "RequestTimeoutSeconds",
+            "RuleSetName",
+        ],
+    },
 ];
+
+/// One property whose type's schema states it as a CHOICE between mutually exclusive FORMS:
+/// the `oneOf` of subschemas a value of that property has to satisfy exactly one of.
+///
+/// Not to be confused with [`crate::state::property_validation::ExclusiveProperties`], which is
+/// the PRE-DEPLOYMENT stage's reading of a `oneOf` over SEVERAL top-level properties of which
+/// at most one may be declared: there the failure is that MORE than one matched, here that NONE
+/// of one property's own forms did.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct OneOfProperty {
+    /// The resource type, as a template declares it.
+    pub(super) resource_type: &'static str,
+    /// The property whose schema states that choice.
+    pub(super) property: &'static str,
+    /// One entry per subschema, carrying the members that subschema REQUIRES of the property's
+    /// own object. A declared value satisfies a subschema when it carries every one of them.
+    pub(super) subschemas: &'static [&'static [&'static str]],
+}
+
+/// The properties whose value this stage judges against such a choice — see
+/// [`one_of_subschemas_unsatisfied`] for the rule, and the module docs for how partial this
+/// stage deliberately is.
+///
+/// `AWS::GameLift::Alias$RoutingStrategy` is the case: an alias routes EITHER to one fleet or
+/// to a terminal message, never to neither, and that type's schema states the choice as two
+/// subschemas — one requiring the routing type beside the `FleetId` it resolves to, the other
+/// requiring it beside the `Message` it displays (`RoutingStrategy$Type`'s own doc: "SIMPLE -
+/// The alias resolves to one specific fleet", "TERMINAL - The alias does not resolve to a fleet
+/// but instead can be used to display a message to the user", with the message "embedded"). A
+/// declared value satisfying neither names no alias that service could make, and the schema
+/// validator is what refuses it, so the failure is the PROVIDER's and the resource records it.
+///
+/// The OWNING service holds the same rule for the strategy an alias may carry at all (its own
+/// `validate_routing_strategy`, in
+/// `services/service-com-amazonaws-gamelift-gamelift/src/state.rs`); the choice is restated
+/// here because nothing of that crate's state is reachable from this one and the two word the
+/// refusal differently — the schema validator's sentence here, that service's own there — and
+/// each doc names the other so they cannot drift silently.
+pub(super) const ONE_OF_PROPERTIES: &[OneOfProperty] = &[OneOfProperty {
+    resource_type: crate::state::template::GAMELIFT_ALIAS,
+    property: "RoutingStrategy",
+    subschemas: &[&["Type", "FleetId"], &["Type", "Message"]],
+}];
 
 /// The properties whose value this stage judges against a published set.
 ///
@@ -441,6 +522,13 @@ pub(super) fn refusal(resource_type: &str, properties: &Value) -> Option<Refusal
             message: reason(missing),
         });
     }
+    if let Some((property, subschemas)) = one_of_subschemas_unsatisfied(resource_type, properties)
+    {
+        return Some(Refusal {
+            code: MODEL_VALIDATION_CODE.to_string(),
+            message: one_of_reason(property, subschemas),
+        });
+    }
     if let Some((property, keyword)) = property_outside_published_bounds(resource_type, properties)
     {
         return Some(Refusal {
@@ -545,6 +633,50 @@ fn declared_read_only_property(
 /// quoted in ([`super::handler_failure_reason`]), under the class a refused REQUEST falls in.
 pub(super) fn read_only_reason(property: &str) -> String {
     format!("{property} is a read-only property.")
+}
+
+/// The first property of `resource_type` whose declared value satisfies NONE of the subschemas
+/// its type's schema states as a choice between them ([`ONE_OF_PROPERTIES`]), with HOW MANY
+/// subschemas that choice is between; `None` where every such property the document carries
+/// satisfies one of them, and for a property the document does not carry at all — a value that
+/// is not there is the required-property question above, not this one.
+///
+/// A subschema is satisfied when the declared value carries every member that subschema
+/// requires: the choice is between FORMS of the property, and which form a value is in is what
+/// members it states.
+fn one_of_subschemas_unsatisfied(
+    resource_type: &str,
+    properties: &Value,
+) -> Option<(&'static str, usize)> {
+    ONE_OF_PROPERTIES
+        .iter()
+        .filter(|row| row.resource_type == resource_type)
+        .find(|row| {
+            properties.get(row.property).is_some_and(|declared| {
+                !row.subschemas.iter().any(|required| {
+                    required
+                        .iter()
+                        .all(|member| declared.get(member).is_some_and(|value| !value.is_null()))
+                })
+            })
+        })
+        .map(|row| (row.property, row.subschemas.len()))
+}
+
+/// How a resource provider's model validation reports a property whose declared value is in
+/// none of the forms its type's schema states as a choice between them: the schema validator's
+/// own account of a `oneOf` nothing matched, at the LOCATION of that property in the validated
+/// document, naming how many subschemas the choice was between.
+///
+/// Its fixed text is the validator's — the two lines it reports such a failure as, the second
+/// repeating the location the choice was stated at — and its variable parts are the property's
+/// pointer and that count.
+pub(super) fn one_of_reason(property: &str, subschemas: usize) -> String {
+    format!(
+        "Model validation failed ({ROOT}/{property}: {ROOT}: only 1 subschema matches out of \
+         {subschemas})\n{ROOT}/{property}: {ROOT}: no subschema matched out of the total \
+         {subschemas} subschemas ({ROOT}/{property})"
+    )
 }
 
 /// How a resource provider's model validation reports a property whose declared value is

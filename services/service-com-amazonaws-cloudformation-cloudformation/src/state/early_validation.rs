@@ -38,12 +38,15 @@
 //! when that service really holds a resource under it; a type with no owning provisioner
 //! here, and a service whose read is not served, report nothing and so fail nothing.
 //!
-//! Nor is a name a live stack of the account and Region MANAGES this stage's to fail:
-//! CloudFormation keeps its own record of which stack holds which name, and a deployment that
-//! would take one fails ON THE RESOURCE, naming that stack ([`super::physical_name`]). What
-//! this stage establishes is a name held OUTSIDE CloudFormation — an object a client created,
-//! one another service made of its own accord — which no record of CloudFormation's own could
-//! report ([`named_additions`]).
+//! Nor is a name a live stack of the account and Region MANAGES this stage's to fail, where
+//! CloudFormation can report that stack ITSELF: it keeps its own record of which stack holds
+//! which name, and a deployment that would take one fails ON THE RESOURCE, naming that stack
+//! ([`super::physical_name`]). That substitution reaches only the refusal class an owning
+//! service reports a name in use as ([`the_holding_stack_is_reportable`]), so a type whose
+//! owning create cannot answer that class is held to this stage even for a name one of the
+//! Region's stacks manages. What this stage otherwise establishes is a name held OUTSIDE
+//! CloudFormation — an object a client created, one another service made of its own accord —
+//! which no record of CloudFormation's own could report ([`named_additions`]).
 //!
 //! The names are read off the submitted template ([`named_resources`]) and asked about with
 //! the store unlocked ([`taken_names`]); which of them the change set would really CREATE is
@@ -354,13 +357,65 @@ pub fn named_additions(
                 .any(|logical_id| logical_id == &candidate.logical_id)
         })
         .filter(|candidate| {
-            !managed_names.iter().any(|held| {
-                held.resource_type == candidate.resource_type
-                    && held.physical_resource_id == candidate.physical_resource_id
-            })
+            // A name a live stack of the Region manages is left to the deployment ONLY where
+            // CloudFormation can really report that stack on the failed resource
+            // ([`the_holding_stack_is_reportable`]); for a type where it cannot, nothing would
+            // be added to the owning service's own refusal, so this stage is what stops the
+            // deployment.
+            !(the_holding_stack_is_reportable(&candidate.resource_type)
+                && managed_names.iter().any(|held| {
+                    held.resource_type == candidate.resource_type
+                        && held.physical_resource_id == candidate.physical_resource_id
+                }))
         })
         .collect()
 }
+
+/// Whether CLOUDFORMATION itself can report, on the failed resource, WHICH STACK holds the
+/// name a create would have taken — which is what makes a name a live stack of the account and
+/// Region manages something this stage leaves to the deployment.
+///
+/// It can only where the OWNING service reports the name as ALREADY EXISTING: that is the one
+/// refusal class CloudFormation replaces with its own sentence naming the holding stack
+/// ([`super::provisioning::already_managed_reason`] is reached for that class alone), and the
+/// class is decided by the error CODE that service answered. A type whose owning create models
+/// no already-exists error at all can never produce it, so a deployment of such a type would
+/// report the owning service's refusal about its own namespace and nothing more — which is not
+/// the diagnosis the exclusion assumes, so the name is this stage's to fail after all.
+///
+/// Which creates model one is read off each owning service's model rather than guessed: AWS
+/// Systems Manager's `PutParameter` models `ParameterAlreadyExists` and IAM's `CreateRole`
+/// models `EntityAlreadyExists`, so a parameter's or a role's name held by another stack is
+/// reported on the resource naming that stack. [`NO_ALREADY_EXISTS_REFUSAL`] carries the types
+/// whose creates model none.
+fn the_holding_stack_is_reportable(resource_type: &str) -> bool {
+    !NO_ALREADY_EXISTS_REFUSAL.contains(&resource_type)
+}
+
+/// The resource types whose owning service's CREATE models no already-exists error, so that a
+/// name one of this Region's stacks holds can never be reported with the stack that holds it
+/// ([`the_holding_stack_is_reportable`]).
+///
+/// Deliberately PARTIAL and fail-safe, as every per-type catalogue in this crate is: a type no
+/// row names is assumed to report a name in use as already existing, which is what the
+/// majority of AWS creates do.
+///
+/// The four NAMED Amazon GameLift Servers game-hosting types are the rows: none of
+/// `CreateLocation`, `CreateGameSessionQueue`, `CreateMatchmakingRuleSet` or
+/// `CreateMatchmakingConfiguration` models an already-exists error
+/// (`smithy_query(query="operation",operation="CreateLocation,CreateGameSessionQueue,\
+/// CreateMatchmakingRuleSet,CreateMatchmakingConfiguration")` lists
+/// `ConflictException`/`InvalidRequestException`/`LimitExceededException`/`NotFoundException`/
+/// `TaggingFailedException`/`UnauthorizedException`/`UnsupportedRegionException` and no more),
+/// and that service refuses a queue name already in use as a plain invalid request — so
+/// nothing of CloudFormation's could name the holding stack, and a second stack asking for one
+/// of those names is stopped here.
+const NO_ALREADY_EXISTS_REFUSAL: &[&str] = &[
+    template::GAMELIFT_LOCATION,
+    template::GAMELIFT_GAME_SESSION_QUEUE,
+    template::GAMELIFT_MATCHMAKING_RULE_SET,
+    template::GAMELIFT_MATCHMAKING_CONFIGURATION,
+];
 
 /// Those of `candidates` whose identifier the owning service already holds a resource under.
 ///

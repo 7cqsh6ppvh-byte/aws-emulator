@@ -23,6 +23,9 @@ use value_helpers::*;
 mod transit_gateway;
 /// The three Amazon VPC IPAM rows, carried in a file of their own for the same reason.
 mod ipam;
+/// The six Amazon GameLift Servers game-hosting ESTATE rows, carried in a file of their own
+/// for the same reason.
+mod gamelift_estate;
 /// The account's own ARC Zonal Shift notification-status row, carried in a file of its own
 /// for the same reason.
 mod arc_zonal_shift;
@@ -3627,6 +3630,17 @@ pub(crate) fn return_values(
             );
             attributes.insert(id_attribute.to_string(), id.clone());
             (id, attributes)
+        }
+        // The six other Amazon GameLift Servers types — the game-hosting ESTATE a template
+        // deploys beside that code — whose rows live beside each other
+        // ([`gamelift_estate`]) rather than inline here.
+        GAMELIFT_ALIAS
+        | GAMELIFT_LOCATION
+        | GAMELIFT_FLEET
+        | GAMELIFT_GAME_SESSION_QUEUE
+        | GAMELIFT_MATCHMAKING_RULE_SET
+        | GAMELIFT_MATCHMAKING_CONFIGURATION => {
+            gamelift_estate::gamelift_estate_return_values(resource_type, name, region, attributes)
         }
         // IoT SiteWise's own control plane: the asset model an `AWS::IoTSiteWise::AssetModel`
         // declares. "Ref returns the asset model id" (the type's primary identifier);

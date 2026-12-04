@@ -583,6 +583,16 @@ pub fn published_attribute_names(resource_type: &str) -> &'static [&'static str]
         // naming rules compute a stand-in for before the resource exists.
         GAMELIFT_BUILD => GAMELIFT_BUILD_ATTRIBUTES,
         GAMELIFT_SCRIPT => GAMELIFT_SCRIPT_ATTRIBUTES,
+        // The six Amazon GameLift Servers game-hosting ESTATE types: an alias and a fleet
+        // each publish the id that service minted and the ARN built around it, and each of
+        // the four types the declaration NAMES publishes the one ARN that service names the
+        // resource by.
+        GAMELIFT_ALIAS => GAMELIFT_ALIAS_ATTRIBUTES,
+        GAMELIFT_LOCATION => GAMELIFT_LOCATION_ATTRIBUTES,
+        GAMELIFT_FLEET => GAMELIFT_FLEET_ATTRIBUTES,
+        GAMELIFT_GAME_SESSION_QUEUE
+        | GAMELIFT_MATCHMAKING_RULE_SET
+        | GAMELIFT_MATCHMAKING_CONFIGURATION => GAMELIFT_NAMED_ATTRIBUTES,
         // Each AWS End User Messaging SMS and Voice type publishes the ARN that service
         // minted for the resource, and the four whose identity that service assigns publish
         // the identifier inside it beside it. (A RESOURCE POLICY publishes none: its one
@@ -1557,6 +1567,17 @@ pub fn identity_is_service_assigned(resource_type: &str) -> bool {
         // service answered.
         || resource_type == GAMELIFT_BUILD
         || resource_type == GAMELIFT_SCRIPT
+        // An Amazon GameLift Servers ALIAS and FLEET are two more: neither `CreateAlias` nor
+        // `CreateFleet` takes an identifier for the resource — a template declares an alias's
+        // name and routing strategy, and a fleet's name, compute type and locations — and
+        // each answers the `alias-…`/`fleet-…` id that service drew, which is what the type's
+        // `Ref` returns and the handle every later call on an alias or a fleet takes. No name
+        // CloudFormation decides is either ("Alias names do not need to be unique", "Fleet
+        // names do not need to be unique"), so the identity in force is the one that service
+        // answered. (The other four `AWS::GameLift::*` estate types are not here: each is
+        // named by its own declaration, and that name is what the owning service keys it by.)
+        || resource_type == GAMELIFT_ALIAS
+        || resource_type == GAMELIFT_FLEET
         // The four AWS END USER MESSAGING SMS AND VOICE types whose identity that service
         // assigns are four more: none of their creates takes an identifier for the resource
         // — a template declares a protect configuration's deletion protection, an RCS

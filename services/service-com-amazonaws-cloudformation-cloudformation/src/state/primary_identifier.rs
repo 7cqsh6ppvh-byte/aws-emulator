@@ -121,6 +121,14 @@ pub(crate) fn identifying_return_value(resource_type: &str) -> Option<&'static s
         // the Arn") — the handle every call on either takes; the type's own `Name` is only
         // what the resource is called, and two accounts' reports may share one.
         BCM_DASHBOARD | BCM_SCHEDULED_REPORT => "Arn",
+        // An Amazon GameLift Servers ALIAS and FLEET are each identified by the id that
+        // service minted for it ("Ref returns the alias ID" / "the fleet ID") — the
+        // `AliasId`/`FleetId` every call of that service on one takes; each type's own `Name`
+        // is only what the resource is called ("Alias names do not need to be unique", "Fleet
+        // names do not need to be unique"). (The other four game-hosting types are identified
+        // by the name their declaration states, which is the convention below.)
+        GAMELIFT_ALIAS => GAMELIFT_ALIAS_ID_ATTRIBUTE,
+        GAMELIFT_FLEET => GAMELIFT_FLEET_ID_ATTRIBUTE,
         // Each Amazon VPC Lattice RESOURCE-ACCESS resource is identified by the ARN that
         // service minted for it ("Ref returns the Arn"), which is the handle every VPC Lattice
         // call on one takes; a gateway's or a configuration's own `Name` is only what it is

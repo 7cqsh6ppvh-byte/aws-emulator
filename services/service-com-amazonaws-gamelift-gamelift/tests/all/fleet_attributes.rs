@@ -11,8 +11,8 @@
 use serde_json::{json, Value};
 
 use super::hosting_loop::{
-    anywhere_fleet, create_fleet, ec2_fleet, gamelift_arn, wait_for_due_transitions, GameLift,
-    REGION,
+    anywhere_fleet, create_fleet, ec2_fleet, error_code, error_message, gamelift_arn,
+    wait_for_due_transitions, GameLift, REGION,
 };
 
 /// The custom location every Anywhere fleet in this suite is deployed to, which
@@ -536,4 +536,178 @@ async fn a_deleted_fleet_stops_being_reported_once_its_deletion_completes() {
             "case {label:?}: a describe that names a fleet that has left state must report an empty page, got {named}"
         );
     }
+}
+
+/// `DescribeFleetLocationAttributes` "retrieves information on a fleet's REMOTE locations,
+/// including life-cycle status": one `LocationAttributes` object per requested location the
+/// fleet has, out of the one record the create wrote.
+///
+/// The fleet's HOME Region is no remote location of it, so it is reported by no row — the
+/// asymmetry that model states, since `CreateFleetOutput$LocationStates` is documented the
+/// other way ("This list includes an entry for the fleet's home Region"). "Location data is
+/// returned in the order that it is requested"; "if the fleet does not have a requested
+/// location, no information is returned"; "to get data for all locations, provide a fleet
+/// identifier only".
+///
+/// The rows differ along what the read generalises over: how the request selects locations
+/// (none named, one named, several named in an order of the caller's own, reversed), whether a
+/// selected location is one the fleet has at all, and whether it is the fleet's home Region.
+#[tokio::test]
+async fn a_fleets_remote_locations_are_reported_as_requested() {
+    let gamelift = GameLift::new();
+    // The two custom locations this fleet is deployed to, beside the home Region its create
+    // records for it. `CreateLocation`'s `LocationName` is modelled
+    // `^custom-[A-Za-z0-9\-]+$`, len 8..64.
+    let (first, second) = ("custom-remote-one", "custom-remote-two");
+    for location in [first, second] {
+        gamelift
+            .ok("CreateLocation", json!({"LocationName": location}))
+            .await;
+    }
+    let fleet_id = create_fleet(
+        &gamelift,
+        anywhere_fleet("remote-locations", &[first, second]),
+    )
+    .await;
+
+    /// The `(Location, Status)` pairs one answer reports, as a client reads them off it.
+    fn reported(answered: &Value) -> Vec<(String, String)> {
+        answered["LocationAttributes"]
+            .as_array()
+            .map(|attributes| {
+                attributes
+                    .iter()
+                    .map(|entry| {
+                        let state = &entry["LocationState"];
+                        (
+                            state["Location"].as_str().unwrap_or_default().to_string(),
+                            state["Status"].as_str().unwrap_or_default().to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    // "All fleets are placed in NEW status on creation" for a managed fleet; an Anywhere
+    // fleet, whose compute the service neither owns nor launches, is ACTIVE at once.
+    let active = |location: &str| (location.to_string(), "ACTIVE".to_string());
+
+    struct Case {
+        label: &'static str,
+        /// What the request selects beside the fleet, or `None` for a request that names no
+        /// location at all.
+        locations: Option<Vec<&'static str>>,
+        expected: Vec<(String, String)>,
+    }
+    let cases = vec![
+        Case {
+            label: "no location named: every remote location, and not the home Region",
+            locations: None,
+            expected: vec![active(first), active(second)],
+        },
+        Case {
+            label: "one location named",
+            locations: Some(vec![second]),
+            expected: vec![active(second)],
+        },
+        Case {
+            label: "both named, in the order they are requested",
+            locations: Some(vec![second, first]),
+            expected: vec![active(second), active(first)],
+        },
+        Case {
+            label: "the same two named the other way round, reported that way round",
+            locations: Some(vec![first, second]),
+            expected: vec![active(first), active(second)],
+        },
+        Case {
+            label: "the fleet's own home Region, which is no remote location of it",
+            locations: Some(vec![REGION]),
+            expected: Vec::new(),
+        },
+        Case {
+            label: "a location the fleet does not have, which reports nothing",
+            locations: Some(vec!["custom-remote-three"]),
+            expected: Vec::new(),
+        },
+        Case {
+            label: "a location the fleet has beside one it does not",
+            locations: Some(vec!["custom-remote-three", first]),
+            expected: vec![active(first)],
+        },
+    ];
+
+    for case in cases {
+        let label = case.label;
+        let mut request = json!({"FleetId": &fleet_id});
+        if let Some(locations) = &case.locations {
+            request["Locations"] = json!(locations);
+        }
+        let answered = gamelift
+            .ok("DescribeFleetLocationAttributes", request.clone())
+            .await;
+        let got = reported(&answered);
+        assert_eq!(
+            got, case.expected,
+            "case {label:?}: expected {:?}, got {got:?} ({answered})",
+            case.expected
+        );
+        // Every answer names the fleet it is about, by both handles that service knows it by.
+        assert_eq!(
+            (
+                answered["FleetId"].as_str(),
+                answered["FleetArn"].as_str(),
+            ),
+            (
+                Some(fleet_id.as_str()),
+                Some(gamelift_arn(&format!("fleet/{fleet_id}")).as_str()),
+            ),
+            "case {label:?}: the answer must name the fleet it is about, got {answered}"
+        );
+        // No page is handed out, so no token is: `Limit`'s own doc is "this limit is not
+        // currently enforced".
+        assert!(
+            answered["NextToken"].is_null(),
+            "case {label:?}: expected no pagination token, got {answered}"
+        );
+    }
+
+    // A fleet this service does not hold is the modelled `NotFoundException` rather than an
+    // empty page: the caller named a resource that is not there.
+    let absent = "fleet-00000000-0000-4000-8000-000000000000";
+    let (status, answered) = gamelift
+        .call(
+            "DescribeFleetLocationAttributes",
+            &json!({"FleetId": absent}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        (400, "NotFoundException"),
+        "a fleet nothing created must be refused NotFoundException, got {status} {answered}"
+    );
+    assert_eq!(
+        error_message(&answered),
+        format!("Cannot find fleet with ID {absent}"),
+        "the refusal must name the identifier the caller supplied, got {answered}"
+    );
+
+    // And a token this service never minted is refused as the request fault it is, in the one
+    // sentence every paginated reader of this service answers that with.
+    let (status, answered) = gamelift
+        .call(
+            "DescribeFleetLocationAttributes",
+            &json!({"FleetId": &fleet_id, "NextToken": "not-a-token"}),
+        )
+        .await;
+    assert_eq!(
+        (status, error_code(&answered).as_str()),
+        (400, "InvalidRequestException"),
+        "a token this service never minted must be refused, got {status} {answered}"
+    );
+    assert_eq!(
+        error_message(&answered),
+        "NextToken is not a pagination token this service issued.",
+        "the refusal must read as every other paginated reader's does, got {answered}"
+    );
 }
