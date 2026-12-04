@@ -1209,6 +1209,18 @@ impl Provisioner {
                     .await
                     .map(Some)
             }
+            // The Amazon SageMaker AI types whose resources that service publishes no call to
+            // rewrite: a changed declaration of one of them is a REPLACEMENT except for its
+            // `Tags`, which that service changes in place through its own tagging calls
+            // ([`sagemaker_resources::update_sagemaker_resource`], with [`Self::retag`]
+            // carrying the set out).
+            Self::SageMakerModel
+            | Self::SageMakerEndpointConfig
+            | Self::SageMakerEndpoint
+            | Self::SageMakerNotebookInstance
+            | Self::SageMakerNotebookInstanceLifecycleConfig => {
+                Ok(update_sagemaker_resource(resource, declared))
+            }
             _ => Ok(None),
         }
     }
@@ -1497,6 +1509,18 @@ impl Provisioner {
             // [`rds_tags::reported_arn_member`]'s catalogue).
             owner if reported_arn_member(owner).is_some() => {
                 retag_rds_resource(ctx, region, owner, resource, declared, propagated).await
+            }
+            // Each of those SageMaker AI resources holds its tags in that service's own tag
+            // store, written by `AddTags` and `DeleteTags` over the resource's ARN: the `Tags`
+            // list of each create applies to the resource that call creates and to no resource
+            // that already exists, so this is where the set a carried-forward one is to end up
+            // carrying is reconciled ([`sagemaker_resources::retag_sagemaker_resource`]).
+            Self::SageMakerModel
+            | Self::SageMakerEndpointConfig
+            | Self::SageMakerEndpoint
+            | Self::SageMakerNotebookInstance
+            | Self::SageMakerNotebookInstanceLifecycleConfig => {
+                retag_sagemaker_resource(ctx, region, resource, declared, propagated).await
             }
             // Every other type's re-tagging is its own entry here, for the same reason its
             // create, update and delete are: the tag set is the same for every type, but the

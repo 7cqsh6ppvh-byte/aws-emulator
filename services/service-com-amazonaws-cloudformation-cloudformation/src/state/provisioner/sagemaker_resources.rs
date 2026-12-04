@@ -11,24 +11,40 @@
 //!
 //! ## Why these resources are really created
 //!
-//! Each of the three is addressed by its NAME in every SageMaker call that reaches it:
+//! Each of them is addressed by its NAME in every SageMaker call that reaches it:
 //! `DescribeModel`/`DeleteModel` take a `ModelName`,
 //! `DescribeNotebookInstance`/`StopNotebookInstance`/`CreatePresignedNotebookInstanceUrl`
 //! take a `NotebookInstanceName`, and a notebook instance's own `LifecycleConfigName` names
 //! a configuration that service has to HOLD. None of those operations models a not-found
 //! error: SageMaker validates the name and answers `ValidationException` for one it holds
 //! nothing under. So a stack that reported one of these resources created while nothing
-//! created it publishes — through `Ref`, through an output, through another resource's
+//! created it publishes — through `Fn::GetAtt`, through an output, through another resource's
 //! property — a name every SageMaker call refuses, and the first call a client makes with
 //! the deployed stack fails for a reason the stack never reported. Creating each resource in
 //! the service that owns it is what makes the name the stack publishes one that service
 //! answers for.
 //!
+//! ## What each resource's IDENTITY is
+//!
+//! The identifier CloudFormation TRACKS one of these resources by — its physical resource id,
+//! which is what its `Ref` returns — is the resource's ARN, not that name: each of the five
+//! types publishes "Ref returns the Amazon Resource Name (ARN)" of the resource
+//! (`arn:aws:sagemaker:<region>:<account>:model/<name>` and the `endpoint-config/`,
+//! `endpoint/`, `notebook-instance/` and `notebook-instance-lifecycle-config/` forms beside
+//! it) and ONE `Fn::GetAtt` attribute carrying the NAME (`ModelName`, `EndpointConfigName`,
+//! `EndpointName`, `NotebookInstanceName`, `NotebookInstanceLifecycleConfigName`). So the ARN
+//! is what a `Ref` feeds an IAM policy resource, a tagging call or any cross-service
+//! reference, while the name is what the attribute publishes for the properties SageMaker's
+//! own calls take. The identity is computed before the create
+//! ([`crate::state::template::return_values`]) and is the ARN that service answers the create
+//! with ([`created_identity`]); the name these arms address a resource by is read back out of
+//! it ([`addressed_name`]).
+//!
 //! ## What the declarations are
 //!
-//! Every property these three types publish is a member of the owning create under the SAME
+//! Every property these types publish is a member of the owning create under the SAME
 //! name, so the resolved property document IS the request with the one member CloudFormation
-//! decides — the resource's name, which is its physical id — set on the way out. Source: AWS's
+//! decides — the resource's name — set on the way out. Source: AWS's
 //! CloudFormation resource reference for each type, read against that create's own member list
 //! (`smithy_query(query="operation",operation="CreateModel,CreateNotebookInstance,\
 //! CreateNotebookInstanceLifecycleConfig")` on SageMaker's model). The catalogues below name
@@ -40,7 +56,7 @@
 //! parameter reference resolves to while the model types them otherwise: `VolumeSizeInGB` is
 //! an integer ([`declared_number`]) and `EnableNetworkIsolation` a boolean, read by the one
 //! reading this crate gives a template boolean ([`declared_flag`]). `Tags` is the third: each
-//! of the three creates takes a `Tags` list, so every one of these resources carries the tags
+//! of these creates takes a `Tags` list, so every one of these resources carries the tags
 //! CloudFormation gives it beside the declared ones ([`tags_of`]), as the `[{Key, Value}]`
 //! list SageMaker's own `Tag` shape spells.
 //!
@@ -84,6 +100,96 @@ pub(crate) const SAGEMAKER_ENDPOINT: &str = "AWS::SageMaker::Endpoint";
 /// scripts a notebook instance's `LifecycleConfigName` names.
 pub(crate) const SAGEMAKER_NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG: &str =
     "AWS::SageMaker::NotebookInstanceLifecycleConfig";
+
+/// The ARN namespace Amazon SageMaker AI's own ARNs carry: that model's
+/// `awsService.arnNamespace` (`smithy_query(query="service_info")` reports `sagemaker`), which
+/// is what the identity of each of these resources is built on.
+pub(crate) const SAGEMAKER_ARN_NAMESPACE: &str = "sagemaker";
+
+/// The resource segment each of these types' ARN carries before the resource's own name:
+/// `arn:aws:sagemaker:<region>:<account>:<segment><name>`.
+///
+/// Source: the ARN shape SageMaker's own model types each identifier with —
+/// `smithy_query(query="shape",shape="ModelArn,EndpointConfigArn,EndpointArn")` gives the
+/// patterns `…:model/`, `…:endpoint-config/` and `…:endpoint/` — and, for the two notebook
+/// kinds, whose ARN shapes carry no pattern, the
+/// `arn:aws:sagemaker:<region>:<account>:notebook-instance/<name>` form that service's API
+/// reference publishes for them. Each is the segment the owning service mints the resource's
+/// ARN under, so the identity this crate computes for a resource is the one SageMaker answers
+/// for it.
+pub(crate) const MODEL_ARN_SEGMENT: &str = "model/";
+/// See [`MODEL_ARN_SEGMENT`].
+pub(crate) const ENDPOINT_CONFIG_ARN_SEGMENT: &str = "endpoint-config/";
+/// See [`MODEL_ARN_SEGMENT`].
+pub(crate) const ENDPOINT_ARN_SEGMENT: &str = "endpoint/";
+/// See [`MODEL_ARN_SEGMENT`].
+pub(crate) const NOTEBOOK_INSTANCE_ARN_SEGMENT: &str = "notebook-instance/";
+/// See [`MODEL_ARN_SEGMENT`].
+pub(crate) const NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_ARN_SEGMENT: &str =
+    "notebook-instance-lifecycle-config/";
+
+/// The ARN of the SageMaker resource `name` of the kind `segment` names, in `region` and under
+/// the one account id this emulator mints — the identity each of these types' `Ref` returns.
+///
+/// The ONE place that ARN is built, read both by the return-value catalogue that computes a
+/// resource's identity before its create
+/// ([`crate::state::template::return_values`]) and by the arms below, so the identifier a
+/// stack publishes and the one its calls are made about cannot drift apart.
+pub(crate) fn sagemaker_resource_arn(region: &str, segment: &str, name: &str) -> String {
+    ::emulator_server::emulator_arn(
+        SAGEMAKER_ARN_NAMESPACE,
+        region,
+        &format!("{segment}{name}"),
+    )
+}
+
+/// The NAME the SageMaker resource `physical_resource_id` is addressed by: the segment its own
+/// ARN carries past `<kind>/`.
+///
+/// The read side of [`sagemaker_resource_arn`], and the ONE place these arms turn a resource's
+/// identity back into the name SageMaker's own calls take — `DescribeModel` and `DeleteModel`
+/// take a `ModelName`, `DescribeEndpoint` an `EndpointName`,
+/// `DescribeNotebookInstance`/`StopNotebookInstance` a `NotebookInstanceName` — so no two arms
+/// can read one differently.
+///
+/// An identifier that is NOT such an ARN names itself: a record whose identity the stack holds
+/// in another form is still asked about under the name it carries, so what the stack reports is
+/// SageMaker's own answer about that name rather than an empty request built here.
+fn addressed_name(physical_resource_id: &str, segment: &str) -> String {
+    arn_resource(physical_resource_id)
+        .and_then(|resource| resource.strip_prefix(segment))
+        .filter(|name| !name.is_empty() && !name.contains('/'))
+        .unwrap_or(physical_resource_id)
+        .to_string()
+}
+
+/// What a create answered, as the resource's IDENTITY: the ARN SageMaker minted for it.
+///
+/// That ARN is this type's physical resource id — "Ref returns the Amazon Resource Name (ARN)"
+/// for each of these types — and so also the ARN the uniform convention reports for the
+/// resource ([`crate::state::template::arn_attributes`]). `member` is the ARN member of that
+/// create's own output (`CreateModel$ModelArn`, `CreateEndpointConfig$EndpointConfigArn`,
+/// `CreateEndpoint$EndpointArn`, `CreateNotebookInstance$NotebookInstanceArn`,
+/// `CreateNotebookInstanceLifecycleConfig$NotebookInstanceLifecycleConfigArn`).
+///
+/// A create that answered none leaves the record on the identity the naming rules computed,
+/// which is the same ARN: both are built from the one account id this emulator mints and the
+/// name the resource was created under.
+fn created_identity(resource: &StoredResource, answered: &Value, member: &str) -> Created {
+    let Some(arn) = answered
+        .get(member)
+        .and_then(Value::as_str)
+        .filter(|arn| !arn.is_empty())
+    else {
+        return Created::attributes(BTreeMap::new());
+    };
+    Created {
+        physical_resource_id: Some(arn.to_string()),
+        attributes: crate::state::template::arn_attributes(&resource.resource_type, arn)
+            .into_iter()
+            .collect(),
+    }
+}
 
 /// Every property `AWS::SageMaker::Model` publishes, each a `CreateModel` member of the same
 /// name (its containers, the role the model's containers run as, how the inference pipeline
@@ -223,13 +329,111 @@ async fn call_sagemaker(
     .await
 }
 
+/// The member every tag operation of that service addresses a resource by: its ARN, which is
+/// one of these resources' physical id (`AddTags`, `ListTags` and `DeleteTags` each take a
+/// `ResourceArn`).
+const RESOURCE_ARN: &str = "ResourceArn";
+
+/// The member `DeleteTags` takes the keys to drop as.
+const TAG_KEYS: &str = "TagKeys";
+
+/// Apply a CHANGED declaration of one of these types to the resource the stack already has.
+///
+/// SageMaker publishes no call that rewrites a model, an endpoint configuration or a notebook
+/// instance lifecycle configuration that exists (`smithy_query(query="list_operations")` on its
+/// model lists no `UpdateModel` and no `UpdateEndpointConfig`), so a declaration restating one
+/// of those properties asks for a DIFFERENT resource and REPLACES it
+/// ([`crate::state::template::replacement_properties`]) rather than reaching here. A changed
+/// `Tags` list is the one change that is applied in place, and it is applied through that
+/// service's own `AddTags`/`DeleteTags` over the resource's ARN
+/// ([`retag_sagemaker_resource`], which every carried-forward resource goes through) — so the
+/// resource keeps its ARN, its name and everything its create made it with, which is what the
+/// tags being the resource's METADATA rather than part of it means.
+///
+/// `Ok(None)` is a change no call of that service makes to the resource that exists, which the
+/// deployment then reports as NOT APPLIED rather than as a success that dropped the caller's
+/// change.
+pub(super) fn update_sagemaker_resource(
+    resource: &StoredResource,
+    declared: &Value,
+) -> Option<Created> {
+    changed_properties(&resource.properties, declared)
+        .iter()
+        .all(|property| property == TAGS)
+        .then(Created::default)
+}
+
+/// Bring the tags of one of these resources to the ones this deployment gives it, through
+/// SageMaker's own `AddTags` and `DeleteTags`.
+///
+/// Each create's `Tags` list applies to the resource that call creates and to no resource that
+/// already exists, so this is the one place the set a carried-forward resource must end up
+/// carrying is reconciled — for a deployment that changed the resource's own `Tags`
+/// ([`update_sagemaker_resource`]) as much as for one that changed only the stack's. The set is
+/// the declaration's own `Tags` beside the ones CloudFormation propagates ([`tags_of`]), the
+/// same set the create applied, so a key outside it is one this deployment no longer gives the
+/// resource and is dropped, and one in it with another value is re-valued. Where the two
+/// already agree nothing is called at all, which is what makes this safe to ask on every
+/// deployment.
+///
+/// Every one of those calls addresses the resource by its ARN, which is this resource's
+/// physical id, so no read is needed to find it; a record carrying no identity is a resource
+/// whose create never answered one. `ListTags` answers at most 50 tags and 50 is also the most
+/// one resource carries (`TagList` is `@length(max: 50)`), so one read is the whole set. A
+/// resource SageMaker no longer holds has no tags to reconcile, which is the
+/// `ValidationException` every tag operation states an ARN it holds nothing under with.
+///
+/// A key in AWS's own reserved namespace is never WRITTEN here: `AddTags` refuses one, that
+/// being this service's rule for a caller's request, while the records CloudFormation keeps
+/// about the resource travel on the create's own `Tags` list — so they are already on the
+/// resource and in the set, which leaves them out of both halves of the reconciliation.
+pub(super) async fn retag_sagemaker_resource(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    resource: &StoredResource,
+    declared: &Value,
+    propagated: &[(String, String)],
+) -> Result<(), Refusal> {
+    let arn = resource.physical_resource_id.clone();
+    if arn.is_empty() {
+        return Ok(());
+    }
+    let addressed = serde_json::json!({ RESOURCE_ARN: arn });
+    let listed = match call_sagemaker(ctx, region, "ListTags", &addressed).await {
+        Ok(listed) => listed,
+        Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => return Ok(()),
+        Err(refusal) => return Err(refusal),
+    };
+    // That read answers the `[{Key, Value}]` list a declaration's own `Tags` property is
+    // spelled as, so it is read by the ONE reader of that shape this crate has.
+    let held = declared_tags(&listed);
+    let (mut added, removed) = tag_delta(&held, &tags_of(declared, propagated));
+    added.retain(|(key, _)| !is_reserved_tag_key(key));
+    if !added.is_empty() {
+        let request = serde_json::json!({
+            RESOURCE_ARN: arn,
+            TAGS: tags_as_list(&added, UPPER_CASED_TAG),
+        });
+        call_sagemaker(ctx, region, "AddTags", &request).await?;
+    }
+    if !removed.is_empty() {
+        let request = serde_json::json!({
+            RESOURCE_ARN: arn,
+            TAG_KEYS: tag_keys_as_list(&removed),
+        });
+        call_sagemaker(ctx, region, "DeleteTags", &request).await?;
+    }
+    Ok(())
+}
+
 /// Create the model an `AWS::SageMaker::Model` declares, so a client that deployed the stack
 /// and calls `DescribeModel` with the name the stack published reads the model back — and so
 /// every endpoint configuration that names it addresses a model that exists.
 ///
 /// The declared properties ARE `CreateModel`'s own members ([`MODEL_PROPERTIES`]), with the
-/// model's NAME — this resource's physical id — set on the way out and the tag list carrying
-/// the tags CloudFormation gives the resource beside the declared ones.
+/// model's NAME — the name inside this resource's identity ([`addressed_name`]) — set on the
+/// way out and the tag list carrying the tags CloudFormation gives the resource beside the
+/// declared ones.
 pub(super) async fn create_sagemaker_model(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -240,7 +444,10 @@ pub(super) async fn create_sagemaker_model(
     let mut request = declared_document(resource);
     request.insert(
         MODEL_NAME.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(addressed_name(
+            &resource.physical_resource_id,
+            MODEL_ARN_SEGMENT,
+        )),
     );
     // "If True, no inbound or outbound network calls can be made to or from the model
     // container": the member is a boolean, so a declaration spelling it as text is sent as
@@ -255,11 +462,11 @@ pub(super) async fn create_sagemaker_model(
         );
     }
     tagged(&mut request, &resource.properties, propagated);
-    call_sagemaker(ctx, region, "CreateModel", &Value::Object(request)).await?;
-    // The model's own name is what `Ref` and `Fn::GetAtt ModelName` report, and the naming
-    // rules already computed it: the create answers the ARN SageMaker built around that name,
-    // which this type publishes no return value for.
-    Ok(Created::attributes(BTreeMap::new()))
+    let answered = call_sagemaker(ctx, region, "CreateModel", &Value::Object(request)).await?;
+    // The model's own name is what `Fn::GetAtt ModelName` reports, and the naming rules already
+    // computed it; what this type's `Ref` returns is the model ARN, which is the ARN SageMaker
+    // answered the create with ([`created_identity`]).
+    Ok(created_identity(resource, &answered, "ModelArn"))
 }
 
 /// Delete the model a stack created.
@@ -273,7 +480,8 @@ pub(super) async fn delete_sagemaker_model(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    let request = serde_json::json!({ MODEL_NAME: physical_resource_id });
+    let request =
+        serde_json::json!({ MODEL_NAME: addressed_name(physical_resource_id, MODEL_ARN_SEGMENT) });
     let refusal = match call_sagemaker(ctx, region, "DeleteModel", &request).await {
         Ok(_) => return Ok(()),
         Err(refusal) => refusal,
@@ -296,7 +504,8 @@ pub(super) async fn describe_sagemaker_model(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request = serde_json::json!({ MODEL_NAME: physical_resource_id });
+    let request =
+        serde_json::json!({ MODEL_NAME: addressed_name(physical_resource_id, MODEL_ARN_SEGMENT) });
     let described = match call_sagemaker(ctx, region, "DescribeModel", &request).await {
         Ok(described) => described,
         Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => return Ok(None),
@@ -321,9 +530,9 @@ pub(super) async fn describe_sagemaker_model(
 /// the variants it declares are the variants that endpoint deploys.
 ///
 /// The declared properties ARE `CreateEndpointConfig`'s own members
-/// ([`ENDPOINT_CONFIG_PROPERTIES`]), with the configuration's NAME — this resource's physical
-/// id — set on the way out and the tag list carrying the tags CloudFormation gives the
-/// resource beside the declared ones.
+/// ([`ENDPOINT_CONFIG_PROPERTIES`]), with the configuration's NAME — the name inside this
+/// resource's identity ([`addressed_name`]) — set on the way out and the tag list carrying the
+/// tags CloudFormation gives the resource beside the declared ones.
 pub(super) async fn create_sagemaker_endpoint_config(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -334,7 +543,10 @@ pub(super) async fn create_sagemaker_endpoint_config(
     let mut request = declared_document(resource);
     request.insert(
         ENDPOINT_CONFIG_NAME.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(addressed_name(
+            &resource.physical_resource_id,
+            ENDPOINT_CONFIG_ARN_SEGMENT,
+        )),
     );
     // "Sets whether all model containers deployed to the endpoint are isolated": the member is
     // a boolean, so a declaration spelling it as text is sent as the boolean it spells, read
@@ -345,10 +557,16 @@ pub(super) async fn create_sagemaker_endpoint_config(
         request.insert("EnableNetworkIsolation".to_string(), Value::Bool(isolated));
     }
     tagged(&mut request, &resource.properties, propagated);
-    call_sagemaker(ctx, region, "CreateEndpointConfig", &Value::Object(request)).await?;
-    // The configuration's own name is what `Ref` and `Fn::GetAtt EndpointConfigName` report,
-    // and the naming rules already computed it.
-    Ok(Created::attributes(BTreeMap::new()))
+    let answered =
+        call_sagemaker(ctx, region, "CreateEndpointConfig", &Value::Object(request)).await?;
+    // The configuration's own name is what `Fn::GetAtt EndpointConfigName` reports, and the
+    // naming rules already computed it; what this type's `Ref` returns is the configuration's
+    // ARN, which is the ARN SageMaker answered the create with ([`created_identity`]).
+    Ok(created_identity(
+        resource,
+        &answered,
+        "EndpointConfigArn",
+    ))
 }
 
 /// Delete the endpoint configuration a stack created, on the same terms the model's delete is
@@ -359,7 +577,9 @@ pub(super) async fn delete_sagemaker_endpoint_config(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    let request = serde_json::json!({ ENDPOINT_CONFIG_NAME: physical_resource_id });
+    let request = serde_json::json!({
+        ENDPOINT_CONFIG_NAME: addressed_name(physical_resource_id, ENDPOINT_CONFIG_ARN_SEGMENT)
+    });
     let refusal = match call_sagemaker(ctx, region, "DeleteEndpointConfig", &request).await {
         Ok(_) => return Ok(()),
         Err(refusal) => refusal,
@@ -380,7 +600,9 @@ pub(super) async fn describe_sagemaker_endpoint_config(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request = serde_json::json!({ ENDPOINT_CONFIG_NAME: physical_resource_id });
+    let request = serde_json::json!({
+        ENDPOINT_CONFIG_NAME: addressed_name(physical_resource_id, ENDPOINT_CONFIG_ARN_SEGMENT)
+    });
     let described = match call_sagemaker(ctx, region, "DescribeEndpointConfig", &request).await {
         Ok(described) => described,
         Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => return Ok(None),
@@ -410,8 +632,9 @@ pub(super) async fn describe_sagemaker_endpoint_config(
 /// reported deployed.
 ///
 /// The declared properties ARE `CreateEndpoint`'s own members ([`ENDPOINT_PROPERTIES`]), with
-/// the endpoint's NAME — this resource's physical id — set on the way out and the tag list
-/// carrying the tags CloudFormation gives the resource beside the declared ones.
+/// the endpoint's NAME — the name inside this resource's identity ([`addressed_name`]) — set on
+/// the way out and the tag list carrying the tags CloudFormation gives the resource beside the
+/// declared ones.
 pub(super) async fn create_sagemaker_endpoint(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -422,14 +645,17 @@ pub(super) async fn create_sagemaker_endpoint(
     let mut request = declared_document(resource);
     request.insert(
         ENDPOINT_NAME.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(addressed_name(
+            &resource.physical_resource_id,
+            ENDPOINT_ARN_SEGMENT,
+        )),
     );
     tagged(&mut request, &resource.properties, propagated);
-    call_sagemaker(ctx, region, "CreateEndpoint", &Value::Object(request)).await?;
-    // The endpoint's own name is what `Ref` and `Fn::GetAtt EndpointName` report, and the
-    // naming rules already computed it; the create answers the ARN SageMaker built around
-    // that name, which this type publishes no return value for.
-    Ok(Created::attributes(BTreeMap::new()))
+    let answered = call_sagemaker(ctx, region, "CreateEndpoint", &Value::Object(request)).await?;
+    // The endpoint's own name is what `Fn::GetAtt EndpointName` reports, and the naming rules
+    // already computed it; what this type's `Ref` returns is the endpoint's ARN, which is the
+    // ARN SageMaker answered the create with ([`created_identity`]).
+    Ok(created_identity(resource, &answered, "EndpointArn"))
 }
 
 /// Whether SageMaker reports the created endpoint ready for a client to use.
@@ -446,9 +672,10 @@ pub(super) async fn sagemaker_endpoint_readiness(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Readiness, Refusal> {
-    let Some(described) = read_endpoint(ctx, region, physical_resource_id).await? else {
+    let endpoint = addressed_name(physical_resource_id, ENDPOINT_ARN_SEGMENT);
+    let Some(described) = read_endpoint(ctx, region, &endpoint).await? else {
         return Ok(Readiness::Failed(format!(
-            "Amazon SageMaker holds no endpoint {physical_resource_id}"
+            "Amazon SageMaker holds no endpoint {endpoint}"
         )));
     };
     let status = described
@@ -468,17 +695,14 @@ pub(super) async fn sagemaker_endpoint_readiness(
             // service reported no reason.
             let reason = described.get("FailureReason").and_then(Value::as_str);
             Ok(Readiness::Failed(match reason {
-                Some(reason) => format!(
-                    "Amazon SageMaker reports endpoint {physical_resource_id} as {other}: \
-                     {reason}"
-                ),
-                None => {
-                    format!("Amazon SageMaker reports endpoint {physical_resource_id} as {other}")
+                Some(reason) => {
+                    format!("Amazon SageMaker reports endpoint {endpoint} as {other}: {reason}")
                 }
+                None => format!("Amazon SageMaker reports endpoint {endpoint} as {other}"),
             }))
         }
         None => Ok(Readiness::Failed(format!(
-            "Amazon SageMaker reports no status for endpoint {physical_resource_id}"
+            "Amazon SageMaker reports no status for endpoint {endpoint}"
         ))),
     }
 }
@@ -490,12 +714,13 @@ pub(super) async fn delete_sagemaker_endpoint(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    let request = serde_json::json!({ ENDPOINT_NAME: physical_resource_id });
+    let endpoint = addressed_name(physical_resource_id, ENDPOINT_ARN_SEGMENT);
+    let request = serde_json::json!({ ENDPOINT_NAME: endpoint });
     let refusal = match call_sagemaker(ctx, region, "DeleteEndpoint", &request).await {
         Ok(_) => return Ok(()),
         Err(refusal) => refusal,
     };
-    if read_endpoint(ctx, region, physical_resource_id).await?.is_none() {
+    if read_endpoint(ctx, region, &endpoint).await?.is_none() {
         return Ok(());
     }
     Err(refusal)
@@ -513,7 +738,8 @@ pub(super) async fn sagemaker_endpoint_removal(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Removal, Refusal> {
-    let Some(described) = read_endpoint(ctx, region, physical_resource_id).await? else {
+    let endpoint = addressed_name(physical_resource_id, ENDPOINT_ARN_SEGMENT);
+    let Some(described) = read_endpoint(ctx, region, &endpoint).await? else {
         return Ok(Removal::Gone);
     };
     Ok(Removal::Pending(
@@ -534,7 +760,8 @@ pub(super) async fn describe_sagemaker_endpoint(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let Some(described) = read_endpoint(ctx, region, physical_resource_id).await? else {
+    let endpoint = addressed_name(physical_resource_id, ENDPOINT_ARN_SEGMENT);
+    let Some(described) = read_endpoint(ctx, region, &endpoint).await? else {
         return Ok(None);
     };
     Ok(Some(reported_properties(
@@ -546,20 +773,22 @@ pub(super) async fn describe_sagemaker_endpoint(
     )))
 }
 
-/// What SageMaker reports about the endpoint `physical_resource_id`, or `None` for an endpoint
-/// it holds none of.
+/// What SageMaker reports about the endpoint named `endpoint`, or `None` for an endpoint it
+/// holds none of.
 ///
 /// The ONE read behind [`sagemaker_endpoint_readiness`], [`delete_sagemaker_endpoint`],
 /// [`sagemaker_endpoint_removal`] and [`describe_sagemaker_endpoint`], so all four ask that
-/// service the same question and read its answer the same way. `DescribeEndpoint` models no
-/// not-found error, so absence is its `ValidationException` — judged on the CODE, never on the
-/// message, which carries the request's own name.
+/// service the same question and read its answer the same way. `DescribeEndpoint` takes the
+/// endpoint's NAME, which each caller reads out of the resource's identity
+/// ([`addressed_name`]). It models no not-found error, so absence is its
+/// `ValidationException` — judged on the CODE, never on the message, which carries the
+/// request's own name.
 async fn read_endpoint(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    endpoint: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request = serde_json::json!({ ENDPOINT_NAME: physical_resource_id });
+    let request = serde_json::json!({ ENDPOINT_NAME: endpoint });
     match call_sagemaker(ctx, region, "DescribeEndpoint", &request).await {
         Ok(described) => Ok(Some(described)),
         Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => Ok(None),
@@ -591,9 +820,10 @@ const ENDPOINT_STATUS_DELETING: &str = "Deleting";
 /// instead of being reported deployed.
 ///
 /// The declared properties ARE `CreateNotebookInstance`'s own members
-/// ([`NOTEBOOK_INSTANCE_PROPERTIES`]), with the instance's NAME — this resource's physical id
-/// — set on the way out, the volume size sent as the integer the member models, and the tag
-/// list carrying the tags CloudFormation gives the resource beside the declared ones.
+/// ([`NOTEBOOK_INSTANCE_PROPERTIES`]), with the instance's NAME — the name inside this
+/// resource's identity ([`addressed_name`]) — set on the way out, the volume size sent as the
+/// integer the member models, and the tag list carrying the tags CloudFormation gives the
+/// resource beside the declared ones.
 pub(super) async fn create_sagemaker_notebook_instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -604,7 +834,10 @@ pub(super) async fn create_sagemaker_notebook_instance(
     let mut request = declared_document(resource);
     request.insert(
         NOTEBOOK_INSTANCE_NAME.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(addressed_name(
+            &resource.physical_resource_id,
+            NOTEBOOK_INSTANCE_ARN_SEGMENT,
+        )),
     );
     // "The size, in GB, of the ML storage volume to attach to the notebook instance" is an
     // integer member (`NotebookInstanceVolumeSizeInGB`, range 5..16384), so a declaration
@@ -615,17 +848,21 @@ pub(super) async fn create_sagemaker_notebook_instance(
         request.insert("VolumeSizeInGB".to_string(), volume);
     }
     tagged(&mut request, &resource.properties, propagated);
-    call_sagemaker(
+    let answered = call_sagemaker(
         ctx,
         region,
         "CreateNotebookInstance",
         &Value::Object(request),
     )
     .await?;
-    // The instance's own name is what `Ref` and `Fn::GetAtt NotebookInstanceName` report, and
-    // the naming rules already computed it: the create answers the ARN SageMaker built around
-    // that name, which this type publishes no return value for.
-    Ok(Created::attributes(BTreeMap::new()))
+    // The instance's own name is what `Fn::GetAtt NotebookInstanceName` reports, and the naming
+    // rules already computed it; what this type's `Ref` returns is the instance's ARN, which is
+    // the ARN SageMaker answered the create with ([`created_identity`]).
+    Ok(created_identity(
+        resource,
+        &answered,
+        "NotebookInstanceArn",
+    ))
 }
 
 /// Whether SageMaker reports the created notebook instance ready for a client to use.
@@ -643,9 +880,10 @@ pub(super) async fn notebook_instance_readiness(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Readiness, Refusal> {
-    let Some(described) = read_notebook_instance(ctx, region, physical_resource_id).await? else {
+    let instance = addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_ARN_SEGMENT);
+    let Some(described) = read_notebook_instance(ctx, region, &instance).await? else {
         return Ok(Readiness::Failed(format!(
-            "Amazon SageMaker holds no notebook instance {physical_resource_id}"
+            "Amazon SageMaker holds no notebook instance {instance}"
         )));
     };
     let status = notebook_instance_status(&described);
@@ -661,17 +899,15 @@ pub(super) async fn notebook_instance_readiness(
             let reason = described.get("FailureReason").and_then(Value::as_str);
             Ok(Readiness::Failed(match reason {
                 Some(reason) => format!(
-                    "Amazon SageMaker reports notebook instance {physical_resource_id} as \
-                     {other}: {reason}"
+                    "Amazon SageMaker reports notebook instance {instance} as {other}: {reason}"
                 ),
-                None => format!(
-                    "Amazon SageMaker reports notebook instance {physical_resource_id} as \
-                     {other}"
-                ),
+                None => {
+                    format!("Amazon SageMaker reports notebook instance {instance} as {other}")
+                }
             }))
         }
         None => Ok(Readiness::Failed(format!(
-            "Amazon SageMaker reports no status for notebook instance {physical_resource_id}"
+            "Amazon SageMaker reports no status for notebook instance {instance}"
         ))),
     }
 }
@@ -689,15 +925,16 @@ pub(super) async fn delete_sagemaker_notebook_instance(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    let Some(described) = read_notebook_instance(ctx, region, physical_resource_id).await? else {
+    let instance = addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_ARN_SEGMENT);
+    let Some(described) = read_notebook_instance(ctx, region, &instance).await? else {
         return Ok(());
     };
     match notebook_instance_status(&described).as_deref() {
         Some(NOTEBOOK_INSTANCE_IN_SERVICE | NOTEBOOK_INSTANCE_PENDING) => {
-            stop_notebook_instance(ctx, region, physical_resource_id).await
+            stop_notebook_instance(ctx, region, &instance).await
         }
         Some(NOTEBOOK_INSTANCE_STOPPED | NOTEBOOK_INSTANCE_FAILED) => {
-            remove_notebook_instance(ctx, region, physical_resource_id).await
+            remove_notebook_instance(ctx, region, &instance).await
         }
         // A stop is already in flight (or SageMaker is already removing the instance):
         // nothing more is asked of that service, and the removal below finishes it.
@@ -717,14 +954,15 @@ pub(super) async fn notebook_instance_removal(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Removal, Refusal> {
-    let Some(described) = read_notebook_instance(ctx, region, physical_resource_id).await? else {
+    let instance = addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_ARN_SEGMENT);
+    let Some(described) = read_notebook_instance(ctx, region, &instance).await? else {
         return Ok(Removal::Gone);
     };
     match notebook_instance_status(&described) {
         Some(status)
             if status == NOTEBOOK_INSTANCE_STOPPED || status == NOTEBOOK_INSTANCE_FAILED =>
         {
-            remove_notebook_instance(ctx, region, physical_resource_id).await?;
+            remove_notebook_instance(ctx, region, &instance).await?;
             Ok(Removal::Gone)
         }
         Some(status) => Ok(Removal::Pending(status)),
@@ -743,7 +981,8 @@ pub(super) async fn describe_sagemaker_notebook_instance(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let Some(described) = read_notebook_instance(ctx, region, physical_resource_id).await? else {
+    let instance = addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_ARN_SEGMENT);
+    let Some(described) = read_notebook_instance(ctx, region, &instance).await? else {
         return Ok(None);
     };
     Ok(Some(reported_properties(
@@ -774,8 +1013,8 @@ pub(super) async fn describe_sagemaker_notebook_instance(
 /// SageMaker holds — and so the hooks it declares really run on that instance.
 ///
 /// The declared properties ARE `CreateNotebookInstanceLifecycleConfig`'s own members
-/// ([`NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_PROPERTIES`]), with the configuration's NAME — this
-/// resource's physical id — set on the way out.
+/// ([`NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_PROPERTIES`]), with the configuration's NAME — the
+/// name inside this resource's identity ([`addressed_name`]) — set on the way out.
 pub(super) async fn create_sagemaker_notebook_instance_lifecycle_config(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
@@ -790,17 +1029,28 @@ pub(super) async fn create_sagemaker_notebook_instance_lifecycle_config(
     let mut request = declared_document(resource);
     request.insert(
         NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_NAME.to_string(),
-        Value::String(resource.physical_resource_id.clone()),
+        Value::String(addressed_name(
+            &resource.physical_resource_id,
+            NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_ARN_SEGMENT,
+        )),
     );
     tagged(&mut request, &resource.properties, propagated);
-    call_sagemaker(
+    let answered = call_sagemaker(
         ctx,
         region,
         "CreateNotebookInstanceLifecycleConfig",
         &Value::Object(request),
     )
     .await?;
-    Ok(Created::attributes(BTreeMap::new()))
+    // The configuration's own name is what `Fn::GetAtt NotebookInstanceLifecycleConfigName`
+    // reports and what a notebook instance's `LifecycleConfigName` names; what this type's
+    // `Ref` returns is the configuration's ARN, which is the ARN SageMaker answered the create
+    // with ([`created_identity`]).
+    Ok(created_identity(
+        resource,
+        &answered,
+        "NotebookInstanceLifecycleConfigArn",
+    ))
 }
 
 /// Delete the lifecycle configuration a stack created. Decided the way the model's deletion
@@ -811,8 +1061,10 @@ pub(super) async fn delete_sagemaker_notebook_instance_lifecycle_config(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
-    let request =
-        serde_json::json!({ NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_NAME: physical_resource_id });
+    let request = serde_json::json!({
+        NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_NAME:
+            addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_ARN_SEGMENT)
+    });
     let refusal = match call_sagemaker(
         ctx,
         region,
@@ -847,8 +1099,10 @@ pub(super) async fn describe_sagemaker_notebook_instance_lifecycle_config(
     region: &str,
     physical_resource_id: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request =
-        serde_json::json!({ NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_NAME: physical_resource_id });
+    let request = serde_json::json!({
+        NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_NAME:
+            addressed_name(physical_resource_id, NOTEBOOK_INSTANCE_LIFECYCLE_CONFIG_ARN_SEGMENT)
+    });
     let described = match call_sagemaker(
         ctx,
         region,
@@ -874,21 +1128,22 @@ pub(super) async fn describe_sagemaker_notebook_instance_lifecycle_config(
     )))
 }
 
-/// What SageMaker reports about the notebook instance `physical_resource_id`, or `None` for an
+/// What SageMaker reports about the notebook instance named `instance`, or `None` for an
 /// instance it holds none of.
 ///
 /// The ONE read behind [`notebook_instance_readiness`],
 /// [`delete_sagemaker_notebook_instance`], [`notebook_instance_removal`] and
 /// [`describe_sagemaker_notebook_instance`], so all four ask that service the same question
-/// and read its answer the same way. `DescribeNotebookInstance` models no not-found error, so
-/// absence is its `ValidationException` — judged on the CODE, never on the message, which
-/// carries the request's own name.
+/// and read its answer the same way. `DescribeNotebookInstance` takes the instance's NAME,
+/// which each caller reads out of the resource's identity ([`addressed_name`]). It models no
+/// not-found error, so absence is its `ValidationException` — judged on the CODE, never on the
+/// message, which carries the request's own name.
 async fn read_notebook_instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    instance: &str,
 ) -> Result<Option<Value>, Refusal> {
-    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: physical_resource_id });
+    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: instance });
     match call_sagemaker(ctx, region, "DescribeNotebookInstance", &request).await {
         Ok(described) => Ok(Some(described)),
         Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => Ok(None),
@@ -912,9 +1167,9 @@ fn notebook_instance_status(described: &Value) -> Option<String> {
 async fn stop_notebook_instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    instance: &str,
 ) -> Result<(), Refusal> {
-    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: physical_resource_id });
+    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: instance });
     match call_sagemaker(ctx, region, "StopNotebookInstance", &request).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == SAGEMAKER_VALIDATION_EXCEPTION => Ok(()),
@@ -928,17 +1183,14 @@ async fn stop_notebook_instance(
 async fn remove_notebook_instance(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    instance: &str,
 ) -> Result<(), Refusal> {
-    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: physical_resource_id });
+    let request = serde_json::json!({ NOTEBOOK_INSTANCE_NAME: instance });
     let refusal = match call_sagemaker(ctx, region, "DeleteNotebookInstance", &request).await {
         Ok(_) => return Ok(()),
         Err(refusal) => refusal,
     };
-    if matches!(
-        read_notebook_instance(ctx, region, physical_resource_id).await,
-        Ok(None)
-    ) {
+    if matches!(read_notebook_instance(ctx, region, instance).await, Ok(None)) {
         return Ok(());
     }
     Err(refusal)

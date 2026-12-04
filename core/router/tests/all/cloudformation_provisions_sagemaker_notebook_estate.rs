@@ -345,7 +345,9 @@ const ROWS: &[Row] = &[
                     }
                 },
                 "Outputs": {
-                    "NotebookName": { "Value": { "Ref": "Notebook" } },
+                    "NotebookName": {
+                        "Value": { "Fn::GetAtt": ["Notebook", "NotebookInstanceName"] }
+                    },
                     "HooksName": {
                         "Value": { "Fn::GetAtt": ["Hooks", "NotebookInstanceLifecycleConfigName"] }
                     },
@@ -405,7 +407,7 @@ const ROWS: &[Row] = &[
                     "NotebookName": {
                         "Value": { "Fn::GetAtt": ["Notebook", "NotebookInstanceName"] }
                     },
-                    "ModelName": { "Value": { "Ref": "Inference" } },
+                    "ModelName": { "Value": { "Fn::GetAtt": ["Inference", "ModelName"] } },
                     "RoleArn": { "Value": { "Fn::GetAtt": ["NotebookRole", "Arn"] } }
                 }
             })
@@ -449,10 +451,10 @@ const ROWS: &[Row] = &[
                 "    Properties:",
                 "      InstanceType: ml.t2.medium",
                 "      RoleArn: !GetAtt NotebookRole.Arn",
-                // The instance names the configuration by a `Ref` to it here, rather than
-                // by the attribute the row above reads: both resolve to the name SageMaker
-                // holds the configuration under.
-                "      LifecycleConfigName: !Ref Hooks",
+                // The instance names the configuration through the YAML short form of the
+                // same attribute the row above reads: a `Ref` to the configuration returns
+                // its ARN, which is no `LifecycleConfigName` SageMaker takes.
+                "      LifecycleConfigName: !GetAtt Hooks.NotebookInstanceLifecycleConfigName",
                 "  Inference:",
                 "    Type: AWS::SageMaker::Model",
                 "    Properties:",
@@ -461,7 +463,7 @@ const ROWS: &[Row] = &[
                 "        Image: 000000000000.dkr.ecr.us-west-2.amazonaws.com/inference:1",
                 "Outputs:",
                 "  NotebookName:",
-                "    Value: !Ref Notebook",
+                "    Value: !GetAtt Notebook.NotebookInstanceName",
                 "  HooksName:",
                 "    Value: !GetAtt Hooks.NotebookInstanceLifecycleConfigName",
                 "  ModelName:",
@@ -715,7 +717,9 @@ async fn a_notebook_instance_whose_role_cannot_be_assumed_fails_the_stack() {
                 }
             }
         },
-        "Outputs": { "NotebookName": { "Value": { "Ref": "Notebook" } } }
+        "Outputs": {
+            "NotebookName": { "Value": { "Fn::GetAtt": ["Notebook", "NotebookInstanceName"] } }
+        }
     });
     let (status, body) = cloudformation(
         &router,
@@ -837,7 +841,11 @@ async fn a_retained_notebook_instance_reports_its_own_assume_role_failure() {
         }
         let template = json!({
             "Resources": resources,
-            "Outputs": { "NotebookName": { "Value": { "Ref": "Notebook" } } }
+            "Outputs": {
+                "NotebookName": {
+                    "Value": { "Fn::GetAtt": ["Notebook", "NotebookInstanceName"] }
+                }
+            }
         });
         let (status, body) = cloudformation(
             &router,
@@ -939,7 +947,11 @@ async fn a_notebook_instance_sagemaker_refuses_fails_the_stack() {
                     "Properties": declared
                 }
             },
-            "Outputs": { "NotebookName": { "Value": { "Ref": "Notebook" } } }
+            "Outputs": {
+                "NotebookName": {
+                    "Value": { "Fn::GetAtt": ["Notebook", "NotebookInstanceName"] }
+                }
+            }
         });
         create_stack(&router, case, &stack_name, &template.to_string(), &[]).await;
         stack_resting_in(&router, case, &stack_name, "ROLLBACK_COMPLETE").await;

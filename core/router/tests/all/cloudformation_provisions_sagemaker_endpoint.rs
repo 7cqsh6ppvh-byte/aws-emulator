@@ -22,7 +22,7 @@
 //!
 //! The rows differ along what the rule generalises over: whether each resource's name is a
 //! literal or left for CloudFormation to generate, whether the endpoint names its
-//! configuration through a `Ref` or through the same literal, and whether the declaration
+//! configuration through `Fn::GetAtt` or through the same literal, and whether the declaration
 //! spells the configuration's boolean property as JSON's own value or as the text a parameter
 //! reference resolves to. Every expected value is computed here from what the row declares,
 //! never read back out of the answer being checked.
@@ -256,7 +256,8 @@ struct Row {
 /// The rows: one axis per thing the rule generalises over.
 const ROWS: &[Row] = &[
     Row {
-        case: "literal names, the endpoint naming its configuration by Ref, JSON's own boolean",
+        case: "literal names, the endpoint naming its configuration by that literal, JSON's own \
+               boolean",
         template: |stack| {
             json!({
                 "Resources": {
@@ -293,13 +294,13 @@ const ROWS: &[Row] = &[
                         "Type": "AWS::SageMaker::Endpoint",
                         "Properties": {
                             "EndpointName": format!("{stack}-endpoint"),
-                            "EndpointConfigName": { "Ref": "Config" }
+                            "EndpointConfigName": format!("{stack}-config")
                         }
                     }
                 },
                 "Outputs": {
-                    "ModelName": { "Value": { "Ref": "Model" } },
-                    "ConfigName": { "Value": { "Ref": "Config" } },
+                    "ModelName": { "Value": { "Fn::GetAtt": ["Model", "ModelName"] } },
+                    "ConfigName": { "Value": { "Fn::GetAtt": ["Config", "EndpointConfigName"] } },
                     "EndpointName": { "Value": { "Fn::GetAtt": ["Endpoint", "EndpointName"] } },
                     "RoleArn": { "Value": { "Fn::GetAtt": ["ModelRole", "Arn"] } }
                 }
@@ -311,7 +312,8 @@ const ROWS: &[Row] = &[
         expected_isolated: true,
     },
     Row {
-        case: "generated names, the isolation switch as the text a parameter resolves to",
+        case: "generated names, the endpoint naming its configuration by Fn::GetAtt, the \
+               isolation switch as the text a parameter resolves to",
         template: |_| {
             json!({
                 "Parameters": { "Isolated": { "Type": "String", "Default": "false" } },
@@ -335,7 +337,7 @@ const ROWS: &[Row] = &[
                             "EnableNetworkIsolation": { "Ref": "Isolated" },
                             "ProductionVariants": [{
                                 "VariantName": VARIANT,
-                                "ModelName": { "Ref": "Model" },
+                                "ModelName": { "Fn::GetAtt": ["Model", "ModelName"] },
                                 "InstanceType": "ml.c5.xlarge",
                                 "InitialInstanceCount": 1
                             }]
@@ -349,9 +351,9 @@ const ROWS: &[Row] = &[
                     }
                 },
                 "Outputs": {
-                    "ModelName": { "Value": { "Ref": "Model" } },
-                    "ConfigName": { "Value": { "Ref": "Config" } },
-                    "EndpointName": { "Value": { "Ref": "Endpoint" } },
+                    "ModelName": { "Value": { "Fn::GetAtt": ["Model", "ModelName"] } },
+                    "ConfigName": { "Value": { "Fn::GetAtt": ["Config", "EndpointConfigName"] } },
+                    "EndpointName": { "Value": { "Fn::GetAtt": ["Endpoint", "EndpointName"] } },
                     "RoleArn": { "Value": { "Fn::GetAtt": ["ModelRole", "Arn"] } }
                 }
             })
@@ -567,7 +569,9 @@ async fn an_endpoint_that_cannot_be_created_fails_the_stack() {
                     "Properties": declared
                 }
             },
-            "Outputs": { "EndpointName": { "Value": { "Ref": "Endpoint" } } }
+            "Outputs": {
+                "EndpointName": { "Value": { "Fn::GetAtt": ["Endpoint", "EndpointName"] } }
+            }
         });
         create_stack(&router, case, &stack_name, &template.to_string(), &[]).await;
         stack_resting_in(&router, case, &stack_name, "ROLLBACK_COMPLETE").await;

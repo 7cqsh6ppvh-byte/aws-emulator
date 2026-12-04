@@ -8,7 +8,7 @@
 //! The rule under test: **a resource of a type whose owning service publishes no call that
 //! changes it has every property create-only, so a declaration restating one asks for a
 //! DIFFERENT resource — CloudFormation creates the resource the new declaration asks for,
-//! publishes its identifier through `Ref` and the stack's outputs, deletes the one it
+//! publishes its identifiers through the stack's outputs, deletes the one it
 //! superseded, and the stack reaches `UPDATE_COMPLETE`.** SageMaker publishes no `UpdateModel`
 //! and no `UpdateEndpointConfig` (`smithy_query(query="list_operations")` on its model lists
 //! neither), so re-pointing a model at a newly trained artifact and re-sizing an endpoint
@@ -376,7 +376,7 @@ fn model_template() -> String {
             },
         },
         "Outputs": {
-            "ModelName": { "Value": { "Ref": "Inference" } },
+            "ModelName": { "Value": { "Fn::GetAtt": ["Inference", "ModelName"] } },
         },
     })
     .to_string()
@@ -592,7 +592,7 @@ fn endpoint_config_template() -> String {
             },
         },
         "Outputs": {
-            "ConfigName": { "Value": { "Ref": "Hosting" } },
+            "ConfigName": { "Value": { "Fn::GetAtt": ["Hosting", "EndpointConfigName"] } },
         },
     })
     .to_string()
