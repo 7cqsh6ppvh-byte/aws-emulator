@@ -17,7 +17,7 @@ emulator-server = { workspace = true }
 emulator-telemetry = { workspace = true }
 aws-smithy-runtime-api = { workspace = true }
 aws-smithy-types = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "time"] }
 bytes = { workspace = true }
 http = { workspace = true }
 serde_json = { workspace = true }
@@ -29,6 +29,11 @@ hex = { workspace = true }
 # the key policy it carries — over the emulator's own in-process transport, before an archive
 # is created under it (`crate::state::archive_encryption_key`).
 aws-sdk-kms = { version = "1", default-features = false }
+# `mailparse`: the ONE reading of an RFC 5322 / MIME message in this workspace (the SES
+# surfaces read `SendRawEmail`'s `RawMessage` with it), which the document a sender delivers to
+# an ingress endpoint is read with — its header block, its MIME parts and the textual body an
+# archived copy reports (`crate::state::received_message`).
+mailparse = "0.16"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -37,6 +42,11 @@ emulator-core-build-support = { workspace = true }
 # Declares tests/all/main.rs's suite modules, one per tests/all/<name>.rs.
 automod = { workspace = true }
 sha2 = { workspace = true }
+# The ingress-delivery suite dials an endpoint's published ARecord and runs the client half of
+# the STARTTLS negotiation over it, accepting the emulator's own self-signed listener
+# certificate.
+rustls = { workspace = true }
+tokio-rustls = "0.26"
 # The archive-encryption suite mounts the KMS service beside this one on a single engine,
 # because `CreateArchive` resolves the key it is given by calling it.
 service-com-amazonaws-kms-trentservice = { workspace = true }

@@ -12,6 +12,22 @@
 /// encrypt an archive's mail under — the question KMS, which owns keys, answers.
 pub mod archive_encryption_key;
 
+/// The SMTP socket an ingress endpoint receives mail on, and the address it publishes as its
+/// `ARecord`.
+pub mod ingress_plane;
+
+/// The SMTP conversation that socket serves: the wire a sender delivers over.
+pub mod ingress_smtp;
+
+/// What one delivered message carries, and the metadata an archived copy of it reports.
+pub mod received_message;
+
+/// What the rule set attached to an ingress endpoint does with a message it accepted.
+pub mod rule_set_execution;
+
+/// Whether the traffic policy attached to an ingress endpoint admits one recipient.
+pub mod traffic_policy_decision;
+
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -578,6 +594,19 @@ pub const ARCHIVE_BOOLEAN_OPERATOR_IS_TRUE: &str = "IS_TRUE";
 /// See [`ARCHIVE_BOOLEAN_OPERATOR_IS_TRUE`]: the other `ArchiveBooleanOperator` value.
 pub const ARCHIVE_BOOLEAN_OPERATOR_IS_FALSE: &str = "IS_FALSE";
 
+/// The most archived messages this emulator keeps in one archive.
+///
+/// A resource guard this emulator OWNS, not an AWS-published quota: an archive's size is
+/// bounded by its retention period on AWS, and mail ARRIVES on a socket rather than through an
+/// operation that could refuse it, so the bound is applied where the mail is stored. An
+/// archive at this many messages drops its OLDEST message to make room for the one that has
+/// just arrived — the same live-window reading this workspace applies to other media a plane
+/// retains — so one sender can never grow this process's memory without limit, and what an
+/// archive holds is the most recent mail delivered to it. With
+/// [`received_message::MAX_ARCHIVED_BODY_BYTES`] per message and [`MAX_ARCHIVES`] archives,
+/// the mail this store retains is bounded in the tens of megabytes.
+pub const MAX_ARCHIVED_MESSAGES_PER_ARCHIVE: usize = 200;
+
 /// One stored archived email message: what an archive holds, and what an archive search
 /// over that archive reports one `Row` of.
 ///
@@ -601,6 +630,14 @@ pub struct ArchivedMessageRecord {
     /// identity and the instant a reader sees are the ones this record is keyed and
     /// ordered by.
     pub metadata: Row,
+    /// The textual body `GetArchiveMessageContent` reports for this message ("the textual
+    /// content of a specific email message stored in the archive. Attachments are not
+    /// included"), read off the message when it was archived and bounded there
+    /// ([`received_message::ArchivedMessageContent`]).
+    ///
+    /// `None` for a message archived with no body kept, which is a read that reports no body
+    /// rather than an empty one.
+    pub content: Option<received_message::ArchivedMessageContent>,
 }
 
 impl ArchivedMessageRecord {
@@ -902,6 +939,15 @@ pub const INGRESS_POINT_STATUS_PROVISIONING: &str = "PROVISIONING";
 /// due; see [`INGRESS_POINT_STATUS_PROVISIONING`].
 pub const INGRESS_POINT_STATUS_ACTIVE: &str = "ACTIVE";
 
+/// The `IngressPointStatus` an ingress endpoint reports when its provisioning did NOT
+/// succeed: no address was assigned to it, so nothing can deliver mail to it.
+///
+/// One of `crate::ops::types::INGRESS_POINT_STATUS_VALUES`. An endpoint only ever reports it
+/// where this emulator could not open the socket the endpoint receives on
+/// ([`ingress_plane::ensure_ingress_plane`]): an endpoint with no address is not ready to
+/// receive mail, and `ACTIVE` would claim it is.
+pub const INGRESS_POINT_STATUS_FAILED: &str = "FAILED";
+
 /// How long after its create an ingress endpoint's `ACTIVE` status falls due.
 ///
 /// `IngressPointStatus` declares `PROVISIONING` ahead of `ACTIVE`, so an endpoint is not
@@ -1015,6 +1061,25 @@ pub struct IngressPointRecord {
     /// `IngressPointConfiguration` at all — an `OPEN` endpoint, which authenticates nobody, so
     /// a read reports no authentication configuration rather than an empty one.
     pub auth: Option<IngressPointAuthRecord>,
+    /// The `ARecord` this endpoint publishes: "The DNS A Record that identifies your ingress
+    /// endpoint. Configure your DNS Mail Exchange (MX) record with this value to route emails
+    /// to Mail Manager" — the address of the SMTP socket this emulator opened for the endpoint
+    /// ([`ingress_plane::ensure_ingress_plane`]), so the value a caller is handed is the
+    /// address a sender dials.
+    ///
+    /// `None` for an endpoint this emulator could open no socket for, which has no address to
+    /// publish and reports [`INGRESS_POINT_STATUS_FAILED`] rather than claiming to be ready
+    /// to receive mail; see [`Self::status`].
+    pub a_record: Option<String>,
+    /// What an `AUTH` endpoint holds to check the SMTP `AUTH` of a sender against: the
+    /// DIGEST of the `SmtpPassword` the create carried
+    /// ([`::service_common::page_tokens::scope_digest`]), never the password itself, which is
+    /// `@sensitive` and is reported by nothing.
+    ///
+    /// `None` for every other endpoint: one whose credentials live in a Secrets Manager
+    /// secret, one authenticated by mutual TLS, and an `OPEN` endpoint, which authenticates
+    /// nobody.
+    pub smtp_password_digest: Option<String>,
     pub created_at_millis: i64,
     /// The instant the endpoint was last written, which is its creation instant until an
     /// update rewrites it — what an ingress-endpoint read reports as `LastUpdatedTimestamp`.
@@ -1027,16 +1092,69 @@ pub struct IngressPointRecord {
 
 impl IngressPointRecord {
     /// The `IngressPointStatus` this endpoint reports at `now_millis`: `PROVISIONING` until
-    /// the instant its provisioning falls due, `ACTIVE` from then on.
+    /// the instant its provisioning falls due, `ACTIVE` from then on, and `FAILED` for an
+    /// endpoint that was never given an address.
     ///
     /// Derived from the stored instant on every read, so no read has to write the transition
-    /// and two readers at the same instant always agree about it.
+    /// and two readers at the same instant always agree about it. An endpoint whose
+    /// provisioning assigned no address ([`Self::a_record`]) never reaches `ACTIVE`: nothing
+    /// answers SMTP for it, so reporting it ready to receive mail would be a status no
+    /// provisioning produced.
     pub fn status(&self, now_millis: i64) -> &'static str {
+        if self.a_record.is_none() {
+            return INGRESS_POINT_STATUS_FAILED;
+        }
         if now_millis < self.active_at_millis {
             INGRESS_POINT_STATUS_PROVISIONING
         } else {
             INGRESS_POINT_STATUS_ACTIVE
         }
+    }
+
+    /// The `ARecord` a read of this endpoint reports at `now_millis`, or `None` while there is
+    /// no address to publish.
+    ///
+    /// An address is published from the instant the endpoint is `ACTIVE` — the state in which
+    /// "AWS expects a caller to take ARecord and point an MX record at it" — and an endpoint
+    /// still `PROVISIONING` publishes none, because the socket behind the name refuses mail
+    /// until the provisioning it is owed has fallen due ([`Self::receives_mail`]).
+    pub fn published_a_record(&self, now_millis: i64) -> Option<String> {
+        (self.status(now_millis) == INGRESS_POINT_STATUS_ACTIVE)
+            .then(|| self.a_record.clone())
+            .flatten()
+    }
+
+    /// Whether this endpoint receives mail at `now_millis`: only an `ACTIVE` endpoint does.
+    ///
+    /// The one reading behind both halves of the answer — the address a read publishes and
+    /// what the socket behind that address does with a connection — so a sender can never be
+    /// served at an address no read has handed out.
+    pub fn receives_mail(&self, now_millis: i64) -> bool {
+        self.status(now_millis) == INGRESS_POINT_STATUS_ACTIVE
+    }
+
+    /// Whether this endpoint requires a sender to authenticate before it may send mail.
+    ///
+    /// `AUTH` is "an Authenticated ingress endpoint", for which a create "must configure
+    /// either an SMTP password or a secret ARN"
+    /// (`CreateIngressPointRequest$IngressPointConfiguration`), and `MTLS` authenticates the
+    /// sender by its client certificate — so only an `OPEN` endpoint, which carries no
+    /// authentication configuration at all, takes mail from an unauthenticated sender.
+    pub fn authenticates_senders(&self) -> bool {
+        self.auth.is_some()
+    }
+
+    /// Whether `password` is the SMTP password this endpoint authenticates a sender with.
+    ///
+    /// `false` for every endpoint that holds no password digest — one whose credentials live
+    /// in a Secrets Manager secret, one authenticated by mutual TLS, and an `OPEN` endpoint —
+    /// so an endpoint this emulator cannot check a password for admits nobody by password
+    /// rather than admitting everybody. The comparison is between DIGESTS, so the password
+    /// itself is not retained anywhere in this store.
+    pub fn smtp_password_admits(&self, password: &str) -> bool {
+        self.smtp_password_digest
+            .as_deref()
+            .is_some_and(|digest| digest == ::service_common::page_tokens::scope_digest(password))
     }
 
     /// The `IngressPointAuthConfiguration` a read reports for this endpoint, or `None` where
@@ -1247,11 +1365,17 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// archive search searches.
     ///
     /// Ordered and keyed exactly as [`Self::archive_searches`] is, and written by mail
-    /// ARRIVING in an archive, which no operation this crate serves does yet: an archive
-    /// nothing has been archived into holds none, which is a search that matches zero
-    /// messages and not a failure. Bounded by the archives it belongs to: a message of a
-    /// permanently deleted archive goes with it.
+    /// ARRIVING in an archive: the rule set an ingress endpoint accepted a message through
+    /// archives it ([`rule_set_execution::deliver_message`]), and nothing else does. An
+    /// archive nothing has been archived into holds none, which is a search that matches zero
+    /// messages and not a failure. Bounded per archive by
+    /// [`MAX_ARCHIVED_MESSAGES_PER_ARCHIVE`], and by the archives it belongs to: a message of
+    /// a permanently deleted archive goes with it.
     pub archived_messages: BTreeMap<String, ArchivedMessageRecord>,
+    /// Monotonic counter feeding
+    /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_archived_message_id`]; see
+    /// [`Self::archive_sequence`].
+    pub archived_message_sequence: u64,
     /// The secret THIS store's pagination tokens are authenticated under; see
     /// [`encode_page_token`].
     pub page_token_key: PageTokenKey,
@@ -1310,6 +1434,15 @@ pub struct ComAmazonawsMailmanagerMailmanagersvcState {
     /// [`ComAmazonawsMailmanagerMailmanagersvcState::mint_ingress_point_id`]; see
     /// [`Self::archive_sequence`].
     pub ingress_point_sequence: u64,
+    /// The SMTP socket each ingress endpoint receives mail on, by `IngressPointId` — one per
+    /// endpoint, because the address is what tells one endpoint's mail from another's.
+    ///
+    /// Opened by `CreateIngressPoint` ([`ingress_plane::ensure_ingress_plane`]) and held here
+    /// for exactly as long as the endpoint is: dropping the entry closes the port and severs
+    /// every connection on it, so an endpoint this store no longer holds has no address
+    /// answering for it. Bounded by [`MAX_INGRESS_POINTS`], the quota on the endpoints
+    /// themselves.
+    pub ingress_planes: BTreeMap<String, ingress_plane::IngressPlane>,
 }
 
 impl ComAmazonawsMailmanagerMailmanagersvcState {
@@ -1472,6 +1605,15 @@ impl ComAmazonawsMailmanagerMailmanagersvcState {
     pub fn mint_search_id(&mut self, now_millis: i64) -> String {
         self.archive_search_sequence = self.archive_search_sequence.wrapping_add(1);
         mint_id(self.archive_search_sequence, now_millis)
+    }
+
+    /// Mint a fresh `ArchivedMessageId` for a message arriving in an archive, the same way
+    /// [`Self::mint_archive_id`] mints an archive id: 32 lowercase hex characters, which
+    /// `ArchivedMessageId` (a plain string with neither a length nor a pattern) accepts and
+    /// which every archive read takes a message by.
+    pub fn mint_archived_message_id(&mut self, now_millis: i64) -> String {
+        self.archived_message_sequence = self.archived_message_sequence.wrapping_add(1);
+        mint_id(self.archived_message_sequence, now_millis)
     }
 
     /// Mint a fresh `RuleSetId`, the same way [`Self::mint_archive_id`] mints an archive id:

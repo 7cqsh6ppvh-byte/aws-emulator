@@ -269,6 +269,9 @@ fn archive_mail(harness: &Harness, archive_id: &str, mail: &[Message]) {
                     }),
                     ..Row::default()
                 },
+                // This suite places messages in the store directly to pin what a SEARCH
+                // reports, and reports nothing about their bodies.
+                content: None,
             },
         );
     }

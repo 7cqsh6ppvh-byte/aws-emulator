@@ -932,6 +932,10 @@ pub mod no_content_responses;
 /// The ONE way a service tells a continuation token it ISSUED from one a caller built,
 /// for every paginated read whose `NextToken` carries the position inside it.
 pub mod page_tokens;
+/// The bound a caller's MIME tree is held to BEFORE anything parses it, for every service that
+/// reads a raw RFC 5322 / MIME message: parsing descends once per nesting level, and the nesting
+/// is the sender's to choose.
+pub mod mime_parse_bounds;
 /// The PUBLIC names a DNS standard reserves for documentation, and the reserved addresses they
 /// are answered with — the one reading every resolver this emulator serves answers such a name
 /// from.

@@ -500,11 +500,19 @@ async fn create_then_get_round_trips_every_member_of_an_ingress_point() {
              LastUpdatedTimestamp, got {created} and {updated}"
         );
 
-        // `ARecord` is reported by nothing: this emulator provisions no inbound SMTP listener
-        // for an ingress endpoint, so there is no address to publish.
-        assert!(
-            out.get("ARecord").is_none_or(Value::is_null),
-            "case {case:?}: no DNS address is published for an ingress endpoint, got {out:?}"
+        // `ARecord` is the address of the SMTP socket this endpoint receives mail on, published
+        // from the instant the endpoint is `ACTIVE` — the state in which a caller is expected to
+        // point an MX record at it. An endpoint still `PROVISIONING` publishes none. The address
+        // itself is exercised by the ingress-delivery suite.
+        let publishes_an_address = out
+            .get("ARecord")
+            .and_then(Value::as_str)
+            .is_some_and(|a_record| !a_record.is_empty());
+        let active = out["Status"].as_str() == Some(INGRESS_POINT_STATUS_ACTIVE);
+        assert_eq!(
+            publishes_an_address, active,
+            "case {case:?}: an ACTIVE endpoint publishes its ARecord and one that is still \
+             provisioning publishes none, got {out:?}"
         );
 
         // A second read answers the same thing: the read changed nothing.

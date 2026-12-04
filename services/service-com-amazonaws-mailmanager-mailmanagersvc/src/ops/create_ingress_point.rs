@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateIngressPoint
-//! Implemented: mints an `IngressPointId`, stores the ingress endpoint — its name, its type,
-//! the rule set and traffic policy attached to it, its TLS policy, its network configuration,
-//! how it authenticates a sender and its tags — in this service's state, and returns the
-//! stored id. The endpoint reports `PROVISIONING` until that status falls due and `ACTIVE`
-//! after; `GetIngressPoint` reads it all back. `ClientToken` (`@idempotencyToken`) makes a
-//! retry return the id the first call minted; the same token presented with a different
-//! request is refused with the modelled `ConflictException`.
+//! Implemented: mints an `IngressPointId`, opens the SMTP socket the endpoint receives mail on
+//! (`crate::state::ingress_plane`, whose address every read publishes as the endpoint's
+//! `ARecord`), stores the ingress endpoint — its name, its type, the rule set and traffic policy
+//! attached to it, its TLS policy, its network configuration, how it authenticates a sender and
+//! its tags — in this service's state, and returns the stored id. The endpoint reports
+//! `PROVISIONING` until that status falls due and `ACTIVE` after, and `FAILED` where no socket
+//! could be opened for it at all; `GetIngressPoint` reads it all back. `ClientToken`
+//! (`@idempotencyToken`) makes a retry return the id the first call minted; the same token
+//! presented with a different request is refused with the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -173,135 +175,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let region = crate::state::request_region(ctx);
         let now = crate::state::now_millis();
-        let mut store = state.lock();
-
         let fingerprint = crate::state::create_ingress_point_fingerprint(&input);
-
-        // `ClientToken` is `@idempotencyToken`: a retry must observe the first call's
-        // outcome rather than provision a second ingress endpoint, so the token is resolved
-        // before anything is written. A token presented with a DIFFERENT request is not a
-        // retry and is refused as the conflict it is, rather than being answered with the
-        // endpoint the first request created.
-        if let Some(recorded) = input
-            .client_token
-            .as_deref()
-            .and_then(|token| store.ingress_point_idempotency.get(token))
-        {
-            if recorded.fingerprint == fingerprint {
-                return Ok(CreateIngressPointOutput {
-                    ingress_point_id: recorded.resource_id.clone(),
-                });
+        // Every refusal this create can answer is decided, and the endpoint's id minted, under
+        // ONE store guard — which is released before the socket below is opened, because a lock
+        // may not be held across an await.
+        let ingress_point_id_of_this_call = match accepted(&state, &input, &region, &fingerprint, now)? {
+            Accepted::Retried(ingress_point_id) => {
+                return Ok(CreateIngressPointOutput { ingress_point_id })
             }
-            return Err(CreateIngressPointErrorModeled::ConflictException(ConflictException {
-                message: Some(format!(
-                    "ClientToken was already used to create ingress point {} with different \
-                     parameters.",
-                    recorded.resource_id
-                )),
-            })
-            .into());
-        }
+            Accepted::Minted(ingress_point_id) => ingress_point_id,
+        };
 
-        // `RuleSetId` is "the identifier of an EXISTING rule set that you attach to an ingress
-        // endpoint resource" and `TrafficPolicyId` is the same for a traffic policy, so a
-        // create that names one this store does not hold attaches nothing and is refused
-        // instead of persisting an endpoint whose rule set or policy resolves to nothing. This
-        // operation models no `ResourceNotFoundException`, so the refusal is the modelled
-        // `ValidationException`, carrying the sentence each resource kind states a miss in.
-        if !store.rule_sets.contains_key(&input.rule_set_id) {
-            return Err(CreateIngressPointErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(crate::state::rule_set_not_found_message(&input.rule_set_id)),
-                },
-            )
-            .into());
-        }
-        if !store.traffic_policies.contains_key(&input.traffic_policy_id) {
-            return Err(CreateIngressPointErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(crate::state::traffic_policy_not_found_message(
-                        &input.traffic_policy_id,
-                    )),
-                },
-            )
-            .into());
-        }
-
-        // The authentication an `AUTH` endpoint cannot be created without: "If you choose an
-        // Authenticated ingress endpoint, you must configure either an SMTP password or a
-        // secret ARN" (`CreateIngressPointRequest$IngressPointConfiguration`). The message is
-        // that documented requirement, which is what the request failed.
-        let authenticates_senders = matches!(
-            input.ingress_point_configuration,
-            Some(IngressPointConfiguration::SmtpPassword(_))
-                | Some(IngressPointConfiguration::SecretArn(_))
-        );
-        if input.r#type == crate::state::INGRESS_POINT_TYPE_AUTH && !authenticates_senders {
-            return Err(CreateIngressPointErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(
-                        "If you choose an Authenticated ingress endpoint, you must configure \
-                         either an SMTP password or a secret ARN."
-                            .to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
-
-        // "The FIPS value is only valid in US and Canada regions"
-        // (`CreateIngressPointRequest$TlsPolicy`): a FIPS endpoint asked for in any other
-        // region is refused rather than created under a policy that region cannot serve. The
-        // region is the one the request was signed for, and the US and Canada regions are
-        // exactly those whose code names the `us` or `ca` geography, across every partition
-        // (`us-east-1`, `us-gov-west-1`, `ca-central-1`).
-        if input.tls_policy.as_deref() == Some(crate::state::TLS_POLICY_FIPS)
-            && !is_us_or_canada_region(&region)
-        {
-            return Err(CreateIngressPointErrorModeled::ValidationException(
-                ValidationException {
-                    message: Some(
-                        "The FIPS value is only valid in US and Canada regions.".to_string(),
-                    ),
-                },
-            )
-            .into());
-        }
-
-        // The per-account ingress-endpoint quota. Checked AFTER the idempotency lookup, so a
-        // retry of a create that already succeeded is never refused by a quota it did not
-        // consume, and BEFORE any insert, so a refused create stores nothing.
-        if store.ingress_points.len() >= crate::state::MAX_INGRESS_POINTS {
-            return Err(CreateIngressPointErrorModeled::ServiceQuotaExceededException(
-                ServiceQuotaExceededException {
-                    message: Some(format!(
-                        "The maximum number of ingress points ({}) has been reached. Delete an \
-                         ingress point before creating another.",
-                        crate::state::MAX_INGRESS_POINTS
-                    )),
-                },
-            )
-            .into());
-        }
-
-        let auth = match input.ingress_point_configuration {
+        let auth = match &input.ingress_point_configuration {
             // The password itself is not retained: it is `@sensitive` and nothing reports it
-            // back, so the record keeps the version a read reports it under.
+            // back, so the record keeps the version a read reports it under — and, separately,
+            // the DIGEST the endpoint's SMTP socket checks a sender's `AUTH` against.
             Some(IngressPointConfiguration::SmtpPassword(_)) => {
                 Some(crate::state::IngressPointAuthRecord::SmtpPassword {
                     version: crate::state::FIRST_SMTP_PASSWORD_VERSION,
                 })
             }
-            Some(IngressPointConfiguration::SecretArn(secret_arn)) => {
-                Some(crate::state::IngressPointAuthRecord::SecretArn(secret_arn))
-            }
+            Some(IngressPointConfiguration::SecretArn(secret_arn)) => Some(
+                crate::state::IngressPointAuthRecord::SecretArn(secret_arn.clone()),
+            ),
             Some(IngressPointConfiguration::TlsAuthConfiguration(configuration)) => Some(
-                crate::state::IngressPointAuthRecord::TlsAuthConfiguration(configuration),
+                crate::state::IngressPointAuthRecord::TlsAuthConfiguration(configuration.clone()),
             ),
             None => None,
         };
+        let smtp_password_digest = match &input.ingress_point_configuration {
+            Some(IngressPointConfiguration::SmtpPassword(password)) => {
+                Some(::service_common::page_tokens::scope_digest(password))
+            }
+            _ => None,
+        };
 
-        let ingress_point_id = store.mint_ingress_point_id(now);
+        // Provisioning an ingress endpoint is opening the SMTP socket it receives mail on, and
+        // the address of that socket is the `ARecord` every read of the endpoint publishes. The
+        // endpoint is only written once that address is known, so no read ever sees an endpoint
+        // whose address is still being assigned.
+        let a_record = crate::state::ingress_plane::ensure_ingress_plane(
+            &*self.engine,
+            &state,
+            &ingress_point_id_of_this_call,
+        )
+        .await;
+        if a_record.is_none() {
+            // Nothing answers SMTP for this endpoint, so the endpoint reports FAILED rather than
+            // claiming to be ready to receive mail; see `IngressPointRecord::status`.
+            ::tracing::warn!(
+                ingress_point_id = %ingress_point_id_of_this_call,
+                "no SMTP socket could be opened for this ingress endpoint: it is created with no \
+                 address and reports a failed provisioning"
+            );
+        }
+        let mut store = state.lock();
+        // Another call may have completed between the decision above and this write: the guard
+        // was released across the bind, so the two things it decided are re-read here. A call
+        // whose `ClientToken` another one has since recorded is that call's RETRY and is
+        // answered with the endpoint it created, and the endpoint this one provisioned is
+        // dropped — removing its plane closes the port it opened. The quota is re-read for the
+        // same reason, so two creates at the ceiling cannot both pass it.
+        let recorded_under_the_token = input
+            .client_token
+            .as_deref()
+            .and_then(|token| store.ingress_point_idempotency.get(token))
+            .map(|recorded| recorded.resource_id.clone());
+        if let Some(ingress_point_id) = recorded_under_the_token {
+            store.ingress_planes.remove(&ingress_point_id_of_this_call);
+            return Ok(CreateIngressPointOutput { ingress_point_id });
+        }
+        if store.ingress_points.len() >= crate::state::MAX_INGRESS_POINTS {
+            store.ingress_planes.remove(&ingress_point_id_of_this_call);
+            return Err(CreateIngressPointErrorModeled::ServiceQuotaExceededException(
+                ServiceQuotaExceededException {
+                    message: Some(quota_exceeded_message()),
+                },
+            )
+            .into());
+        }
+        let ingress_point_id = ingress_point_id_of_this_call;
         let record = crate::state::IngressPointRecord {
             ingress_point_arn: crate::state::ingress_point_arn(&region, &ingress_point_id),
             ingress_point_id: ingress_point_id.clone(),
@@ -316,6 +269,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .network_configuration
                 .unwrap_or_else(crate::state::default_network_configuration),
             auth,
+            a_record,
+            smtp_password_digest,
             created_at_millis: now,
             // A created ingress endpoint has never been updated, so its
             // `LastUpdatedTimestamp` is its creation instant.
@@ -341,6 +296,146 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         Ok(CreateIngressPointOutput { ingress_point_id })
     }
+}
+
+/// What the store decided about a create, before anything was provisioned for it.
+enum Accepted {
+    /// A retry of a create this store already completed, which is answered with the id the
+    /// first call minted rather than provisioning a second endpoint.
+    Retried(String),
+    /// A create this store accepts, and the `IngressPointId` minted for it.
+    Minted(String),
+}
+
+/// Decide every refusal this create can answer and mint the endpoint's id, under ONE store
+/// guard.
+///
+/// Not `async` by design: the guard lives for exactly this call, so the socket the endpoint
+/// receives on is opened — which is an `await` — with no lock held.
+fn accepted(
+    state: &::engine::ServiceState<crate::state::ComAmazonawsMailmanagerMailmanagersvcState>,
+    input: &CreateIngressPointInput,
+    region: &str,
+    fingerprint: &str,
+    now: i64,
+) -> Result<Accepted, CreateIngressPointError> {
+    let mut store = state.lock();
+
+    // `ClientToken` is `@idempotencyToken`: a retry must observe the first call's outcome
+    // rather than provision a second ingress endpoint, so the token is resolved before anything
+    // is written. A token presented with a DIFFERENT request is not a retry and is refused as
+    // the conflict it is, rather than being answered with the endpoint the first request
+    // created.
+    if let Some(recorded) = input
+        .client_token
+        .as_deref()
+        .and_then(|token| store.ingress_point_idempotency.get(token))
+    {
+        if recorded.fingerprint == fingerprint {
+            return Ok(Accepted::Retried(recorded.resource_id.clone()));
+        }
+        return Err(CreateIngressPointErrorModeled::ConflictException(ConflictException {
+            message: Some(format!(
+                "ClientToken was already used to create ingress point {} with different \
+                 parameters.",
+                recorded.resource_id
+            )),
+        })
+        .into());
+    }
+
+    // `RuleSetId` is "the identifier of an EXISTING rule set that you attach to an ingress
+    // endpoint resource" and `TrafficPolicyId` is the same for a traffic policy, so a create
+    // that names one this store does not hold attaches nothing and is refused instead of
+    // persisting an endpoint whose rule set or policy resolves to nothing. This operation models
+    // no `ResourceNotFoundException`, so the refusal is the modelled `ValidationException`,
+    // carrying the sentence each resource kind states a miss in.
+    if !store.rule_sets.contains_key(&input.rule_set_id) {
+        return Err(CreateIngressPointErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(crate::state::rule_set_not_found_message(&input.rule_set_id)),
+            },
+        )
+        .into());
+    }
+    if !store.traffic_policies.contains_key(&input.traffic_policy_id) {
+        return Err(CreateIngressPointErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(crate::state::traffic_policy_not_found_message(
+                    &input.traffic_policy_id,
+                )),
+            },
+        )
+        .into());
+    }
+
+    // The authentication an `AUTH` endpoint cannot be created without: "If you choose an
+    // Authenticated ingress endpoint, you must configure either an SMTP password or a secret
+    // ARN" (`CreateIngressPointRequest$IngressPointConfiguration`). The message is that
+    // documented requirement, which is what the request failed.
+    let authenticates_senders = matches!(
+        input.ingress_point_configuration,
+        Some(IngressPointConfiguration::SmtpPassword(_))
+            | Some(IngressPointConfiguration::SecretArn(_))
+    );
+    if input.r#type == crate::state::INGRESS_POINT_TYPE_AUTH && !authenticates_senders {
+        return Err(CreateIngressPointErrorModeled::ValidationException(
+            ValidationException {
+                message: Some(
+                    "If you choose an Authenticated ingress endpoint, you must configure \
+                     either an SMTP password or a secret ARN."
+                        .to_string(),
+                ),
+            },
+        )
+        .into());
+    }
+
+    // "The FIPS value is only valid in US and Canada regions"
+    // (`CreateIngressPointRequest$TlsPolicy`): a FIPS endpoint asked for in any other region is
+    // refused rather than created under a policy that region cannot serve. The region is the one
+    // the request was signed for, and the US and Canada regions are exactly those whose code
+    // names the `us` or `ca` geography, across every partition (`us-east-1`, `us-gov-west-1`,
+    // `ca-central-1`).
+    if input.tls_policy.as_deref() == Some(crate::state::TLS_POLICY_FIPS)
+        && !is_us_or_canada_region(region)
+    {
+        return Err(CreateIngressPointErrorModeled::ValidationException(
+            ValidationException {
+                message: Some("The FIPS value is only valid in US and Canada regions.".to_string()),
+            },
+        )
+        .into());
+    }
+
+    // The per-account ingress-endpoint quota. Checked AFTER the idempotency lookup, so a retry
+    // of a create that already succeeded is never refused by a quota it did not consume, and
+    // BEFORE any insert, so a refused create stores nothing. It is read AGAIN before the insert
+    // itself, because this guard is released while the endpoint's socket is opened.
+    if store.ingress_points.len() >= crate::state::MAX_INGRESS_POINTS {
+        return Err(CreateIngressPointErrorModeled::ServiceQuotaExceededException(
+            ServiceQuotaExceededException {
+                message: Some(quota_exceeded_message()),
+            },
+        )
+        .into());
+    }
+
+    Ok(Accepted::Minted(store.mint_ingress_point_id(now)))
+}
+
+/// How this create words the refusal of an endpoint that would take this account past its
+/// ingress-endpoint quota: the fixed text with the ceiling itself as its one variable part, read
+/// off [`crate::state::MAX_INGRESS_POINTS`] rather than written as a literal.
+///
+/// One sentence, built here, because the quota is read twice — once before the endpoint's socket
+/// is opened and once before the record is written — and the two answers must be the same.
+fn quota_exceeded_message() -> String {
+    format!(
+        "The maximum number of ingress points ({}) has been reached. Delete an ingress point \
+         before creating another.",
+        crate::state::MAX_INGRESS_POINTS
+    )
 }
 
 /// Whether `region` names a region in the US or Canada geography, which is where the model

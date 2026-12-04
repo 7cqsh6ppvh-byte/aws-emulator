@@ -372,6 +372,11 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 # catalogue into — so an extension's media type comes from a maintained table rather than
 # from a list written out per service.
 mime_guess = { version = "2.0.5", default-features = false }
+# `mime_parse_bounds`: the maintained RFC 5322 / MIME reader this workspace reads a raw message
+# with, used here to read ONE `Content-Type` field exactly as the parser later will — so the
+# pre-parse count of a sender's declared containers can never report fewer of them than the
+# parse would descend into.
+mailparse = "0.16"
 # `xml_document`: the maintained XML pull parser the ONE reading of an XML document a
 # service was handed by another service's wire is built on — so the format itself is read
 # by that parser rather than by a reader written per service. The same version every other

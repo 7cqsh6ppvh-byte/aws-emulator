@@ -2,11 +2,11 @@
 
 //! @op GetIngressPoint
 //! Implemented: reports the ingress endpoint `CreateIngressPoint` stored — its name, ARN,
-//! status, type, the rule set and traffic policy attached to it, its authentication
-//! configuration, its network configuration, its TLS policy and its timestamps — and refuses
-//! an `IngressPointId` this store holds no endpoint under with the modelled
-//! `ResourceNotFoundException`. `IncludeTrustStoreContents` decides whether a mutual-TLS
-//! endpoint's trust store contents travel with the answer.
+//! status, type, the DNS A record it receives mail at, the rule set and traffic policy attached
+//! to it, its authentication configuration, its network configuration, its TLS policy and its
+//! timestamps — and refuses an `IngressPointId` this store holds no endpoint under with the
+//! modelled `ResourceNotFoundException`. `IncludeTrustStoreContents` decides whether a
+//! mutual-TLS endpoint's trust store contents travel with the answer.
 //!
 //! ## Shape of an operation
 //!
@@ -36,13 +36,15 @@
 //!
 //! ---
 //!
-//! ## What a read of an ingress endpoint does NOT report
+//! ## The address a read of an ingress endpoint publishes
 //!
 //! `ARecord` ("The DNS A Record that identifies your ingress endpoint. Configure your DNS Mail
-//! Exchange (MX) record with this value to route emails to Mail Manager") is reported as
-//! absent: the member is optional, this emulator provisions no inbound SMTP listener for an
-//! ingress endpoint, and a host name no client could deliver mail to would name an address
-//! nothing serves.
+//! Exchange (MX) record with this value to route emails to Mail Manager") is the address of the
+//! SMTP socket this emulator opened for the endpoint (`crate::state::ingress_plane`), so the
+//! value a caller takes out of this read is the address a sender dials — and it is published
+//! from the instant the endpoint is `ACTIVE`, which is the state in which a caller is expected
+//! to point an MX record at it. An endpoint still `PROVISIONING` publishes none, and neither
+//! does one whose provisioning assigned no address at all, which reports `FAILED`.
 //!
 //! ---
 //!
@@ -212,9 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ingress_point_arn: Some(record.ingress_point_arn.clone()),
             status: Some(record.status(now).to_string()),
             r#type: Some(record.ingress_point_type.clone()),
-            // See the note at the top of this file: this emulator publishes no DNS address for
-            // an ingress endpoint.
-            a_record: None,
+            // The address the endpoint's own SMTP socket answers at, published while the
+            // endpoint is `ACTIVE`; see the note at the top of this file.
+            a_record: record.published_a_record(now),
             rule_set_id: Some(record.rule_set_id.clone()),
             traffic_policy_id: Some(record.traffic_policy_id.clone()),
             ingress_point_auth_configuration: record
