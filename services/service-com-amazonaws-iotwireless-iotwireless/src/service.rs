@@ -45,15 +45,24 @@
 //! ([`refusal_wording`]) and notes, for the request being served, the words the stack that
 //! withholds the rejected value states; `override_operation` serves every routable request
 //! through `service_common::restated_refusal`'s wrapper, which answers that refusal in the
-//! envelope of the stack fronting the resource tree it addressed ([`refusal_envelope`]).
-//! Routing, status and the error code all stay with the framework.
+//! envelope of the stack fronting the resource tree it addressed ([`refusal_envelope`]) and
+//! reports, on a success, the member the recorded wire carries that this model snapshot
+//! declares nowhere ([`served_fuota_task_protocol`]). Routing, status and the error code all
+//! stay with the framework.
+//!
+//! Which numeric ceiling a refusal states, and which value a create is accepted at, is
+//! [`enforced_ceilings`] for the members this service admits less of than its shipped model
+//! declares.
 //!
 //! A third seam, `override_protocol`, carries this model's `@timestampFormat("date-time")`
 //! members in the form they declare — see [`EmulatedService::protocol`] and
 //! `crate::ops::types::date_time_wire`.
 
+pub mod alternative_members;
+pub mod enforced_ceilings;
 pub mod refusal_envelope;
 pub mod refusal_wording;
+pub mod served_fuota_task_protocol;
 
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
@@ -130,12 +139,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
     ) -> Option<&dyn ErasedOperation> {
         // Every request the generated routing table can serve is served through the shared
         // wrapper (`service_common::restated_refusal`), which delegates to that same table
-        // entry and then answers a refusal the framework rendered for it in the envelope of
-        // the stack fronting the resource tree it addressed (see [`refusal_envelope`]). The
-        // routing stays the model's: a request the table cannot serve is declined here, so
-        // the framework answers it as the unroutable request it is.
+        // entry and then answers what it rendered: a success carrying the member the recorded
+        // wire carries and this model snapshot declares nowhere
+        // ([`served_fuota_task_protocol`]), and a refusal the framework rendered in the
+        // envelope of the stack fronting the resource tree it addressed
+        // ([`refusal_envelope`]). The routing stays the model's: a request the table cannot
+        // serve is declined here, so the framework answers it as the unroutable request it
+        // is.
         service_common::restated_refusal::routes(&self.entry, req)
-            .then_some(&refusal_envelope::REFUSAL_ENVELOPE as _)
+            .then_some(&served_fuota_task_protocol::SERVED_RESPONSE as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

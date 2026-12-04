@@ -46,7 +46,7 @@ use super::destination_and_wireless_device_lifecycle::{
 const IMAGE: &str = "s3://fuota-images/update-and-delete.bin";
 const ROLE: &str = "arn:aws:iam::000000000000:role/iotwireless-fuota";
 
-/// Every member `GetFuotaTask`'s output shape declares, and nothing else.
+/// Every member `GetFuotaTask`'s output shape declares.
 /// Source: `smithy_query(query="operation", operation="GetFuotaTask")`.
 const GET_FUOTA_TASK_OUTPUT_MEMBERS: &[&str] = &[
     "Arn",
@@ -63,6 +63,11 @@ const GET_FUOTA_TASK_OUTPUT_MEMBERS: &[&str] = &[
     "RedundancyPercent",
     "Status",
 ];
+
+/// The one member the recorded wire carries on a task read that this model SNAPSHOT declares
+/// nowhere: the protocol family the task was created for. Its own rule, and the reason the
+/// snapshot cannot carry it, are `tests/all/fuota_task_reported_members.rs`.
+const UNMODELLED_REPORTED_MEMBERS: &[&str] = &["ProtocolType"];
 
 /// Every member the nested `LoRaWAN` structure of a task read declares.
 /// Source: `smithy_query(query="shape", shape="LoRaWANFuotaTaskGetInfo")`.
@@ -320,12 +325,13 @@ async fn a_created_task_reports_its_effective_fragmentation_plan() {
     }
 }
 
-/// A read of a task reports the members its OUTPUT SHAPE declares and nothing else: no
-/// member outside [`GET_FUOTA_TASK_OUTPUT_MEMBERS`] reaches the wire, every member a
-/// stored task always has is there, and the nested `LoRaWAN` structure is held to its
-/// own declared members. The cases span which optional members the create carried, so
-/// the surface is asserted on a task that pinned none, on several that pinned one each
-/// and on one that pinned them all.
+/// A read of a task reports the members its OUTPUT SHAPE declares, plus the one the recorded
+/// wire carries that this model snapshot declares nowhere, and nothing else: no member
+/// outside [`GET_FUOTA_TASK_OUTPUT_MEMBERS`] and [`UNMODELLED_REPORTED_MEMBERS`] reaches the
+/// wire, every member a stored task always has is there, and the nested `LoRaWAN` structure
+/// is held to its own declared members. The cases span which optional members the create
+/// carried, so the surface is asserted on a task that pinned none, on several that pinned one
+/// each and on one that pinned them all.
 #[tokio::test]
 async fn a_read_task_reports_only_the_members_its_output_shape_models() {
     let router = router();
@@ -371,9 +377,11 @@ async fn a_read_task_reports_only_the_members_its_output_shape_models() {
             .unwrap_or_else(|| panic!("case {case:?}: expected a JSON object, got {fetched}"));
         for member in reported.keys() {
             assert!(
-                GET_FUOTA_TASK_OUTPUT_MEMBERS.contains(&member.as_str()),
-                "case {case:?}: {member:?} is not one of the operation's modelled output \
-                 members {GET_FUOTA_TASK_OUTPUT_MEMBERS:?}, got {fetched}"
+                GET_FUOTA_TASK_OUTPUT_MEMBERS.contains(&member.as_str())
+                    || UNMODELLED_REPORTED_MEMBERS.contains(&member.as_str()),
+                "case {case:?}: {member:?} is neither one of the operation's modelled output \
+                 members {GET_FUOTA_TASK_OUTPUT_MEMBERS:?} nor one the recorded wire carries \
+                 {UNMODELLED_REPORTED_MEMBERS:?}, got {fetched}"
             );
         }
         for member in ALWAYS_REPORTED_MEMBERS {

@@ -52,6 +52,12 @@ const FORBIDDEN_NAME_CHARS: &[char] =
 const PING_SLOT_PERIOD_MIN: i64 = 32;
 const PING_SLOT_PERIOD_MAX: i64 = 4096;
 
+/// `LoRaWANDeviceProfile.MaxEirp`'s ceiling as the SERVICE enforces it, which is below the
+/// `@range` 0..36 the model declares — the implementation's own constant, so this suite
+/// cannot drift from it.
+const MAX_EIRP_MAX: i64 =
+    service_com_amazonaws_iotwireless_iotwireless::service::enforced_ceilings::DEVICE_PROFILE_MAX_EIRP;
+
 /// `DeviceProfileName`'s published length ceiling.
 /// Source: `smithy_query(query="operation", operation="CreateDeviceProfile")`.
 const NAME_MAX_LEN: usize = 256;
@@ -138,7 +144,7 @@ fn cases() -> Vec<Case> {
                 "RxDataRate2": 8,
                 "RxFreq2": 1000000,
                 "FactoryPresetFreqsList": [1000000, 16700000],
-                "MaxEirp": 36,
+                "MaxEirp": MAX_EIRP_MAX,
                 "MaxDutyCycle": 100,
                 "SupportsJoin": true,
                 "Supports32BitFCnt": true,

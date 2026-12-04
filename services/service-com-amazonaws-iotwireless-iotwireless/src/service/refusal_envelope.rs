@@ -33,10 +33,12 @@
 //! which operation they belong to. That is exactly why the ENVELOPE is stated here, at the
 //! one seam that sees both the request and the whole rendered response.
 //!
-//! Only a refusal the framework's own renderer wrote is touched. An error a HANDLER returned
-//! is serialized from the model's own shape, so it already carries its `Message` member and
-//! its own words; a success, and a failure whose class this model does not declare (the
-//! scaffold's 501), keep every byte their renderer wrote.
+//! Only a refusal the framework's own renderer wrote is touched HERE. An error a HANDLER
+//! returned is serialized from the model's own shape, so it already carries its `Message`
+//! member and its own words; a failure whose class this model does not declare (the
+//! scaffold's 501) keeps every byte its renderer wrote, and a SUCCESS is answered by
+//! [`super::served_fuota_task_protocol`], which owns the one member this model snapshot
+//! declares nowhere.
 //!
 //! Nothing here is this service's own machinery: the per-request note that carries the words
 //! from the refusal seam to the rendered response, and the operation wrapper that opens its
@@ -56,7 +58,6 @@ use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse}
 use service_common::error_detail_member::{
     with_renamed_detail_member, with_restated_detail_member,
 };
-use service_common::restated_refusal::RestatedRefusalOperation;
 
 /// The resource trees the LoRaWAN data-transfer plane — multicast distribution and the
 /// firmware-over-the-air tasks that ride it — is addressed under, from those operations' own
@@ -90,14 +91,6 @@ const MODELLED_ERROR_SHAPES: [&str; 7] = [
     "TooManyTagsException",
     "ValidationException",
 ];
-
-/// The wrapper this service hands back from `Service::override_operation`, which serves the
-/// routed operation and then answers what it rendered through [`with_refusal_envelope`].
-///
-/// A `static` so the reference that seam returns outlives the call, and one value for the
-/// whole process because the wrapper holds nothing per service but that one function.
-pub static REFUSAL_ENVELOPE: RestatedRefusalOperation =
-    RestatedRefusalOperation::new(with_refusal_envelope);
 
 /// Whether the data-transfer plane fronts the operation `uri` addresses, and so whether a
 /// refusal raised before its handler ran is answered in the generic envelope.

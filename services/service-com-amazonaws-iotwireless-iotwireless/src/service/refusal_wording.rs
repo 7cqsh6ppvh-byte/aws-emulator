@@ -21,8 +21,19 @@
 //!   the model gains needs no row anywhere.
 //! * which values an enumerated type's set HOLDS, for the one type this service publishes
 //!   a wider set of than the shipped model declares ([`PUBLISHED_ENUM_VALUE_SETS`]).
-//! * how a `@pattern` requirement is quoted: as the model writes the expression, anchors
-//!   included ([`as_modelled`]).
+//! * which numeric ceiling a clause states, for a member this service enforces one BELOW the
+//!   model's declared `@range` maximum ([`super::enforced_ceilings`]).
+//! * how a `@pattern` requirement is quoted, which the two stacks fronting this service
+//!   differ on: the stack that WITHHOLDS the submitted value quotes the expression the
+//!   service advertises — the model's text without the whole-value `^`…`$` pair Smithy wraps
+//!   an expression in to turn a find into a whole-value match
+//!   (`service_common::validation::unanchored`) — while the stack that QUOTES the value
+//!   states the expression as the model writes it, anchors included. Both are recorded, on
+//!   `destinationName` and on `payloadData` respectively, and each travels with that stack's
+//!   value half, which is what makes it one dialect per front door rather than two
+//!   coincidences.
+//! * that a request naming NONE of a set of alternative members is refused with one clause
+//!   naming the whole set ([`super::alternative_members`]).
 //! * whether the clause states the rejected VALUE at all, which is a property of the
 //!   stack that fronts the refused operation and so is decided in
 //!   [`super::refusal_envelope`]: the words for both stacks are composed here, over the
@@ -58,15 +69,18 @@ const PUBLISHED_ENUM_VALUE_SETS: &validation_message::StatedEnumValueSets<'stati
     PUBLISHED_EXPRESSION_TYPES,
 )];
 
-/// `violation` with its enumerated value set as this service states one: the values the
-/// service publishes, in the order its front door's own table is walked.
+/// `violation` as this service states one, for a refusal of `operation`: an enumerated value
+/// set holding the values the service publishes, in the order its front door's own table is
+/// walked, and a numeric ceiling stated at the value the service enforces
+/// ([`super::enforced_ceilings`]).
 ///
-/// Only the values move. The member path, the value half and the requirement's wording
-/// keep coming from the one place that writes them, and a violation of any other class
-/// comes back untouched.
-fn stated(violation: &Violation) -> Violation {
+/// Only those move. The member path, the value half and the requirement's wording keep coming
+/// from the one place that writes them, and a violation of any other class comes back
+/// untouched.
+fn stated(violation: &Violation, operation: Option<&str>) -> Violation {
     let published = validation_message::in_stated_enum_order(violation, PUBLISHED_ENUM_VALUE_SETS);
-    validation_message::in_hashed_enum_order(&published)
+    let ordered = validation_message::in_hashed_enum_order(&published);
+    super::enforced_ceilings::at_the_enforced_ceiling(&ordered, operation)
 }
 
 /// The two wordings one refusal has, over the same violations: with the rejected value
@@ -94,7 +108,13 @@ pub fn wordings(refusal: &Refusal) -> Option<Wordings> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
-    let violations: Vec<Violation> = violations.iter().map(stated).collect();
+    // The operation being served, which a row of the ceiling table names beside its member
+    // path; the seam itself is handed the violations alone.
+    let operation = service_common::restated_refusal::served_operation();
+    let violations: Vec<Violation> = violations
+        .iter()
+        .map(|violation| stated(violation, operation.as_deref()))
+        .collect();
     // The members the request did not carry, which are the clauses that keep their value
     // half. A member is either absent or present, so one path cannot be both.
     let absent: BTreeSet<String> = violations
@@ -102,17 +122,34 @@ pub fn wordings(refusal: &Refusal) -> Option<Wordings> {
         .filter(|violation| violation.value.is_none())
         .map(|violation| violation.path.clone())
         .collect();
+    // A request naming none of a set of alternative members states the set instead of the
+    // shipped model's one `@required` member; `None` for every other refusal, which is then
+    // reported clause by clause as every refusal here is.
+    let names_a_member_set =
+        super::alternative_members::refusal_message(operation.as_deref(), &violations);
     let stated = Refusal::Invalid(violations);
-    // `str::to_string` is the `@pattern` quoting this service shows: the expression as the
-    // MODEL writes it, the anchors a whole-value pattern wraps it in included. The CHECK
-    // always used the model's pattern as written, so this is only how it is quoted back.
+    // The `@pattern` quoting each stack shows: the expression as the MODEL writes it where
+    // the value is quoted, and the expression the service ADVERTISES — that text without the
+    // whole-value anchor pair — where the value is withheld. The CHECK always used the
+    // model's pattern as written, so this is only how it is quoted back, and the drop is the
+    // shared rendering (`service_common::validation::unanchored`) rather than one spelled
+    // here.
+    let mut quoting = validation_message::aws_validation_refusal_with(&stated, str::to_string)?;
+    let mut withholding = validation_message::aws_validation_refusal_withholding_with(
+        &stated,
+        service_common::validation::unanchored,
+        |path| !absent.contains(path),
+    )?;
+    // The clause naming the member set names no value the request submitted, so it reads the
+    // same on both stacks. The CODE each stack answers stays the shared layer's, as
+    // everywhere here.
+    if let Some(message) = names_a_member_set {
+        quoting.message = message.clone();
+        withholding.message = message;
+    }
     Some(Wordings {
-        quoting: validation_message::aws_validation_refusal_with(&stated, str::to_string)?,
-        withholding: validation_message::aws_validation_refusal_withholding_with(
-            &stated,
-            str::to_string,
-            |path| !absent.contains(path),
-        )?,
+        quoting,
+        withholding,
     })
 }
 
@@ -131,14 +168,22 @@ pub fn wordings(refusal: &Refusal) -> Option<Wordings> {
 /// rather than to no message at all.
 #[must_use]
 pub fn enum_value_set_message(member_path: &str, published: &[&str]) -> String {
-    let violation = stated(&Violation {
-        path: member_path.to_string(),
-        kind: ViolationKind::EnumValue(published.iter().map(|value| (*value).to_string()).collect()),
-        // No value half: the clause this service states for a refused enumerated member
-        // names the member and the set, and the framework's `null` is not that set either.
-        value: None,
-        sensitive: false,
-    });
+    let violation = stated(
+        &Violation {
+            path: member_path.to_string(),
+            kind: ViolationKind::EnumValue(
+                published.iter().map(|value| (*value).to_string()).collect(),
+            ),
+            // No value half: the clause this service states for a refused enumerated member
+            // names the member and the set, and the framework's `null` is not that set
+            // either.
+            value: None,
+            sensitive: false,
+        },
+        // An enumerated member states no numeric ceiling, so the operation decides nothing
+        // for this clause.
+        None,
+    );
     let clause =
         validation_message::valueless_clause(&violation).unwrap_or_else(|| violation.message());
     validation_message::envelope_over(std::slice::from_ref(&clause)).unwrap_or(clause)
@@ -192,7 +237,7 @@ mod tests {
                 Some("nope"),
             );
             let message = carried.message();
-            let stated = stated(&carried).message();
+            let stated = stated(&carried, None).message();
             assert!(
                 stated.ends_with(*expected),
                 "case {case:?}: expected the set stated as {expected}, got {stated:?}"
@@ -215,12 +260,12 @@ mod tests {
         // (case, the violation)
         let rows: &[(&str, Violation)] = &[
             (
-                "a numeric ceiling",
-                violation("loRaWAN.maxEirp", ViolationKind::MaxValue("15".to_string()), Some("999")),
-            ),
-            (
-                "an expression pattern",
-                violation("loRaWAN.gatewayEui", ViolationKind::Pattern("^[0-9A-Fa-f]{16}$".to_string()), Some("nope")),
+                "a numeric ceiling the model and the service agree on",
+                violation(
+                    "loRaWAN.maxDutyCycle",
+                    ViolationKind::MaxValue("100".to_string()),
+                    Some("999"),
+                ),
             ),
             (
                 "a length floor",
@@ -234,9 +279,56 @@ mod tests {
 
         for (case, violation) in rows {
             assert_eq!(
-                stated(violation).message(),
+                stated(violation, Some("CreateDeviceProfile")).message(),
                 violation.message(),
                 "case {case:?}: expected the framework's own clause"
+            );
+        }
+    }
+
+    /// RULE: a `@pattern` requirement is quoted in each stack's own dialect — the model's
+    /// text where the value is quoted, and the expression the service advertises (that text
+    /// without the whole-value anchors) where the value is withheld. The rows differ along
+    /// the shape of the expression the model wrote.
+    #[test]
+    fn a_pattern_requirement_is_quoted_in_each_stacks_dialect() {
+        // (case, the pattern the model declares, the expression the withholding stack quotes)
+        let rows: &[(&str, &str, &str)] = &[
+            (
+                "a wrapped character class, the destination name's",
+                "^[a-zA-Z0-9-_]+$",
+                "[a-zA-Z0-9-_]+",
+            ),
+            (
+                "an expression whose alternation is already grouped",
+                "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+                "(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?",
+            ),
+            (
+                "an expression anchored at one end only, which is not a wrapped one",
+                "^[0-9A-Fa-f]{16}",
+                "^[0-9A-Fa-f]{16}",
+            ),
+        ];
+
+        for (case, declared, advertised) in rows {
+            let refusal = Refusal::Invalid(vec![violation(
+                "destinationName",
+                ViolationKind::Pattern((*declared).to_string()),
+                Some("bad name!"),
+            )]);
+            let worded = wordings(&refusal).expect("a constraint refusal is worded");
+            let withheld = format!("Member must satisfy regular expression pattern: {advertised}");
+            let quoted = format!("Member must satisfy regular expression pattern: {declared}");
+            assert!(
+                worded.withholding.message.ends_with(&withheld),
+                "case {case:?}: expected the withheld clause to quote {advertised:?}, got {:?}",
+                worded.withholding.message
+            );
+            assert!(
+                worded.quoting.message.ends_with(&quoted),
+                "case {case:?}: expected the quoting clause to quote {declared:?}, got {:?}",
+                worded.quoting.message
             );
         }
     }

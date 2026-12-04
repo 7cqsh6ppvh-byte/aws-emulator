@@ -165,6 +165,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // `LoRaWAN.MaxEirp`'s model `@range` is wider than the ceiling this service
+        // enforces, so the boundary validator admits a value between the two: it is
+        // refused here, in the sentence the front door states for the same member and
+        // ceiling (`crate::service::enforced_ceilings`).
+        if let Some(max_eirp) = input.lo_ra_wan.as_ref().and_then(|lorawan| lorawan.max_eirp) {
+            if i64::from(max_eirp) > crate::service::enforced_ceilings::DEVICE_PROFILE_MAX_EIRP {
+                return Err(CreateDeviceProfileErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(
+                            crate::service::enforced_ceilings::above_the_ceiling_message(
+                                crate::service::enforced_ceilings::DEVICE_PROFILE_MAX_EIRP_PATH,
+                                crate::service::enforced_ceilings::DEVICE_PROFILE_MAX_EIRP,
+                            ),
+                        ),
+                    },
+                )
+                .into());
+            }
+        }
+
         // `Name`'s model doc excludes a fixed set of special characters, which no
         // modelled trait carries, so it is checked here.
         if let Some(name) = input.name.as_deref() {

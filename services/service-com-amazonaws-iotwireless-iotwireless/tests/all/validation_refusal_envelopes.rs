@@ -65,9 +65,19 @@ const STATED_DL_CLASSES: &str = "[ClassB, ClassC]";
 const GATEWAY_EUI_PATTERN: &str =
     r"^(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})$";
 
-/// `LoRaWANDeviceProfile$MaxEirp`'s published ceiling.
-/// Source: `smithy_query(query="shape", shape="LoRaWANDeviceProfile")` — `@range` 0..36.
-const DEVICE_PROFILE_MAX_EIRP: i64 = 36;
+/// The same expression as the service ADVERTISES it: the model's text without the
+/// whole-value `^`…`$` pair Smithy wraps an expression in.
+const ADVERTISED_GATEWAY_EUI_PATTERN: &str =
+    r"(([0-9A-Fa-f]{2}-){7}|([0-9A-Fa-f]{2}:){7}|([0-9A-Fa-f]{2}\s){7}|([0-9A-Fa-f]{2}){7})([0-9A-Fa-f]{2})";
+
+/// `LoRaWANDeviceProfile$MaxEirp`'s ceiling as the SERVICE enforces it, which is below the
+/// `@range` 0..36 the model declares (`smithy_query(query="shape",
+/// shape="LoRaWANDeviceProfile")`): a recorded refusal of a value above the limit quotes 15.
+const DEVICE_PROFILE_MAX_EIRP: i64 = 15;
+
+/// The model's own declared maximum for that member, which a value above reaches the
+/// boundary validator with.
+const DEVICE_PROFILE_MODELLED_MAX_EIRP: i64 = 36;
 const DEVICE_PROFILE_MIN_EIRP: i64 = 0;
 
 /// `LoRaWANGateway$MaxEirp`'s published ceiling, a FLOAT member.
@@ -94,6 +104,22 @@ const REDUNDANCY_PERCENT_MIN: i64 = 0;
 /// member's `@pattern`.
 const FILE_DESCRIPTOR_PATTERN: &str =
     "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$";
+
+/// `DestinationName`'s expression as the service advertises it, without the whole-value
+/// anchors. Source: `smithy_query(query="shape", shape="DestinationName")` — `@pattern`
+/// `^[a-zA-Z0-9-_]+$`.
+const ADVERTISED_DESTINATION_NAME_PATTERN: &str = "[a-zA-Z0-9-_]+";
+
+/// `DestinationName`'s expression as the MODEL writes it.
+const DESTINATION_NAME_PATTERN: &str = "^[a-zA-Z0-9-_]+$";
+
+/// `ClientRequestToken`'s expression as the model writes it — the one expression BOTH stacks
+/// of this service carry, since every create declares the member.
+/// Source: `smithy_query(query="shape", shape="ClientRequestToken")`.
+const CLIENT_REQUEST_TOKEN_PATTERN: &str = "^[a-zA-Z0-9-_]+$";
+
+/// The same expression as the service advertises it, without the whole-value anchors.
+const ADVERTISED_CLIENT_REQUEST_TOKEN_PATTERN: &str = "[a-zA-Z0-9-_]+";
 
 /// A firmware image URI the model's `FirmwareUpdateImage` accepts.
 const FIRMWARE_IMAGE: &str = "s3://iotwireless-firmware/image.bin";
@@ -170,6 +196,103 @@ fn fuota_task_body(member: &str, value: Value) -> Value {
     body
 }
 
+/// RULE: a `@pattern` requirement is quoted in the dialect of the stack answering it — the
+/// expression the service ADVERTISES (the model's text without the whole-value anchors Smithy
+/// wraps an expression in to turn a find into a whole-value match) where the submitted value
+/// is withheld, and the model's own text where the value is quoted. Asserted over ONE
+/// expression carried by both stacks, so the two renderings are compared on the same pattern
+/// and not on two.
+#[tokio::test]
+async fn one_expression_is_quoted_in_each_stacks_own_dialect() {
+    let router = router();
+    let rejected = "bad token!";
+
+    // The withholding stack: the device-profile create, whose `ClientRequestToken` carries
+    // the expression.
+    let (status, answered) = call(
+        &router,
+        Method::POST,
+        "/device-profiles",
+        Some(json!({ "Name": "DialectProfile", "ClientRequestToken": rejected })),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "expected 400 from the device-profile create, got {status} {answered}"
+    );
+    assert_eq!(
+        text_under(&answered, MODELLED_MEMBER).as_deref(),
+        Some(
+            withheld(
+                "clientRequestToken",
+                &matching(ADVERTISED_CLIENT_REQUEST_TOKEN_PATTERN)
+            )
+            .as_str()
+        ),
+        "expected the advertised expression with the value withheld, got {answered}"
+    );
+
+    // The quoting stack: the FUOTA-task create, whose `ClientRequestToken` carries the SAME
+    // expression.
+    let mut body = fuota_task_body("Name", json!("DialectTask"));
+    body["ClientRequestToken"] = json!(rejected);
+    let (status, answered) = call(&router, Method::POST, "/fuota-tasks", Some(body)).await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "expected 400 from the FUOTA-task create, got {status} {answered}"
+    );
+    assert_eq!(
+        text_under(&answered, RENDERED_MEMBER).as_deref(),
+        Some(
+            quoted(
+                rejected,
+                "clientRequestToken",
+                &matching(CLIENT_REQUEST_TOKEN_PATTERN)
+            )
+            .as_str()
+        ),
+        "expected the model's own expression with the value quoted, got {answered}"
+    );
+}
+
+/// RULE: a `@pattern` requirement quotes the expression the service ADVERTISES — the model's
+/// text without the whole-value anchors Smithy wraps an expression in to turn a find into a
+/// whole-string match — so a client that lifts the expression out of the message and compiles
+/// it gets the one the service publishes. The rows are every expression this suite asserts a
+/// withheld refusal of.
+#[test]
+fn an_advertised_expression_is_the_model_text_without_its_anchors() {
+    // (case, the pattern the model declares, the expression the refusals above quote)
+    let rows: &[(&str, &str, &str)] = &[
+        (
+            "the destination name",
+            DESTINATION_NAME_PATTERN,
+            ADVERTISED_DESTINATION_NAME_PATTERN,
+        ),
+        (
+            "the client request token",
+            CLIENT_REQUEST_TOKEN_PATTERN,
+            ADVERTISED_CLIENT_REQUEST_TOKEN_PATTERN,
+        ),
+        (
+            "the gateway EUI",
+            GATEWAY_EUI_PATTERN,
+            ADVERTISED_GATEWAY_EUI_PATTERN,
+        ),
+    ];
+
+    for (case, modelled, advertised) in rows {
+        assert_eq!(
+            *modelled,
+            format!("^{advertised}$"),
+            "case {case:?}: expected the advertised expression to be the model's text without \
+             its anchors, got {advertised:?}"
+        );
+    }
+}
+
 /// One refused create per operation on the stack that answers the MODELLED shape: the text
 /// lands in the member the model declares, and no clause echoes the value the request
 /// submitted.
@@ -192,10 +315,24 @@ async fn a_refusal_outside_the_multicast_stack_states_the_modelled_shape() {
             withheld("expressionType", &enum_value_set(STATED_EXPRESSION_TYPES)),
         ),
         (
-            "a device profile EIRP above its ceiling",
+            "a device profile EIRP above the model's own maximum",
+            Method::POST,
+            "/device-profiles",
+            Some(json!({ "Name": "RefusalProfile", "LoRaWAN": { "MaxEirp": DEVICE_PROFILE_MODELLED_MAX_EIRP + 1 } })),
+            withheld("loRaWAN.maxEirp", &at_most(DEVICE_PROFILE_MAX_EIRP)),
+        ),
+        (
+            "a device profile EIRP between the enforced ceiling and the model's maximum",
             Method::POST,
             "/device-profiles",
             Some(json!({ "Name": "RefusalProfile", "LoRaWAN": { "MaxEirp": DEVICE_PROFILE_MAX_EIRP + 1 } })),
+            withheld("loRaWAN.maxEirp", &at_most(DEVICE_PROFILE_MAX_EIRP)),
+        ),
+        (
+            "a device profile EIRP at the model's maximum, which the service does not admit",
+            Method::POST,
+            "/device-profiles",
+            Some(json!({ "Name": "RefusalProfile", "LoRaWAN": { "MaxEirp": DEVICE_PROFILE_MODELLED_MAX_EIRP } })),
             withheld("loRaWAN.maxEirp", &at_most(DEVICE_PROFILE_MAX_EIRP)),
         ),
         (
@@ -220,18 +357,44 @@ async fn a_refusal_outside_the_multicast_stack_states_the_modelled_shape() {
             withheld("traceContent.logLevel", &enum_value_set(STATED_LOG_LEVELS)),
         ),
         (
+            "an import task destination name outside its expression, the recorded case",
+            Method::POST,
+            "/wireless_device_import_task",
+            Some(json!({
+                "DestinationName": "bad name!",
+                "Sidewalk": { "DeviceCreationFile": "s3://iotwireless-import/devices.csv" },
+            })),
+            withheld(
+                "destinationName",
+                &matching(ADVERTISED_DESTINATION_NAME_PATTERN),
+            ),
+        ),
+        (
+            "an import task destination name that is empty, the same expression",
+            Method::POST,
+            "/wireless_device_import_task",
+            Some(json!({
+                "DestinationName": "",
+                "Sidewalk": { "DeviceCreationFile": "s3://iotwireless-import/devices.csv" },
+            })),
+            withheld(
+                "destinationName",
+                &matching(ADVERTISED_DESTINATION_NAME_PATTERN),
+            ),
+        ),
+        (
             "a gateway EUI outside its expression",
             Method::POST,
             "/wireless-gateways",
             Some(json!({ "Name": "RefusalGateway", "LoRaWAN": { "GatewayEui": "not-an-eui" } })),
-            withheld("loRaWAN.gatewayEui", &matching(GATEWAY_EUI_PATTERN)),
+            withheld("loRaWAN.gatewayEui", &matching(ADVERTISED_GATEWAY_EUI_PATTERN)),
         ),
         (
             "an empty gateway EUI",
             Method::POST,
             "/wireless-gateways",
             Some(json!({ "Name": "RefusalGateway", "LoRaWAN": { "GatewayEui": "" } })),
-            withheld("loRaWAN.gatewayEui", &matching(GATEWAY_EUI_PATTERN)),
+            withheld("loRaWAN.gatewayEui", &matching(ADVERTISED_GATEWAY_EUI_PATTERN)),
         ),
         (
             "a gateway EIRP above its ceiling, a float member",
@@ -484,6 +647,53 @@ async fn an_absent_required_member_states_the_null_the_walk_reports() {
             Some(expected.as_str()),
             "case {case:?}: expected the absent member stated with its null under \
              {carried_in:?}, got {answered}"
+        );
+    }
+}
+
+/// RULE: a request naming NONE of an operation's alternative members is refused with one
+/// clause naming the whole set, rather than with the null clause of the one member the
+/// shipped model marks `@required` — asserted for every operation that carries such a set.
+#[tokio::test]
+async fn a_request_naming_none_of_a_member_set_states_the_set() {
+    let router = router();
+
+    // (case, the target, a body naming every other required member)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "the device import task",
+            "/wireless_device_import_task",
+            json!({ "DestinationName": "ImportDestination" }),
+        ),
+        (
+            "the single-device import task, the same member set",
+            "/wireless_single_device_import_task",
+            json!({ "DestinationName": "ImportDestination", "DeviceName": "device-1" }),
+        ),
+    ];
+
+    let expected = envelope(
+        "Value 'Sidewalk/LoRaWAN' failed to satisfy constraint: Member must have atleast one \
+         non null value of Sidewalk or LoRaWAN",
+    );
+
+    for (case, target, body) in rows {
+        let (status, answered) = call(&router, Method::POST, target, Some(body)).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "case {case:?}: expected 400, got {status} {answered}"
+        );
+        assert_eq!(
+            error_code(&answered),
+            VALIDATION_EXCEPTION,
+            "case {case:?}: expected the refusal code, got {answered}"
+        );
+        assert_eq!(
+            text_under(&answered, MODELLED_MEMBER).as_deref(),
+            Some(expected.as_str()),
+            "case {case:?}: expected the member set stated under {MODELLED_MEMBER:?}, got \
+             {answered}"
         );
     }
 }
