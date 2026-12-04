@@ -7,10 +7,12 @@
 //! the usual utilities in its system directories, "Lambda extracts the layer contents into the
 //! `/opt` directory" and puts `/opt/bin` on the environment's `PATH`, so a handler that runs a
 //! program — a utility of the sandbox, or an executable its own layer ships — gets that
-//! program's output and its exit status. This module is what answers such a call: the
-//! child-process interface a handler imports ([`super::guest_process`]) hands the program, its
-//! operands and the FILES of the environment over, and what comes back is the status and the
-//! two streams the program really produced.
+//! program's output and its exit status. This module is what answers such a call, for every
+//! managed runtime of this crate: the child-process interface a handler imports — Python's
+//! `subprocess` ([`super::guest_process`]) and the `child_process` module the node runtime
+//! supplies ([`super::node`]) — hands the program, its operands and the FILES of the
+//! environment over, and what comes back is the status and the two streams the program really
+//! produced.
 //!
 //! # What performs the program
 //!
@@ -182,6 +184,16 @@ const MAX_CHILD_TREE_BYTES: usize = 8 * 1024 * 1024;
 /// bound rather than by the stack it ran on.
 const MAX_CHILD_STACK_BYTES: usize = 16 * 1024 * 1024;
 
+/// How many CHILD PROCESSES one invocation may start.
+///
+/// A child is a program of the execution environment performed in this process, and the bounds
+/// above hold what ONE of them costs; this is the bound on how many of them one handler may ask
+/// for — far above the handful a handler that runs a tool of its layer starts, and far below
+/// what would cost this host anything noticeable. Every runtime of this crate holds its own
+/// guests to it, counted in the per-invocation budget no guest code can reach, and every
+/// invocation an environment serves has the whole of it.
+pub const MAX_CHILDREN_PER_RUN: usize = 256;
+
 /// The process id the NEXT child that really runs in this process reports.
 ///
 /// A child that ran has an identity of its own, and this is it: ids are handed out as children
@@ -237,6 +249,10 @@ impl Failure {
     /// `ENOSYS`: a program this emulator has no engine for — nothing ran, and nothing about a
     /// run is reported for it.
     const UNSUPPORTED: i32 = 38;
+
+    /// `EAGAIN`: the host would not start another child at all, which is what a system answers
+    /// a fork it has no resources left to make.
+    const UNAVAILABLE: i32 = 11;
 
     /// The command search found nothing for `named`.
     fn not_found(named: &str) -> Self {
@@ -311,6 +327,19 @@ pub fn answered(document: &str) -> String {
         Resolved::Line(line) => run_in(&request, &volume, &line, vec![SHELL_NAME.to_string()]),
         Resolved::Script { text, arguments } => run_in(&request, &volume, &text, arguments),
     }
+}
+
+/// The document a call this HOST will not perform at all answers with: the per-invocation bound
+/// on children is spent, or the run's budget is, so no child is started and nothing about a run
+/// is reported — the number is the one a system answers a fork it will not make
+/// ([`Failure::UNAVAILABLE`]), which is what the caller's own runtime reports the failure as.
+#[must_use]
+pub fn unavailable(detail: &str) -> String {
+    refusal_document(&Failure {
+        errno: Failure::UNAVAILABLE,
+        message: detail.to_string(),
+        path: String::new(),
+    })
 }
 
 /// Perform `program` in a session over `volume`, with `arguments` as the positional parameters

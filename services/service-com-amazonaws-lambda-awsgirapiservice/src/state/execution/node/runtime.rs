@@ -78,6 +78,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     var hostHttpSend = globalThis.__hostHttpSend;
     var hostCompileScript = globalThis.__hostCompileScript;
     var hostZoneOffsetMs = globalThis.__hostZoneOffsetMs;
+    var hostChild = globalThis.__hostChild;
     var hostEncode = globalThis.__hostEncode;
     var hostDecode = globalThis.__hostDecode;
     var hostBeginInvocation = globalThis.__hostBeginInvocation;
@@ -111,6 +112,7 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
     delete globalThis.__hostHttpSend;
     delete globalThis.__hostCompileScript;
     delete globalThis.__hostZoneOffsetMs;
+    delete globalThis.__hostChild;
     delete globalThis.__hostEncode;
     delete globalThis.__hostDecode;
     delete globalThis.__hostBeginInvocation;
@@ -3175,6 +3177,13 @@ pub(super) const RUNTIME_SOURCE: &str = r##"
         zoneOffsetMs: function (zone, time) {
             var offset = hostZoneOffsetMs(zone, time);
             return offset === undefined ? null : offset;
+        },
+        // The ONE child a handler's `child_process` call starts: one program of this
+        // execution environment, performed by the host over the files the request carries
+        // ([`super::super::guest_child_process`]). The answer is a document for the reason
+        // every other host answer is: the host's own surface is a string in and a string out.
+        child: function (document) {
+            return hostChild(document);
         },
         // The two text codings bytes are converted with, computed by the host's own
         // implementations of them.

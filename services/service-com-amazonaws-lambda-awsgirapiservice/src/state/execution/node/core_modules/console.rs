@@ -6,8 +6,8 @@
 //! A managed `nodejs*` runtime is a promise about an interpreter AND about the standard
 //! library that comes with it, so a handler — or a bundle it ships — whose module body says
 //! `require('console')` loads on the runtime it was written for, and so it has to here. The
-//! same decision stands behind this crate's `child_process` ([`super::child_process`]) and
-//! its socket modules ([`super::sockets`]): a module of that standard library is SUPPLIED on
+//! same decision stands behind this crate's socket modules ([`super::sockets`]): a module of
+//! that standard library is SUPPLIED on
 //! the resolver path rather than being absent from it, because an import that fails points
 //! the developer at a deployment package that is not at fault. This module is the one a
 //! program reaches for to build a logger of its own — `new Console({ stdout: process.stdout

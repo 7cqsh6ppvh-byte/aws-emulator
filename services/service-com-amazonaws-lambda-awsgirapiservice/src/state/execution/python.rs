@@ -153,13 +153,11 @@ const SPARK_HOST_MODULE: &str = ::service_common::spark_runtime::HOST_MODULE;
 
 /// How many CHILD PROCESSES one invocation may start.
 ///
-/// A child is a program of the execution environment performed in this process
-/// ([`super::guest_child_process`], whose own bounds hold what one of them costs), so this is
-/// the bound on how many of them one handler may ask for — far above the handful a handler
-/// that runs a tool of its layer starts, and far below what would cost this host anything
-/// noticeable. It is held with the other per-invocation budgets, where no guest code can reach
-/// it, and every invocation an environment serves has the whole of it.
-const MAX_CHILDREN_PER_RUN: usize = 256;
+/// The bound the child-process seam states for every runtime of this crate
+/// ([`super::guest_child_process::MAX_CHILDREN_PER_RUN`], whose own bounds hold what one of them
+/// costs). It is held with the other per-invocation budgets, where no guest code can reach it,
+/// and every invocation an environment serves has the whole of it.
+const MAX_CHILDREN_PER_RUN: usize = super::guest_child_process::MAX_CHILDREN_PER_RUN;
 
 /// The prefix a DATA entry of the deployment package is keyed under among the entries the
 /// run is handed ([`super::package::python_resources_within`]).

@@ -45,8 +45,8 @@ const NO_RESPONSE: &str = "CloudFormation did not receive a response from your C
 /// Its module body imports the child-process entry point its SDK installer uses — which is
 /// where a runtime supplying no such module fails, before the handler runs at all — the
 /// handler tries that install, falls back to the SDK the runtime itself supplies when the
-/// install is refused, makes the call the resource's own properties declare, and PUTs the
-/// response document to the request's `ResponseURL`.
+/// install does not succeed, makes the call the resource's own properties declare, and PUTs
+/// the response document to the request's `ResponseURL`.
 const BUNDLED_PROVIDER: &str = r#"
 'use strict';
 
@@ -67,7 +67,7 @@ async function loadAwsSdk(packageName, installLatestAwsSdk, loader) {
         execSync('HOME=/tmp npm install ' + packageName + ' --omit=dev --prefix /tmp');
         return { sdk: await load('/tmp/node_modules/' + packageName), installed: 'installed' };
     } catch (error) {
-        return { sdk: await load(packageName), installed: String(error.code) };
+        return { sdk: await load(packageName), installed: String(error.status) };
     }
 }
 
@@ -169,9 +169,11 @@ struct Row {
 
 fn rows() -> Vec<Row> {
     vec![
-        // The CDK's own default: the provider is asked to install the latest SDK, cannot — an
-        // invocation of this emulator starts no child process — and falls back to the SDK the
-        // runtime supplies, which is the path its own code takes.
+        // The CDK's own default: the provider is asked to install the latest SDK, runs that
+        // command line in its execution environment — which has no such program installed, so
+        // the shell's own search ends with nothing and the status is the one a shell gives a
+        // command it could not find — and falls back to the SDK the runtime supplies, which is
+        // the path its own code takes.
         Row {
             case: "a provider asked to install the latest SDK, loading with require",
             stack_name: "bundled-provider-install",
@@ -179,7 +181,7 @@ fn rows() -> Vec<Row> {
             resource_type: "Custom::AWS",
             install_latest: "true",
             loader: "require",
-            installed: "ENOSYS",
+            installed: "127",
             item_key: "user-001",
             item_status: "active",
         },

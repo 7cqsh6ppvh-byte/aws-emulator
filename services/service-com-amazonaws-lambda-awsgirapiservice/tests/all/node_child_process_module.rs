@@ -6,21 +6,26 @@
 //! since the installer such a bundle carries imports them at module scope — and what each of
 //! those entry points reports when it is called.
 //!
-//! RULE: a managed node runtime's standard library is part of what the runtime promises, so
-//! every module of it is importable whatever capability it needs; a runtime that has none of
-//! the host capability a module needs refuses the CALL that needs it, in that platform's own
-//! failure, and never the import. Applied to the one capability no runtime of this emulator
-//! has — starting a child process, whose Python half is this crate's `subprocess` — that
-//! means `require('child_process')` loads, every entry point is there, and a call that would
-//! start a child reports the failure node reports for a spawn that did not start (`ENOSYS`,
-//! the number a system call that is not there answers with) through that entry point's own
-//! channel, with no process id, exit status, signal or output invented for it.
+//! RULE: a managed runtime's execution environment is an ordinary POSIX sandbox with a shell
+//! and the usual utilities in its system directories, and a layer's own executables under
+//! `/opt/bin`, so an entry point of that runtime's child-process module RUNS one program of
+//! that environment and reports what it came to — its exit status, its two streams and the
+//! files it left on the writable storage — through that entry point's own channel; a program
+//! the environment does not have, or one this emulator has no engine for, starts no child at
+//! all and is reported as node reports a spawn that did not start, with no process id, status,
+//! signal or output invented for it.
 //!
-//! The rows differ along what the rule generalises over: WHICH entry point is called, whether
-//! it is the synchronous or the asynchronous form, HOW each reports a child that did not start
-//! (thrown, carried in a result, handed to a callback, emitted on the child), and which file
-//! would have been executed (a command line's shell, a named shell, a program with arguments,
-//! the interpreter a fork runs).
+//! The rows of the first table differ along what the rule generalises over: WHICH entry point
+//! is called, whether it is the synchronous or the asynchronous form, whether the program is a
+//! command LINE or a file with operands, how the program is named (its path, its bare name on
+//! the environment's `PATH`, the shell it is handed to), what the caller asked its streams to
+//! be answered as, and what the caller piped it. The rows of the second table differ along
+//! WHICH entry point, HOW each reports a child that did not start (thrown, carried in a
+//! result, handed to a callback, emitted on the child), which file would have been executed,
+//! and whether what was named is a program this environment does not have at all or one it has
+//! and this emulator performs nothing of. The third table is what a caller TAKES of the
+//! output: its own `maxBuffer`, over which a stream is truncated and the overflow reported on
+//! that entry point's own channel.
 //!
 //! The last test is the consequence the rule exists for: a handler shaped like the provider a
 //! CDK custom resource deploys — module-scope child-process import, an attempt to install the
@@ -56,10 +61,6 @@ const ACTIVE_DEADLINE: Duration = Duration::from_secs(60);
 
 /// The interpreter a managed node runtime runs, which is the file a `fork` would execute.
 const INTERPRETER: &str = "/var/lang/bin/node";
-
-/// The shell a command line is run by when the caller names no other, and the argument that
-/// hands it the line.
-const SHELL: &str = "/bin/sh";
 
 /// Lambda and Amazon DynamoDB over ONE shared engine, as `core/router/src/lib.rs` mounts them:
 /// the handler's SDK call is dispatched back into this same router, so the table it writes is
@@ -228,10 +229,10 @@ async fn invoke(
     (signal, payload)
 }
 
-/// The handler every row of the first table runs: its MODULE BODY imports the child-process
-/// entry points, and the event names which one to call and how. What it reports is read off
-/// the failure that entry point handed it and off the child object it was given — nothing
-/// here states a code or a message of its own.
+/// The handler both tables run: its MODULE BODY imports the child-process entry points, and
+/// the event names which one to call and how. What it reports is read off what that entry
+/// point answered and off the child object it was given — nothing here states a status, a
+/// stream or a code of its own.
 const ENTRY_POINT_HANDLER: &str = r#"
 'use strict';
 
@@ -248,20 +249,41 @@ const {
     spawn,
     spawnSync,
 } = child_process;
+const { Buffer } = require('buffer');
 
 function reported(error) {
     if (error === null || error === undefined) {
         return null;
     }
+    const held = (value) => (value === undefined ? null : value);
     return {
         message: error.message,
-        code: error.code,
-        errno: error.errno,
-        syscall: error.syscall,
-        path: error.path,
-        spawnargs: error.spawnargs,
+        code: held(error.code),
+        errno: held(error.errno),
+        syscall: held(error.syscall),
+        path: held(error.path),
+        spawnargs: held(error.spawnargs),
+        status: held(error.status),
         isError: error instanceof Error,
     };
+}
+
+// One stream as this handler reports it: the text it carried, whichever form the entry point
+// answered it in.
+function text(value) {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    return Buffer.isBuffer(value) ? value.toString('utf8') : String(value);
+}
+
+// What the child reported about itself once it was over: an identity only a child that ran
+// has, and the streams only a child that started holds.
+function held(answer, child) {
+    answer.pid = child.pid === undefined ? 'undefined' : typeof child.pid;
+    answer.streams = [child.stdin, child.stdout, child.stderr].every((one) => one === null);
+    answer.spawnfile = child.spawnfile;
+    answer.isChildProcess = child instanceof ChildProcess;
 }
 
 exports.handler = async (event) => {
@@ -285,15 +307,17 @@ exports.handler = async (event) => {
     }
     if (event.form === 'execSync' || event.form === 'execFileSync') {
         try {
-            if (event.form === 'execSync') {
-                execSync(event.command, options);
-            } else {
-                execFileSync(event.file, event.args, options);
-            }
+            const out = event.form === 'execSync'
+                ? execSync(event.command, options)
+                : execFileSync(event.file, event.args, options);
             answer.outcome = 'returned';
+            answer.isBuffer = Buffer.isBuffer(out);
+            answer.stdout = text(out);
         } catch (error) {
             answer.outcome = 'threw';
             answer.reported = reported(error);
+            answer.stdout = text(error.stdout);
+            answer.stderr = text(error.stderr);
         }
         return answer;
     }
@@ -302,9 +326,10 @@ exports.handler = async (event) => {
         answer.outcome = 'result';
         answer.status = result.status;
         answer.signal = result.signal;
-        answer.stdout = result.stdout;
-        answer.stderr = result.stderr;
-        answer.pid = result.pid === undefined ? 'undefined' : result.pid;
+        answer.isBuffer = Buffer.isBuffer(result.stdout);
+        answer.stdout = text(result.stdout);
+        answer.stderr = text(result.stderr);
+        answer.pid = result.pid === undefined ? 'undefined' : typeof result.pid;
         answer.reported = reported(result.error);
         return answer;
     }
@@ -313,8 +338,9 @@ exports.handler = async (event) => {
         await new Promise((resolve) => {
             const seen = (error, stdout, stderr) => {
                 answer.reported = reported(error);
-                answer.stdout = stdout;
-                answer.stderr = stderr;
+                answer.isBuffer = Buffer.isBuffer(stdout);
+                answer.stdout = text(stdout);
+                answer.stderr = text(stderr);
                 resolve();
             };
             if (event.form === 'exec') {
@@ -325,31 +351,81 @@ exports.handler = async (event) => {
         });
         return answer;
     }
+    // The asynchronous forms: the caller is handed the child, attaches its handlers to it,
+    // and — where the row says so — writes the child's standard input itself.
     answer.outcome = 'event';
     const child = event.form === 'fork'
         ? fork(event.file, event.args, options)
         : spawn(event.file, event.args, options);
-    answer.pid = child.pid === undefined ? 'undefined' : child.pid;
-    answer.streams = [child.stdin, child.stdout, child.stderr].every((held) => held === null);
-    answer.spawnfile = child.spawnfile;
-    answer.isChildProcess = child instanceof ChildProcess;
+    let out = '';
+    let errors = '';
+    if (child.stdout !== null) {
+        child.stdout.on('data', (chunk) => { out += chunk.toString(); });
+    }
+    if (child.stderr !== null) {
+        child.stderr.on('data', (chunk) => { errors += chunk.toString(); });
+    }
+    const written = typeof event.input === 'string' ? event.input : '';
+    if (written !== '' && child.stdin !== null) {
+        child.stdin.write(written);
+        child.stdin.end();
+    }
     await new Promise((resolve) => {
         child.on('error', (error) => {
             answer.reported = reported(error);
         });
+        child.on('exit', (code, signal) => {
+            answer.exited = { code: code, signal: signal };
+        });
         child.on('close', (code, signal) => {
             answer.closed = { code: code, signal: signal };
+            held(answer, child);
             resolve();
         });
     });
+    answer.stdout = out;
+    answer.stderr = errors;
     answer.killed = child.kill();
     return answer;
 };
 "#;
 
-/// One row of the first table: which entry point the handler calls, with what, how the failure
-/// it reports is expected to arrive, and which file would have been executed.
-struct Row {
+/// The names every row asserts the module exports, whatever it then calls.
+const NAMES: &[&str] = &[
+    "ChildProcess",
+    "exec",
+    "execFile",
+    "execFileSync",
+    "execSync",
+    "fork",
+    "spawn",
+    "spawnSync",
+];
+
+/// Assert the import itself succeeded and the module's whole surface is there, which is what
+/// every row of both tables shares.
+fn imported(case: &str, signal: &Option<String>, payload: &Value) {
+    assert_eq!(
+        *signal, None,
+        "case {case:?}: expected the handler to run to completion, got {signal:?} with {payload}"
+    );
+    assert_eq!(
+        payload["loaded"],
+        json!(true),
+        "case {case:?}: expected the module to have been imported at module scope, got {payload}"
+    );
+    for name in NAMES {
+        assert_eq!(
+            payload["names"][*name],
+            json!("function"),
+            "case {case:?}: expected the module to export {name:?}, got {payload}"
+        );
+    }
+}
+
+/// One row of the first table: which entry point the handler calls, with what, and what the
+/// program it ran came to.
+struct Ran {
     case: &'static str,
     form: &'static str,
     /// The command line a row that takes one states.
@@ -359,160 +435,208 @@ struct Row {
     args: &'static [&'static str],
     /// The options the row passes, as the handler is given them.
     options: Value,
-    /// How the failure arrives: `threw`, `result`, `callback`, `event` — or `names` for the row
-    /// that calls nothing at all.
+    /// What the caller writes to the child's standard input, for a row that writes it.
+    input: &'static str,
+    /// How the answer arrives: `names`, `returned`, `result`, `callback` or `event`.
     outcome: &'static str,
-    /// The file the failure names as the one that would have been executed.
-    path: &'static str,
-    /// The arguments it names beside that file.
-    spawnargs: &'static [&'static str],
-    /// The syscall the failure names, which is also what opens its message.
-    syscall: &'static str,
+    /// The exit status the program came to.
+    status: i64,
+    /// What it wrote to standard output.
+    stdout: &'static str,
+    /// Whether that stream is answered as BYTES, which is what an entry point answers where
+    /// the caller asked for no encoding.
+    bytes: bool,
 }
 
-fn rows() -> Vec<Row> {
+/// Every program below is one the execution environment really has: a utility of its system
+/// directories (source: the sandbox's own `/bin` and `/usr/bin`, which are what the documented
+/// `PATH` names), or a command line its own shell performs.
+fn ran_rows() -> Vec<Ran> {
     vec![
-        Row {
+        Ran {
             case: "the module's own names, with nothing called",
             form: "names",
             command: "",
             file: "",
             args: &[],
             options: json!({}),
+            input: "",
             outcome: "names",
-            path: "",
-            spawnargs: &[],
-            syscall: "",
+            status: 0,
+            stdout: "",
+            bytes: false,
         },
-        // The call a bundled custom-resource provider makes: a command line, synchronously,
-        // through the default shell.
-        Row {
+        // The call the recorded behaviour is about: a command line, synchronously, through the
+        // default shell — which performs the arithmetic expansion itself.
+        Ran {
             case: "a command line run synchronously through the default shell",
             form: "execSync",
-            command: "HOME=/tmp npm install @aws-sdk/client-dynamodb --prefix /tmp",
+            command: "echo $((6*7))",
             file: "",
             args: &[],
             options: json!({}),
-            outcome: "threw",
-            path: SHELL,
-            spawnargs: &["-c", "HOME=/tmp npm install @aws-sdk/client-dynamodb --prefix /tmp"],
-            syscall: "spawnSync /bin/sh",
+            input: "",
+            outcome: "returned",
+            status: 0,
+            stdout: "42\n",
+            bytes: true,
         },
-        Row {
+        Ran {
+            case: "the same command line answered in the encoding the caller asked for",
+            form: "execSync",
+            command: "echo $((6*7))",
+            file: "",
+            args: &[],
+            options: json!({ "encoding": "utf8" }),
+            input: "",
+            outcome: "returned",
+            status: 0,
+            stdout: "42\n",
+            bytes: false,
+        },
+        Ran {
             case: "the same command line through the shell the options name",
             form: "execSync",
-            command: "ls -l /tmp",
+            command: "echo $((6*7))",
             file: "",
             args: &[],
             options: json!({ "shell": "/bin/bash" }),
-            outcome: "threw",
-            path: "/bin/bash",
-            spawnargs: &["-c", "ls -l /tmp"],
-            syscall: "spawnSync /bin/bash",
+            input: "",
+            outcome: "returned",
+            status: 0,
+            stdout: "42\n",
+            bytes: true,
         },
-        Row {
-            case: "a program and its arguments, synchronously",
+        Ran {
+            case: "a utility of the sandbox named by its path, synchronously",
             form: "execFileSync",
             command: "",
-            file: "/usr/bin/npm",
-            args: &["install", "@aws-sdk/client-s3"],
+            file: "/bin/echo",
+            args: &["hello", "world"],
             options: json!({}),
-            outcome: "threw",
-            path: "/usr/bin/npm",
-            spawnargs: &["install", "@aws-sdk/client-s3"],
-            syscall: "spawnSync /usr/bin/npm",
+            input: "",
+            outcome: "returned",
+            status: 0,
+            stdout: "hello world\n",
+            bytes: true,
         },
-        // The one synchronous entry point that does NOT throw: what did not start is carried
-        // in the result it answers with.
-        Row {
-            case: "a program spawned synchronously, whose result carries the failure",
+        Ran {
+            case: "the same utility named by its bare name, found on the environment's PATH",
+            form: "execFileSync",
+            command: "",
+            file: "echo",
+            args: &["bare"],
+            options: json!({}),
+            input: "",
+            outcome: "returned",
+            status: 0,
+            stdout: "bare\n",
+            bytes: true,
+        },
+        // The environment's own shell, started as a child the way a program that builds its own
+        // command line starts one.
+        Ran {
+            case: "a shell spawned synchronously, whose result carries what it came to",
             form: "spawnSync",
             command: "",
-            file: "npm",
-            args: &["--version"],
+            file: "sh",
+            args: &["-c", "echo nested"],
             options: json!({}),
+            input: "",
             outcome: "result",
-            path: "npm",
-            spawnargs: &["--version"],
-            syscall: "spawnSync npm",
+            status: 0,
+            stdout: "nested\n",
+            bytes: true,
         },
-        Row {
+        Ran {
+            case: "a utility spawned synchronously, reading what its caller piped it",
+            form: "spawnSync",
+            command: "",
+            file: "wc",
+            args: &["-l"],
+            options: json!({ "input": "one\ntwo\n" }),
+            input: "",
+            outcome: "result",
+            status: 0,
+            stdout: "2\n",
+            bytes: true,
+        },
+        // The asynchronous forms answer their streams as TEXT, which is what those default to.
+        Ran {
             case: "a command line with a callback",
             form: "exec",
-            command: "npm --version",
+            command: "echo asynchronous",
             file: "",
             args: &[],
             options: json!({}),
+            input: "",
             outcome: "callback",
-            path: SHELL,
-            spawnargs: &["-c", "npm --version"],
-            syscall: "spawn /bin/sh",
+            status: 0,
+            stdout: "asynchronous\n",
+            bytes: false,
         },
-        Row {
-            case: "a program with arguments and a callback",
+        Ran {
+            case: "a utility with arguments and a callback",
             form: "execFile",
             command: "",
-            file: "git",
-            args: &["status", "--short"],
+            file: "echo",
+            args: &["with", "a", "callback"],
             options: json!({}),
+            input: "",
             outcome: "callback",
-            path: "git",
-            spawnargs: &["status", "--short"],
-            syscall: "spawn git",
+            status: 0,
+            stdout: "with a callback\n",
+            bytes: false,
         },
-        Row {
-            case: "a program spawned asynchronously, reported on the child itself",
+        Ran {
+            case: "a utility spawned asynchronously, reported on the child itself",
             form: "spawn",
             command: "",
-            file: "python3",
-            args: &["-c", "print(1)"],
+            file: "echo",
+            args: &["evented"],
             options: json!({}),
+            input: "",
             outcome: "event",
-            path: "python3",
-            spawnargs: &["-c", "print(1)"],
-            syscall: "spawn python3",
+            status: 0,
+            stdout: "evented\n",
+            bytes: false,
         },
-        // `options.shell` makes the program and its arguments ONE command line, so the shell
-        // is the file that would have been executed.
-        Row {
+        // `options.shell` makes the program and its arguments ONE command line.
+        Ran {
             case: "a program spawned asynchronously through a shell",
             form: "spawn",
             command: "",
             file: "echo",
-            args: &["hello"],
+            args: &["through", "a", "shell"],
             options: json!({ "shell": true }),
+            input: "",
             outcome: "event",
-            path: SHELL,
-            spawnargs: &["-c", "echo hello"],
-            syscall: "spawn /bin/sh",
+            status: 0,
+            stdout: "through a shell\n",
+            bytes: false,
         },
-        // A fork runs the node interpreter itself on the module it names.
-        Row {
-            case: "a module forked, which would run the interpreter itself",
-            form: "fork",
+        Ran {
+            case: "a utility spawned asynchronously, reading what its caller wrote to it",
+            form: "spawn",
             command: "",
-            file: "./worker.js",
-            args: &["--once"],
+            file: "wc",
+            args: &["-l"],
             options: json!({}),
+            input: "one\ntwo\nthree\n",
             outcome: "event",
-            path: INTERPRETER,
-            spawnargs: &["./worker.js", "--once"],
-            syscall: "spawn /var/lang/bin/node",
+            status: 0,
+            stdout: "3\n",
+            bytes: false,
         },
     ]
 }
 
-/// The failure of a spawn, as every row expects to read it: the code of a system call that is
-/// not there, the negated number beside it, and the message node words such a failure with.
-const CODE: &str = "ENOSYS";
-const ERRNO: i64 = -38;
-
-/// Every entry point of `child_process` is importable at module scope and reports a child that
-/// did not start through its own channel — and nothing reports a child that ran.
+/// Every entry point of `child_process` runs one program of this execution environment and
+/// reports what it came to through its own channel.
 #[tokio::test]
-async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
+async fn every_child_process_entry_point_runs_a_program_of_this_environment() {
     let router = router();
-    let function = "child-process-caller";
+    let function = "child-process-runner";
     create_function(
         &router,
         "the module imported at module scope",
@@ -520,7 +644,7 @@ async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
         ENTRY_POINT_HANDLER,
     )
     .await;
-    for row in rows() {
+    for row in ran_rows() {
         let case = row.case;
         let (signal, payload) = invoke(
             &router,
@@ -532,56 +656,262 @@ async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
                 "file": row.file,
                 "args": row.args,
                 "options": row.options,
+                "input": row.input,
             }),
         )
         .await;
-        // The import itself is what must not fail: a runtime supplying no such module fails
-        // the initialization phase instead of running the handler at all.
+        imported(case, &signal, &payload);
         assert_eq!(
-            signal, None,
-            "case {case:?}: expected the handler to run to completion, got {signal:?} with \
-             {payload}"
+            payload["outcome"],
+            json!(row.outcome),
+            "case {case:?}: expected the answer to arrive as {:?}, got {payload}",
+            row.outcome
+        );
+        if row.outcome == "names" {
+            continue;
+        }
+        assert_eq!(
+            payload["reported"],
+            Value::Null,
+            "case {case:?}: expected the program to have run with nothing reported against it, \
+             got {payload}"
         );
         assert_eq!(
-            payload["loaded"],
-            json!(true),
-            "case {case:?}: expected the module to have been imported at module scope, got \
-             {payload}"
+            payload["stdout"],
+            json!(row.stdout),
+            "case {case:?}: expected the program's own output, got {payload}"
         );
-        for name in [
-            "ChildProcess",
-            "exec",
-            "execFile",
-            "execFileSync",
-            "execSync",
-            "fork",
-            "spawn",
-            "spawnSync",
-        ] {
+        if row.outcome != "event" {
             assert_eq!(
-                payload["names"][name],
-                json!("function"),
-                "case {case:?}: expected the module to export {name:?}, got {payload}"
+                payload["isBuffer"],
+                json!(row.bytes),
+                "case {case:?}: expected the stream to be answered as bytes={}, got {payload}",
+                row.bytes
             );
         }
+        match row.outcome {
+            "result" => {
+                assert_eq!(
+                    payload["status"],
+                    json!(row.status),
+                    "case {case:?}: expected the status the program exited with, got {payload}"
+                );
+                assert_eq!(
+                    payload["signal"],
+                    Value::Null,
+                    "case {case:?}: nothing signalled the child, got {payload}"
+                );
+                assert_eq!(
+                    payload["pid"],
+                    json!("number"),
+                    "case {case:?}: expected a child that ran to report an id, got {payload}"
+                );
+            }
+            "event" => {
+                assert_eq!(
+                    payload["exited"],
+                    json!({ "code": row.status, "signal": Value::Null }),
+                    "case {case:?}: expected the child to exit with its own status, got {payload}"
+                );
+                assert_eq!(
+                    payload["closed"],
+                    json!({ "code": row.status, "signal": Value::Null }),
+                    "case {case:?}: expected the child to close with that status, got {payload}"
+                );
+                assert_eq!(
+                    payload["streams"],
+                    json!(false),
+                    "case {case:?}: expected a child that started to hold its streams, got \
+                     {payload}"
+                );
+                assert_eq!(
+                    payload["pid"],
+                    json!("number"),
+                    "case {case:?}: expected a child that ran to report an id, got {payload}"
+                );
+                assert_eq!(
+                    payload["isChildProcess"],
+                    json!(true),
+                    "case {case:?}: expected the child to be a ChildProcess, got {payload}"
+                );
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One row of the second table: which entry point the handler calls, with what, how the
+/// failure it reports is expected to arrive, and which file would have been executed.
+struct Refused {
+    case: &'static str,
+    form: &'static str,
+    /// The file and arguments the row names.
+    file: &'static str,
+    args: &'static [&'static str],
+    /// How the failure arrives: `threw`, `result`, `callback` or `event`.
+    outcome: &'static str,
+    /// The file the failure names as the one that would have been executed.
+    path: &'static str,
+    /// The arguments it names beside that file.
+    spawnargs: &'static [&'static str],
+    /// The syscall the failure names, which is also what opens its message.
+    syscall: &'static str,
+    /// The code of the failure: the file that is not there for a name this environment has no
+    /// program for, and the system call that is not there for a program it HAS and this
+    /// emulator performs nothing of.
+    code: &'static str,
+    /// The number beside that code, as node carries it: negated.
+    errno: i64,
+}
+
+/// The two codes a call that started no child is reported with, and the numbers beside them.
+const NOT_FOUND: &str = "ENOENT";
+const NOT_FOUND_ERRNO: i64 = -2;
+const NO_ENGINE: &str = "ENOSYS";
+const NO_ENGINE_ERRNO: i64 = -38;
+
+fn refused_rows() -> Vec<Refused> {
+    vec![
+        // The installer a bundled custom-resource provider carries: a program the sandbox
+        // really has and this emulator performs nothing of.
+        Refused {
+            case: "a program the sandbox has and no engine performs, named by its path",
+            form: "execFileSync",
+            file: "/usr/bin/npm",
+            args: &["install", "@aws-sdk/client-s3"],
+            outcome: "threw",
+            path: "/usr/bin/npm",
+            spawnargs: &["install", "@aws-sdk/client-s3"],
+            syscall: "spawnSync /usr/bin/npm",
+            code: NO_ENGINE,
+            errno: NO_ENGINE_ERRNO,
+        },
+        // The one synchronous entry point that does NOT throw: what did not start is carried
+        // in the result it answers with.
+        Refused {
+            case: "the same program spawned synchronously, whose result carries the failure",
+            form: "spawnSync",
+            file: "npm",
+            args: &["--version"],
+            outcome: "result",
+            path: "npm",
+            spawnargs: &["--version"],
+            syscall: "spawnSync npm",
+            code: NO_ENGINE,
+            errno: NO_ENGINE_ERRNO,
+        },
+        // A name NOTHING of this environment provides: the command search ends with nothing,
+        // which is the file that is not there rather than a capability refusal.
+        Refused {
+            case: "a layer path holding no program at all",
+            form: "execFileSync",
+            file: "/opt/bin/absent-tool",
+            args: &[],
+            outcome: "threw",
+            path: "/opt/bin/absent-tool",
+            spawnargs: &[],
+            syscall: "spawnSync /opt/bin/absent-tool",
+            code: NOT_FOUND,
+            errno: NOT_FOUND_ERRNO,
+        },
+        Refused {
+            case: "a bare name nothing on the environment's PATH provides",
+            form: "spawnSync",
+            file: "absent-tool",
+            args: &["--once"],
+            outcome: "result",
+            path: "absent-tool",
+            spawnargs: &["--once"],
+            syscall: "spawnSync absent-tool",
+            code: NOT_FOUND,
+            errno: NOT_FOUND_ERRNO,
+        },
+        Refused {
+            case: "a program with arguments and a callback",
+            form: "execFile",
+            file: "git",
+            args: &["status", "--short"],
+            outcome: "callback",
+            path: "git",
+            spawnargs: &["status", "--short"],
+            syscall: "spawn git",
+            code: NO_ENGINE,
+            errno: NO_ENGINE_ERRNO,
+        },
+        Refused {
+            case: "a program spawned asynchronously, reported on the child itself",
+            form: "spawn",
+            file: "python3",
+            args: &["-c", "print(1)"],
+            outcome: "event",
+            path: "python3",
+            spawnargs: &["-c", "print(1)"],
+            syscall: "spawn python3",
+            code: NO_ENGINE,
+            errno: NO_ENGINE_ERRNO,
+        },
+        // A fork runs the node interpreter itself on the module it names, which is the one
+        // program of this environment this emulator has no engine for.
+        Refused {
+            case: "a module forked, which would run the interpreter itself",
+            form: "fork",
+            file: "./worker.js",
+            args: &["--once"],
+            outcome: "event",
+            path: INTERPRETER,
+            spawnargs: &["./worker.js", "--once"],
+            syscall: "spawn /var/lang/bin/node",
+            code: NO_ENGINE,
+            errno: NO_ENGINE_ERRNO,
+        },
+    ]
+}
+
+/// An entry point naming a program this environment does not run starts no child at all, and
+/// reports that through its own channel with nothing about a run invented for it.
+#[tokio::test]
+async fn an_entry_point_naming_a_program_this_environment_does_not_run_reports_no_child() {
+    let router = router();
+    let function = "child-process-refusals";
+    create_function(
+        &router,
+        "the module imported at module scope",
+        function,
+        ENTRY_POINT_HANDLER,
+    )
+    .await;
+    for row in refused_rows() {
+        let case = row.case;
+        let (signal, payload) = invoke(
+            &router,
+            case,
+            function,
+            &json!({
+                "form": row.form,
+                "command": "",
+                "file": row.file,
+                "args": row.args,
+                "options": json!({}),
+                "input": "",
+            }),
+        )
+        .await;
+        imported(case, &signal, &payload);
         assert_eq!(
             payload["outcome"],
             json!(row.outcome),
             "case {case:?}: expected the failure to arrive as {:?}, got {payload}",
             row.outcome
         );
-        if row.outcome == "names" {
-            continue;
-        }
         let reported = &payload["reported"];
         assert_eq!(
             reported["code"],
-            json!(CODE),
-            "case {case:?}: expected the code of a system call that is not there, got {payload}"
+            json!(row.code),
+            "case {case:?}: expected the code of the failure, got {payload}"
         );
         assert_eq!(
             reported["errno"],
-            json!(ERRNO),
+            json!(row.errno),
             "case {case:?}: expected the negated number beside the code, got {payload}"
         );
         assert_eq!(
@@ -591,7 +921,7 @@ async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
         );
         assert_eq!(
             reported["message"],
-            json!(format!("{} {CODE}", row.syscall)),
+            json!(format!("{} {}", row.syscall, row.code)),
             "case {case:?}: expected the message node words a spawn failure with, got {payload}"
         );
         assert_eq!(
@@ -652,6 +982,11 @@ async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
                      {payload}"
                 );
                 assert_eq!(
+                    payload["exited"],
+                    Value::Null,
+                    "case {case:?}: nothing started, so nothing exited, got {payload}"
+                );
+                assert_eq!(
                     payload["streams"],
                     json!(true),
                     "case {case:?}: expected a child that did not start to hold no streams, got \
@@ -684,12 +1019,220 @@ async fn every_child_process_entry_point_reports_a_child_that_did_not_start() {
     }
 }
 
-/// The handler the second table runs: the shape a bundled custom-resource provider takes.
+/// One row of the third table: the entry point, the ceiling the caller takes and what it is
+/// answered of the stream.
+struct Bounded {
+    case: &'static str,
+    form: &'static str,
+    command: &'static str,
+    options: Value,
+    /// How the answer arrives: `returned`, `threw` or `callback`.
+    outcome: &'static str,
+    /// Whether the stream went over the ceiling the caller took.
+    over: bool,
+    /// What the caller reads of the stream, whole or cut to that ceiling.
+    stdout: &'static str,
+}
+
+/// The error node reports for a stream larger than its caller takes, and the code beside it.
+const OVER_MESSAGE: &str = "stdout maxBuffer length exceeded";
+const OVER_CODE: &str = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+
+/// RULE: what a caller takes of a child's output is its own `maxBuffer` ("the largest amount of
+/// data in bytes allowed on stdout or stderr. If exceeded, the child process is terminated and
+/// any output is truncated") — a stream over it is cut to it and the overflow is reported
+/// through that entry point's own channel, and a stream inside it is answered whole.
+///
+/// The rows differ along the entry point, the channel the overflow arrives on and whether the
+/// stream is over the ceiling at all: the program writes the same lines in each.
+#[tokio::test]
+async fn a_stream_larger_than_the_caller_takes_is_truncated_and_reported() {
+    let rows = [
+        Bounded {
+            case: "a synchronous call whose output is over the ceiling it took",
+            form: "execSync",
+            command: "seq 1 100",
+            options: json!({ "maxBuffer": 10 }),
+            outcome: "threw",
+            over: true,
+            stdout: "",
+        },
+        Bounded {
+            case: "a call with a callback whose output is over the ceiling it took",
+            form: "exec",
+            command: "seq 1 100",
+            options: json!({ "maxBuffer": 10 }),
+            outcome: "callback",
+            over: true,
+            // The first ten bytes of the lines the program wrote, which is what a truncated
+            // stream carries.
+            stdout: "1\n2\n3\n4\n5\n",
+        },
+        Bounded {
+            case: "the same output inside the ceiling the caller took",
+            form: "execSync",
+            command: "seq 1 100",
+            options: json!({ "maxBuffer": 65536, "encoding": "utf8" }),
+            outcome: "returned",
+            over: false,
+            stdout: "1\n2\n3\n4\n5\n",
+        },
+    ];
+    let router = router();
+    let function = "child-process-bounded";
+    create_function(
+        &router,
+        "the module imported at module scope",
+        function,
+        ENTRY_POINT_HANDLER,
+    )
+    .await;
+    for row in rows {
+        let case = row.case;
+        let (signal, payload) = invoke(
+            &router,
+            case,
+            function,
+            &json!({
+                "form": row.form,
+                "command": row.command,
+                "file": "",
+                "args": [],
+                "options": row.options,
+                "input": "",
+            }),
+        )
+        .await;
+        imported(case, &signal, &payload);
+        assert_eq!(
+            payload["outcome"],
+            json!(row.outcome),
+            "case {case:?}: expected the answer to arrive as {:?}, got {payload}",
+            row.outcome
+        );
+        if row.over {
+            assert_eq!(
+                payload["reported"]["code"],
+                json!(OVER_CODE),
+                "case {case:?}: expected the code node reports for an overrun stream, got \
+                 {payload}"
+            );
+            assert_eq!(
+                payload["reported"]["message"],
+                json!(OVER_MESSAGE),
+                "case {case:?}: expected the message node words it with, got {payload}"
+            );
+        } else {
+            assert_eq!(
+                payload["reported"],
+                Value::Null,
+                "case {case:?}: a stream inside the ceiling is nothing to report, got {payload}"
+            );
+        }
+        let read = payload["stdout"].as_str().unwrap_or_default();
+        if row.outcome == "callback" {
+            assert_eq!(
+                read, row.stdout,
+                "case {case:?}: expected the stream cut to the ceiling, got {read:?}"
+            );
+        } else if !row.over {
+            assert!(
+                read.starts_with(row.stdout) && read.ends_with("100\n"),
+                "case {case:?}: expected the whole of what the program wrote, got {read:?}"
+            );
+        }
+    }
+}
+
+/// The handler of the fourth test: a child writes to the one writable directory and to a
+/// read-only mount, and the handler reads both back through its own filesystem.
+const WRITING_HANDLER: &str = r#"
+'use strict';
+
+const { execSync } = require('child_process');
+const fs = require('fs');
+
+exports.handler = async (event) => {
+    const answer = {};
+    // What the child left on the ephemeral storage is what the handler reads afterwards.
+    execSync('echo left-by-the-child > ' + event.path);
+    answer.read = fs.readFileSync(event.path, 'utf8');
+    // The child reads what the HANDLER wrote, too: one filesystem, both ways.
+    fs.writeFileSync(event.other, 'written-by-the-handler\n');
+    answer.piped = execSync('cat ' + event.other).toString();
+    // A path the child spelled with a `.` segment is the SAME file of this storage as its
+    // canonical spelling, which is where the handler reads it back.
+    execSync('echo spelled > /tmp/./spelled-by-the-child.txt');
+    answer.spelled = fs.readFileSync('/tmp/spelled-by-the-child.txt', 'utf8');
+    // A write to a read-only mount fails for the child exactly as it fails for the handler,
+    // and the status says so.
+    try {
+        execSync('echo overwritten > /var/task/index.js');
+        answer.readOnly = 'exited 0';
+    } catch (error) {
+        answer.readOnly = String(error.status);
+    }
+    answer.unchanged = fs.readFileSync('/var/task/index.js', 'utf8').indexOf('execSync') >= 0;
+    return answer;
+};
+"#;
+
+/// A child runs over the FILESYSTEM of this execution environment: what it writes under the
+/// one writable directory is what the handler reads afterwards, what the handler wrote is what
+/// the child reads, and a write to a read-only mount fails for the child as it does for the
+/// handler.
+#[tokio::test]
+async fn a_child_runs_over_the_filesystem_of_this_execution_environment() {
+    let router = router();
+    let case = "a child writing the ephemeral storage";
+    let function = "child-process-writer";
+    create_function(&router, case, function, WRITING_HANDLER).await;
+    let (signal, payload) = invoke(
+        &router,
+        case,
+        function,
+        &json!({ "path": "/tmp/left-by-the-child.txt", "other": "/tmp/from-the-handler.txt" }),
+    )
+    .await;
+    assert_eq!(
+        signal, None,
+        "case {case:?}: expected the handler to run to completion, got {signal:?} with {payload}"
+    );
+    assert_eq!(
+        payload["read"],
+        json!("left-by-the-child\n"),
+        "case {case:?}: expected the handler to read the file the child left, got {payload}"
+    );
+    assert_eq!(
+        payload["piped"],
+        json!("written-by-the-handler\n"),
+        "case {case:?}: expected the child to read the file the handler wrote, got {payload}"
+    );
+    assert_eq!(
+        payload["spelled"],
+        json!("spelled\n"),
+        "case {case:?}: expected the file the child wrote under a `.` segment to be the one the \
+         handler reads at its canonical path, got {payload}"
+    );
+    assert_ne!(
+        payload["readOnly"],
+        json!("exited 0"),
+        "case {case:?}: expected the write to the read-only mount to fail the child, got \
+         {payload}"
+    );
+    assert_eq!(
+        payload["unchanged"],
+        json!(true),
+        "case {case:?}: expected the read-only mount to be unchanged, got {payload}"
+    );
+}
+
+/// The handler the fourth table runs: the shape a bundled custom-resource provider takes.
 ///
 /// Its module body imports the child-process entry point its SDK installer uses, the handler
-/// tries that install, falls back to the SDK the runtime itself supplies when the install is
-/// refused, and then makes the API call the resource was declared for — reading the client's
-/// own resolved configuration the way a v3 consumer reads it.
+/// tries that install, falls back to the SDK the runtime itself supplies when the install does
+/// not succeed, and then makes the API call the resource was declared for — reading the
+/// client's own resolved configuration the way a v3 consumer reads it.
 const PROVIDER_HANDLER: &str = r#"
 'use strict';
 
@@ -712,7 +1255,7 @@ async function loadAwsSdk(packageName, installLatestAwsSdk, loader) {
         return { sdk: await load('/tmp/node_modules/' + packageName), installed: 'installed' };
     } catch (error) {
         // The fallback the installer takes, which is why the import must not fail.
-        return { sdk: await load(packageName), installed: String(error.code) };
+        return { sdk: await load(packageName), installed: String(error.status) };
     }
 }
 
@@ -738,7 +1281,7 @@ exports.handler = async (event) => {
 };
 "#;
 
-/// One row of the second table: whether the provider was asked to install the latest SDK, and
+/// One row of the fourth table: whether the provider was asked to install the latest SDK, and
 /// how it loads the package.
 struct ProviderRow {
     case: &'static str,
@@ -750,6 +1293,11 @@ struct ProviderRow {
     installed: &'static str,
 }
 
+/// The status a shell gives a command its own search found nothing for: "if the command name
+/// is not found, the exit status shall be 127" — which is what the installer's command line
+/// comes to in an execution environment with no such program installed.
+const NOT_FOUND_STATUS: &str = "127";
+
 fn provider_rows() -> Vec<ProviderRow> {
     vec![
         ProviderRow {
@@ -757,14 +1305,14 @@ fn provider_rows() -> Vec<ProviderRow> {
             install_latest: true,
             loader: "require",
             key: "installed-require",
-            installed: CODE,
+            installed: NOT_FOUND_STATUS,
         },
         ProviderRow {
             case: "a provider asked to install the latest SDK, loading with a dynamic import",
             install_latest: true,
             loader: "import",
             key: "installed-import",
-            installed: CODE,
+            installed: NOT_FOUND_STATUS,
         },
         ProviderRow {
             case: "a provider that was not asked to install anything, loading with require",

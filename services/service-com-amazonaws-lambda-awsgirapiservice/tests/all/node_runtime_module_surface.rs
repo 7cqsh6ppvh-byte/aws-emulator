@@ -18,8 +18,8 @@
 //! sits that reads its own directory.
 //!
 //! What a module needs a host capability this emulator has none of for is asserted where it
-//! belongs: the import LOADS (this suite), and the call that needs the capability is refused
-//! (`node_child_process_module` for the process half).
+//! belongs: the import LOADS (this suite), and what each entry point of the child-process
+//! module runs or refuses is asserted on its own (`node_child_process_module`).
 
 use std::io::Write as _;
 use std::sync::Arc;

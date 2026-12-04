@@ -863,8 +863,8 @@ async fn a_node_handler_cannot_reach_the_host() {
             "require('fs').writeFileSync('/var/task/written', 'x')",
         ),
         (
-            "a child process",
-            "require('child_process').execSync('ls /')",
+            "a host file through a child process",
+            "require('child_process').execSync('cat /etc/passwd')",
         ),
         // A socket is a host capability this runtime has none of: the module imports — a
         // managed runtime's standard library is part of what it promises — and the call that

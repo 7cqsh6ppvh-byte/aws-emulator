@@ -514,6 +514,11 @@ struct Session {
     /// on the RUN's calls ([`MAX_CALLS_PER_RUN`]): it is reset when an invocation is bound, so
     /// each invocation gets its own allowance however many the environment has served.
     calls: AtomicU64,
+    /// How many CHILD PROCESSES that invocation has started, which is the bound on the RUN's
+    /// children ([`super::guest_child_process::MAX_CHILDREN_PER_RUN`]): it is reset when an
+    /// invocation is bound, so each invocation gets its own allowance however many the
+    /// environment has served.
+    children: AtomicU64,
 }
 
 impl Session {
@@ -525,6 +530,7 @@ impl Session {
             .unwrap_or_else(PoisonError::into_inner) = Some((Arc::clone(capture), Arc::clone(bounds)));
         *self.access.lock().unwrap_or_else(PoisonError::into_inner) = aws.cloned();
         self.calls.store(0, Ordering::Relaxed);
+        self.children.store(0, Ordering::Relaxed);
     }
 
     /// Release the seam the invocation just served reached this emulator through; see
@@ -563,6 +569,11 @@ impl Session {
     /// already made.
     fn claim_call(&self) -> u64 {
         self.calls.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Claim one of this invocation's children, reporting how many it had already started.
+    fn claim_child(&self) -> u64 {
+        self.children.fetch_add(1, Ordering::Relaxed)
     }
 }
 
@@ -1104,6 +1115,46 @@ fn install_host(
             }),
         )
         .map_err(|error| format!("the name service could not be installed: {error}"))?;
+    // The CHILD a handler starts: one program of this execution environment, performed over
+    // that environment's own files by the ONE seam this crate performs a guest's children with
+    // ([`super::guest_child_process`], which the Python half of the same capability drives the
+    // same way). The program, the files and the variables go over as a document and the status,
+    // the two streams and the writable files the program left behind come back; nothing of the
+    // host is reached for it — the program is read by that module's own shell grammar and
+    // performed over a tree held in this process's memory.
+    //
+    // The bound that is this RUN's — how many children one invocation may start — is held in
+    // the invocation's own session, where no guest code can reach it, because a handler decides
+    // how many it asks for. A run past it, and a run whose budget is already spent, starts
+    // nothing: no child is reported, and the number answered is the one a system answers a fork
+    // it will not make.
+    let starting = Arc::clone(session);
+    globals
+        .set(
+            "__hostChild",
+            Func::from(move |document: String| {
+                let Some(child_bounds) = starting.bounds() else {
+                    return super::guest_child_process::unavailable(
+                        "no invocation is running, so no child was started",
+                    );
+                };
+                if child_bounds.stopped().is_some() {
+                    return super::guest_child_process::unavailable(
+                        "the run's budget is spent",
+                    );
+                }
+                if starting.claim_child()
+                    >= super::guest_child_process::MAX_CHILDREN_PER_RUN as u64
+                {
+                    return super::guest_child_process::unavailable(&format!(
+                        "one invocation may start at most {} child processes",
+                        super::guest_child_process::MAX_CHILDREN_PER_RUN
+                    ));
+                }
+                super::guest_child_process::answered(&document)
+            }),
+        )
+        .map_err(|error| format!("the child-process seam could not be installed: {error}"))?;
     globals
         .set(
             "__hostEncode",
@@ -2674,8 +2725,8 @@ mod tests {
                 "require('fs').writeFileSync('/var/task/written.txt', 'x')",
             ),
             (
-                "a child process",
-                "require('child_process').execSync('ls /')",
+                "a host file through a child process",
+                "require('child_process').execSync('cat /etc/passwd')",
             ),
             ("a native binding", "process.binding('fs')"),
             ("a host path above the task root", "require('../../../etc/passwd')"),
@@ -3258,9 +3309,8 @@ mod tests {
             ),
             (
                 "child_process",
-                "(() => { try { require('child_process').execSync('ls'); return 'started'; } \
-                 catch (error) { return error.code; } })()",
-                r#""ENOSYS""#,
+                "require('child_process').execSync('echo $((6*7))').toString().trim()",
+                r#""42""#,
             ),
             (
                 "crypto",

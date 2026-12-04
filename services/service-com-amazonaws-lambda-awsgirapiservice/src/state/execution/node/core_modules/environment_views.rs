@@ -9,7 +9,7 @@
 //! it has to here: a module of that library is SUPPLIED on the resolver path rather than
 //! being absent from it, because an import that fails points the developer at a deployment
 //! package that is not at fault. The same decision stands behind this crate's
-//! `child_process` ([`super::child_process`]), its socket modules ([`super::sockets`]) and
+//! socket modules ([`super::sockets`]) and
 //! its `console` ([`super::console`]).
 //!
 //! None of these holds anything of its own:

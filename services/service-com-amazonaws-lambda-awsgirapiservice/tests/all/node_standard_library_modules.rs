@@ -88,6 +88,16 @@ const CONSOLE_METHODS = [
     'table', 'clear', 'timeStamp', 'profile', 'profileEnd',
 ];
 
+// The exit status a command that RAN came to, or what happened instead.
+function statusOf(call) {
+    try {
+        call();
+    } catch (error) {
+        return String(error.status);
+    }
+    return 'exited 0';
+}
+
 // The code a refused call reports, or what happened instead when it was not refused.
 function refusalOf(call) {
     try {
@@ -139,8 +149,8 @@ exports.handler = async () => {
             records[6].replace(/[0-9]+(\.[0-9]+)?/, '<elapsed>'),
         'a table is drawn with a column per member': records[7],
         'a failed assertion is reported and not thrown': records[8],
-        'the SDK installer\'s own entry point is refused':
-            refusalOf(() => execSync('npm install')),
+        'the SDK installer\'s own entry point runs its command line':
+            statusOf(() => execSync('npm install')),
         'the process module is the global process': String(processModule === process),
         'no descriptor of this environment is a terminal': String(tty.isatty(1)),
         'a terminal stream cannot be built': refusalOf(() => new tty.WriteStream(1)),
@@ -270,11 +280,14 @@ fn rows() -> Vec<Row> {
             case: "a failed assertion is reported and not thrown",
             answers: "Assertion failed: not so",
         },
-        // The module whose capability this runtime has none of that a bundled provider
-        // already imports, which is the refusal this suite's shape was built around.
+        // The module a bundled provider already imports, whose entry point RUNS the command
+        // line it is given in this execution environment: the sandbox has no such program
+        // installed, so the shell's own search ends with nothing and the status is the one a
+        // shell gives a command it could not find ("if the command name is not found, the
+        // exit status shall be 127").
         Row {
-            case: "the SDK installer's own entry point is refused",
-            answers: "ENOSYS",
+            case: "the SDK installer's own entry point runs its command line",
+            answers: "127",
         },
         // The views of what the execution environment already holds.
         Row {

@@ -8,8 +8,8 @@
 //! to here. A module of that standard library this emulator registers no capability for is
 //! SUPPLIED on the resolver path instead of being absent from it: what is refused is the CALL
 //! that needs the capability, never the import, because an import that fails points the
-//! developer at a deployment package that is not at fault. The same decision stands behind this
-//! crate's `child_process` ([`super::child_process`]).
+//! developer at a deployment package that is not at fault. The same decision stands behind
+//! the modules this runtime supplies for a capability it has none of ([`super::host_absent`]).
 //!
 //! What is this module's own, and what it refuses:
 //!

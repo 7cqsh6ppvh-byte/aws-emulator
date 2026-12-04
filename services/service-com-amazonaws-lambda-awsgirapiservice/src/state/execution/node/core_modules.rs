@@ -25,18 +25,20 @@
 //! package; nothing here pretends to be a module it is not.
 //!
 //! A module whose whole capability this runtime HAS NONE OF is supplied all the same, with
-//! the calls that need that capability refused ([`child_process`], [`sockets`],
-//! [`host_absent`]): the standard library is part of what a managed runtime promises, so an
-//! import of one of its modules has to load — a program whose module body imports one and
-//! whose running code handles the refusal is a program that runs — and what is answered for
-//! is the CALL rather than the import. The same promise covers the modules whose whole
+//! the calls that need that capability refused ([`sockets`], [`host_absent`]): the standard
+//! library is part of what a managed runtime promises, so an import of one of its modules has
+//! to load — a program whose module body imports one and whose running code handles the
+//! refusal is a program that runs — and what is answered for is the CALL rather than the
+//! import. The child-process module ([`child_process`]) is supplied for that same reason and
+//! answers from the one capability this environment DOES have: its own POSIX sandbox, whose
+//! programs it runs through the seam this crate performs every guest's children with. The same promise covers the modules whose whole
 //! content is a VIEW of what the run already holds ([`environment_views`]) and the CONSOLE
 //! that library installs ([`console`]), whose whole method surface is here because a program
 //! calls those methods on the global and on a console it builds itself alike.
 
 /// The byte container and its codecs.
 mod buffer;
-/// The child-process interface, on a runtime that starts no child.
+/// The child-process interface, which runs one program of this execution environment.
 mod child_process;
 /// The records a program writes, and the console it builds its own over its own streams.
 pub(super) mod console;
@@ -128,7 +130,7 @@ pub(super) const CORE_MODULES: &[(&str, &str)] = &[
     ("readline", scripting::READLINE_SOURCE),
     ("readline/promises", scripting::READLINE_PROMISES_SOURCE),
     // The modules whose whole capability this runtime has none of ([`host_absent`]), supplied
-    // for the same reason `child_process` and the socket modules above are: the CALL that
+    // for the same reason the socket modules above are: the CALL that
     // needs the capability is refused, never the import.
     ("http2", host_absent::HTTP2_SOURCE),
     ("dgram", host_absent::DGRAM_SOURCE),

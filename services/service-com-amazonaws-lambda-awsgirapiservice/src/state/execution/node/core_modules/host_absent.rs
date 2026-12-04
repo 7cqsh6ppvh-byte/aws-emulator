@@ -10,12 +10,12 @@
 //! the resolver path instead of being absent from it: what is refused is the CALL that needs
 //! the capability, never the import, because an import that fails points the developer at a
 //! deployment package that is not at fault. The same decision stands behind this crate's
-//! `child_process` ([`super::child_process`]) and its socket modules ([`super::sockets`]),
+//! socket modules ([`super::sockets`]),
 //! and the reason is the same one: the JavaScript engine an invocation runs in reaches the
 //! host through the host functions the runtime installs and through nothing else
 //! ([`super::super`] module docs), and none of them is a datagram socket, an HTTP/2 session,
-//! a process to fork, an inspector, a terminal to read a REPL from or a WebAssembly system
-//! interface.
+//! a host process to fork, an inspector, a terminal to read a REPL from or a WebAssembly
+//! system interface.
 //!
 //! So each module here states the NAMES node states, performs the pieces that are
 //! COMPUTATION — the settings node documents as its defaults, which of a cluster's roles this
