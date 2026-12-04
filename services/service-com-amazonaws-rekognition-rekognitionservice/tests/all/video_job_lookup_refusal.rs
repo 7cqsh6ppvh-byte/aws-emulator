@@ -52,12 +52,12 @@ const KEY: &str = "clip.mp4";
 /// The one sentence a `JobId` naming no job of the asked analysis is refused with. It is FIXED
 /// text for the whole family: no part of it comes from the request, so a client can compare the
 /// message it read for equality.
-const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
+pub(crate) const VIDEO_JOB_NOT_FOUND_MESSAGE: &str = "Could not find JobId";
 
 /// The modelled class that refusal is answered as: "the resource specified in the request
 /// cannot be found" (`smithy_query(query="shape",shape="ResourceNotFoundException")`), declared
 /// by every `Get…` of the family with `httpError` 400.
-const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
+pub(crate) const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 
 /// The stored-video analyses this emulator serves, each as the pair of operations that mint and
 /// report its jobs, plus whatever the start requires beyond the video.
@@ -65,18 +65,18 @@ const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 /// `SegmentTypes` is required by `StartSegmentDetection` alone
 /// (`smithy_query(query="operation",operation="StartSegmentDetection")`), with "valid values
 /// … TECHNICAL_CUE and SHOT" (`smithy_query(query="shape",shape="SegmentType")`).
-struct Analysis {
+pub(crate) struct Analysis {
     /// The `Start…` operation whose jobs the `Get…` below reports.
-    start: &'static str,
+    pub(crate) start: &'static str,
     /// The `Get…` operation under test.
-    get: &'static str,
+    pub(crate) get: &'static str,
     /// The members this analysis's start requires beyond `Video`, if any.
-    extra: &'static [(&'static str, &'static str)],
+    pub(crate) extra: &'static [(&'static str, &'static str)],
 }
 
 /// Every analysis of the family this emulator mints and reports jobs for. The ones whose
 /// `Start…`/`Get…` pair is still a 501 stub are left out: they mint no identifier to read back.
-const FAMILY: &[Analysis] = &[
+pub(crate) const FAMILY: &[Analysis] = &[
     Analysis {
         start: "StartContentModeration",
         get: "GetContentModeration",
@@ -105,7 +105,7 @@ const FAMILY: &[Analysis] = &[
 ];
 
 /// The emulator with the video of this suite staged in [`BUCKET`].
-async fn seeded() -> MultiServiceRouter {
+pub(crate) async fn seeded() -> MultiServiceRouter {
     let router = harness_with_object_store();
     assert_eq!(
         s3(&router, &format!("/{BUCKET}"), &[]).await,
@@ -130,7 +130,7 @@ fn start_body(analysis: &Analysis) -> Value {
 }
 
 /// The `JobId` the start of `analysis` answers with.
-async fn minted_job_id(router: &MultiServiceRouter, analysis: &Analysis) -> String {
+pub(crate) async fn minted_job_id(router: &MultiServiceRouter, analysis: &Analysis) -> String {
     let reply = call(router, analysis.start, start_body(analysis)).await;
     assert_eq!(
         reply.status, 200,
@@ -149,6 +149,25 @@ async fn minted_job_id(router: &MultiServiceRouter, analysis: &Analysis) -> Stri
 /// `__type`, the body's own `Code` and the family's one sentence — and no part of the
 /// identifier that was sent.
 fn assert_not_found(case: &str, reply: &Reply, job_id: &str) {
+    assert_refusal(
+        case,
+        reply,
+        NOT_FOUND_CODE,
+        VIDEO_JOB_NOT_FOUND_MESSAGE,
+        &[job_id],
+    );
+}
+
+/// What a 400-class refusal of a `Get…` of the family must carry: the status, the envelope's
+/// `__type`, the body's own `Code` and the expected sentence — with no part of `sent`, the
+/// values the request carried, interpolated into it.
+pub(crate) fn assert_refusal(
+    case: &str,
+    reply: &Reply,
+    code: &str,
+    message: &str,
+    sent: &[&str],
+) {
     assert_eq!(
         reply.status, 400,
         "case {case:?}: expected HTTP 400, got {} with {:?}",
@@ -156,31 +175,34 @@ fn assert_not_found(case: &str, reply: &Reply, job_id: &str) {
     );
     assert_eq!(
         reply.error_code(),
-        NOT_FOUND_CODE,
-        "case {case:?}: expected __type {NOT_FOUND_CODE}, got {:?}",
+        code,
+        "case {case:?}: expected __type {code}, got {:?}",
         reply.body
     );
     assert_eq!(
         reply.string("Code").as_deref(),
-        Some(NOT_FOUND_CODE),
-        "case {case:?}: expected the body's own Code {NOT_FOUND_CODE}, got {:?}",
+        Some(code),
+        "case {case:?}: expected the body's own Code {code}, got {:?}",
         reply.body
     );
-    let message = reply.string("Message");
+    let answered = reply.string("Message");
     assert_eq!(
-        message.as_deref(),
-        Some(VIDEO_JOB_NOT_FOUND_MESSAGE),
-        "case {case:?}: expected the message {VIDEO_JOB_NOT_FOUND_MESSAGE:?}, got {:?}",
+        answered.as_deref(),
+        Some(message),
+        "case {case:?}: expected the message {message:?}, got {:?}",
         reply.body
     );
-    // The sentence interpolates nothing, so an identifier long enough not to be a fragment of
-    // ordinary English cannot appear in it.
-    if job_id.len() >= 8 {
-        assert!(
-            !message.unwrap_or_default().contains(job_id),
-            "case {case:?}: the message must carry no part of the request, got {:?}",
-            reply.body
-        );
+    let answered = answered.unwrap_or_default();
+    for value in sent {
+        // The sentence interpolates nothing, so a value long enough not to be a fragment of
+        // ordinary English cannot appear in it.
+        if value.len() >= 8 {
+            assert!(
+                !answered.contains(value),
+                "case {case:?}: the message must carry no part of the request, got \
+                 {answered:?} for {value:?}"
+            );
+        }
     }
 }
 
