@@ -17,13 +17,17 @@
 //!
 //! The rows span the class rather than the one case: they differ along whether the entry
 //! carries `SqsParameters` at all, whether those parameters name a message group, the
-//! VALUE of the group they name (a word, the empty value the member's `@length(min: 0)`
-//! admits, and one of the 100 characters its maximum allows), the KIND of queue the ARN
+//! VALUE of the group they name (a word, and one of the 100 characters its maximum
+//! allows), the KIND of queue the ARN
 //! names (standard, FIFO), the FORM of the queue name (the suffix at the end, the same
 //! text in the middle, the same letters in another case, the suffix without its dot), the
 //! Region and account the ARN names, the SERVICE the ARN names (a Kinesis data stream
 //! whose name ends the same way needs no message group), and the `Id` the entry carries,
 //! so the refusal's subject is read off the request rather than off a constant.
+//!
+//! A group of NO CHARACTERS — the value `@length(min: 0)` admits — is the other half of the
+//! requirement and has its own test below: it is a group a delivery could not be made under,
+//! and it is refused as the VALUE it is rather than as a parameter the request left out.
 //!
 //! The delivery a message group travels with once the target IS installed is
 //! `tests/all/fifo_queue_target_delivery.rs`.
@@ -114,6 +118,12 @@ fn queue_arn(name: &str) -> String {
 /// implementation cannot make a row pass.
 fn expected_refusal(target_id: &str) -> String {
     format!("Parameter(s) SqsParameters must be specified for target: {target_id}.")
+}
+
+/// The refusal a target parameter the request DID specify, and whose value no delivery
+/// could be made with, is answered with — written out here for the same reason.
+fn expected_not_valid(member: &str, target_id: &str) -> String {
+    format!("Parameter(s) {member} not valid for target: {target_id}.")
 }
 
 /// A rule on the default bus carrying [`PATTERN`], asserted to be accepted.
@@ -210,16 +220,6 @@ async fn put_targets_requires_the_message_group_a_fifo_queue_target_is_delivered
             id: "t3",
             arn: queue_arn("orders.fifo"),
             sqs_parameters: Some(json!({ "MessageGroupId": "orders-group" })),
-            role_arn: None,
-            refused: false,
-        },
-        Row {
-            // `@length(min: 0)` admits a group of no characters, so a request that
-            // specified one specified the parameter.
-            case: "a FIFO queue target naming the shortest message group the model admits",
-            id: "t4",
-            arn: queue_arn("orders.fifo"),
-            sqs_parameters: Some(json!({ "MessageGroupId": "" })),
             role_arn: None,
             refused: false,
         },
@@ -358,6 +358,120 @@ async fn put_targets_requires_the_message_group_a_fifo_queue_target_is_delivered
                 reported, expected,
                 "case {case:?}: expected the stored SqsParameters {expected:?}, got {reported:?}"
             );
+        }
+    }
+}
+
+/// A message group of NO CHARACTERS is a group no delivery could be made under, and it is
+/// refused as the VALUE it is: the refusal names `MessageGroupId`, the member that holds it,
+/// rather than the parameter block a request that named no group at all has to add.
+///
+/// The rows differ along what the rule generalises over: the KIND of queue the ARN names (a
+/// FIFO queue, and a standard one, which takes no group at all), the VALUE the member holds
+/// (no characters, one character, a word), and the `Id` the entry carries — so the refusal's
+/// subject is read off the request.
+#[tokio::test]
+async fn an_empty_message_group_is_refused_as_a_value_that_is_not_valid() {
+    let router = emulator();
+    // (case, the target's Id, the queue's name, the group the entry names, the expected
+    // refusal or `None` when the target is installed)
+    let rows: [(&str, &str, &str, &str, Option<String>); 5] = [
+        (
+            "a FIFO queue target naming a group of no characters",
+            "empty-group",
+            "orders.fifo",
+            "",
+            Some(expected_not_valid("MessageGroupId", "empty-group")),
+        ),
+        (
+            "the same empty group on another FIFO queue, under another Id",
+            "orders.target-2",
+            "tenant-orders.fifo",
+            "",
+            Some(expected_not_valid("MessageGroupId", "orders.target-2")),
+        ),
+        (
+            "a FIFO queue target naming the shortest group there is",
+            "one-character-group",
+            "orders.fifo",
+            "g",
+            None,
+        ),
+        (
+            "a FIFO queue target naming a word",
+            "word-group",
+            "orders.fifo",
+            "orders-group",
+            None,
+        ),
+        (
+            // A standard queue needs no group at all, so an empty one is nothing the
+            // delivery had to use.
+            "a STANDARD queue target naming a group of no characters",
+            "standard-empty-group",
+            "orders",
+            "",
+            None,
+        ),
+    ];
+
+    for (index, (case, target_id, queue, group, expected)) in rows.iter().enumerate() {
+        let rule = format!("fifo-empty-group-{index}");
+        given_rule(&router, case, &rule).await;
+        let (status, body) = call(
+            &router,
+            "PutTargets",
+            &json!({
+                "Rule": rule,
+                "Targets": [{
+                    "Id": target_id,
+                    "Arn": queue_arn(queue),
+                    "SqsParameters": { "MessageGroupId": group },
+                }],
+            }),
+        )
+        .await;
+
+        match expected {
+            Some(expected) => {
+                assert_eq!(
+                    status, 400,
+                    "case {case:?}: expected the request to be refused, got {status} {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ValidationException",
+                    "case {case:?}: expected ValidationException, got {body}"
+                );
+                let actual = message(&body);
+                assert_eq!(
+                    actual, expected,
+                    "case {case:?}: expected {expected:?}, got {actual:?}"
+                );
+                let listed = listed_target_ids(&router, case, &rule).await;
+                assert!(
+                    listed.is_empty(),
+                    "case {case:?}: a refused request installs no target, got {listed:?}"
+                );
+            }
+            None => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the target to be installed, got {status} {body}"
+                );
+                let listed = listed_target_ids(&router, case, &rule).await;
+                assert_eq!(
+                    listed,
+                    vec![(*target_id).to_string()],
+                    "case {case:?}: expected the rule to carry only {target_id:?}, got {listed:?}"
+                );
+                let reported = listed_sqs_parameters(&router, case, &rule, target_id).await;
+                assert_eq!(
+                    reported,
+                    json!({ "MessageGroupId": group }),
+                    "case {case:?}: expected the stored group {group:?}, got {reported:?}"
+                );
+            }
         }
     }
 }

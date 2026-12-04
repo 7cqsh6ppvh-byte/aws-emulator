@@ -595,13 +595,20 @@ fn vpc_collection_violation(parameters: &EcsParameters) -> Option<String> {
 const FIFO_QUEUE_SUFFIX: &str = ".fifo";
 
 /// The `Target` member carrying the parameters an Amazon SQS queue target is
-/// delivered with.
+/// delivered with, and the member inside it that names the message group.
 const SQS_PARAMETERS_MEMBER: &str = "SqsParameters";
+const MESSAGE_GROUP_MEMBER: &str = "MessageGroupId";
 
 /// What the service states for a target whose own resource can only be delivered
 /// to with parameters the request did not specify: the `Target` member that
 /// carries them, and the `Id` of the target they were required for. Stated once,
 /// so every such requirement is refused in the same words.
+///
+/// Its sibling is [`invalid_target_parameters`], and the two are the halves of one
+/// rule: a parameter a delivery needs and the request left out is reported as one
+/// that must be specified, while one the request specified and no delivery could be
+/// made with is reported as a value that is not valid — so a caller is told whether
+/// to ADD the parameter or to CHANGE it.
 fn missing_target_parameters(member: &str, target_id: &str) -> String {
     format!("Parameter(s) {member} must be specified for target: {target_id}.")
 }
@@ -622,8 +629,8 @@ fn target_parameters_violation(target: &Target) -> Option<String> {
     })
 }
 
-/// Why an Amazon SQS FIFO queue target names no message group, or `None` when it
-/// names one or is no FIFO queue.
+/// Why an Amazon SQS FIFO queue target's message group is not one a delivery could
+/// be made under, or `None` when it names one or the target is no FIFO queue.
 ///
 /// `Target$SqsParameters` "contains the message group ID to use when the target is
 /// an Amazon SQS fair or FIFO queue", and a message sent to a FIFO queue without
@@ -633,20 +640,31 @@ fn target_parameters_violation(target: &Target) -> Option<String> {
 ///
 /// A FIFO queue is one whose NAME carries [`FIFO_QUEUE_SUFFIX`], which is the
 /// resource field of its ARN — read through the one ARN parse
-/// (`service_common::arn`), so a queue of this service's own reading. The member
-/// is required as the parameter BLOCK: `SqsParameters$MessageGroupId` is modelled
-/// `@length(min: 0)`, so a group id of no characters is a value the caller
-/// specified, while a `SqsParameters` carrying no `MessageGroupId` at all
-/// specifies none.
+/// (`service_common::arn`), so a queue of this service's own reading.
+///
+/// A group of NO CHARACTERS is no message group either: `SqsParameters$MessageGroupId`
+/// is modelled `@length(min: 0)`, so the boundary validator takes an empty value, and
+/// a send under it is the same send a FIFO queue refuses. The two are refused as the
+/// different things they are: a request that named no group has to ADD the parameter,
+/// and one that named an empty group has to CHANGE the value it submitted, so that
+/// refusal names the member holding it rather than the block — through the one sentence
+/// this service states for a parameter whose VALUE it will not take
+/// ([`invalid_target_parameters`], which an ECS target's task count is refused with).
 fn fifo_queue_group_violation(target: &Target) -> Option<String> {
     let fifo_queue = ::service_common::arn::parse_of(&target.arn, SQS_ARN_NAMESPACE)
         .is_some_and(|queue| queue.resource.ends_with(FIFO_QUEUE_SUFFIX));
-    let names_a_group = target
+    if !fifo_queue {
+        return None;
+    }
+    match target
         .sqs_parameters
         .as_ref()
-        .is_some_and(|parameters| parameters.message_group_id.is_some());
-    (fifo_queue && !names_a_group)
-        .then(|| missing_target_parameters(SQS_PARAMETERS_MEMBER, &target.id))
+        .and_then(|parameters| parameters.message_group_id.as_deref())
+    {
+        None => Some(missing_target_parameters(SQS_PARAMETERS_MEMBER, &target.id)),
+        Some("") => Some(invalid_target_parameters(MESSAGE_GROUP_MEMBER, &target.id)),
+        Some(_) => None,
+    }
 }
 
 /// One target class EventBridge invokes only THROUGH a parameter block of the

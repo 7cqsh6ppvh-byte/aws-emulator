@@ -4903,6 +4903,10 @@ pub mod request_validation;
 /// foreign resource earns.
 pub mod target_account;
 
+/// The MAPS a rule's target carries: where a clause about one is stated, what its KEYS have
+/// to satisfy, and the shapes its VALUE set is read off the model with.
+pub mod target_maps;
+
 /// Whether the caller may HAND this service the IAM role a request names — the
 /// `iam:PassRole` pass every operation that takes a role ARN makes.
 pub mod pass_role;

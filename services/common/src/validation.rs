@@ -760,6 +760,40 @@ pub fn refusing_violations_with_printed_echoes_redacting_over<O: Operation>(
     )
 }
 
+/// [`refusing_violations_with_printed_echoes_redacting_over`], with a MAP rendered as the
+/// entries it holds (`{<key>=<value>, …}`, in key order) rather than reported as a value this
+/// walk states nothing for.
+///
+/// For a service whose recordings quote a MAP: a clause about a map's own `@length` has no
+/// leaf of its own and the only rendering the framework's walk has for one is its entry
+/// count, and a clause this service states at a map MEMBER for a constraint one of its VALUES
+/// broke quotes the map that member held. Everything else is
+/// [`refusing_violations_with_printed_echoes_redacting_over`]'s: the same collecting walk, the
+/// same violations, the same printed structure form, the same `@sensitive` marker and the
+/// same per-value and per-message echo bounds.
+#[must_use]
+pub fn refusing_violations_with_printed_mapped_echoes_redacting_over<O: Operation>(
+    protocol: &dyn ServerHttpProtocol,
+    req: &RtRequest,
+    max_positions: usize,
+    printed: PrintedMembers,
+) -> (Vec<(Violation, SubmittedEcho)>, HashMap<String, String>) {
+    let refusing = violations_in::<O>(
+        protocol,
+        req,
+        Echoes::PrintedMappedRenderingsRedactingOver(max_positions, printed),
+    );
+    let renderings = refusing.lists;
+    (
+        refusing
+            .violations
+            .into_iter()
+            .zip(refusing.echoes)
+            .collect(),
+        renderings,
+    )
+}
+
 /// The members one or more SHAPES are printed with inside a clause, in the order they are
 /// printed: one entry per shape, naming the shape and its printed member list.
 ///
@@ -910,6 +944,10 @@ pub(crate) enum Echoes {
     /// walk reached renders handed back beside the echoes
     /// ([`refusing_violations_with_printed_echoes_redacting_over`]).
     PrintedRenderingsRedactingOver(usize, PrintedMembers),
+    /// As [`Self::PrintedRenderingsRedactingOver`], with a MAP rendered as the entries it
+    /// holds rather than reported as a value no clause states
+    /// ([`refusing_violations_with_printed_mapped_echoes_redacting_over`]).
+    PrintedMappedRenderingsRedactingOver(usize, PrintedMembers),
     /// As [`Self::DeclaredRenderingsOver`], with the ceiling ONE COMPOSITE's rendering is
     /// kept up to stated by the SERVICE
     /// ([`refusing_violations_with_declared_echoes_rendering_up_to`]) instead of
@@ -1413,6 +1451,29 @@ fn refusing_or_unreadable<T: DeserializableStruct + SerializableStruct>(
                         max_positions,
                         StructureForm::MembersPrinted(printed),
                         MapForm::Unrendered,
+                        MAX_RESTORED_ECHO,
+                        MAX_RESTORED_ECHO,
+                        SensitiveValues::Redacted,
+                        None,
+                    );
+                    let (violations, echoes) = echoed.into_iter().unzip();
+                    Refusing {
+                        violations,
+                        lists: rendered_positions(renderings),
+                        echoes,
+                    }
+                }
+                Echoes::PrintedMappedRenderingsRedactingOver(max_positions, printed) => {
+                    // The same one read as `PrintedRenderingsRedactingOver`, with a MAP
+                    // rendered as the entries it holds: every other form, bound and
+                    // rendering is that mode's.
+                    let (echoed, renderings) = echoed_and_rendered_over(
+                        violations,
+                        &input,
+                        schema,
+                        max_positions,
+                        StructureForm::MembersPrinted(printed),
+                        MapForm::Entries,
                         MAX_RESTORED_ECHO,
                         MAX_RESTORED_ECHO,
                         SensitiveValues::Redacted,

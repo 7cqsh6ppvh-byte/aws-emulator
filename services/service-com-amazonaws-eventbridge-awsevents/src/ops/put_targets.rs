@@ -203,6 +203,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
         let region = crate::state::request_region(ctx.parts());
+        // The one CONSTRAINT class the walk in front of this handler cannot reach: a map's
+        // KEYS, which that walk treats as path segments rather than as constrained leaves
+        // (`vendor/smithy-schema-server/src/constraints.rs`). It is a constraint of the
+        // MODEL, so it is stated where that walk would have stated it — before the request's
+        // own resources are resolved and before any rule of this service is read — and at the
+        // member the map sat at ([`crate::state::target_maps`]). Reported in the request's own
+        // order, so the first offending map a caller sent is the one named.
+        if let Some(violation) = input
+            .targets
+            .iter()
+            .enumerate()
+            .find_map(|(index, target)| {
+                crate::state::target_maps::key_violation(index, target)
+            })
+        {
+            return Err(crate::scaffolded::Scaffolded::validation(violation));
+        }
         let bus_name = crate::state::effective_bus_name(input.event_bus_name.as_deref());
         // A name in the namespace EventBridge reserves for the buses it names
         // itself is a name no bus of this account carries, so it is refused as

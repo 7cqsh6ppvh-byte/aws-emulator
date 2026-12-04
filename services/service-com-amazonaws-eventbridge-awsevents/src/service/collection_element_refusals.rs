@@ -10,6 +10,14 @@
 //! is told the member, the list it sent and every bound and expression an element has to
 //! satisfy, rather than the one constraint that happened to fail.
 //!
+//! The same rule over the other collection: a constraint violated by a MAP's VALUE is
+//! reported at the member the map sat at, quoting the map that member held and requiring the
+//! value shape's whole declared set, nested inside
+//! `Map value must satisfy constraint: [ … ]` — so one offending map is one validation error
+//! about one member, however many of its entries, or of one value's constraints, broke.
+//! Which maps those are, and what their keys require, is reference data both halves of a
+//! map's refusal read ([`crate::state::target_maps`]).
+//!
 //! It is a property of the MODEL and not of any operation: the element set is read off the
 //! member's own schema ([`::service_common::validation_message::element_constraint_set`],
 //! this tree's one reading of those sets, which codegen attaches a collection member's
@@ -41,7 +49,7 @@
 
 use ::service_common::validation::list_of_element;
 use ::service_common::validation_message::{
-    element_constraint_set, element_set_requirement, requirement,
+    element_constraint_set, element_set_requirement, map_value_set_requirement, requirement,
 };
 use ::smithy_server_runtime::{Violation, ViolationKind};
 
@@ -163,14 +171,45 @@ pub(crate) fn element_set_clause(
     violation: &Violation,
     quoted_collection: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let collection = list_of_element(&violation.path)?;
-    let requirement = stated_element_set(collection)?;
+    let (collection, requirement) = stated_collection_set(&violation.path)?;
     let quoted = quoted_collection(collection)?;
     Some(crate::state::constraint_clause(
         collection,
         Some(&quoted),
         &requirement,
     ))
+}
+
+/// The collection member a clause about `path` is stated at, and the requirement it nests —
+/// for a violation reported at an ELEMENT of a list or at an ENTRY of a map — or `None` for
+/// every other violation.
+///
+/// The two collections are the same rule over the two shapes: the framework reports the
+/// constraint the one offending element or value broke, at that element or entry, and this
+/// service reports it at the member the collection sat at over the whole declared set of the
+/// shape it is about. Only the nesting sentence differs, and each is the shared home's.
+fn stated_collection_set(path: &str) -> Option<(&str, String)> {
+    if let Some(list) = list_of_element(path) {
+        return Some((list, stated_element_set(list)?));
+    }
+    let map = crate::state::target_maps::map_of_entry(path)?;
+    Some((map, stated_map_value_set(map)?))
+}
+
+/// The requirement a clause stated at the MAP member `map` nests: the VALUE shape's whole
+/// declared set, inside `Map value must satisfy constraint: [ … ]`, or `None` where this
+/// model declares no constraint on that member's values — which leaves the clause the
+/// framework's own one about the entry.
+///
+/// The set is read off the MODEL through the one reading of a collection member's element
+/// constraints this tree has ([`crate::state::target_maps::value_constraints`], which for a
+/// map member answers the value shape's), and each requirement is stated the way this service
+/// states one ([`stated_requirement`]), so a requirement nested in a map's clause and the
+/// same requirement on a member of its own read alike.
+fn stated_map_value_set(map: &str) -> Option<String> {
+    let declared = crate::state::target_maps::value_constraints(map)?;
+    let requirements: Vec<String> = declared.into_iter().map(stated_requirement).collect();
+    Some(map_value_set_requirement(&requirements))
 }
 
 /// The requirement a clause stated at the collection member `collection` nests: the element

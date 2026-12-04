@@ -319,9 +319,12 @@ where
             // member quotes, a value no violation carries
             // ([`collection_element_refusals`]). A `@sensitive` value renders as
             // the marker that stands for a withheld one, so a quoted collection
-            // discloses none of the credential members this model declares.
+            // discloses none of the credential members this model declares, and a
+            // MAP renders as the entries it holds, which is what a clause about a
+            // map's own `@length` quotes and what one stated at a map member for a
+            // constraint its VALUES broke quotes.
             let (collected, collections) =
-                ::service_common::validation::refusing_violations_with_printed_echoes_redacting_over::<Op>(
+                ::service_common::validation::refusing_violations_with_printed_mapped_echoes_redacting_over::<Op>(
                     svc.definition().protocol(),
                     req,
                     MAX_ECHO_POSITIONS,
