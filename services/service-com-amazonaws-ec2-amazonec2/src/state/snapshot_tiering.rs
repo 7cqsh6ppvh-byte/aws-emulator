@@ -38,7 +38,7 @@ use std::time::{Instant, SystemTime};
 
 use super::{
     ClockTransition, ComAmazonawsEc2Amazonec2State, SNAPSHOT_STORAGE_TIER_STANDARD, SnapshotView,
-    TRANSITION_DELAY,
+    TRANSITION_DELAY, echoed_resource_id, unresolvable_parameter_value,
 };
 
 /// "`archive` indicates that the snapshot is currently archived and that it must be restored
@@ -67,6 +67,36 @@ pub const TIERING_PROGRESS_IN_PROGRESS: i32 = 0;
 /// `completed` snapshot's own `Progress` takes
 /// ([`super::SNAPSHOT_PROGRESS_COMPLETED`]).
 pub const TIERING_PROGRESS_COMPLETED: i32 = 100;
+
+/// The name EC2's request-PARAMETER layer gives the `SnapshotId` member of a tiering call when
+/// it refuses the value one carried: the member in the lower-camel spelling the ec2Query wire
+/// gives it, `snapshotId` — the model declares the member `SnapshotId`
+/// (`smithy_query(query="operation",operation="ModifySnapshotTier")`), and the layer that reads
+/// a request's parameters names them as the wire spells them.
+pub const SNAPSHOT_ID_PARAMETER: &str = "snapshotId";
+
+/// Refuse a `SnapshotId` a tiering call cannot resolve to a snapshot: HTTP 400
+/// [`super::INVALID_PARAMETER_VALUE`], in the sentence the request-PARAMETER layer words every
+/// value it cannot resolve with ([`unresolvable_parameter_value`]) — `Value (<id>) for parameter
+/// snapshotId is invalid.`
+///
+/// ONE refusal for BOTH readings of an id this call cannot use: a value of no snapshot-id form
+/// EC2 issues and a well-formed id no side of the account-visible inventory holds a snapshot for.
+/// The tiering surface does NOT take the per-resource snapshot codes the rest of the snapshot
+/// surface takes (`InvalidSnapshot.NotFound` / `InvalidSnapshotID.Malformed`): it reads its
+/// `SnapshotId` as a request PARAMETER, which is a fact of this operation recorded by its caller
+/// — the `ModifySnapshotTier` call behind
+/// `issues/.../20261119T170900Z-ec2-modifysuppresssnapshottier-refuses-a-well-formed-nonexistent-snapshot.md`,
+/// which named `snap-` plus seventeen hexadecimal digits that no snapshot answered to and was
+/// answered `InvalidParameterValue` with that sentence.
+///
+/// The only variable part is the value the REQUEST sent, held to the crate's one ceiling on an
+/// echoed caller value ([`echoed_resource_id`]).
+pub fn snapshot_id_parameter_value_is_invalid<E>(
+    snapshot_id: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    unresolvable_parameter_value(SNAPSHOT_ID_PARAMETER, &echoed_resource_id(snapshot_id))
+}
 
 /// The archive or restore action last asked for one snapshot, and the move the clock owes it.
 ///

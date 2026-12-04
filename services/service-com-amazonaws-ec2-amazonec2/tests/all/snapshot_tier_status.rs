@@ -19,10 +19,12 @@
 //!    any row would have matched;
 //! 5. THE ROWS PAGE in `SnapshotId` order, with a token exactly while another row follows;
 //! 6. A TIER CHANGE THE SERVICE CANNOT SERVE IS REFUSED WITH EC2'S OWN CODE and NOTHING is
-//!    recorded — an id of no form EC2 issues, a well-formed id the account holds no snapshot
-//!    for, a request that names no tier, a snapshot that does not yet hold all of its data, a
-//!    snapshot already archived, and a `DryRun` probe;
-//! 7. A SNAPSHOT THAT LEAVES THE INVENTORY TAKES ITS TIER STATUS WITH IT.
+//!    recorded — a request that names no tier, a snapshot that does not yet hold all of its
+//!    data, a snapshot already archived, and a `DryRun` probe;
+//! 7. A SNAPSHOT THAT LEAVES THE INVENTORY TAKES ITS TIER STATUS WITH IT;
+//! 8. A `SnapshotId` THE TIER CHANGE CANNOT RESOLVE IS REFUSED AS THE REQUEST PARAMETER IT IS —
+//!    one code and one sentence for every value that names no snapshot of the account, whatever
+//!    its form, and nothing recorded for any of them.
 //!
 //! Each table row is a distinct input along what the rule generalises over — the volume's size,
 //! its encryption state, whether the snapshot is described and tagged, how many snapshots the
@@ -37,14 +39,13 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 use smithy_server_runtime::MultiServiceRouter;
 
 use ec2::state::{
-    DRY_RUN_OPERATION, INCORRECT_STATE, INVALID_PARAMETER_VALUE, INVALID_SNAPSHOT_ID_MALFORMED,
-    INVALID_SNAPSHOT_ID_NOT_FOUND, MISSING_PARAMETER, SNAPSHOT_STATE_COMPLETED,
-    SNAPSHOT_STORAGE_TIER_ARCHIVE, SNAPSHOT_STORAGE_TIER_STANDARD,
+    DRY_RUN_OPERATION, INCORRECT_STATE, INVALID_PARAMETER_VALUE, MISSING_PARAMETER,
+    SNAPSHOT_STATE_COMPLETED, SNAPSHOT_STORAGE_TIER_ARCHIVE, SNAPSHOT_STORAGE_TIER_STANDARD,
     TIERING_OPERATION_ARCHIVAL_COMPLETED, TIERING_OPERATION_ARCHIVAL_IN_PROGRESS,
     TIERING_PROGRESS_COMPLETED, TIERING_PROGRESS_IN_PROGRESS,
 };
 
-use super::ec2_query::{as_timestamp, element, error_code, filters, member};
+use super::ec2_query::{as_timestamp, element, error_code, error_message, filters, member};
 use super::volume_lifecycle::{REGION, p, zone_name};
 
 /// The tier the model lets a request ask for: "you must specify `archive`"
@@ -683,33 +684,10 @@ async fn a_tier_change_the_service_cannot_serve_is_refused() {
     // enough out that the case tests the state rather than the host's speed.
     let pending = pending_snapshot(&engine, &volume_id);
 
-    // One row per cause, along what the rule generalises over: the form of the id, what the
-    // request left out, and the state of the snapshot it names.
+    // One row per cause, along what the rule generalises over: what the request left out, and
+    // the state of the snapshot it names. The causes that are about the `SnapshotId` itself are
+    // the parameter-layer class, covered over its own table below.
     let rows: Vec<RefusalRow> = vec![
-        (
-            "a value of no id form EC2 issues",
-            vec![p("SnapshotId", "snap-bad-id"), p("StorageTier", TARGET_STORAGE_TIER)],
-            400,
-            INVALID_SNAPSHOT_ID_MALFORMED,
-        ),
-        (
-            "the all-zero placeholder id",
-            vec![
-                p("SnapshotId", "snap-00000000000000000"),
-                p("StorageTier", TARGET_STORAGE_TIER),
-            ],
-            400,
-            INVALID_SNAPSHOT_ID_MALFORMED,
-        ),
-        (
-            "a well-formed id the account holds no snapshot for",
-            vec![
-                p("SnapshotId", "snap-0123456789abcdef0"),
-                p("StorageTier", TARGET_STORAGE_TIER),
-            ],
-            400,
-            INVALID_SNAPSHOT_ID_NOT_FOUND,
-        ),
         (
             "a request that names no tier at all",
             vec![p("SnapshotId", completed.clone())],
@@ -783,6 +761,65 @@ async fn a_tier_change_the_service_cannot_serve_is_refused() {
         Some(first.clone()),
         "case a second archive of one snapshot: the first archival must be left as it was, got \
          {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_snapshot_id_a_tier_change_cannot_resolve_is_refused_as_a_parameter() {
+    let case = "one completed snapshot of the account";
+    let (router, _engine) = super::ec2_query::emulator();
+    let volume_id = create_volume(&router, case, 1, false).await;
+    let completed = completed_snapshot(&router, case, &volume_id, None, &[]).await;
+
+    // The class the rule covers: every value this call cannot resolve to a snapshot of the
+    // account, along what the rule generalises over — the FORM of the value. A value that is no
+    // id at all, an id of another resource kind, either published id length, an id in upper case,
+    // the all-zero placeholder every client reaches for and a value carrying a stray character
+    // are all one cause here: the `SnapshotId` parameter names no snapshot.
+    let unresolvable = [
+        ("a value of no id form at all", "snap-bad-id"),
+        ("the all-zero placeholder id", "snap-00000000000000000"),
+        ("a well-formed long id nothing holds", "snap-0123456789abcdef0"),
+        ("the documentation example id", "snap-1234567890abcdef0"),
+        ("a short-form id nothing holds", "snap-1a2b3c4d"),
+        ("an id of another resource kind", "vol-0123456789abcdef0"),
+        ("a long id in upper case", "snap-0123456789ABCDEF0"),
+        ("an id with a trailing space", "snap-0123456789abcdef0 "),
+        ("a bare prefix", "snap-"),
+    ];
+    for (row, snapshot_id) in unresolvable {
+        let (status, body) = archive(&router, snapshot_id).await;
+        assert_eq!(
+            status, 400,
+            "case {row:?}: expected HTTP 400, got {status} with body {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            INVALID_PARAMETER_VALUE,
+            "case {row:?}: expected {INVALID_PARAMETER_VALUE}, got {body}"
+        );
+        // The sentence EC2's parameter layer words a value it cannot resolve with: its fixed text
+        // around the member as the wire spells it, and the value the REQUEST sent.
+        assert_eq!(
+            error_message(&body),
+            format!("Value ({snapshot_id}) for parameter snapshotId is invalid."),
+            "case {row:?}: expected the parameter layer's sentence for {snapshot_id:?}, got {body}"
+        );
+        // NOTHING was recorded: a refused tier change leaves the account with no action to
+        // describe.
+        let reported = reported_ids(&router, row, &[]).await;
+        assert!(
+            reported.is_empty(),
+            "case {row:?}: a refused tier change must record no action, got {reported:?}"
+        );
+    }
+
+    // The same call for the snapshot the account DOES hold is served, so what the refusals above
+    // answer is the value the request named and nothing about the call itself.
+    let (status, body) = archive(&router, &completed).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: archiving {completed} must succeed, got {status} with body {body}"
     );
 }
 

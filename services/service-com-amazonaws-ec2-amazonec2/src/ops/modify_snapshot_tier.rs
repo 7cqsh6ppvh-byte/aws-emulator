@@ -12,11 +12,13 @@
 //! derived from it, which is what `DescribeSnapshotTierStatus` reports and what the snapshot's
 //! own `StorageTier` is read through.
 //!
-//! The request is held to what a snapshot in this account can be archived FROM: a value that is
-//! no snapshot id EC2 issues, an id no side of the account-visible inventory holds, a snapshot
-//! of another account, a snapshot that holds less than all of its volume's data (one that is not
-//! `completed`) and a snapshot an archival has already been asked for are each refused with
-//! EC2's own code for that cause, and nothing is written.
+//! The request is held to what a snapshot in this account can be archived FROM: a `SnapshotId`
+//! this call cannot resolve — a value that is no snapshot id EC2 issues as much as a well-formed
+//! id no side of the account-visible inventory holds — is refused as the request PARAMETER it is
+//! ([`crate::state::snapshot_id_parameter_value_is_invalid`]), and a snapshot of another account,
+//! a snapshot that holds less than all of its volume's data (one that is not `completed`) and a
+//! snapshot an archival has already been asked for are each refused with EC2's own code for that
+//! cause. Nothing is written for any of them.
 //!
 //! ## Shape of an operation
 //!
@@ -150,9 +152,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         use crate::scaffolded::Scaffolded;
         use crate::state::{
             SNAPSHOT_STATE_COMPLETED, dry_run_operation, echoed_resource_id, incorrect_state,
-            incorrect_state_of, invalid_snapshot_id_malformed, invalid_snapshot_id_not_found,
-            issued_snapshot_id_is_well_formed, require_service_state, system_time_to_date_time,
-            visible_snapshot,
+            incorrect_state_of, require_service_state, snapshot_id_parameter_value_is_invalid,
+            system_time_to_date_time, visible_snapshot,
         };
 
         // `ctx` carries request metadata only, and this operation reads none of it: the
@@ -171,15 +172,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ));
         }
 
-        // A value that is no snapshot id EC2 could have ISSUED is refused BEFORE the inventory
-        // is looked at — a request the service cannot read as an id at all is a different
-        // cause from one naming a snapshot nobody holds, which is the ordering every operation
-        // of this crate that resolves a snapshot id keeps. The reading and the wording are the
-        // ones the operations that WRITE against one snapshot take.
-        if !issued_snapshot_id_is_well_formed(&input.snapshot_id) {
-            return Err(invalid_snapshot_id_malformed(&input.snapshot_id));
-        }
-
+        // A `SnapshotId` this call cannot USE is refused as the request PARAMETER it is, whether
+        // the value is no snapshot id EC2 could have issued or a well-formed one no side of the
+        // account-visible inventory holds a snapshot for: this operation reads its id at EC2's
+        // parameter layer rather than against the per-resource snapshot codes the rest of the
+        // snapshot surface answers, so both readings carry one code and one sentence
+        // ([`crate::state::snapshot_id_parameter_value_is_invalid`]). Resolving the inventory
+        // answers both at once — nothing it holds is keyed by a value that is not an id — so
+        // there is a single refusal here and no reading of the id before it.
         let state = require_service_state(&*self.engine)?;
         let mut store = state.lock();
         // ONE instant per clock for the whole call, the way the inventory's own report reads
@@ -190,10 +190,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let account = ::engine::emulator_account_id();
 
         // The tier is a property OF a snapshot, so the snapshot is resolved first, against the
-        // whole account-visible inventory ([`visible_snapshot`]) — a well-formed id no side of
-        // it holds a snapshot for is the not-found cause, in the crate's one wording for it.
+        // whole account-visible inventory ([`visible_snapshot`]).
         let snapshot = visible_snapshot(&store, &*self.engine, &input.snapshot_id, now, observed)
-            .ok_or_else(|| invalid_snapshot_id_not_found(&input.snapshot_id))?;
+            .ok_or_else(|| snapshot_id_parameter_value_is_invalid(&input.snapshot_id))?;
 
         // "Archives an Amazon EBS snapshot": moving a snapshot between storage tiers is the
         // OWNER's to ask for, so a snapshot the calling account does not own — one of the

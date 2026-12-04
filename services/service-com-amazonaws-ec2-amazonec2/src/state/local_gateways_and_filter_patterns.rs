@@ -1480,6 +1480,32 @@ pub fn invalid_id_parameter_value<E>(
     ))
 }
 
+/// Refuse a request member's value that the PARAMETER layer could not RESOLVE, in that
+/// layer's sentence with nothing after it: HTTP 400 `InvalidParameterValue`, `Value (<value>)
+/// for parameter <parameter> is invalid.`
+///
+/// The same layer as [`invalid_id_parameter_value`], in the reading that has no reason to add:
+/// that one was asked for an id of a published FORM and states the form it expected after the
+/// period, while a layer that simply could not resolve the value the request sent — because no
+/// resource of the account answers to it, or because it is no id at all — has nothing to state
+/// there, so the sentence ends at the period. The value is the request's and the sentence
+/// around it the service's; the caller bounds the echo the way it bounds every value it quotes
+/// back ([`echoed_resource_id`]).
+///
+/// WHICH of EC2's refusals an operation answers for a value it cannot resolve is a fact of that
+/// operation recorded by its caller, exactly as [`invalid_id_parameter_value`] states: an
+/// operation that resolves the ONE resource it acts on against the per-resource
+/// `Invalid<Kind>.NotFound`/`.Malformed` codes answers those, and one whose id member is read at
+/// the parameter layer answers this.
+pub fn unresolvable_parameter_value<E>(
+    parameter: &str,
+    value: &str,
+) -> crate::scaffolded::Scaffolded<E> {
+    invalid_parameter_value(format!(
+        "Value ({value}) for parameter {parameter} is invalid."
+    ))
+}
+
 /// The request member an EC2 operation whose `Filters` are checked at the PARAMETER layer
 /// names in that refusal: the member of the request, singular, as that layer spells it.
 pub(super) const FILTER_PARAMETER: &str = "Filter";
