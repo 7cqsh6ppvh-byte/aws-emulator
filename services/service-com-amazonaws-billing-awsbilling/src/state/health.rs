@@ -238,9 +238,10 @@ impl ComAmazonawsBillingAwsbillingState {
         for source_arn in &view.source_views {
             let Some(source) = self.billing_views.get(source_arn) else {
                 // Every writer of a source list resolves each ARN against this
-                // store and a delete takes the deleted view out of every list
-                // that named it (`Self::forget_view`), so no stored source names
-                // a view this store does not hold.
+                // store and a delete takes the deleted view out of every list of
+                // the caller's own account that named it (`Self::forget_view`),
+                // so no source of a view this service reports names a view the
+                // store does not hold.
                 continue;
             };
             if source.definition_settling(now) {

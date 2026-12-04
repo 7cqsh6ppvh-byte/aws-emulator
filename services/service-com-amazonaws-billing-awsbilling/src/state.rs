@@ -1165,9 +1165,19 @@ impl ComAmazonawsBillingAwsbillingState {
     /// The ARNs of the views that use `arn` as one of their source views —
     /// the resources a delete would break, and the count `derivedViewCount`
     /// reports.
+    ///
+    /// This walk ENUMERATES the view store, so it applies the caller-account
+    /// boundary to each candidate ([`is_caller_account_view`]), exactly as the
+    /// reads that list views do: a record the store holds under an ARN of
+    /// ANOTHER account is no part of this answer — it is not counted, not named
+    /// by a refusal built from it, and not rewritten by a cascade over it — so
+    /// the derived views of a view are exactly the views an ARN-addressed read
+    /// of this service resolves, and a record of another account is no more
+    /// observable through a count than through an ARN.
     pub fn derived_view_arns(&self, arn: &str) -> Vec<String> {
         self.billing_views
             .values()
+            .filter(|view| is_caller_account_view(view))
             .filter(|view| view.source_views.iter().any(|source| source == arn))
             .map(|view| view.arn.clone())
             .collect()
@@ -1179,7 +1189,8 @@ impl ComAmazonawsBillingAwsbillingState {
     /// place in every other view's source-view set.
     ///
     /// Those four are all a billing view is referenced by, so afterwards no
-    /// stored record names a view this store no longer holds: a create/delete
+    /// record of the caller's own account names a view this store no longer
+    /// holds: a create/delete
     /// loop reclaims every token and every segment slot it allocated instead of
     /// leaving entries behind that no API can observe or free (an ARN is never
     /// minted twice, so a record left under a deleted one would hold its place
@@ -1195,6 +1206,11 @@ impl ComAmazonawsBillingAwsbillingState {
     /// `DisassociateSourceViews` move when they widen or narrow the same set —
     /// move to `at`, and a view whose set did not contain `arn` is left
     /// untouched.
+    ///
+    /// The views this cascade rewrites are the ones [`Self::derived_view_arns`]
+    /// reports, so they are exactly the resources the delete's own conflict gate
+    /// counted: both are inside the caller's account, and a call of one account
+    /// changes no record of another.
     pub fn forget_view(&mut self, arn: &str, at: SystemTime) -> Option<BillingView> {
         let removed = self.billing_views.remove(arn);
         self.idempotency_tokens.retain(|_, stored| stored != arn);
@@ -1209,10 +1225,10 @@ impl ComAmazonawsBillingAwsbillingState {
         for key in timeline {
             self.billing_view_segments.remove(&key);
         }
-        for view in self.billing_views.values_mut() {
-            if !view.source_views.iter().any(|source| source == arn) {
+        for derived_arn in self.derived_view_arns(arn) {
+            let Some(view) = self.billing_views.get_mut(&derived_arn) else {
                 continue;
-            }
+            };
             view.source_views.retain(|source| source != arn);
             view.updated_at = Some(at);
             view.view_definition_last_updated_at = Some(at);

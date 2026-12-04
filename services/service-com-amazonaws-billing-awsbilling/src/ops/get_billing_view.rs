@@ -214,7 +214,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // use this billing view as a source", and `sourceAccountId` "the account
         // ID that owns the source billing view, if this is a derived billing
         // view": all three are derived from the stored records on every read,
-        // never kept as a copy that could go stale.
+        // never kept as a copy that could go stale. The views counted as
+        // derived are the ones `state::derived_view_arns` enumerates, which
+        // applies the same caller-account boundary this read applied to the
+        // requested ARN, so this count says nothing about what another account
+        // holds.
         //
         // A view the service manages on the account's behalf (its default
         // PRIMARY view — see `BillingView::is_managed`) is not a resource a
