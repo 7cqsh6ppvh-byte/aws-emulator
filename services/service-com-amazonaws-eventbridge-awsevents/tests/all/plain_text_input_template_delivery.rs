@@ -59,7 +59,10 @@ const AMOUNT: &str = "7";
 
 /// The `Policy` a topic needs for EventBridge to publish to it: the service
 /// principal allowed `sns:Publish` on that topic.
-fn granting_events() -> PolicyFor {
+///
+/// `pub(crate)` because the sibling suite that reads the ENVELOPE such a publish
+/// arrives in (`topic_target_notification_envelope`) needs the same topic.
+pub(crate) fn granting_events() -> PolicyFor {
     Box::new(|topic_arn: &str| {
         json!({
             "Version": "2012-10-17",

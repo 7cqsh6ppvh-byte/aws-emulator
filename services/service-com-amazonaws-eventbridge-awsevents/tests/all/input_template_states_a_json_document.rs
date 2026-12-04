@@ -208,6 +208,19 @@ fn rows() -> Vec<Row> {
             template: "\"first\"\n\"second\"\n\"third\"",
             states_a_document: true,
         },
+        Row {
+            // Whatever WHITESPACE separates the values of a JSON text separates
+            // the lines of a message written as them: a carriage return and a
+            // newline as much as a newline.
+            case: "two quoted lines broken by a carriage return and a newline",
+            template: "\"first <who>\"\r\n\"second\"",
+            states_a_document: true,
+        },
+        Row {
+            case: "two quoted lines broken by a blank line",
+            template: "\"first\"\n\n\"second <amount>\"",
+            states_a_document: true,
+        },
         // Each of these states no document, so no target is written for it.
         Row {
             case: "bare text carrying a placeholder",
