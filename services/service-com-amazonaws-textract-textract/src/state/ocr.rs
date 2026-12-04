@@ -432,6 +432,15 @@ const CUT_VALLEY: f32 = 2.0;
 /// mark their joined ink is shaped like.
 const CUT_COST: f32 = 0.05;
 
+/// The marks a NUMBER is written with besides its figures: the point of a decimal fraction, the
+/// comma of a thousands group, the solidus of a date, the hyphen of a range or a negative, the
+/// colon of a time, the sign a money amount is set with and the per-cent sign.
+///
+/// A word set from nothing but figures, these marks and marks the ink left undecided is a
+/// number, and every character of a number is a figure — which is what tells a nought from a
+/// round capital inside an amount or a date ([`settle_stems`]).
+const NUMBER_MARKS: &[char] = &['.', ',', '/', '-', ':', '$', '%'];
+
 /// How much better the pieces of a cut run must account for its ink than the whole run
 /// does, per unit of that ink, for the cut to be taken: the mean match of the pieces must
 /// beat the whole's by this much.
@@ -3185,8 +3194,9 @@ fn line_face(marks: &[Settled]) -> Option<usize> {
 /// The bare stems are one case of the SAME rule, which the word settles the same way: a face
 /// cuts its figures and its letters from one set of letterforms, so a mark whose ink meets a
 /// figure and a letter alike ([`glyphs::Alike`]) — its `0` against its `O`, its `5` against
-/// its `S` — belongs to the class of the characters it stands among, the figure among figures
-/// and the letter among letters.
+/// its `S` — is read as the figure where the word it stands in is a NUMBER, since every
+/// character of a number is a figure. Which of the two it is anywhere else is the ink's to
+/// say, off the width the face sets each of them at ([`glyphs::set_apart`]).
 fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(char, f32)> {
     let mut named: Vec<(char, f32)> = separated
         .iter()
@@ -3235,33 +3245,42 @@ fn settle_stems(marks: &[Settled], separated: &[(usize, Separation)]) -> Vec<(ch
         // stem beside a figure is the figure, and whether what stands beside it is a figure is
         // exactly what this settles.
         //
-        // What settles them is the class of the characters the ink DID settle in the same word:
-        // a word of figures sets its ambiguous mark as the figure of the pair and a word of
-        // letters as the letter, which is how a reader tells a nought from a round capital at
-        // all. A word that MIXES the two — an identifier, a plate, a token no dictionary holds
-        // — says nothing about which class any one of its marks belongs to, and neither does a
-        // word the ink settled none of, so there the reading the ink gave stands.
+        // What settles them is whether the word is a NUMBER: a word set from nothing but
+        // figures, the marks a number is written with ([`NUMBER_MARKS`]) and the marks the ink
+        // left undecided IS a number, and every character of a number is a figure — which is
+        // how a reader tells a nought from a round capital inside an amount or a date at all.
+        //
+        // Only that way round. A word that holds LETTERS is no reason to read a figure standing
+        // in it as a letter: the words a document is set from include identifiers, plates, part
+        // numbers and tokens that mix the two, so what a figure among letters is, is the ink's
+        // to say ([`glyphs::set_apart`]) and the word has nothing to add to it.
         //
         // A mark whose shape left WHICH CHARACTER it is open is not one of these: a bare stem is
         // the capital i, the small l and the figure one at once, and which of the three it is,
         // is what the pass below reads off the word — a question about the letterform and not
         // about the class, which naming the class again would answer twice and differently.
-        let settled_class = |which: &dyn Fn(char) -> bool| {
+        let holds = |which: &dyn Fn(char) -> bool| {
             word.clone().any(|other| {
                 !open[other] && alike[other].is_none() && which(named[other].0)
             })
         };
-        let figures = settled_class(&|ch: char| ch.is_ascii_digit());
-        let alphabet = settled_class(&|ch: char| ch.is_ascii_alphabetic());
-        if figures != alphabet {
+        let a_number = (holds(&|ch: char| ch.is_ascii_digit())
+            || holds(&|ch: char| NUMBER_MARKS.contains(&ch)))
+            && word.clone().all(|other| {
+                open[other]
+                    || alike[other].is_some()
+                    || named[other].0.is_ascii_digit()
+                    || NUMBER_MARKS.contains(&named[other].0)
+            });
+        if a_number {
             for at in word.clone() {
                 if open[at] {
                     continue;
                 }
-                let Some((figure, letter)) = alike[at] else {
+                let Some((figure, _)) = alike[at] else {
                     continue;
                 };
-                named[at].0 = if figures { figure } else { letter };
+                named[at].0 = figure;
             }
         }
         for at in word.clone() {
@@ -4007,6 +4026,11 @@ mod tokens;
 #[cfg(test)]
 #[path = "ocr/scratch.rs"]
 mod figures;
+
+/// Telling a figure from the letter a face cuts from the same letterform.
+#[cfg(test)]
+#[path = "ocr/sweep.rs"]
+mod letterforms;
 
 /// Reading a page whose strokes kept their anti-aliased edge.
 #[cfg(test)]

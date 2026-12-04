@@ -152,6 +152,43 @@ const SHAPE_APART: f32 = 0.05;
 /// Not nothing, since the counts are what tells those two characters apart at all.
 const STROKE_LOST: f32 = 0.5;
 
+/// How much of the most ink any pixel of a mark carries a pixel must carry to stand for that
+/// mark's SIDE in that row ([`sides_of`]): half, which is the middle of a stroke rather than
+/// its anti-aliased edge or the halo a resampling left beside it.
+const SIDE_INK: f32 = 0.5;
+
+/// How far a SIDE is measured as straying at all ([`sides_of`]): half a capital height, which is
+/// as far from a stem as the side of a letter can turn. Ink that strays further than that across
+/// its rows has no side to speak of — it is a diagonal, a stroke drawn at a slant — and how far
+/// past this it reaches says nothing more about which character it is.
+const MOST_STRAY: f32 = 0.5;
+
+/// What share of a mark's own ROWS is left out at each end of its side's spread
+/// ([`spread_of`]): a tenth, which is the row or two of a mark of any ordinary size whose side
+/// the page's own rendering moved, and never so many that the rows where a bowl turns away from
+/// a stem are left out with them.
+const SIDE_ROWS: f32 = 0.1;
+
+/// How far apart a mark's own width must stand from ONE FACE's two cuts of two characters for
+/// the WIDTH to say which of them the mark is ([`set_apart`]): half a cell of the frame's grid,
+/// which is [`FRAME_WIDE`] capital heights across its [`FINE`] cells.
+///
+/// Less than that and the two cuts stand inside the very cell the blur and the one-cell search
+/// cover, so the width adds nothing to what the grids already measured; more and it is a
+/// difference of the letterform that nothing else here measures.
+const WIDTHS_ALIKE: f32 = FRAME_WIDE / (2.0 * FINE as f32);
+
+/// What a mark's ink and a character's differing in how straight their SIDES run costs that
+/// character ([`sides_of`]), per capital height of difference.
+///
+/// Scaled so that the difference between a stem standing the whole height of a letter and a
+/// bowl turning away from it — a quarter of a capital or so, which is what separates a `B` from
+/// an `8` and a `D` from an `O` — costs about what one stroke of a letterform costs
+/// ([`SHAPE_APART`]). Not more: a mark whose side the page's own rendering moved — an apex the
+/// anti-aliasing rounded off, a stem a lossy coding bent — is still the character it was drawn
+/// as, and both sides together may not outweigh the grids the reading is taken from.
+const SIDES_APART: f32 = 0.15;
+
 /// What a capital height of difference between where a mark stands on its line and where a
 /// template stands on its own costs that template ([`Mark::stands_apart`]).
 ///
@@ -367,6 +404,8 @@ struct Mark {
     /// How many SEPARATE strokes its ink falls into, and how many holes they enclose: see
     /// [`shape_of`].
     shape: Shape,
+    /// How straight each of its two SIDES runs: see [`sides_of`].
+    sides: Sides,
 }
 
 /// One measurement of ink on the grid of a frame: the cells, how much ink they hold in all,
@@ -524,6 +563,20 @@ impl Shape {
     }
 }
 
+/// How straight the two SIDES of a mark's ink run: see [`sides_of`].
+#[derive(Debug, Clone, Copy, Default)]
+struct Sides {
+    left: f32,
+    right: f32,
+}
+
+impl Sides {
+    /// How far these sides stand from `other`'s: how differently each of the two runs.
+    fn apart(&self, other: &Self) -> f32 {
+        (self.left - other.left).abs() + (self.right - other.right).abs()
+    }
+}
+
 impl Mark {
     /// Measure the ink `coverage` reports inside the rectangle `x0..=x1` by `y0..=y1`, in
     /// the frame `line` sets around it.
@@ -566,6 +619,7 @@ impl Mark {
             top: (line.baseline - y0 as f32) / line.cap,
             mass: ink * sampled / (line.cap * line.cap),
             shape: shape_of(coverage, (x0, x1, y0, y1)),
+            sides: sides_of(coverage, (x0, x1, y0, y1), line.cap),
             fine: Grid::of(fine),
         }
     }
@@ -614,6 +668,12 @@ impl Mark {
     /// [`shape_of`].
     fn shape_apart(&self, other: &Self) -> f32 {
         self.shape.apart(&other.shape)
+    }
+
+    /// How far this mark's ink stands from `other`'s in how straight its two SIDES run: see
+    /// [`sides_of`].
+    fn sides_apart(&self, other: &Self) -> f32 {
+        self.sides.apart(&other.sides)
     }
 
     /// How far this mark stands from `other` in WHERE IT STANDS on its line: how tall each
@@ -854,6 +914,90 @@ fn shape_of(
         }
     }
     Shape { strokes, holes }
+}
+
+/// How straight the two SIDES of one mark's ink run: how far the FIRST inked pixel of a row
+/// strays, in CAPITAL HEIGHTS, over the rows that carry ink, and the same measure for the LAST
+/// inked pixel of each row, each as far as a side is measured as straying at all
+/// ([`MOST_STRAY`]). Zero for a side that runs straight down.
+///
+/// What the grids cannot be asked for, because the blur spreads every stroke over the cells
+/// beside it and the one-cell search slides the whole template: the FLAT SIDE of a letterform.
+/// A face draws the side of a `B`, a `D`, a `P` or an `E` as one stem standing the whole height
+/// of the letter, so the first inked pixel of every row of it stands in the same column; the
+/// bowl of an `8`, an `O`, a `C` or an `S` turns away from that column at the top and at the
+/// foot, so the first inked pixel of its rows strays across a good part of a capital. It is
+/// what tells a `B` from an `8` and a `D` from an `O`, and the counts of [`shape_of`] say
+/// nothing about it: both of each pair are one stroke around the same number of counters.
+///
+/// In capital heights, as every other measurement a mark carries outside the grid is
+/// ([`Mark::stands_apart`]) — never as a share of the mark's OWN width, where one pixel of a
+/// stem two pixels across would stand for half a letterform.
+///
+/// Measured off the PIXELS, and against each row's own ink rather than against a fixed level
+/// ([`SIDE_INK`]), so the same letterform drawn crisply and drawn soft measures alike; a row
+/// carrying nothing but the anti-aliased edge of the stroke above it carries no side at all.
+/// The spread is taken between quantiles rather than between the extremes ([`SIDE_ROWS`]), so
+/// one row the page's own rendering moved — a terminal the anti-aliasing rounded off, the foot
+/// of a thin stroke that fell under the floor — does not stand for a whole side. Bounded the way
+/// the rest of a mark's own measurements are: a mark of any ordinary size is measured pixel by
+/// pixel and one as large as a page at one pixel in every few ([`MAX_MARK_SAMPLES`]).
+fn sides_of(
+    coverage: &impl Fn(isize, isize) -> f32,
+    (x0, x1, y0, y1): (usize, usize, usize, usize),
+    cap: f32,
+) -> Sides {
+    let (stride_x, stride_y) = (
+        stride_over((x1 + 1 - x0) as f32, MAX_MARK_SAMPLES),
+        stride_over((y1 + 1 - y0) as f32, MAX_MARK_SAMPLES),
+    );
+    let mut peak = 0f32;
+    for y in (y0..=y1).step_by(stride_y) {
+        for x in (x0..=x1).step_by(stride_x) {
+            peak = peak.max(stroke(coverage(x as isize, y as isize)));
+        }
+    }
+    if peak <= 0.0 {
+        return Sides::default();
+    }
+    let floor = SIDE_INK * peak;
+    let mut lefts: Vec<f32> = Vec::new();
+    let mut rights: Vec<f32> = Vec::new();
+    for y in (y0..=y1).step_by(stride_y) {
+        let mut first: Option<usize> = None;
+        let mut last: Option<usize> = None;
+        for x in (x0..=x1).step_by(stride_x) {
+            if stroke(coverage(x as isize, y as isize)) >= floor {
+                first = first.or(Some(x));
+                last = Some(x);
+            }
+        }
+        let (Some(first), Some(last)) = (first, last) else {
+            continue;
+        };
+        lefts.push(first.saturating_sub(x0) as f32 / cap);
+        rights.push(x1.saturating_sub(last) as f32 / cap);
+    }
+    Sides {
+        left: spread_of(&mut lefts),
+        right: spread_of(&mut rights),
+    }
+}
+
+/// How far the offsets `held` spread, with the ends left out: the span between their
+/// [`SIDE_ROWS`] and `1 - SIDE_ROWS` quantiles, at most [`MOST_STRAY`], and zero for no
+/// offsets at all.
+fn spread_of(held: &mut [f32]) -> f32 {
+    if held.is_empty() {
+        return 0.0;
+    }
+    held.sort_unstable_by(f32::total_cmp);
+    let last = held.len() - 1;
+    let at = |share: f32| -> f32 {
+        let place = (share * last as f32).round() as usize;
+        held[place.min(last)]
+    };
+    (at(1.0 - SIDE_ROWS) - at(SIDE_ROWS)).clamp(0.0, MOST_STRAY)
 }
 
 /// Spread each cell's ink over its neighbours, so a stroke that lands a cell off the
@@ -1405,16 +1549,26 @@ fn agreed_against(
 /// The frame is anchored on the line the mark stands on and scaled by that line's own
 /// capitals, so where a character lays its ink inside that frame is what tells two such
 /// characters apart, and that is what this measures.
+///
+/// Less what the SIDES of the two differ by ([`sides_of`], [`SIDES_APART`]), which is the one
+/// thing neither the grids nor this measure can be asked for: a flat side and a bowl lay most
+/// of their ink in the same cells, so what separates them is not how much of it is shared but
+/// WHERE each side runs, and that is measured off the pixels either way.
 fn sharp_against(mark: &Mark, glyph: &Glyph, floor: f32) -> f32 {
     let mut best = floor;
     for cut in &glyph.faces {
-        best = best.max(mark.standing_agreement_above(&cut.ink, best));
+        let apart = SIDES_APART * mark.sides_apart(&cut.ink);
+        let agreed = mark.standing_agreement_above(&cut.ink, best + apart);
+        if agreed > best + apart {
+            best = agreed - apart;
+        }
     }
     best
 }
 
 /// The same over ONE face of the bank alone: how much of the mark's ink and the ink that face
-/// draws this character with is the same ink, or `floor` where it shares no more than that.
+/// draws this character with is the same ink, less what their sides differ by, or `floor` where
+/// it shares no more than that.
 ///
 /// A character that face does not draw shares none of it.
 fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
@@ -1423,7 +1577,13 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
         .iter()
         .find(|cut| cut.face == face)
         .map_or(floor, |cut| {
-            mark.standing_agreement_above(&cut.ink, floor)
+            let apart = SIDES_APART * mark.sides_apart(&cut.ink);
+            let agreed = mark.standing_agreement_above(&cut.ink, floor + apart);
+            if agreed > floor + apart {
+                agreed - apart
+            } else {
+                floor
+            }
         })
 }
 
@@ -1434,8 +1594,9 @@ fn sharp_in_face(mark: &Mark, glyph: &Glyph, face: usize, floor: f32) -> f32 {
 /// The blur is what lets a stroke that lands half a cell off its template's meet it at all,
 /// and it is also what makes a `t` and an `l`, a `D` and an `O`, a `6` and an `8` the same
 /// ink: so where it cannot separate two characters, the ink as each of them lays it down
-/// does ([`sharp_against`]). The score reported is the agreement itself, which is what every
-/// threshold downstream of the naming is measured in.
+/// does, and how straight each of their SIDES runs besides ([`sharp_against`]). The score
+/// reported is the agreement itself, which is what every threshold downstream of the naming is
+/// measured in.
 ///
 /// Only the characters the blurred grids left TIED are measured on their sharp ink, and each
 /// of those only while it can still beat the sharpest found: what the ink as drawn is asked
@@ -1626,28 +1787,59 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
     // they are settled by the ink the FACE draws each of them with and the word they stand in
     // ([`StemSet`], [`super::settle_stems`]), which says which of the three a bar is where this
     // would only say which class it belongs to.
+    //
+    // Measured on the BLURRED grids and on the ink as drawn alike: the blur is what makes two
+    // characters that differ by one stroke of a letterform the same grid, so a pair the sharp
+    // ink does separate — a flat side against a bowl, a bar against a shoulder — is a pair the
+    // ink DID decide, and the word it stands in has nothing to add to it. Only where neither
+    // measure separates the two, and the two really are ONE LETTERFORM ([`one_letterform`]), is
+    // the class left to the word.
     let outside_stems = |ch: char| !STEMS.contains(&ch);
-    let closest = |which: &dyn Fn(char) -> bool| {
-        found
-            .iter()
-            .filter(|candidate| {
-                which(candidate.ch)
-                    && candidate.score >= MIN_MATCH
-                    && candidate.score >= best.score - ALIKE
-            })
-            .reduce(|held, found| if found.score > held.score { found } else { held })
-            .map(|candidate| candidate.ch)
+    let sharp_of = |candidate: &Candidate| -> f32 {
+        let held = &bank()[candidate.held];
+        match in_face {
+            None => sharp_against(mark, held, 0.0),
+            Some(face) => sharp_in_face(mark, held, face, 0.0),
+        }
     };
     let alike = if best.ch.is_ascii_alphanumeric() && outside_stems(best.ch) {
-        Alike {
-            figure: closest(&|ch: char| ch.is_ascii_digit() && outside_stems(ch)),
-            letter: closest(&|ch: char| ch.is_ascii_alphabetic() && outside_stems(ch)),
+        let sharpest = sharp_of(&best);
+        let closest = |which: &dyn Fn(char) -> bool| -> Option<Candidate> {
+            found
+                .iter()
+                .copied()
+                .filter(|candidate| {
+                    which(candidate.ch)
+                        && candidate.score >= MIN_MATCH
+                        && candidate.score >= best.score - ALIKE
+                        && sharp_of(candidate) >= sharpest - ALIKE_SHARP
+                })
+                .reduce(|held, found| if found.score > held.score { found } else { held })
+        };
+        let figure = closest(&|ch: char| ch.is_ascii_digit() && outside_stems(ch));
+        let letter = closest(&|ch: char| ch.is_ascii_alphabetic() && outside_stems(ch));
+        match (figure, letter) {
+            (Some(figure), Some(letter)) => Alike {
+                figure: Some(figure.ch),
+                letter: Some(letter.ch),
+            },
+            _ => Alike::default(),
         }
     } else {
         Alike::default()
     };
+    // Which of such a pair the mark's own WIDTH says it is, where the face it was read from sets
+    // the two apart at all ([`set_apart`]): a figure and the letter it was cut from differ in
+    // nothing but how wide that face sets them, so the width is the comparison and the reading
+    // is the nearer of the two. The pair is still reported as the pair it is: what the width
+    // settles is which character the INK is nearest, and a word that is a NUMBER settles the
+    // class of its own characters over that ([`super::settle_stems`]).
+    let ch = match alike.both() {
+        Some((figure, letter)) => set_apart(mark, figure, letter, best.face).unwrap_or(best.ch),
+        None => best.ch,
+    };
     Some(Named {
-        ch: best.ch,
+        ch,
         score: best.score,
         open,
         letter,
@@ -1655,6 +1847,39 @@ fn named_from(mark: &Mark, found: &[Candidate], in_face: Option<usize>) -> Optio
         alike,
         face: best.face,
     })
+}
+
+/// Which of two characters a mark's own WIDTH says it is, as the face it was read from cuts
+/// them: the one that face sets NEARER the width of the mark's own ink. `None` where the mark's
+/// width stands about as far from the one cut as from the other ([`WIDTHS_ALIKE`]) — the face
+/// setting the two alike included — so the width says nothing, or where there is no one face to
+/// measure in.
+///
+/// A figure and the letter it was cut from are the same ink but for a proportion: the ring of a
+/// `0` against the wider ring of an `O`, the spine of a `5` against the wider spine of an `S`,
+/// the bowl of a `6` against the bowl of a `G`. Inside ONE face those two widths are that face's
+/// own and are therefore comparable, which is exactly why the widths are left out of the
+/// comparison ACROSS faces ([`apart_of`]): there they say which of the bank's faces stands nearer
+/// the page. The grids cannot be asked for this at all — two cuts of one letterform stand about
+/// a cell apart there, which the blur and the one-cell search cover between them — and a mark
+/// measured in capital heights carries its own width whatever size the page was drawn at.
+fn set_apart(mark: &Mark, one: char, other: char, face: Option<usize>) -> Option<char> {
+    let face = face?;
+    let width_of = |ch: char| -> Option<f32> {
+        bank()
+            .iter()
+            .find(|glyph| glyph.ch == ch)
+            .and_then(|glyph| glyph.faces.iter().find(|cut| cut.face == face))
+            .map(|cut| cut.ink.width)
+    };
+    let (one_apart, other_apart) = (
+        (mark.width - width_of(one)?).abs(),
+        (mark.width - width_of(other)?).abs(),
+    );
+    if (one_apart - other_apart).abs() <= WIDTHS_ALIKE {
+        return None;
+    }
+    Some(if one_apart < other_apart { one } else { other })
 }
 
 /// The characters `mark` could be, each with how well its ink agreed with that character's
@@ -1816,6 +2041,11 @@ pub(super) const STEMS: &[char] = &['I', 'l', '1', '|'];
 /// letter alike is therefore BOTH at once, and which of them it is, is settled by the word it
 /// stands in ([`super::settle_stems`]) — exactly as a bare stem is — rather than by a hair of
 /// agreement either way.
+///
+/// "Alike" is measured on the blurred grids AND on the ink as each character is really drawn
+/// ([`sharp_against`]): the blur is what makes a flat side and a bowl, a bar and a shoulder the
+/// same grid, so a pair the sharp ink separates is a pair the ink itself decided, and the word
+/// has nothing to add to it.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Alike {
     figure: Option<char>,
@@ -1837,8 +2067,27 @@ impl Alike {
 /// what the same window measures everywhere else in this module: a figure and the letter it
 /// was cut from are the same ink but for a bowl a hair narrower or a terminal that stops a
 /// stroke short, and a page drawn small and enlarged carries no more of that than the blur
-/// does. A page that carries it separates the two by far more.
+/// does. A page that carries it separates the two by far more — on the blurred grids or, where
+/// the blur spread that one stroke over the cells beside it, on the ink as each character is
+/// really drawn ([`sharp_against`]), which is the measure that separates them at all.
 const ALIKE: f32 = TIED;
+
+/// How close a FIGURE and a LETTER must agree with one mark's ink AS EACH OF THEM IS REALLY
+/// DRAWN ([`sharp_against`]) for which CLASS the mark belongs to to be left open ([`Alike`]).
+///
+/// A third of one COLUMN of the frame's grid, as a share of the grid's own ink: a mark's sharp
+/// ink and the cut of its own letterform never land exactly together — a stroke's anti-aliased
+/// edge falls part way into the column beside it, and the page and the template round it
+/// differently — so two characters that really are one letterform come out within about that of
+/// each other however they are compared, while two that differ by a whole stroke of a
+/// letterform come out further apart.
+///
+/// Measured on the ink as drawn and not on the blurred grids, because the blur is what spreads
+/// one stroke of difference over the cells beside it ([`TIED`]): a pair the sharp ink separates
+/// is a pair the ink itself decided, and the word the mark stands in — which says which CLASS
+/// its characters belong to, evidence about the word rather than about the ink — may not stand
+/// against a character the ink has already named.
+const ALIKE_SHARP: f32 = 1.0 / (3.0 * FINE as f32);
 
 /// How close the best of the other [`STEMS`] must score for a mark's shape to have left
 /// which of them it is OPEN: a hair, since the four are the same ink only where the face
