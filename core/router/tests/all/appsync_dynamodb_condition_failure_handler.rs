@@ -33,6 +33,11 @@
 //! (`PutItem`, `UpdateItem`, `DeleteItem`), the verdict the handler answers (`retry`, `discard`,
 //! `reject`, a resolution), whether the write names a handler at all, and whether the row the
 //! table holds is already the row the write would have left.
+//!
+//! The row a `discard` answers is the row the TABLE holds rather than anything of the write it
+//! replaces, so it is driven over what that row can be too: one carrying an attribute the write
+//! never wrote, which the field answers, and a key holding NO row, which the field answers
+//! nothing for — both with the table left exactly as the failed write found it.
 
 use std::time::{Duration, Instant};
 
@@ -111,6 +116,7 @@ type Mutation {\n  \
   seed(id: String, label: String): Card\n  \
   claim(id: String, label: String, verdict: String): Card\n  \
   claimUnhandled(id: String, label: String, verdict: String): Card\n  \
+  grab(id: String, label: String, verdict: String): Card\n  \
   edit(id: String, label: String, expect: String, verdict: String): Card\n  \
   drop(id: String, expect: String, verdict: String): Card\n  \
   seedVersioned(id: String, label: String): Card\n  \
@@ -410,6 +416,12 @@ fn resolvers(handler_arn: &str) -> Vec<Resolver> {
             sync_config: None,
         },
         Resolver {
+            field: "grab",
+            data_source: DATA_SOURCE,
+            request: grab_template(handler_arn),
+            sync_config: None,
+        },
+        Resolver {
             field: "edit",
             data_source: DATA_SOURCE,
             request: update_template(handler_arn),
@@ -456,6 +468,23 @@ fn custom_handler(handler_arn: &str) -> String {
 /// the condition the write is to be refused on — the key must not be taken — whose failure
 /// `handler_arn` decides where the case names one.
 fn put_template(handler_arn: Option<&str>) -> String {
+    put_conditioned_on(&format!("attribute_not_exists({KEY_ATTRIBUTE})"), handler_arn)
+}
+
+/// The `PutItem` request object a grab renders: the same row a claim writes, under the OPPOSITE
+/// condition — the key must already hold a row — so the write a free key refuses is one the
+/// handler is shown no stored row for.
+fn grab_template(handler_arn: &str) -> String {
+    put_conditioned_on(
+        &format!("attribute_exists({KEY_ATTRIBUTE})"),
+        Some(handler_arn),
+    )
+}
+
+/// The `PutItem` request object a write conditioned on `expression` renders: the row's key, the
+/// label the call carries, and that condition, whose failure `handler_arn` decides where the case
+/// names one.
+fn put_conditioned_on(expression: &str, handler_arn: Option<&str>) -> String {
     let decided = handler_arn.map_or_else(String::new, custom_handler);
     format!(
         "{{\n  \"version\": \"{REQUEST_VERSION}\",\n  \"operation\": \"PutItem\",\n  \
@@ -463,7 +492,7 @@ fn put_template(handler_arn: Option<&str>) -> String {
          \"attributeValues\": {{\n    \
          \"label\": $util.dynamodb.toDynamoDBJson($ctx.args.label)\n  }},\n  \
          \"condition\": {{\n    \
-         \"expression\": \"attribute_not_exists({KEY_ATTRIBUTE})\"{decided}\n  }}\n}}"
+         \"expression\": \"{expression}\"{decided}\n  }}\n}}"
     )
 }
 
@@ -854,6 +883,171 @@ async fn a_failed_condition_is_decided_by_the_handler_the_request_object_named()
             "case {case:?}: expected the table to hold {}, got {item:?}",
             row.stored
         );
+    }
+}
+
+/// RULE 1, for the DISCARD verdict in particular: the row such a verdict answers is the row the
+/// TABLE holds, whatever that row is — the attributes the attempted write never carried among
+/// them, and no row at all where the key holds none.
+#[tokio::test]
+async fn a_discarded_condition_failure_answers_the_row_the_table_holds() {
+    let router = build_router();
+    create_table(&router).await;
+    let handler = create_function(&router, "discard-verdict-handler", HANDLER).await;
+    let api = create_api(&router, "appsync-discarded-failures", &handler).await;
+
+    /// One case: whether the row the write addresses is seeded at all, the attribute written
+    /// OUTSIDE the resolver before the write is made, the write itself, the errors the field
+    /// reports, the answer it carries — `null` for a field answering no row — and the row the
+    /// table holds afterwards, `null` for a key holding none.
+    struct Row {
+        case: &'static str,
+        field: &'static str,
+        seeded: bool,
+        outside: Option<&'static str>,
+        arguments: Value,
+        errors: Vec<(&'static str, &'static str)>,
+        answered: Value,
+        stored: Value,
+    }
+    let refused = || vec![(CONDITION_ERROR_TYPE, CONDITION_MESSAGE)];
+    // The rows differ along whether the key holds a row at all, which attributes that row carries
+    // beyond the ones the write would have left, and the verdict the handler answers.
+    let rows = [
+        Row {
+            case: "a taken key discarded over a row carrying an attribute the write never wrote",
+            field: "claim",
+            seeded: true,
+            outside: Some("outside"),
+            arguments: json!({"label": "intruder", "verdict": "discard"}),
+            errors: vec![],
+            answered: json!({"label": "seeded", RETRIED_OVER_ATTRIBUTE: "outside"}),
+            stored: json!({"label": "seeded", RETRIED_OVER_ATTRIBUTE: "outside"}),
+        },
+        Row {
+            case: "that same failure rejected",
+            field: "claim",
+            seeded: true,
+            outside: Some("outside"),
+            arguments: json!({"label": "intruder", "verdict": "reject"}),
+            errors: refused(),
+            answered: Value::Null,
+            stored: json!({"label": "seeded", RETRIED_OVER_ATTRIBUTE: "outside"}),
+        },
+        Row {
+            case: "a write requiring a key the table holds nothing for, discarded",
+            field: "grab",
+            seeded: false,
+            outside: None,
+            arguments: json!({"label": "claimant", "verdict": "discard"}),
+            errors: vec![],
+            answered: Value::Null,
+            stored: Value::Null,
+        },
+        Row {
+            case: "that same failure rejected",
+            field: "grab",
+            seeded: false,
+            outside: None,
+            arguments: json!({"label": "claimant", "verdict": "reject"}),
+            errors: refused(),
+            answered: Value::Null,
+            stored: Value::Null,
+        },
+        Row {
+            case: "a write requiring a key the table does hold, which no handler is consulted for",
+            field: "grab",
+            seeded: true,
+            outside: Some("outside"),
+            // The handler would discard this one, so the row the write leaves is proof it was
+            // never consulted: the condition held and the write was made.
+            arguments: json!({"label": "claimant", "verdict": "discard"}),
+            errors: vec![],
+            answered: json!({"label": "claimant", RETRIED_OVER_ATTRIBUTE: Value::Null}),
+            stored: json!({"label": "claimant", RETRIED_OVER_ATTRIBUTE: Value::Null}),
+        },
+    ];
+
+    for (at, row) in rows.iter().enumerate() {
+        let case = row.case;
+        let id = format!("discarded-card-{at}");
+        if row.seeded {
+            let seeded = mutate(
+                case,
+                &api,
+                "seed",
+                &json!({"id": id.clone(), "label": "seeded"}),
+            )
+            .await;
+            assert_eq!(
+                reported(&seeded),
+                Vec::<(String, String)>::new(),
+                "case {case:?}: the row the case is driven against must be seeded, got {seeded}"
+            );
+        }
+        // An attribute no resolver of this target writes, put on the row through DynamoDB's own
+        // api: the write the case makes does not carry it, so a field answering it answers the
+        // row the TABLE holds rather than the row the write would have left.
+        if let Some(written) = row.outside {
+            dynamodb_ok(
+                &router,
+                "UpdateItem",
+                json!({
+                    "TableName": TABLE,
+                    "Key": {KEY_ATTRIBUTE: {"S": id.clone()}},
+                    "UpdateExpression": "SET #over = :over",
+                    "ExpressionAttributeNames": {"#over": RETRIED_OVER_ATTRIBUTE},
+                    "ExpressionAttributeValues": {":over": {"S": written}},
+                }),
+            )
+            .await;
+        }
+
+        let mut arguments = row.arguments.clone();
+        arguments["id"] = json!(id.clone());
+        let answered = mutate(case, &api, row.field, &arguments).await;
+        let expected: Vec<(String, String)> = row
+            .errors
+            .iter()
+            .map(|(class, message)| ((*class).to_string(), (*message).to_string()))
+            .collect();
+        assert_eq!(
+            reported(&answered),
+            expected,
+            "case {case:?}: expected the field to report {expected:?}, got {answered}"
+        );
+        assert!(
+            relayed_envelopes(&answered),
+            "case {case:?}: a refusal the table answered states the envelope naming the call it \
+             came from, got {answered}"
+        );
+        if row.answered.is_null() {
+            assert!(
+                answered["data"][row.field].is_null(),
+                "case {case:?}: expected the field to answer no row, got {answered}"
+            );
+        } else {
+            let carried = answered_members(&answered, row.field, &row.answered);
+            assert_eq!(
+                carried, row.answered,
+                "case {case:?}: expected the field to answer {}, got {answered}",
+                row.answered
+            );
+        }
+        let item = held(&router, &id).await;
+        if row.stored.is_null() {
+            assert!(
+                item.is_none(),
+                "case {case:?}: expected the key to hold nothing, got {item:?}"
+            );
+        } else {
+            let kept = stored_members(item.as_ref(), &row.stored);
+            assert_eq!(
+                kept, row.stored,
+                "case {case:?}: expected the table to hold {}, got {item:?}",
+                row.stored
+            );
+        }
     }
 }
 
