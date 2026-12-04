@@ -13,6 +13,9 @@
 //! * a TAG whose key states nothing — `Tag$Key` targets `ObjectKey`, `length {min 1}` — is
 //!   `InvalidTag` under the sentence that family publishes, with the key as sent in the
 //!   refusal's own `<TagKey>` member for the two tag-set writes;
+//! * a tag predicate of an S3 Intelligent-Tiering filter whose key states nothing is
+//!   `InvalidTag` under THAT family's own sentence, which words the same fault differently
+//!   from the analytics family;
 //! * a batch delete `Object` whose key states nothing is `UserKeyMustBeSpecified`;
 //! * a value outside a closed enum of the S3 Metadata configuration payloads is
 //!   `InvalidRequest` under that family's terse sentence;
@@ -57,6 +60,11 @@ const INVALID_TAG_KEY_MESSAGE: &str = "The TagKey you have provided is invalid";
 /// — the floor `Tag$Key` publishes (`length {min 1}`) and the 128-character ceiling the
 /// published tag restrictions state — and nothing of the request.
 const ANALYTICS_TAG_KEY_MESSAGE: &str = "Tag Key cannot be empty or longer than 128 chars.";
+/// The sentence the S3 INTELLIGENT-TIERING family states it with: the two ways a key can state
+/// nothing — the element left out of the predicate, or spelled out and left empty — and nothing
+/// of the request. Each configuration family publishes its own wording for this one fault, which
+/// is why this row cannot share the analytics sentence above.
+const TIERING_TAG_KEY_MESSAGE: &str = "Tag Key cannot be null or empty.";
 
 /// The code and the sentence S3 answers a batch-delete `Object` entry that identifies no object
 /// with: the field the entry does not state, as fixed text naming no entry or position.
@@ -150,6 +158,18 @@ fn analytics_configuration(id: &str, filter: &str) -> String {
     )
 }
 
+/// An `IntelligentTieringConfiguration` whose `Filter` is `filter`, with the id and the one
+/// tiering such a configuration is a plan of (`IntelligentTieringConfiguration$Id`, `$Status`
+/// and `$Tierings` are each `@required`).
+fn intelligent_tiering_configuration(id: &str, filter: &str) -> String {
+    format!(
+        "<IntelligentTieringConfiguration xmlns=\"{XMLNS}\"><Id>{id}</Id><Filter>{filter}</Filter>\
+         <Status>Enabled</Status>\
+         <Tiering><Days>90</Days><AccessTier>ARCHIVE_ACCESS</AccessTier></Tiering>\
+         </IntelligentTieringConfiguration>"
+    )
+}
+
 /// A `Delete` container whose entries are spelled `entries`.
 fn delete_batch(entries: &str) -> String {
     format!("<Delete xmlns=\"{XMLNS}\">{entries}</Delete>")
@@ -176,7 +196,8 @@ fn metadata_configuration(expiration: &str, algorithm: Option<&str>) -> String {
 /// Every row of the refusal table.
 ///
 /// The rows differ along the API FAMILY the payload belongs to (the two tag-set writes, the
-/// analytics filter, the batch delete, the S3 Metadata create and each of its three table
+/// analytics filter, the intelligent-tiering filter, the batch delete, the S3 Metadata create and
+/// each of its three table
 /// updates), along WHICH rule the value breaks (a key below its length floor, a value outside a
 /// closed enum, a document the schema does not match), along WHERE in the document the value
 /// sits (a filter's own tag and the one inside its conjunction, the first entry of a batch and a
@@ -241,6 +262,33 @@ fn rows(bucket: &str) -> Vec<Row> {
             ),
             code: INVALID_TAG.to_string(),
             message: ANALYTICS_TAG_KEY_MESSAGE.to_string(),
+        },
+        Row {
+            case: "an intelligent-tiering filter whose own tag states no key",
+            method: "PUT",
+            uri: format!("/{bucket}?intelligent-tiering&id=filter-tag"),
+            payload: intelligent_tiering_configuration("filter-tag", EMPTY_KEY_TAG),
+            code: INVALID_TAG.to_string(),
+            message: TIERING_TAG_KEY_MESSAGE.to_string(),
+        },
+        Row {
+            case: "an intelligent-tiering filter whose own tag names no key element at all",
+            method: "PUT",
+            uri: format!("/{bucket}?intelligent-tiering&id=filter-keyless"),
+            payload: intelligent_tiering_configuration("filter-keyless", KEYLESS_TAG),
+            code: INVALID_TAG.to_string(),
+            message: TIERING_TAG_KEY_MESSAGE.to_string(),
+        },
+        Row {
+            case: "an intelligent-tiering conjunction one of whose tags states no key",
+            method: "PUT",
+            uri: format!("/{bucket}?intelligent-tiering&id=and-tag"),
+            payload: intelligent_tiering_configuration(
+                "and-tag",
+                &format!("<And><Prefix>logs/</Prefix>{EMPTY_KEY_TAG}</And>"),
+            ),
+            code: INVALID_TAG.to_string(),
+            message: TIERING_TAG_KEY_MESSAGE.to_string(),
         },
         Row {
             case: "a batch delete whose only entry states no key",
