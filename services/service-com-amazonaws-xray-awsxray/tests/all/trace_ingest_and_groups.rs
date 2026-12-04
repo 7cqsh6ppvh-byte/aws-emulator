@@ -624,10 +624,9 @@ async fn an_unreadable_document_is_reported_and_the_rest_of_the_batch_still_land
             "case {label:?}: expected the reported Id {expected_id:?}, got {:?}",
             unprocessed[0]
         );
-        let prefix = INVALID_SEGMENT_MESSAGE_PREFIX;
         assert_eq!(
             unprocessed[0].get("Message").and_then(Value::as_str),
-            Some(format!("{prefix}{expected_code}").as_str()),
+            Some(format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{expected_code}").as_str()),
             "case {label:?}: the rejection's Message restates its ErrorCode, got {:?}",
             unprocessed[0]
         );

@@ -157,8 +157,9 @@ pub const ARN_NAMESPACE: &str = "xray";
 /// `Invalid` plus the member name, and a document refused because its trace is
 /// full takes [`SEGMENT_ERROR_LIMIT_EXCEEDED`]. So the code is where the fault
 /// is named, and [`segment_member_code`] is the single place a member's code is
-/// built; the `Message` beside it RESTATES the code after the fixed text for
-/// WHAT could not be read ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
+/// built; the `Message` beside it RESTATES the code after the one fixed text
+/// every per-document rejection leads with
+/// ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
 pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 
 /// The fixed text EVERY per-document rejection's `Message` leads with, whatever
@@ -171,8 +172,9 @@ pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 /// key the rejection under), whether it IS a segment object but one of its
 /// members breaks a rule — absent where the operation documents it as required,
 /// of the wrong JSON type, or not of the form that member documents — or whether
-/// the trace it names is full. The code follows the text, and nothing of the
-/// request reaches the sentence.
+/// the trace it names is full. The CODE is what distinguishes those classes from
+/// one another, so the message draws no distinction of its own: the code follows
+/// the text, and nothing of the request reaches the sentence.
 pub const INVALID_SEGMENT_MESSAGE_PREFIX: &str = "Invalid segment. ErrorCode: ";
 
 // ---------------------------------------------------------------------------
@@ -1730,19 +1732,18 @@ pub struct SegmentRejection {
     /// [`SEGMENT_ERROR_PARSE`], [`SEGMENT_ERROR_LIMIT_EXCEEDED`], or a member
     /// code built by [`segment_member_code`].
     pub error_code: String,
-    /// The code, restated after the fixed text for a rejected segment
-    /// ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
+    /// The code, restated after [`INVALID_SEGMENT_MESSAGE_PREFIX`], the one
+    /// fixed text every per-document rejection leads with.
     pub message: String,
 }
 
 impl SegmentRejection {
     /// A rejection naming `error_code`, with the `Message` X-Ray states beside
-    /// it: `prefix` — the fixed text for WHAT could not be read — and the code,
-    /// restated.
-    fn new(id: Option<&str>, prefix: &str, error_code: String) -> Self {
+    /// it: the one fixed text for a rejected document, then the code, restated.
+    fn new(id: Option<&str>, error_code: String) -> Self {
         Self {
             id: id.map(str::to_string),
-            message: format!("{prefix}{error_code}"),
+            message: format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{error_code}"),
             error_code,
         }
     }
@@ -1751,40 +1752,24 @@ impl SegmentRejection {
     /// JSON, or JSON that is no segment or subsegment object. It named no
     /// entity, so the rejection carries no `Id`.
     fn unparseable() -> Self {
-        Self::new(
-            None,
-            INVALID_SEGMENT_MESSAGE_PREFIX,
-            SEGMENT_ERROR_PARSE.to_string(),
-        )
+        Self::new(None, SEGMENT_ERROR_PARSE.to_string())
     }
 
     /// A document missing a documented required member.
     fn missing(id: Option<&str>, member: &str) -> Self {
-        Self::new(
-            id,
-            INVALID_SEGMENT_MESSAGE_PREFIX,
-            segment_member_code("Missing", member),
-        )
+        Self::new(id, segment_member_code("Missing", member))
     }
 
     /// A document whose member is present but unusable — the wrong JSON type, a
     /// value that is not of the form the member documents, or an instant no
     /// trace could have been recorded at.
     fn invalid(id: Option<&str>, member: &str) -> Self {
-        Self::new(
-            id,
-            INVALID_SEGMENT_MESSAGE_PREFIX,
-            segment_member_code("Invalid", member),
-        )
+        Self::new(id, segment_member_code("Invalid", member))
     }
 
     /// A document refused because its trace is full.
     fn trace_full(id: &str) -> Self {
-        Self::new(
-            Some(id),
-            INVALID_SEGMENT_MESSAGE_PREFIX,
-            SEGMENT_ERROR_LIMIT_EXCEEDED.to_string(),
-        )
+        Self::new(Some(id), SEGMENT_ERROR_LIMIT_EXCEEDED.to_string())
     }
 }
 

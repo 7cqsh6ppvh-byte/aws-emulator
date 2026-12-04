@@ -20,7 +20,8 @@
 //!   `1-<8 hex>-<24 hex>`.
 //! * the `Message` beside the code restates it after the fixed text for a
 //!   rejected SEGMENT, whichever way the document is at fault — unreadable as an
-//!   entity at all, a member (or its trace's room) at fault.
+//!   entity at all, a member (or its trace's room) at fault — so the code alone
+//!   says which class it is.
 //! * nothing is stored for a refused document, and the repaired twin of one is
 //!   accepted afterwards.
 //! * a trace's segment budget counts the documents a CLIENT submitted, never the
@@ -207,7 +208,7 @@ fn defects() -> Vec<Defect> {
     }
 
     // Documents that are no ENTITY at all: these carry no `Id`, and their
-    // `Message` is the entity wording.
+    // `Message` is the same wording as every other rejection's.
     for (case, document) in [
         ("a JSON array", "[]".to_string()),
         (
