@@ -51,9 +51,9 @@ mod describe_notification_configurations;
 
 /// The three event types this suite configures and reads, spelled out here rather than
 /// imported, so a wrong constant in the implementation cannot make a test pass.
-const TEST_NOTIFICATION: &str = "autoscaling:TEST_NOTIFICATION";
-const INSTANCE_LAUNCH: &str = "autoscaling:EC2_INSTANCE_LAUNCH";
-const INSTANCE_TERMINATE: &str = "autoscaling:EC2_INSTANCE_TERMINATE";
+pub(crate) const TEST_NOTIFICATION: &str = "autoscaling:TEST_NOTIFICATION";
+pub(crate) const INSTANCE_LAUNCH: &str = "autoscaling:EC2_INSTANCE_LAUNCH";
+pub(crate) const INSTANCE_TERMINATE: &str = "autoscaling:EC2_INSTANCE_TERMINATE";
 
 /// The `Service` every notification of this service names itself by.
 const NOTIFICATION_SERVICE: &str = "AWS Auto Scaling";
@@ -82,7 +82,7 @@ fn quiet_budget() -> Duration {
 /// One emulator: Auto Scaling, Amazon EC2, Amazon SNS and Amazon SQS over ONE shared engine
 /// — the four services a published notification travels through, mounted the way the
 /// production router mounts them.
-fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
+pub(crate) fn emulator() -> (MultiServiceRouter, Arc<engine::InMemoryEngine>) {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = MultiServiceRouter::new();
     router.set_request_authentication(false);
@@ -133,7 +133,12 @@ async fn sns(router: &MultiServiceRouter, case: &str, action: &str, params: &[(&
 }
 
 /// One Amazon SQS call, which must succeed.
-async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(crate) async fn sqs(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     let (status, parsed) = json_rpc(router, "sqs", "AmazonSQS", "1.0", operation, body).await;
     assert_eq!(
         status, 200,
@@ -145,7 +150,7 @@ async fn sqs(router: &MultiServiceRouter, case: &str, operation: &str, body: Val
 /// A topic of this emulator with a queue of this emulator subscribed to it, the queue
 /// carrying the policy AWS documents for a queue an SNS topic delivers to. Answers the
 /// topic's ARN and the queue's URL.
-async fn given_topic_with_subscriber(
+pub(crate) async fn given_topic_with_subscriber(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -261,7 +266,7 @@ async fn collect(
 
 /// Create the launch template and the subnet every group of this suite launches into, and
 /// answer the subnet id.
-async fn given_launch_source(
+pub(crate) async fn given_launch_source(
     router: &MultiServiceRouter,
     engine: &Arc<engine::InMemoryEngine>,
 ) -> String {
@@ -288,7 +293,7 @@ async fn given_launch_source(
 }
 
 /// Create one group with `desired` capacity, and answer its ARN.
-async fn given_group(
+pub(crate) async fn given_group(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -327,7 +332,7 @@ async fn given_group(
 }
 
 /// Configure the group `group` to notify `topic_arn` about `events`.
-async fn put_notification_configuration(
+pub(crate) async fn put_notification_configuration(
     router: &MultiServiceRouter,
     case: &str,
     group: &str,
@@ -397,7 +402,13 @@ fn named_instances(notifications: &[Value]) -> BTreeSet<String> {
 
 /// Assert one notification is a well-formed report of `event` about the group `group`, and
 /// answer the instance id it names (empty for a notification about no instance).
-fn assert_notification(case: &str, notification: &Value, event: &str, group: &str, arn: &str) {
+pub(crate) fn assert_notification(
+    case: &str,
+    notification: &Value,
+    event: &str,
+    group: &str,
+    arn: &str,
+) {
     assert_eq!(
         notification["Event"],
         json!(event),
@@ -614,37 +625,34 @@ async fn a_stored_configuration_is_reported_back_and_replaced_per_topic() {
 }
 
 #[tokio::test]
-async fn storing_a_configuration_confirms_it_on_the_topic_that_asked_for_the_test() {
+async fn storing_a_configuration_confirms_it_on_the_topic_it_names() {
     let (router, engine) = emulator();
     let subnet = given_launch_source(&router, &engine).await;
 
-    // (case, the event types configured, whether the topic is owed the test notification)
-    // — the rows differ in whether the configuration SELECTS the test notification, how
-    // many other types it names, and whether it names the whole catalog.
-    let rows: &[(&str, &[&str], bool)] = &[
+    // (case, the event types configured) — the rows differ in whether the configuration
+    // names the test notification at all, how many other types it names, and whether it
+    // names the whole catalog. Every one of them is confirmed on its topic: the
+    // confirmation is owed by the configuration, not selected by it.
+    let rows: &[(&str, &[&str])] = &[
         (
             "a configuration naming the test notification alone",
             &[TEST_NOTIFICATION],
-            true,
         ),
         (
             "a configuration naming it beside the lifecycle events",
             &[INSTANCE_LAUNCH, TEST_NOTIFICATION, INSTANCE_TERMINATE],
-            true,
         ),
         (
             "a configuration naming every type of the service's own catalog",
             autoscaling::state::AUTO_SCALING_NOTIFICATION_TYPES,
-            true,
         ),
         (
-            "a configuration naming only the lifecycle events, which asked for no test",
+            "a configuration naming only the lifecycle events",
             &[INSTANCE_LAUNCH, INSTANCE_TERMINATE],
-            false,
         ),
     ];
 
-    for (index, (case, configured, owed)) in rows.iter().enumerate() {
+    for (index, (case, configured)) in rows.iter().enumerate() {
         let group = format!("confirmed-group-{index}");
         let arn = given_group(&router, case, &group, &subnet, 0).await;
         let (topic, url) =
@@ -660,24 +668,13 @@ async fn storing_a_configuration_confirms_it_on_the_topic_that_asked_for_the_tes
             "case {case:?}: PutNotificationConfiguration expected 200, got {status}: {body}"
         );
 
-        if *owed {
-            let delivered = collect(&router, case, &url, TEST_NOTIFICATION, 1).await;
-            assert_eq!(
-                delivered.len(),
-                1,
-                "case {case:?}: the configured topic must receive one {TEST_NOTIFICATION}, got \
-                 {delivered:?}"
-            );
-            assert_notification(case, &delivered[0], TEST_NOTIFICATION, &group, &arn);
-        } else {
-            tokio::time::sleep(quiet_budget()).await;
-            let delivered = drain(&router, case, &url).await;
-            assert!(
-                delivered.is_empty(),
-                "case {case:?}: {topic} asked for no test notification and must receive none, \
-                 got {delivered:?}"
-            );
-        }
+        let delivered = collect(&router, case, &url, TEST_NOTIFICATION, 1).await;
+        assert_eq!(
+            delivered.len(),
+            1,
+            "case {case:?}: {topic} must receive one {TEST_NOTIFICATION}, got {delivered:?}"
+        );
+        assert_notification(case, &delivered[0], TEST_NOTIFICATION, &group, &arn);
 
         // A topic nobody configured receives nothing — which is only distinguishable from
         // "nothing is ever published" because the topics of the rows above do receive

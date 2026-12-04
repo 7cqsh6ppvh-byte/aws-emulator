@@ -17,14 +17,19 @@
 //!
 //! Three things follow from it, each implemented here:
 //!
-//! * a configuration that selects `autoscaling:TEST_NOTIFICATION` — the event of this
-//!   service's own catalog ([`super::AUTO_SCALING_NOTIFICATION_TYPES`]) that reports nothing
-//!   but the configuration itself — publishes it to the topic the moment that configuration
-//!   is stored, which is the only instant there is anything to tell that topic. The model
-//!   documents the same confirmation for the other place a caller names a notification
-//!   target, a lifecycle hook's: "When you specify a notification target, Amazon EC2 Auto
-//!   Scaling sends it a test message. Test messages contain the following additional
-//!   key-value pair: "Event": "autoscaling:TEST_NOTIFICATION""
+//! * a configuration CONFIRMS itself on the topic it names the moment it is stored, as
+//!   `autoscaling:TEST_NOTIFICATION` — the event of this service's own catalog
+//!   ([`super::AUTO_SCALING_NOTIFICATION_TYPES`]) that reports nothing but the configuration
+//!   itself. It is owed by the configuration rather than selected by it, so a group
+//!   configured for the lifecycle events alone is confirmed on its topic too: the
+//!   confirmation is what tells a client that the topic, its access policy and its
+//!   subscriptions carry this group's notifications at all, which is the one thing there is
+//!   to say about a configuration before any event of it has happened. The model documents
+//!   the same confirmation for the other place a caller names a notification target, a
+//!   lifecycle hook's, and documents it the same way — owed by naming the target, not by
+//!   naming an event: "When you specify a notification target, Amazon EC2 Auto Scaling sends
+//!   it a test message. Test messages contain the following additional key-value pair:
+//!   "Event": "autoscaling:TEST_NOTIFICATION""
 //!   (`PutLifecycleHookType$NotificationTargetARN`);
 //! * every instance the group LAUNCHES is published as `autoscaling:EC2_INSTANCE_LAUNCH`
 //!   and every instance it TERMINATES as `autoscaling:EC2_INSTANCE_TERMINATE` — or, for a
@@ -115,11 +120,14 @@ pub struct PendingNotification {
 /// The notification that confirms a stored configuration on the topic it names, or `None`
 /// when that topic is owed none.
 ///
-/// Owed when the group's STORED configuration for this topic selects
-/// [`TEST_NOTIFICATION`] — read off the group rather than off the request, so the
-/// selection rule is the one every event of this service is published under
-/// ([`super::StoredGroup::notification_topics`]) — and the value names an Amazon SNS topic
-/// in a Region of this emulator.
+/// Owed to every topic the group holds a configuration FOR — read off the group rather than
+/// off the request, so what is confirmed is what was stored
+/// ([`super::StoredGroup::notification_configurations`]) — whatever event types that
+/// configuration selects, and provided the value names an Amazon SNS topic in a Region of
+/// this emulator. A configuration is confirmed because it was made, not because it asked
+/// about this event: the types it names select which LATER events of the group reach the
+/// topic ([`owed_for_lifecycle_event`]), and a group configured for the lifecycle events
+/// alone is still confirmed on its topic.
 ///
 /// `request_id` is the id of the call that stored the configuration: the notification
 /// reports which request produced it, exactly as the notification for a lifecycle step
@@ -131,11 +139,7 @@ pub fn test_notification(
     request_id: &str,
     at: SystemTime,
 ) -> Option<PendingNotification> {
-    if !group
-        .notification_topics(TEST_NOTIFICATION)
-        .iter()
-        .any(|configured| configured == topic_arn)
-    {
+    if !group.notification_configurations.contains_key(topic_arn) {
         return None;
     }
     if !super::notification_configurations::names_an_sns_topic(topic_arn) {
