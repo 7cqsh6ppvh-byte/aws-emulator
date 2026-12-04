@@ -1327,6 +1327,11 @@ pub struct RecorderStatusEntry {
     /// When set, the instant at which the `Pending` recording event this recorder
     /// is processing becomes `Success`. Materialised by [`Self::settle`].
     pub status_settles_at: Option<SystemTime>,
+    /// Whether this recorder has EVER processed a recording event. Once it has, the
+    /// status it reports is that event's for good: a later call that turns recording on
+    /// again processes no event, so it cannot take the status back to `Pending`
+    /// ([`Self::note_started`]).
+    pub processed_an_event: bool,
 }
 
 impl RecorderStatusEntry {
@@ -1367,6 +1372,7 @@ impl RecorderStatusEntry {
             last_status: Some(RECORDER_STATUS_PENDING.to_string()),
             last_status_change_time: Some(started_at),
             status_settles_at: Some(started_at + RECORDER_STATUS_SETTLE_AFTER),
+            processed_an_event: false,
         }
     }
 
@@ -1377,7 +1383,8 @@ impl RecorderStatusEntry {
     /// it: no recording event is processed by starting a recorder. A recorder that has
     /// already processed one therefore keeps the status it processed it at — a caller
     /// gating on `RECORDER_STATUS_SUCCESS` to know the recorder is up is not told its
-    /// processed event has become pending again — while one that has processed none is
+    /// processed event has become pending again, however many times recording is turned
+    /// off and on again ([`Self::processed_an_event`]) — while one that has processed none is
     /// awaiting its first, which is the recording event the clock makes due at
     /// [`RECORDER_STATUS_SETTLE_AFTER`] and [`Self::settle`] materialises.
     ///
@@ -1386,7 +1393,7 @@ impl RecorderStatusEntry {
     pub fn note_started(&mut self, at: SystemTime) {
         self.recording = true;
         self.last_start_time = Some(at);
-        if self.last_status.as_deref() == Some(RECORDER_STATUS_SUCCESS) {
+        if self.processed_an_event || self.last_status.as_deref() == Some(RECORDER_STATUS_SUCCESS) {
             return;
         }
         self.last_status = Some(RECORDER_STATUS_PENDING.to_string());
@@ -1415,6 +1422,7 @@ impl RecorderStatusEntry {
         }
         // Nothing is owed for an event that has been processed.
         self.status_settles_at = None;
+        self.processed_an_event = true;
     }
 
     /// Materialise the status change the clock has already made due.
@@ -1428,6 +1436,7 @@ impl RecorderStatusEntry {
                 self.last_status = Some(RECORDER_STATUS_SUCCESS.to_string());
                 self.last_status_change_time = Some(due);
                 self.status_settles_at = None;
+                self.processed_an_event = true;
             }
         }
     }

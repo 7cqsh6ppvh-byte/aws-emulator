@@ -642,10 +642,12 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
     /// at `RECORDER_STATUS_SUCCESS` — stamped at the instant the pass processed it
     /// ([`super::RecorderStatusEntry::note_event_processed`]).
     ///
-    /// The PASS is what processes the event, not the observation a request performs for its
-    /// own answer ([`materialise_recorded_types`]): the pass is the recording the recorder
-    /// does of its own accord, and the event a start made pending is still pending while
-    /// that pass has not run — which is what keeps the transient `Pending` status a caller
+    /// The PASS processes an event for every type it OBSERVED, whether or not the account
+    /// had changed; an observation a request performs for its own answer
+    /// ([`materialise_recorded_types`], [`materialise_recorded_resources`]) processes one
+    /// when it WROTE a configuration item ([`Self::record_observed`]), because such an item
+    /// is recording the recorder performed. An observation that found nothing to record is
+    /// no event of its own, which is what keeps the transient `Pending` status a caller
     /// describing the recorder straight after starting it observes.
     ///
     /// A recorder that is NOT recording processes no event, so its status stays where it
@@ -790,6 +792,17 @@ impl ComAmazonawsConfigserviceStarlingdoveserviceState {
             .collect();
         for entry in gone {
             recorded.extend(self.record_discovered_resource(entry));
+        }
+        // A configuration item WRITTEN for a resource of a type the recorder records is a
+        // recording event that recorder processed, which is what the status it reports is
+        // about: `lastStatus` is "the status of the latest recording event processed by the
+        // recorder" (`ConfigurationRecorderStatus$lastStatus`). It is noted HERE — the one
+        // write behind every observation — so the status is backed by recording the recorder
+        // performed whichever observation performed it, and a recorder whose items were all
+        // recorded by the observation a REQUEST makes does not go on reporting its first
+        // event as pending.
+        if !recorded.is_empty() {
+            self.note_recording_event_processed(now);
         }
         recorded
     }
