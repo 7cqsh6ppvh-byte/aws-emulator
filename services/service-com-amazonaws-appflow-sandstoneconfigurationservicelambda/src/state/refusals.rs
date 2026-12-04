@@ -122,6 +122,16 @@ pub fn no_such_connector_profile(connector_profile_name: &str) -> String {
     format!("Connector Profile with name {connector_profile_name} does not exist.")
 }
 
+/// The message of the `ResourceNotFoundException` an `UpdateConnectorProfile` addressing a
+/// connector profile the account does not hold is refused with.
+///
+/// AppFlow words THAT absence generically: the sentence is fixed from end to end and interpolates
+/// nothing at all — not the name the request addressed, not the configuration it carried — so an
+/// update's refusal echoes none of the request back. Which is why it is not
+/// [`no_such_connector_profile`], the sentence the operations that NAME the profile they could not
+/// find state the same absence with.
+pub const DESIRED_RESOURCE_ABSENT: &str = "The desired resource does not exist.";
+
 /// The message of the `ConflictException` a `CreateFlow` is refused with when the account
 /// already holds a flow of that name — "a flow with the given name already exists within
 /// the account" (`smithy_query(query="shape", shape="ConflictException")`).

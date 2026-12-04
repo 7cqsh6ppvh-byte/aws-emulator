@@ -176,6 +176,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let region = crate::state::request_region(ctx.parts());
 
+        // The profile this call re-configures is RESOLVED FIRST: an update is addressed to a
+        // stored resource, so a name the account holds nothing under is that absence whatever
+        // configuration the request carries — reading a configuration into a profile that is not
+        // there decides nothing. Answered with the modelled not-found error, and not with a
+        // refusal of inputs AppFlow never got as far as reading. The lookup is repeated under the
+        // guard below, where the update is applied, because the guard is released in between.
+        if !state
+            .lock()
+            .connector_profiles
+            .contains_key(&input.connector_profile_name)
+        {
+            return Err(
+                UpdateConnectorProfileErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(crate::state::DESIRED_RESOURCE_ABSENT.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
         // The same parameter reading the create makes, before anything is changed: a
         // configuration whose URL properties name no host AppFlow could reach is refused rather
         // than applied, so the profile keeps the configuration that is in force.
@@ -238,9 +259,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(
                     UpdateConnectorProfileErrorModeled::ResourceNotFoundException(
                         ResourceNotFoundException {
-                            message: Some(crate::state::no_such_connector_profile(
-                                &input.connector_profile_name,
-                            )),
+                            message: Some(crate::state::DESIRED_RESOURCE_ABSENT.to_string()),
                         },
                     )
                     .into(),
