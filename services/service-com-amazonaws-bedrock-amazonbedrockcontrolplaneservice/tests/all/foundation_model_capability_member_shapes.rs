@@ -18,19 +18,22 @@
 //!    row**: `featuresSupported.provisionedThroughput` holds of a model offered with
 //!    Provisioned Throughput — the same published fact that decides whether a purchase over
 //!    the model is accepted — so a client that reads it and then buys one is not refused.
-//! 3. **A member's PRESENCE follows from the question it answers.** A member that answers
-//!    what a turn may CARRY to the model, or what a request may ASK of it, is reported for
-//!    every model the Converse API reaches, with the EMPTY answer of its own type where the
-//!    model's line publishes nothing: the document formats are published per model, its own
-//!    entry first and its provider line second
-//!    (`DocumentFormat` of the Amazon Bedrock Runtime model names the vocabulary), so a
-//!    model no document block reaches reports an empty `converse.userDocumentTypesSupported`
-//!    rather than the whole vocabulary or no member at all, and a line that accepts no
-//!    provider-specific request field reports `converse.additionalRequestFieldsSchema` as
-//!    the empty JSON object. A member that answers a question only SOME models raise is
-//!    reported for those models alone: `converse.reasoningSupported`, which names where a
-//!    model's reasoning arrives, is there for a model whose provider publishes extended
-//!    reasoning and absent for the rest.
+//! 3. **A member is reported where the catalogue PUBLISHES a value for it.** A member that
+//!    answers what a turn may CARRY to the model is reported for every model the Converse API
+//!    reaches, with the EMPTY list where the model takes no attachment of that kind: the
+//!    document formats are published per model, its own entry first and its provider line
+//!    second (`DocumentFormat` of the Amazon Bedrock Runtime model names the vocabulary), so
+//!    a model no document block reaches reports an empty
+//!    `converse.userDocumentTypesSupported` rather than the whole vocabulary or no member at
+//!    all. A member that reports what the model's own published line CONTRIBUTES to a
+//!    request is reported only where that line publishes one and is ABSENT otherwise, never
+//!    rendered as an empty value of its own type: a line that publishes no provider-specific
+//!    request field carries no `converse.additionalRequestFieldsSchema` (an empty JSON object
+//!    there is a schema, which is a published value), and no line publishes a default stop
+//!    sequence, so `converse.stopSequencesDefault` is reported for no model. So is a member
+//!    answering a question only SOME models raise: `converse.reasoningSupported`, which names
+//!    where a model's reasoning arrives, is there for a model whose provider publishes
+//!    extended reasoning and absent for the rest.
 //! 4. **A format list keeps the order it is published in**: `converse.userImageTypesSupported`
 //!    reports the `ImageFormat` values in the published order, because a client that takes
 //!    the FIRST supported format as its default reads a different default from a different
@@ -800,7 +803,7 @@ async fn every_summary_answers_every_capability_in_the_published_shape() {
 }
 
 // ---------------------------------------------------------------------------------------
-// 3. What a Converse request may CARRY and ASK is answered for every model the API reaches.
+// 3. What a Converse request may CARRY and ASK is reported where the catalogue publishes it.
 // ---------------------------------------------------------------------------------------
 
 /// One row of the table below: a published model, and what the rule says the two members a
@@ -811,8 +814,8 @@ struct RequestMetadataCase {
     /// What this row contributes: the combination of published facts it stands for.
     note: &'static str,
     /// The schema of the provider-specific fields a request may carry, as the JSON text the
-    /// member reports; `"{}"` for a line that accepts none.
-    schema: &'static str,
+    /// member reports, or `None` for a line that publishes none — which carries no member.
+    schema: Option<&'static str>,
     /// The ceiling a request may ask for, or `None` for a model whose line publishes none.
     max_tokens_maximum: Option<i64>,
     /// The document formats a turn may attach; empty for a model no document reaches.
@@ -822,13 +825,14 @@ struct RequestMetadataCase {
 /// The schema the one line this catalogue publishes a provider-specific request field for
 /// accepts: a reasoning-effort choice, with the effort the model spends when a request
 /// names none as its default.
-const REASONING_EFFORT_SCHEMA: &str = concat!(
+const REASONING_EFFORT_SCHEMA: Option<&str> = Some(concat!(
     r#"{"reasoning_config":{"type":"enum","default":"medium","#,
     r#""enum":["low","medium","high","xhigh","max"]}}"#
-);
+));
 
-/// A line that accepts no provider-specific request field accepts the empty JSON object.
-const NO_REQUEST_FIELDS_SCHEMA: &str = "{}";
+/// A line that publishes no provider-specific request field publishes no schema, so its
+/// models carry no such member.
+const NO_REQUEST_FIELDS_SCHEMA: Option<&str> = None;
 
 /// The table: the rows differ along what the catalogue publishes for the model's line — a
 /// line with a provider-specific request field and one without, a model with a ceiling of
@@ -890,29 +894,38 @@ async fn what_a_request_may_carry_and_ask_is_answered_for_every_model_converse_r
             )
         });
 
-        // Which extra fields a request may carry is answered for every model the API
-        // reaches, as a JSON OBJECT a client can read — the empty object where the line
-        // accepts none, never an absent member.
+        // Which extra fields a request may carry is reported where the model's line
+        // publishes them, as a JSON OBJECT a client can read, and not at all where that line
+        // publishes none.
         let schema = converse
             .get("additionalRequestFieldsSchema")
             .and_then(Value::as_str);
         assert_eq!(
-            schema,
-            Some(case.schema),
+            schema, case.schema,
             "case {name:?} ({note}): expected converse.additionalRequestFieldsSchema {:?}, got \
              {schema:?}",
             case.schema
         );
-        let parsed: Value = serde_json::from_str(schema.unwrap_or_default()).unwrap_or_else(|error| {
-            panic!(
-                "case {name:?} ({note}): converse.additionalRequestFieldsSchema carries a JSON \
-                 schema, and {schema:?} does not parse: {error}"
-            )
-        });
+        if let Some(schema) = schema {
+            let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
+                panic!(
+                    "case {name:?} ({note}): converse.additionalRequestFieldsSchema carries a \
+                     JSON schema, and {schema:?} does not parse: {error}"
+                )
+            });
+            assert!(
+                parsed.is_object(),
+                "case {name:?} ({note}): expected converse.additionalRequestFieldsSchema to be a \
+                 JSON object, got {parsed:?}"
+            );
+        }
+
+        // No line publishes a default stop-sequence set, so no model reports one — not even
+        // as an empty list, which would be a published default of its own.
         assert!(
-            parsed.is_object(),
-            "case {name:?} ({note}): expected converse.additionalRequestFieldsSchema to be a \
-             JSON object, got {parsed:?}"
+            converse.get("stopSequencesDefault").is_none(),
+            "case {name:?} ({note}): a model whose line publishes no default stop sequence \
+             carries no converse.stopSequencesDefault, got {converse:?}"
         );
 
         // How large an answer a request may ask for is the ceiling published for the
@@ -959,7 +972,7 @@ async fn what_a_request_may_carry_and_ask_is_answered_for_every_model_converse_r
 }
 
 #[tokio::test]
-async fn every_model_converse_reaches_answers_both_request_members_and_no_other_does() {
+async fn every_model_converse_reaches_reports_the_request_members_its_line_publishes() {
     let emu = emulator();
     let listed = summaries(&list(&emu).await);
 
@@ -982,25 +995,33 @@ async fn every_model_converse_reaches_answers_both_request_members_and_no_other_
         let Some(converse) = converse else {
             continue;
         };
+        let line_publishes_a_schema = model.model_id.starts_with("openai.gpt-6");
         let schema = converse
             .get("additionalRequestFieldsSchema")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| {
+            .and_then(Value::as_str);
+        assert_eq!(
+            schema.is_some(),
+            line_publishes_a_schema,
+            "case {name:?}: the provider-specific field schema is reported for a model whose \
+             line publishes one ({line_publishes_a_schema:?}) and for no other, got {converse:?}"
+        );
+        if let Some(schema) = schema {
+            let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
                 panic!(
-                    "case {name:?}: every model the Converse API reaches answers which extra \
-                     fields a request may carry, got {converse:?}"
+                    "case {name:?}: converse.additionalRequestFieldsSchema carries a JSON schema, \
+                     and {schema:?} does not parse: {error}"
                 )
             });
-        let parsed: Value = serde_json::from_str(schema).unwrap_or_else(|error| {
-            panic!(
-                "case {name:?}: converse.additionalRequestFieldsSchema carries a JSON schema, \
-                 and {schema:?} does not parse: {error}"
-            )
-        });
+            assert!(
+                parsed.is_object(),
+                "case {name:?}: expected converse.additionalRequestFieldsSchema to be a JSON \
+                 object, got {parsed:?}"
+            );
+        }
         assert!(
-            parsed.is_object(),
-            "case {name:?}: expected converse.additionalRequestFieldsSchema to be a JSON object, \
-             got {parsed:?}"
+            converse.get("stopSequencesDefault").is_none(),
+            "case {name:?}: no line this catalogue carries publishes a default stop-sequence \
+             set, so no model reports converse.stopSequencesDefault, got {converse:?}"
         );
         assert!(
             string_list(converse, "userDocumentTypesSupported").is_some(),

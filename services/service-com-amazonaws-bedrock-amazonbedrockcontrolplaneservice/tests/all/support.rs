@@ -326,7 +326,6 @@ pub fn expected_foundation_model_projection(
         "supported": true,
         "streamingSupported": model.response_streaming_supported,
         "systemRoleSupported": true,
-        "stopSequencesDefault": Vec::<&str>::new(),
         "userImageTypesSupported": formats(takes("IMAGE"), expected_user_image_formats(model)),
         // No modality the model declares is video, so no row takes one.
         "userVideoTypesSupported": Vec::<&str>::new(),
@@ -334,10 +333,15 @@ pub fn expected_foundation_model_projection(
         // the formats are published per provider line — and EMPTY, not absent, for a model
         // no document block reaches: what a turn may attach has the empty answer for it.
         "userDocumentTypesSupported": expected_user_document_formats(model),
-        // Which provider-specific fields a request may carry is published per model line,
-        // and a line that publishes none accepts none: the empty JSON object.
-        "additionalRequestFieldsSchema": expected_additional_request_fields_schema(model),
     });
+    // What the model's own published LINE contributes to a request is reported only where
+    // that line publishes it: a line that publishes no provider-specific field and one that
+    // publishes no default stop sequence — which is every line this catalogue carries — leave
+    // the member out rather than reporting an empty schema or an empty list, each of which
+    // would be a published value of its own.
+    if let Some(schema) = expected_additional_request_fields_schema(model) {
+        converse["additionalRequestFieldsSchema"] = json!(schema);
+    }
     // Reasoning names whether it may be asked for and WHERE it arrives, and it is reported
     // for a model whose line publishes extended reasoning and for no other.
     if let Some(embedded) = expected_reasoning_embedded(model) {
@@ -387,18 +391,14 @@ pub fn expected_user_document_formats(
 /// A provider-specific field belongs to the provider's own API for the line, so the schema
 /// is published per line; of the lines this catalogue carries it is the OpenAI GPT-6 line
 /// that publishes one, the reasoning effort a request may choose. A line that publishes no
-/// extra field accepts none, which is the empty JSON object.
+/// extra field publishes no schema, so its models report no such member at all.
 pub fn expected_additional_request_fields_schema(
     model: &bedrock::state::FoundationModel,
-) -> &'static str {
-    if model.model_id.starts_with("openai.gpt-6") {
-        concat!(
-            r#"{"reasoning_config":{"type":"enum","default":"medium","#,
-            r#""enum":["low","medium","high","xhigh","max"]}}"#
-        )
-    } else {
-        "{}"
-    }
+) -> Option<&'static str> {
+    model.model_id.starts_with("openai.gpt-6").then_some(concat!(
+        r#"{"reasoning_config":{"type":"enum","default":"medium","#,
+        r#""enum":["low","medium","high","xhigh","max"]}}"#
+    ))
 }
 
 /// The image formats a turn may carry to a model that takes IMAGE (`ImageFormat` of the

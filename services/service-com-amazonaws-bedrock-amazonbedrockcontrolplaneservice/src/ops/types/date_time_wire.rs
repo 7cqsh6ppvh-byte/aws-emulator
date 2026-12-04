@@ -45,13 +45,20 @@
 //!   wire name IS its Smithy member name.
 //!
 //! THE FRACTION A DATE-TIME KEEPS. `aws_smithy_types` renders an RFC 3339 instant with its
-//! fractional second TRIMMED of trailing zeros, and with no fraction at all when the
-//! instant falls on a whole second. Amazon Bedrock renders the two instants of a PROMPT
-//! ROUTER record at a fixed millisecond width instead, so a whole second still carries
-//! `.000` there. The `date_time_fixed_millis` member kind below keeps that width: the value
-//! on the wire is the same RFC 3339 JSON STRING the `date_time` kind writes — same member
-//! schema, same `@timestampFormat`, never an epoch number — and only the digits between the
-//! second and the `Z` differ ([`millis_text`]).
+//! fractional second TRIMMED of trailing zeros, with no fraction at all when the instant
+//! falls on a whole second — and at MICROSECOND width, so every digit a finer instant
+//! carries past the sixth is dropped. Amazon Bedrock reports an instant at the precision the
+//! record HOLDS, down to the nanosecond, so the fraction of the text this service writes is
+//! taken from the value itself ([`date_time_text`]) rather than from that rendering: an
+//! instant held at nanosecond precision reports all nine digits, and one on a whole second
+//! still reports none.
+//!
+//! The two instants of a PROMPT ROUTER record are reported at a fixed millisecond width
+//! instead, so a whole second still carries `.000` there. The `date_time_fixed_millis`
+//! member kind below keeps that width: the value on the wire is the same RFC 3339 JSON
+//! STRING the `date_time` kind writes — same member schema, same `@timestampFormat`, never
+//! an epoch number — and only the digits between the second and the `Z` differ
+//! ([`millis_text`]).
 //!
 //! REMOVE THIS MODULE when the vendored codegen learns `smithy.api#timestampFormat`: the
 //! fix belongs there, because every `@timestampFormat` member of every service in this
@@ -85,16 +92,18 @@ use ::aws_smithy_types::DateTime;
 /// The number of fractional-second digits a millisecond-width rendering keeps.
 const MILLISECOND_DIGITS: usize = 3;
 
-/// `value` as the RFC 3339 text of a `date-time` member whose fraction is kept at
-/// millisecond width: the rendering `aws_smithy_types` produces, with its fractional
-/// second padded or truncated to exactly [`MILLISECOND_DIGITS`] digits.
+/// The number of fractional-second digits a NANOSECOND-precision instant carries: the
+/// precision `DateTime` itself holds (`DateTime::subsec_nanos`), and the finest an RFC 3339
+/// fraction states.
+const NANOSECOND_DIGITS: usize = 9;
+
+/// `value` rendered by the crate that owns the calendar, split into the text up to the
+/// second and the fractional digits that rendering kept.
 ///
-/// The calendar rendering itself stays in the crate that owns it — this adjusts only the
-/// fraction of the text that crate returns, which is the one part of the form that crate
-/// decides for us: it trims a zero fraction away entirely. A fraction FINER than a
-/// millisecond is truncated rather than rounded, so the rendered instant is never later
-/// than the one it renders.
-pub fn millis_text(value: &DateTime) -> Result<String, SerdeError> {
+/// The calendar rendering stays in that crate — this reads only the FRACTION apart from it,
+/// because the fraction is the one part of the form the crate decides for us and the one part
+/// the callers below have to state themselves.
+fn rendered_parts(value: &DateTime) -> Result<(String, String), SerdeError> {
     let rendered = value
         .fmt(Format::DateTime)
         .map_err(|error| SerdeError::custom(format!("invalid timestamp: {error}")))?;
@@ -103,6 +112,40 @@ pub fn millis_text(value: &DateTime) -> Result<String, SerdeError> {
         Some((seconds, fraction)) => (seconds, fraction),
         None => (instant, ""),
     };
+    Ok((seconds.to_string(), fraction.to_string()))
+}
+
+/// `value` as the RFC 3339 text of a `date-time` member: the instant with the WHOLE fraction
+/// it holds, trailing zeros trimmed, and no fraction at all when it falls on a whole second.
+///
+/// The fraction is read off the value ([`DateTime::subsec_nanos`]) rather than off the
+/// crate's own rendering, which states it at microsecond width: an instant held at a finer
+/// precision would lose its last digits there, and those digits are part of the value a
+/// client reads back and compares. Trimming the trailing zeros keeps the form that rendering
+/// produces for every instant it does state in full, so an instant of millisecond or
+/// microsecond precision is written exactly as before.
+pub fn date_time_text(value: &DateTime) -> Result<String, SerdeError> {
+    let (seconds, _) = rendered_parts(value)?;
+    let nanos = value.subsec_nanos();
+    if nanos == 0 {
+        return Ok(format!("{seconds}Z"));
+    }
+    let digits = format!("{nanos:0>width$}", width = NANOSECOND_DIGITS);
+    let digits = digits.trim_end_matches('0');
+    Ok(format!("{seconds}.{digits}Z"))
+}
+
+/// `value` as the RFC 3339 text of a `date-time` member whose fraction is kept at
+/// millisecond width: the rendering `aws_smithy_types` produces, with its fractional
+/// second padded or truncated to exactly [`MILLISECOND_DIGITS`] digits.
+///
+/// The calendar rendering itself stays in the crate that owns it ([`rendered_parts`]) — this
+/// adjusts only the fraction of the text that crate returns, which is the one part of the
+/// form that crate decides for us: it trims a zero fraction away entirely. A fraction FINER
+/// than a millisecond is truncated rather than rounded, so the rendered instant is never
+/// later than the one it renders.
+pub fn millis_text(value: &DateTime) -> Result<String, SerdeError> {
+    let (seconds, fraction) = rendered_parts(value)?;
     let mut digits: String = fraction.chars().take(MILLISECOND_DIGITS).collect();
     while digits.len() < MILLISECOND_DIGITS {
         digits.push('0');
@@ -196,7 +239,15 @@ macro_rules! bedrock_member_schema {
 /// list of structures writes each element against the element shape's own `SCHEMA`.
 macro_rules! bedrock_write_member {
     ($s:ident, $m:expr, $v:expr, string) => { $s.write_string($m, $v.as_str())?; };
-    ($s:ident, $m:expr, $v:expr, date_time) => { $s.write_timestamp($m, $v)?; };
+    // A `date-time`: the JSON codec's `write_timestamp` renders through
+    // `aws_smithy_types`, which states the fraction at MICROSECOND width, so the text is
+    // rendered here — keeping every digit the instant holds — and written as the JSON string
+    // a `date-time` member is on the wire. The member key and the string the writer emits
+    // are the ones `write_timestamp` would emit for an instant it does state in full; only
+    // the digits between the second and the `Z` can differ. See [`date_time_text`].
+    ($s:ident, $m:expr, $v:expr, date_time) => {
+        $s.write_string($m, &date_time_wire::date_time_text($v)?)?;
+    };
     // A `date-time` whose fraction is kept at millisecond width: the JSON codec's
     // `write_timestamp` renders through `aws_smithy_types`, which TRIMS a zero fraction,
     // so the text is rendered here and written as the JSON string a `date-time` member is

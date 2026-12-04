@@ -2516,16 +2516,17 @@ pub(super) const COUNT_TOKENS_MODEL_PROVIDER: &str = "Anthropic";
 /// this emulator's inference plane serves, and a member nothing publishes for a model is
 /// left absent rather than filled with a value invented for it:
 ///
-/// A member's PRESENCE follows from the KIND OF QUESTION it answers rather than from
-/// whether a table in this file happens to name the row. A member that answers a question
-/// EVERY Converse client has to settle before it sends a turn — which extra fields the
-/// request may carry, how large an answer it may ask for, what the turn may attach — is
-/// reported for every model the API reaches, with the EMPTY answer of its own type where
-/// the model's line publishes nothing (the empty object for a schema, the empty list for a
-/// format set), because "nothing" is an answer a client can act on where an absent member
-/// is not. A member that answers a question only SOME models raise — whether reasoning may
-/// be asked of the model, and where it then arrives — is reported for the models that raise
-/// it and left out for the rest.
+/// A member's PRESENCE follows from whether the catalog PUBLISHES a value for it. A member
+/// that answers a question EVERY Converse client has to settle before it sends a turn — how
+/// large an answer it may ask for, what the turn may attach — is reported for every model
+/// the API reaches, with the EMPTY answer of its own type where the model takes no such
+/// attachment (the empty list for a format set), because "this model takes none" is a
+/// published answer a client can act on. A member that reports what the model's own
+/// published LINE contributes — the provider-specific fields a request may carry, the stop
+/// sequences the line halts at by default — is reported only where that line publishes one,
+/// and is left out otherwise rather than filled with an empty value of its own type: an
+/// empty schema or an empty default is a published value, so reporting one for a line that
+/// publishes nothing states a fact the catalog does not carry.
 ///
 /// * `streamingSupported` is the model's own `responseStreamingSupported`.
 /// * `maxTokensMaximum` is the ceiling published for the model's line
@@ -2538,8 +2539,8 @@ pub(super) const COUNT_TOKENS_MODEL_PROVIDER: &str = "Anthropic";
 ///   reasoning arrives as well as whether it is asked for ([`model_reasoning_support`]), so
 ///   it is reported for a model whose line publishes extended reasoning and for no other: a
 ///   model that reasons nowhere raises no question about where its reasoning would arrive.
-/// * `stopSequencesDefault` is empty: a conversation halts at the stop sequences the
-///   REQUEST carries, and no model publishes one of its own.
+/// * `stopSequencesDefault` is absent: a conversation halts at the stop sequences the
+///   REQUEST carries, and no line this catalog carries publishes a default set of its own.
 /// * `userImageTypesSupported` and `userVideoTypesSupported` are the formats a turn may
 ///   carry TO the model in a modality the model TAKES
 ///   ([`FoundationModel::input_modalities`]) — the image formats in the order the model's
@@ -2550,8 +2551,8 @@ pub(super) const COUNT_TOKENS_MODEL_PROVIDER: &str = "Anthropic";
 ///   for a model no attachment of that kind reaches, because a document is a FILE a turn
 ///   carries rather than a modality the model declares.
 /// * `additionalRequestFieldsSchema` is the schema of the provider-specific request fields
-///   the model's line accepts ([`model_additional_request_fields_schema`]), and the empty
-///   JSON object for a line that accepts none.
+///   the model's line accepts ([`model_additional_request_fields_schema`]), and is absent for
+///   a line that publishes none.
 #[must_use]
 pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport> {
     if !model_is_conversational(model) {
@@ -2568,11 +2569,11 @@ pub fn model_converse_support(model: &FoundationModel) -> Option<ConverseSupport
     Some(ConverseSupport {
         supported: Some(true),
         streaming_supported: Some(model.response_streaming_supported),
-        additional_request_fields_schema: Some(model_additional_request_fields_schema(model)),
+        additional_request_fields_schema: model_additional_request_fields_schema(model),
         max_tokens_default: None,
         max_tokens_maximum: model_max_output_tokens(model),
         reasoning_supported: model_reasoning_support(model),
-        stop_sequences_default: Some(Vec::new()),
+        stop_sequences_default: None,
         system_role_supported: Some(true),
         user_document_types_supported: Some(model_user_document_formats(model)),
         user_image_types_supported: Some(formats(
@@ -2622,29 +2623,24 @@ pub fn model_user_document_formats(model: &FoundationModel) -> Vec<String> {
 
 /// The schema of the PROVIDER-SPECIFIC request fields a Converse request may carry to
 /// `model` — what a client builds `additionalModelRequestFields` from — as the JSON-encoded
-/// string the Converse record reports it in.
+/// string the Converse record reports it in, or `None` for a model whose line publishes no
+/// such field.
 ///
 /// Published per model LINE: a provider-specific field is part of the provider's own API
 /// rather than of the Converse request, so the fields a model accepts are the ones its
 /// published line documents ([`CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS`]). A line that
-/// documents none accepts none, and that is reported as the EMPTY JSON OBJECT
-/// ([`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`]) rather than as an absent member: the member
-/// answers which extra fields a request may carry, and "none" is an answer a client can act
-/// on, where an absent schema leaves it unable to tell a model that takes no extra field
-/// from one whose fields it simply was not told about.
+/// documents none publishes NO schema, and the member is then absent from the record rather
+/// than carrying an empty JSON object: the catalog has no schema to report for that model,
+/// and a schema with no property in it is a published value of its own — it would tell a
+/// client the line was documented and accepts nothing, which is not what the catalog
+/// publishes.
 #[must_use]
-pub fn model_additional_request_fields_schema(model: &FoundationModel) -> String {
+pub fn model_additional_request_fields_schema(model: &FoundationModel) -> Option<String> {
     CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS
         .iter()
         .find(|(line, _)| model.model_id.starts_with(line))
-        .map_or(NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA, |(_, schema)| *schema)
-        .to_string()
+        .map(|(_, schema)| (*schema).to_string())
 }
-
-/// The schema reported for a model whose line accepts no provider-specific request field:
-/// the member carries a JSON SCHEMA, and the schema of "no extra fields" is a JSON object
-/// with no property in it.
-pub(super) const NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA: &str = "{}";
 
 /// The provider-specific request fields each published model LINE accepts, by the prefix of
 /// the `modelId`s that line is published under, as the JSON-encoded schema the Converse
@@ -2652,8 +2648,9 @@ pub(super) const NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA: &str = "{}";
 ///
 /// Keyed by line rather than by model because a provider-specific field belongs to the
 /// provider's own API for the line: two revisions of one line take the same extra fields. A
-/// line in no row accepts no extra field, which is
-/// [`NO_ADDITIONAL_REQUEST_FIELDS_SCHEMA`] — where a freshly published line starts.
+/// line in no row publishes no schema at all — where a freshly published line starts — and
+/// the member is left out for its models
+/// ([`model_additional_request_fields_schema`]).
 pub(super) const CONVERSE_ADDITIONAL_REQUEST_FIELD_SCHEMAS: &[(&str, &str)] =
     &[(GPT_6_MODEL_LINE, REASONING_EFFORT_REQUEST_FIELDS_SCHEMA)];
 
