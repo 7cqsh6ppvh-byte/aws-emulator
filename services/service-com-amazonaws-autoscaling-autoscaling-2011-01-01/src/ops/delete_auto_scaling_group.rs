@@ -466,6 +466,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // The delete terminated them as it ran, so there is nothing further the
                 // clock owes before the terminations are a fact.
                 due: now,
+                // Nothing has been attempted for it yet.
+                attempts: 0,
+                retry_at: None,
             });
         }
 

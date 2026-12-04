@@ -1678,7 +1678,12 @@ pub(crate) async fn publish(
             subject: event.instance_id.clone(),
         })
         .collect();
-    publish_events(callback, &outbound).await;
+    // A hold's announcement is published beside the hook's own message, and WHICH of them did
+    // not reach the bus is deliberately not re-queued here: the hold has its own deadline on
+    // the clock, which is what a client waiting on a held instance is answered by. The
+    // instance STEPS the same drain publishes are re-queued, because nothing else of the
+    // emulator ever reports them again ([`super::lifecycle_events`]).
+    let _unpublished = publish_events(callback, &outbound).await;
     let messages: Vec<super::lifecycle_hook_notifications::PendingTargetMessage> = events
         .iter()
         .filter_map(super::lifecycle_hook_notifications::owed_for_hold)

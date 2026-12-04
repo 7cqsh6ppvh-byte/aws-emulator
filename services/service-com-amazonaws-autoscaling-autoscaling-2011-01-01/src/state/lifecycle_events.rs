@@ -50,9 +50,12 @@
 //!
 //! A queued event is published with no lock held ([`publish_pending`]): EventBridge is
 //! reached the way every emulated service reaches another, through the framework's
-//! in-process callback. Publication is best effort — an emulator with no EventBridge
-//! mounted has nowhere to publish — so a failure is logged and the operation's own answer
-//! stands.
+//! in-process callback. A publication that could not be made is owed again
+//! ([`AutoScalingState::requeue_unpublished_event`]) — the step happened, and the envelope
+//! reporting it is the only report of it the rules watching the group ever get — for a bounded
+//! number of attempts, after which it is given up on with a log: an emulator with no
+//! EventBridge mounted has nowhere to publish, and the operation's own answer stands either
+//! way.
 //!
 //! The SAME drain publishes the Amazon SNS notifications the step owes, onto the topics the
 //! group's own notification configurations selected for it when it was recorded
@@ -230,6 +233,22 @@ pub const MAX_PENDING_EVENTS: usize = 4_000;
 /// `@length(min: 1, max: 10)`, so a drain holding more events than that is published in
 /// several requests rather than one the service would refuse.
 pub(crate) const MAX_PUT_EVENTS_ENTRIES: usize = 10;
+
+/// How long after a publication that could not be made the next attempt at it is owed.
+///
+/// THE EMULATOR's number, not an AWS quota: a publication this emulator could not make is
+/// owed again rather than lost ([`AutoScalingState::requeue_unpublished_event`]), and the
+/// wait is what keeps a bus that is briefly unreachable from being asked again inside one
+/// drain. It is short next to any budget a client polls on, so a retry that succeeds is still
+/// a prompt publication.
+const PUBLICATION_RETRY: Duration = Duration::from_millis(250);
+
+/// How many attempts one event's publication is given before this emulator gives up on it.
+///
+/// THE EMULATOR's number too: an event nothing can ever publish — an emulator with no
+/// EventBridge mounted at all — must not be owed for ever, so the attempts are bounded and
+/// the last failure is logged. It is far above what a transient failure costs (one).
+const MAX_PUBLISH_ATTEMPTS: u8 = 8;
 
 /// How many events ONE drain publishes.
 ///
@@ -456,6 +475,20 @@ pub struct PendingLifecycleEvent {
     /// WHEN the step completed: the event's `time`, its `detail.EndTime`, and the instant
     /// from which it may be published.
     pub due: SystemTime,
+    /// How many times this event's publication has been ATTEMPTED and did not reach the bus.
+    ///
+    /// Zero for an event that has not been attempted yet, which is what every step queues
+    /// ([`AutoScalingState::record_instance_lifecycle_change`] and the two other doors that
+    /// queue one): the count is the publisher's own bookkeeping
+    /// ([`AutoScalingState::requeue_unpublished_event`]) and says nothing about the step.
+    pub attempts: u8,
+    /// The instant the NEXT attempt at publishing it is owed at, for an event whose
+    /// publication could not be made, and `None` while none has failed.
+    ///
+    /// Separate from `due` because the two say different things: `due` is WHEN THE STEP
+    /// happened — the event's own `time`, which no retry may move — and this is when this
+    /// emulator may try to publish it again.
+    pub retry_at: Option<SystemTime>,
 }
 
 impl PendingLifecycleEvent {
@@ -678,6 +711,9 @@ impl AutoScalingState {
             status_code: StepOutcome::Completed.status_code(),
             start_time: change.start_time,
             due,
+            // Nothing has been attempted for it yet.
+            attempts: 0,
+            retry_at: None,
         });
         activity_id
     }
@@ -778,6 +814,9 @@ impl AutoScalingState {
             start_time: step.at,
             // The step is already over, so the event it owes is due at once.
             due: step.at,
+            // Nothing has been attempted for it yet.
+            attempts: 0,
+            retry_at: None,
         });
         activity_id
     }
@@ -799,12 +838,57 @@ impl AutoScalingState {
         self.pending_lifecycle_events.push_back(event);
     }
 
+    /// Queue `event` AGAIN because the publication of it could not be made, owed at the next
+    /// attempt's instant — or give up on it, with a log, once its attempts have run out.
+    ///
+    /// A publication this emulator could not make is still OWED: the event was taken out of
+    /// the queue to be published and the request for it failed, so dropping it there is the
+    /// one outcome a client cannot recover from — the step happened, the group reports it,
+    /// and the envelope reporting it would never reach the rules watching the group, so an
+    /// automation waiting on that envelope waits for ever. So it goes back on the queue,
+    /// which is what makes the next wake-up of the clock pump try again
+    /// ([`drive_lifecycle_clock`]).
+    ///
+    /// The attempt is owed at `retry_at`, and the attempts are bounded
+    /// ([`MAX_PUBLISH_ATTEMPTS`]) so an event nothing can ever publish is not owed for ever.
+    /// It is the NEXT DRAIN that makes it — a later wake-up of the clock pump, or a later
+    /// door that arms one — and no wake-up is added for it: what this emulator owes itself
+    /// must not change when the group's own moves are materialised (see
+    /// [`Self::next_clock_due_at`]).
+    ///
+    /// Nothing about the event itself is rewritten — a retry publishes the step as it
+    /// happened, at the `time` it happened — except the topics it has already been announced
+    /// to: the group's own notification configurations are told about the step by the drain
+    /// that reached them ([`super::sns_notifications`]), whatever the bus answered, so what the
+    /// retry owes is the BUS publication alone and no topic can be told twice.
+    pub(crate) fn requeue_unpublished_event(
+        &mut self,
+        mut event: PendingLifecycleEvent,
+        retry_at: SystemTime,
+    ) {
+        event.attempts = event.attempts.saturating_add(1);
+        if event.attempts >= MAX_PUBLISH_ATTEMPTS {
+            ::tracing::warn!(
+                subject = %event.subject(),
+                detail_type = event.detail_type(),
+                attempts = event.attempts,
+                "an Auto Scaling instance lifecycle event could not be published to \
+                 EventBridge after every attempt, and is given up on"
+            );
+            return;
+        }
+        event.retry_at = Some(retry_at);
+        event.notification_topics.clear();
+        self.queue_lifecycle_event(event);
+    }
+
     /// Take at most `limit` of the queued events the clock has made due at `now`, oldest
     /// first.
     ///
     /// Taking them out under the lock is what stops two concurrent drains from publishing
     /// one event twice. An event whose step has not completed yet stays queued: the step is
-    /// not a fact until its own instant.
+    /// not a fact until its own instant — and so does one whose next publication attempt is
+    /// not owed yet ([`Self::requeue_unpublished_event`]).
     fn take_due_lifecycle_events(
         &mut self,
         now: SystemTime,
@@ -813,7 +897,7 @@ impl AutoScalingState {
         let mut taken = Vec::new();
         let mut kept = VecDeque::with_capacity(self.pending_lifecycle_events.len());
         while let Some(event) = self.pending_lifecycle_events.pop_front() {
-            if taken.len() < limit && event.due <= now {
+            if taken.len() < limit && publication_owed_at(&event, now) {
                 taken.push(event);
             } else {
                 kept.push_back(event);
@@ -830,6 +914,17 @@ impl AutoScalingState {
         self.pending_lifecycle_events.len()
     }
 
+    /// How many publication ATTEMPTS the events still queued have already cost — reporting
+    /// only, for a reader that has to tell an event nothing has tried to publish yet from one
+    /// whose publication could not be made ([`Self::requeue_unpublished_event`]).
+    #[must_use]
+    pub fn pending_lifecycle_publication_attempts(&self) -> u32 {
+        self.pending_lifecycle_events
+            .iter()
+            .map(|event| u32::from(event.attempts))
+            .sum()
+    }
+
     /// The earliest instant at which this store owes something, if any — the instant the
     /// clock pump waits for.
     ///
@@ -837,6 +932,12 @@ impl AutoScalingState {
     /// change held for a cooldown, the transient lifecycle state of an instance, and the
     /// next step of a running instance refresh. They are exactly what
     /// [`Self::materialize_due`] retires.
+    ///
+    /// The next attempt at a publication that could not be made is NOT one of them
+    /// ([`Self::requeue_unpublished_event`]): it is work this emulator owes ITSELF rather than
+    /// a move of the group, and reporting it here would wake the pump for it — which would
+    /// materialise everything else the store owes on that cadence instead of on the
+    /// group's own instants. The next drain attempts it.
     #[must_use]
     pub fn next_clock_due_at(&self) -> Option<SystemTime> {
         self.pending_lifecycle_events
@@ -886,7 +987,7 @@ impl AutoScalingState {
         if self
             .pending_lifecycle_events
             .iter()
-            .any(|event| event.due <= now)
+            .any(|event| publication_owed_at(event, now))
             || self.owes_lifecycle_action_event(now)
             // A group that has just begun collecting owes its first datapoints at once, and
             // has no schedule for the chain above to report yet.
@@ -949,6 +1050,18 @@ impl AutoScalingState {
             previous.abort();
         }
     }
+}
+
+/// Whether the publication of `event` is owed at `now`: its step has completed, and the next
+/// attempt at publishing it is not held for later ([`PendingLifecycleEvent::retry_at`]).
+fn publication_owed_at(event: &PendingLifecycleEvent, now: SystemTime) -> bool {
+    publication_owed_at_instant(event) <= now
+}
+
+/// The instant the publication of `event` is owed at: its step's own completion, or the next
+/// attempt's instant for one whose publication could not be made.
+fn publication_owed_at_instant(event: &PendingLifecycleEvent) -> SystemTime {
+    event.retry_at.unwrap_or(event.due).max(event.due)
 }
 
 /// The instants one group's own record is waiting on.
@@ -1133,6 +1246,13 @@ pub(crate) fn instance_arn(region: &str, instance_id: &str) -> String {
 /// ([`MAX_PUBLISHED_PER_DRAIN`]) so no single call is unbounded, and the loop is what
 /// guarantees the tail of a burst goes out with it. Nothing about the answer an operation
 /// gives changes either way.
+///
+/// An event whose publication could NOT be made goes back on the queue, owed at the next
+/// attempt's instant ([`AutoScalingState::requeue_unpublished_event`]): the step happened and
+/// the envelope reporting it is still owed to the rules watching the group, so a request that
+/// failed is retried by a later drain rather than taken as the end of that event. The group's
+/// own notification configurations are told about the step either way, by the drain that
+/// reached them.
 async fn publish_pending<Eng: Send + Sync + 'static>(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     engine: &Eng,
@@ -1161,15 +1281,34 @@ async fn publish_pending<Eng: Send + Sync + 'static>(
         if due.is_empty() {
             continue;
         }
-        publish_batch(callback, &due).await;
+        let unpublished = publish_batch(callback, &due).await;
         // The same steps, to the topics the group's own notification configurations asked
         // to be told about them: one step is announced once, to the bus and to those topics
-        // together.
+        // together — and a step whose publication the bus did not take is still announced to
+        // the topics by THIS drain, which is the only report those subscribers get. The
+        // re-queued event carries no topic ([`AutoScalingState::requeue_unpublished_event`]),
+        // so the attempt that reaches the bus cannot tell them twice.
         let notifications: Vec<super::sns_notifications::PendingNotification> = due
             .iter()
             .flat_map(super::sns_notifications::owed_for_lifecycle_event)
             .collect();
         super::sns_notifications::publish(callback, &notifications).await;
+        if unpublished.is_empty() {
+            continue;
+        }
+        // The publications that could not be made are still owed: each goes back on the
+        // queue for the next attempt, which the clock pump waits for like everything else
+        // this store owes.
+        let retry_at = SystemTime::now() + PUBLICATION_RETRY;
+        let mut guard = state.lock();
+        for (_, event) in due
+            .into_iter()
+            .enumerate()
+            .filter(|(index, _)| unpublished.contains(index))
+        {
+            guard.requeue_unpublished_event(event, retry_at);
+        }
+        return;
     }
 }
 
@@ -1201,25 +1340,32 @@ pub(crate) struct OutboundEvent {
 /// Publish `events` onto the account's default event bus, in `PutEvents` requests of at most
 /// [`MAX_PUT_EVENTS_ENTRIES`] entries, each addressed to the Region the event belongs to.
 ///
-/// Called with NO store lock held. Publication is best effort — an emulator with no
-/// EventBridge mounted has nowhere to publish — so a failure is logged, naming the subjects
-/// of the batch that did not reach the bus, and the operation's own answer stands.
+/// Answers the INDICES of the events the publication could not be made for, so a caller that
+/// still owes them can owe them again ([`AutoScalingState::requeue_unpublished_event`]) —
+/// every index is an index into `events`. A failure is logged as well, naming the subjects of
+/// the batch that did not reach the bus, and nothing about the answer an operation gives
+/// changes either way: an emulator with no EventBridge mounted has nowhere to publish, and a
+/// client's call is served regardless.
 pub(crate) async fn publish_events(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     events: &[OutboundEvent],
-) {
+) -> ::std::collections::BTreeSet<usize> {
+    let mut unpublished = ::std::collections::BTreeSet::new();
     let mut regions: Vec<&str> = events.iter().map(|event| event.region.as_str()).collect();
     regions.sort_unstable();
     regions.dedup();
     for region in regions {
         let client = ::service_common::eventbridge_client::eventbridge_client(callback, region);
-        let of_region: Vec<&OutboundEvent> = events
+        // Carried with its index, so the answer names the events of the batch that failed
+        // rather than their position inside one region's window.
+        let of_region: Vec<(usize, &OutboundEvent)> = events
             .iter()
-            .filter(|event| event.region == region)
+            .enumerate()
+            .filter(|(_, event)| event.region == region)
             .collect();
         for window in of_region.chunks(MAX_PUT_EVENTS_ENTRIES) {
             let mut request = client.put_events();
-            for event in window {
+            for (_, event) in window {
                 let mut entry = ::aws_sdk_eventbridge::types::PutEventsRequestEntry::builder()
                     .event_bus_name(DEFAULT_EVENT_BUS)
                     .source(EVENT_SOURCE)
@@ -1234,27 +1380,30 @@ pub(crate) async fn publish_events(
                 request = request.entries(entry.build());
             }
             if let Err(error) = request.send().await {
-                let dropped: Vec<&str> = window
+                let withheld: Vec<&str> = window
                     .iter()
-                    .map(|event| event.subject.as_str())
+                    .map(|(_, event)| event.subject.as_str())
                     .collect();
                 ::tracing::warn!(
                     error = %::aws_smithy_types::error::display::DisplayErrorContext(&error),
                     region,
-                    subjects = ?dropped,
+                    subjects = ?withheld,
                     "Auto Scaling events could not be published to EventBridge"
                 );
+                unpublished.extend(window.iter().map(|(index, _)| *index));
             }
         }
     }
+    unpublished
 }
 
 /// Publish one pass of the instance lifecycle steps, through the one request loop every
-/// event of this service goes out by ([`publish_events`]).
+/// event of this service goes out by ([`publish_events`]) — answering the indices into
+/// `events` of the ones the publication could not be made for.
 async fn publish_batch(
     callback: &smithy_server_runtime::EmbeddedEmulator,
     events: &[PendingLifecycleEvent],
-) {
+) -> ::std::collections::BTreeSet<usize> {
     let outbound: Vec<OutboundEvent> = events
         .iter()
         .map(|event| OutboundEvent {
@@ -1268,7 +1417,7 @@ async fn publish_batch(
             subject: event.subject(),
         })
         .collect();
-    publish_events(callback, &outbound).await;
+    publish_events(callback, &outbound).await
 }
 
 /// Publish the lifecycle events the CLOCK owes, as they fall due, with no further call from
