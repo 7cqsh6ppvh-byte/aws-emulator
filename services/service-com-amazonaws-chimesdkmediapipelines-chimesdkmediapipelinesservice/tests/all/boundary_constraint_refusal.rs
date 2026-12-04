@@ -15,8 +15,8 @@
 //! > per violation — `1 validation error detected: <clause>` for one and
 //! > `N validation errors detected: <clause>; <clause>` for several — where a clause names
 //! > the submitted value, the member's own lowerCamel wire path and the requirement it
-//! > broke, and a `@pattern` requirement quotes the expression the model declares less the
-//! > `$` that closes it.
+//! > broke, and a `@pattern` requirement quotes the expression the SERVICE publishes for the
+//! > violated member's shape.
 //! > A rule no modelled constraint expresses is refused by the SERVICE instead, as its
 //! > modelled `BadRequestException`, so the two layers stay distinguishable.
 //!
@@ -37,16 +37,16 @@ const POOLS: &str = "/media-pipeline-kinesis-video-stream-pools";
 
 /// The `@pattern` of `MediaInsightsPipelineConfigurationNameString` and of
 /// `KinesisVideoStreamPoolName`, as this service QUOTES one back: the expression the model
-/// declares (`^[0-9a-zA-Z._-]+$`) less the `$` that closes it, which is how the model makes
-/// a find total at that end rather than part of the grammar a caller satisfies. Source:
+/// declares, anchors and all, which is the form this service publishes for every shape its
+/// `crate::service::published_patterns` table does not name. Source:
 /// `smithy_query(query="operation",
 /// operation="CreateMediaInsightsPipelineConfiguration,
 /// CreateMediaPipelineKinesisVideoStreamPool")`.
-const NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+";
+const NAME_PATTERN: &str = "^[0-9a-zA-Z._-]+$";
 
-/// The `@pattern` of the `Arn` shape `ResourceAccessRoleArn` targets, from the same query
-/// (`^arn[\/\:\-\_\.a-zA-Z0-9]+$`), quoted the same way.
-const ARN_PATTERN: &str = r"^arn[\/\:\-\_\.a-zA-Z0-9]+";
+/// The `@pattern` of the `Arn` shape `ResourceAccessRoleArn` targets, from the same query,
+/// quoted the same way.
+const ARN_PATTERN: &str = r"^arn[\/\:\-\_\.a-zA-Z0-9]+$";
 
 /// AWS's envelope over the clauses of one refusal.
 fn envelope(clauses: &[&str]) -> String {
@@ -183,8 +183,8 @@ async fn a_pattern_violation_is_the_boundarys_validation_exception() {
         refused.body
     );
 
-    // The dialect itself: the quoted expression keeps the model's opening `^` and drops the
-    // `$` that closes it.
+    // The dialect itself: for these shapes the quoted expression is the model's text, both
+    // of the anchors it wraps the grammar in included.
     let refused = emulator.create(configuration("bad@name")).await;
     let message = message_of(&refused);
     assert!(

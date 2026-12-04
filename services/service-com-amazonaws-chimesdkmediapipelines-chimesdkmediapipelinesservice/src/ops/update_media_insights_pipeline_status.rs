@@ -212,14 +212,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             ),
             // The pipeline exists but is not in a status the requested change can be made
-            // from, which is a clash with the current state of the resource.
+            // from, which is a clash with the current state of the resource. The refusal is
+            // the service's fixed conflict sentence over that current status alone
+            // ([`crate::state::status_conflict_message`]): nothing of the request — neither
+            // the identifier it addressed nor the change it asked for — is reported back.
             Err(crate::state::StatusUpdateRefused::WrongStatus(status)) => Err(
                 UpdateMediaInsightsPipelineStatusErrorModeled::ConflictException(
-                    crate::state::conflict(format!(
-                        "The media insights pipeline identified by {} is {status}, so its \
-                         status cannot be updated to {}.",
-                        input.identifier, input.update_status
-                    )),
+                    crate::state::conflict(crate::state::status_conflict_message(&status)),
                 )
                 .into(),
             ),

@@ -462,6 +462,18 @@ pub fn capture_pipeline_absent_message(identifier: &str) -> String {
     format!("Media capture pipeline {identifier} does not exist")
 }
 
+/// The `message` a change this service refuses because the resource's CURRENT status does
+/// not admit it is reported with.
+///
+/// The model states no text for its `ConflictException`, so this is RECORDED behaviour:
+/// fixed text around the ONE variable part, the status the resource is in as the store reads
+/// it — `Resource with status ` before it and ` cannot be updated` after it. The sentence
+/// names neither the identifier the request carried nor the change it asked for, so nothing
+/// of the request is interpolated into it.
+pub fn status_conflict_message(status: &str) -> String {
+    format!("Resource with status {status} cannot be updated")
+}
+
 /// The modelled 400 `ResourceLimitExceededException`, carrying `message`.
 pub fn resource_limit_exceeded(message: impl Into<String>) -> ResourceLimitExceededException {
     ResourceLimitExceededException {

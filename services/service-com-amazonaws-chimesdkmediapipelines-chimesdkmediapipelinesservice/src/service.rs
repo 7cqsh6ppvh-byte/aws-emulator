@@ -47,6 +47,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 pub mod authorization;
+pub mod published_patterns;
 
 /// This service's own `aws.api#service$endpointPrefix`, the name that identifies it
 /// among the six services that sign as `chime`.
@@ -208,15 +209,15 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // for a rule the model cannot express, and the two stay distinguishable for a
         // client that branches on the code.
         //
-        // Only the `@pattern` RENDERING is chosen here, and this service's dialect keeps the
-        // expression's OPENING `^` and drops the `$` that closes it: a Smithy `@pattern` is
-        // a find, so the trailing anchor is how the model makes the match total at that end
-        // rather than part of the grammar a caller has to satisfy, while everything else the
-        // model wrote is quoted as declared. That is the rendering this service's refusals
-        // are recorded stating, and the shared home owns the rule
-        // (`service_common::validation::unanchored_at_the_close`); the CHECK still runs the
-        // model's pattern as written. Everything else — which refusals are restated, the
-        // code, the envelope, the member paths and every other requirement — is the shared
+        // Only the `@pattern` RENDERING is chosen here: a clause quotes the expression this
+        // service PUBLISHES for the violated member's shape, which is the model's own text
+        // for almost every shape of this model and the bare grammar — the text without
+        // either anchor — for the shapes it publishes that way. Which of the two a shape
+        // takes cannot be read off the text, so it is reference data kept in
+        // [`published_patterns`], whose drop is the shared
+        // `service_common::validation::unanchored`; the CHECK still runs the model's pattern
+        // as written. Everything else — which refusals are restated, the code, the envelope,
+        // the member paths and every other requirement — is the shared
         // `service_common::validation_message::aws_validation_refusal_with`'s and the
         // framework's, so this service cannot word one of them differently.
         //
@@ -224,7 +225,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // input-constraint failure and is not this service's to restate.
         ::service_common::validation_message::aws_validation_refusal_with(
             refusal,
-            ::service_common::validation::unanchored_at_the_close,
+            published_patterns::published_pattern,
         )
     }
 
