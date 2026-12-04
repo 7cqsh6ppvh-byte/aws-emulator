@@ -15,10 +15,10 @@
 //! calling Region resolves to nothing with the not-found error this service models
 //! (`ResourceNotFoundException`, HTTP 404,
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and the sentence it carries
-//! is the one that ROUTE's own recorded answer gives it: BOTH configuration reads quote the ARN
-//! and name no kind, "The resource ARN '<arn>' was not found." The
-//! kind-naming sentence — "The following required resource '<Kind>' cannot be found: '<arn>'." —
-//! reports a resource some other
+//! is the one that ROUTE's own recorded answer gives it: the INFRASTRUCTURE configuration's read
+//! quotes the ARN and names no kind, "The resource ARN '<arn>' was not found.", while the
+//! DISTRIBUTION configuration's read carries the kind-naming sentence — "The following required
+//! resource '<Kind>' cannot be found: '<arn>'." — which also reports a resource some other
 //! request REQUIRED a reference to — a mutation of it, a tagging write on it, or a create that
 //! had to resolve it — which the boundary test pins.
 //!
@@ -251,7 +251,7 @@ const DISTRIBUTION: Family = Family {
     minted: "distributionConfigurationArn",
     read: "/GetDistributionConfiguration?distributionConfigurationArn=",
     delete: "/DeleteDistributionConfiguration?distributionConfigurationArn=",
-    read_names_kind: None,
+    read_names_kind: Some("DistributionConfiguration"),
 };
 
 /// The infrastructure configuration, as the model addresses it.
@@ -290,7 +290,7 @@ async fn create(router: &MultiServiceRouter, family: Family, region: &str, name:
 /// nothing under the sentence its own route carries, whatever form the ARN takes and whatever the
 /// reason it resolves to nothing — and the ARN is that sentence's ONLY variable part.
 #[tokio::test]
-async fn a_configuration_read_reports_an_unresolvable_arn_quoted_and_unlabelled() {
+async fn a_configuration_read_reports_an_unresolvable_arn_in_its_routes_sentence() {
     for family in [DISTRIBUTION, INFRASTRUCTURE] {
         let router = emulator();
 

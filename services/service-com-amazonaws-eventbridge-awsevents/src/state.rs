@@ -769,22 +769,20 @@ pub const WILDCARD_PRINCIPAL: &str = "*";
 /// The policy language writes "every principal" as the bare string `"*"` and a
 /// NAMED principal as an object keyed by the kind of principal it is, so an
 /// account is an Amazon Web Services principal under `AWS` while the wildcard is
-/// the string itself. A whole ACCOUNT named by its bare id is written in the
-/// spelling a policy store keeps an account principal in — that account's
-/// root-user ARN (`{"AWS":"arn:aws:iam::<account id>:root"}`,
-/// [`::service_common::iam_policy_principals::account_root_principal`]), which
-/// is the same account the bare id names in the one form every read of the
-/// document reports. The rendering is a FIXED POINT — a value already in that
-/// form is left as it stands — so a document a client reads back, diffs against
-/// the IAM document it intended, or re-submits is the one the policy language
-/// defines.
+/// the string itself. The value the request named the account by is kept
+/// VERBATIM — `PutPermission$Principal` is "the 12-digit Amazon Web Services
+/// account ID that you are permitting", whose modelled pattern `^(\d{12}|\*)$`
+/// and length bound of 12 admit a bare account id and nothing longer, and the
+/// policy this service reports back states that account by the same id the grant
+/// carried ([`::service_common::iam_policy_principals::account_principal_id`] is
+/// the spelling, a store reporting the account itself). So a client that reads
+/// the document back to decide whether an account is already granted finds the
+/// id it asked for, and a re-put of what it read installs the same bytes again.
 fn rendered_principal(principal: &str) -> String {
     if principal == WILDCARD_PRINCIPAL {
         return json_text(principal);
     }
-    let named = ::service_common::iam_policy_principals::account_root_principal(principal)
-        .unwrap_or_else(|| principal.to_string());
-    format!("{{\"AWS\":{}}}", json_text(&named))
+    format!("{{\"AWS\":{}}}", json_text(principal))
 }
 
 /// The policy a caller supplied as one whole document, or why it is not a

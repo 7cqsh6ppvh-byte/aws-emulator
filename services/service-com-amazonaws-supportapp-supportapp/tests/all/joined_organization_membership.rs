@@ -209,6 +209,37 @@ fn assert_member_conflict(label: &str, team_id: &str, reply: &Reply) {
     );
 }
 
+/// The message template the refusal for a workspace no console authorization recorded
+/// carries: fixed text, the request's `teamId` and the account the emulator presents.
+fn console_step_message(team_id: &str) -> String {
+    format!(
+        "Slack workspace {team_id} not found for account {account}. Sign in to the Amazon Web \
+         Services Support Center and authorize the Slack workspace before you register it.",
+        account = engine::emulator_account_id()
+    )
+}
+
+/// Assert `reply` is the modelled `ResourceNotFoundException` for a `teamId` the console
+/// authorized for nobody: HTTP 404, the error type on the wire, and that message.
+fn assert_workspace_not_found(label: &str, team_id: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 404,
+        "case {label:?}: expected HTTP 404, got {} / {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error_type, "ResourceNotFoundException",
+        "case {label:?}: expected x-amzn-errortype ResourceNotFoundException, got {:?} / {}",
+        reply.error_type, reply.body
+    );
+    let message = reply.string("message").unwrap_or_default();
+    assert_eq!(
+        message,
+        console_step_message(team_id),
+        "case {label:?}: expected the missing-workspace template, got {message:?}"
+    );
+}
+
 /// The `accountType` the role the organization gives this account implies: `management`
 /// for the organization's own management account, `member` for every other account it
 /// holds.
@@ -272,13 +303,13 @@ async fn an_account_that_joined_an_organization_belongs_to_one() {
             assert_not_refused_as_outside_an_organization(&label, &refused);
             assert_member_conflict(&label, &team_id, &refused);
 
-            // The member role is read for the workspace precondition too: the manual
-            // console step is not a member account's precondition, so a workspace no
-            // console authorization recorded draws the same member conflict rather than
-            // the missing-workspace refusal.
+            // The workspace the request identifies is looked up for a member account too:
+            // a `teamId` no console authorization recorded names no workspace this call
+            // can act on, so it is the missing-resource refusal rather than the member
+            // conflict, which belongs to a workspace that DOES exist.
             let refused = register(&emulator, UNAUTHORIZED_TEAM_ID).await;
             assert_not_refused_as_outside_an_organization(&label, &refused);
-            assert_member_conflict(&label, UNAUTHORIZED_TEAM_ID, &refused);
+            assert_workspace_not_found(&label, UNAUTHORIZED_TEAM_ID, &refused);
 
             // None of those refusals registered anything.
             let listed = reported(&list_workspaces(&emulator, None).await);
@@ -391,15 +422,18 @@ async fn the_default_membership_of_the_mounted_router_is_an_organization() {
          manages, so the caller is a member of it; it reported {management}"
     );
 
-    // The workspace the console has authorized by default, and one it has not: both are
-    // answered as a member account's call, so neither is told the account belongs to no
-    // organization.
-    for team_id in [team_ids()[0].clone(), UNAUTHORIZED_TEAM_ID.to_string()] {
-        let row = format!("{label}, team {team_id}");
-        let refused = register(&emulator, &team_id).await;
-        assert_not_refused_as_outside_an_organization(&row, &refused);
-        assert_member_conflict(&row, &team_id, &refused);
-    }
+    // The workspace the console has authorized by default, and one it has not: neither is
+    // told the account belongs to no organization, and each is answered by what it is —
+    // the authorized workspace by the member-account conflict, since the management
+    // account has not registered it, and the unauthorized one as the workspace that does
+    // not exist.
+    let refused = register(&emulator, &team_ids()[0]).await;
+    assert_not_refused_as_outside_an_organization(label, &refused);
+    assert_member_conflict(label, &team_ids()[0], &refused);
+    let row = format!("{label}, team {UNAUTHORIZED_TEAM_ID}");
+    let refused = register(&emulator, UNAUTHORIZED_TEAM_ID).await;
+    assert_not_refused_as_outside_an_organization(&row, &refused);
+    assert_workspace_not_found(&row, UNAUTHORIZED_TEAM_ID, &refused);
 
     // Creating an organization makes the caller its management account, which is the
     // other membership, and the same request is then served.

@@ -7,12 +7,13 @@
 //! serialization, the modelled-constraint walk and the handlers — so what is asserted is what a
 //! signed AWS SDK request observes.
 //!
-//! The rule under test: a configuration read — the route whose whole subject is one
-//! configuration's own ARN — that the calling Region resolves to nothing is refused with the
+//! The rule under test: a distribution configuration read that the calling Region resolves to
+//! nothing is refused with the
 //! not-found error the model defines (`ResourceNotFoundException`, HTTP 404;
 //! `smithy_query(query="shape",shape="ResourceNotFoundException")`), and its message is the
 //! required-resource template whose ONLY variable part is that ARN as the request carried it:
-//! "The resource ARN '<identifier>' was not found." Nothing else of the request — the Region it
+//! "The following required resource 'DistributionConfiguration' cannot be found:
+//! '<identifier>'." Nothing else of the request — the Region it
 //! was
 //! signed for, the client token, the number of target Regions the configuration had — reaches
 //! the sentence, and the refusal is unchanged however many times it is asked for, because a read
@@ -40,10 +41,11 @@ const ACCOUNT: &str = "000000000000";
 
 /// The fixed text that opens the sentence a distribution configuration read carries, up to the
 /// ARN it quotes. Spelled out here rather than taken from the crate, so a reworded refusal fails.
-const TEMPLATE_HEAD: &str = "The resource ARN '";
+const TEMPLATE_HEAD: &str = "The following required resource 'DistributionConfiguration' cannot \
+                             be found: '";
 
 /// The fixed text that closes the sentence after the ARN.
-const TEMPLATE_TAIL: &str = "' was not found.";
+const TEMPLATE_TAIL: &str = "'.";
 
 /// One emulator with an empty store, mounted exactly as the router mounts it.
 fn emulator() -> MultiServiceRouter {
@@ -187,8 +189,8 @@ fn entry(region: &str) -> Value {
 }
 
 /// RULE: every read that resolves a distribution-configuration ARN to nothing reports it in the
-/// ARN-only sentence whose only variable part is that ARN — whatever form the ARN's name, Region
-/// and account field take.
+/// kind-naming sentence whose only variable part is that ARN — whatever form the ARN's name,
+/// Region and account field take.
 #[tokio::test]
 async fn the_missing_distribution_configuration_sentence_varies_only_in_the_arn() {
     let router = emulator();

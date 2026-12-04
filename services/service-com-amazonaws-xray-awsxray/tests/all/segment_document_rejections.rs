@@ -18,9 +18,9 @@
 //!   present but not of the form that member documents: `id` is "a 64-bit
 //!   identifier for the segment … in 16 hexadecimal digits" and `trace_id` is
 //!   `1-<8 hex>-<24 hex>`.
-//! * the `Message` beside the code restates it after the fixed text for WHAT
-//!   could not be read: an entity that is no segment object at all, or a segment
-//!   whose member (or whose trace's room) is at fault.
+//! * the `Message` beside the code restates it after the fixed text for a
+//!   rejected SEGMENT, whichever way the document is at fault — unreadable as an
+//!   entity at all, a member (or its trace's room) at fault.
 //! * nothing is stored for a refused document, and the repaired twin of one is
 //!   accepted afterwards.
 //! * a trace's segment budget counts the documents a CLIENT submitted, never the
@@ -43,8 +43,7 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_xray_awsxray::state::{
-    INVALID_ENTITY_MESSAGE_PREFIX, INVALID_SEGMENT_MESSAGE_PREFIX, MAX_SEGMENTS_PER_TRACE,
-    SEGMENT_ERROR_PARSE,
+    INVALID_SEGMENT_MESSAGE_PREFIX, MAX_SEGMENTS_PER_TRACE, SEGMENT_ERROR_PARSE,
 };
 
 use super::xray_wire::{array, root_document, trace_id, Answer, Xray};
@@ -93,15 +92,10 @@ fn entry(value: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
     )
 }
 
-/// The `Message` X-Ray states beside `code`: the fixed text for what could not
-/// be read, then the code restated.
+/// The `Message` X-Ray states beside `code`: the fixed text for a rejected
+/// segment, then the code restated.
 fn message_for(code: &str) -> String {
-    let prefix = if code == SEGMENT_ERROR_PARSE {
-        INVALID_ENTITY_MESSAGE_PREFIX
-    } else {
-        INVALID_SEGMENT_MESSAGE_PREFIX
-    };
-    format!("{prefix}{code}")
+    format!("{INVALID_SEGMENT_MESSAGE_PREFIX}{code}")
 }
 
 /// Whether the store holds the trace `trace`, read back through
@@ -385,7 +379,7 @@ async fn refusals_stay_attributed_amid_the_documents_that_landed() {
         (
             None,
             Some("ParseError"),
-            Some("Invalid entity. ErrorCode: ParseError"),
+            Some("Invalid segment. ErrorCode: ParseError"),
         ),
         (
             None,

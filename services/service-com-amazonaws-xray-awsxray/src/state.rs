@@ -158,27 +158,21 @@ pub const ARN_NAMESPACE: &str = "xray";
 /// full takes [`SEGMENT_ERROR_LIMIT_EXCEEDED`]. So the code is where the fault
 /// is named, and [`segment_member_code`] is the single place a member's code is
 /// built; the `Message` beside it RESTATES the code after the fixed text for
-/// WHAT could not be read ([`INVALID_ENTITY_MESSAGE_PREFIX`],
-/// [`INVALID_SEGMENT_MESSAGE_PREFIX`]).
+/// WHAT could not be read ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
 pub const SEGMENT_ERROR_PARSE: &str = "ParseError";
 
-/// The fixed text a per-document rejection's `Message` leads with when the
-/// document could not be read as an ENTITY at all — text that is not JSON, or
-/// JSON that is no segment or subsegment object (an array, a number, a string).
+/// The fixed text EVERY per-document rejection's `Message` leads with, whatever
+/// about the document is at fault.
 ///
-/// X-Ray reads a submitted document as an entity first and judges that entity's
-/// members second, and the `Message` of a rejection says which of the two
-/// failed: an entity it could not read at all is reported with this text, no
-/// `Id` — the document named no entity, so there is none to key the rejection
-/// under — and the code [`SEGMENT_ERROR_PARSE`], while a document that IS an
-/// entity object takes [`INVALID_SEGMENT_MESSAGE_PREFIX`]. The code follows the
-/// text, and nothing of the request reaches either sentence.
-pub const INVALID_ENTITY_MESSAGE_PREFIX: &str = "Invalid entity. ErrorCode: ";
-
-/// The fixed text a per-document rejection's `Message` leads with when the
-/// document IS a segment object but one of its members breaks a rule — absent
-/// where the operation documents it as required, of the wrong JSON type, or not
-/// of the form that member documents — or when the trace it names is full.
+/// A submitted document is a SEGMENT, so a rejection of one says so: whether the
+/// document could not be read as an entity at all (text that is not JSON, or
+/// JSON that is no segment or subsegment object — the code
+/// [`SEGMENT_ERROR_PARSE`], with no `Id`, because the document named no entity to
+/// key the rejection under), whether it IS a segment object but one of its
+/// members breaks a rule — absent where the operation documents it as required,
+/// of the wrong JSON type, or not of the form that member documents — or whether
+/// the trace it names is full. The code follows the text, and nothing of the
+/// request reaches the sentence.
 pub const INVALID_SEGMENT_MESSAGE_PREFIX: &str = "Invalid segment. ErrorCode: ";
 
 // ---------------------------------------------------------------------------
@@ -1736,10 +1730,8 @@ pub struct SegmentRejection {
     /// [`SEGMENT_ERROR_PARSE`], [`SEGMENT_ERROR_LIMIT_EXCEEDED`], or a member
     /// code built by [`segment_member_code`].
     pub error_code: String,
-    /// The code, restated after the fixed text for what could not be read:
-    /// [`INVALID_ENTITY_MESSAGE_PREFIX`] for a document that is no entity at
-    /// all, [`INVALID_SEGMENT_MESSAGE_PREFIX`] for one whose member or trace is
-    /// at fault.
+    /// The code, restated after the fixed text for a rejected segment
+    /// ([`INVALID_SEGMENT_MESSAGE_PREFIX`]).
     pub message: String,
 }
 
@@ -1761,7 +1753,7 @@ impl SegmentRejection {
     fn unparseable() -> Self {
         Self::new(
             None,
-            INVALID_ENTITY_MESSAGE_PREFIX,
+            INVALID_SEGMENT_MESSAGE_PREFIX,
             SEGMENT_ERROR_PARSE.to_string(),
         )
     }

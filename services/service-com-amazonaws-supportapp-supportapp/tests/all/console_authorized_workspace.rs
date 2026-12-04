@@ -20,19 +20,20 @@
 //! recorded is that 404, never the `ConflictException` (409) of an account topology, and
 //! nothing is registered.
 //!
-//! The caller the model EXEMPTS from the console step — a member account, which "[doesn't]
-//! need to authorize the Slack workspace manually through the Amazon Web Services Support
-//! Center" — is therefore outside this rule, and is covered in
+//! The caller the model exempts from performing the console step ITSELF — a member account,
+//! which "[doesn't] need to authorize the Slack workspace manually through the Amazon Web
+//! Services Support Center" — is INSIDE this rule: the authorizations are the organization's,
+//! so a workspace nothing authorized exists for no caller and the miss is the same 404 for it.
+//! What a member account's call turns on once the workspace does exist is covered in
 //! [`crate::member_account_console_step_exemption`].
 //!
 //! So the tables below run the rule over what it generalises over, with the recorded
 //! `T<10 uppercase hex>` case as a single row:
 //!
 //! * the `teamId` form and length, at both published `len 1..256` bounds;
-//! * the ACCOUNT TOPOLOGY the lookup happens in, among those the console step is the
-//!   caller's own — the default account, which belongs to no organization, and an
-//!   organization the caller manages — because the resource miss is settled ahead of
-//!   every one of them;
+//! * the ACCOUNT TOPOLOGY the lookup happens in — the default account, which belongs to no
+//!   organization, an organization the caller manages, and one another account manages —
+//!   because the resource miss is settled ahead of every one of them;
 //! * what the account holds BESIDES the named workspace: nothing, or other workspaces
 //!   authorized and registered;
 //! * how many times the call is repeated, since a refusal is not a state transition.
@@ -73,7 +74,14 @@ enum Topology {
     NoOrganization,
     /// An organization the calling account manages.
     ManagedByTheCaller,
+    /// An organization ANOTHER account manages, so the caller is a member of it — the
+    /// topology whose member-account `ConflictException` used to mask this miss.
+    ManagedByAnotherAccount,
 }
+
+/// The account the `ManagedByAnotherAccount` topology hands the organization to: a 12-digit
+/// account id other than the one the emulator presents.
+const OTHER_MANAGEMENT_ACCOUNT: &str = "111122223333";
 
 /// Put the account in the topology `topology` names, with `neighbours` other workspaces
 /// authorized in the console beside the one the row names — and registered too wherever
@@ -99,6 +107,22 @@ async fn arrange(emulator: &Emulator, label: &str, topology: Topology, neighbour
             "case {label:?}: the neighbour workspace {} must register, so the row's answer \
              is not about an empty registry",
             &neighbour[..neighbour.len().min(16)]
+        );
+    }
+    if topology == Topology::ManagedByAnotherAccount {
+        // The organization is handed to another account, which is what makes the caller a
+        // MEMBER of it; the hand-over is read back through the Organizations emulator's own
+        // `DescribeOrganization`, so the role every later call computes is the stored one.
+        emulator.hand_organization_to(OTHER_MANAGEMENT_ACCOUNT);
+        let described = emulator
+            .organizations("DescribeOrganization", json!({}))
+            .await;
+        assert_eq!(
+            described.body["Organization"]["MasterAccountId"].as_str(),
+            Some(OTHER_MANAGEMENT_ACCOUNT),
+            "case {label:?}: expected the organization to be managed by \
+             {OTHER_MANAGEMENT_ACCOUNT}, got {}",
+            described.body
         );
     }
 }
@@ -191,7 +215,11 @@ fn never_authorized_team_ids() -> Vec<String> {
 
 #[tokio::test]
 async fn a_workspace_no_console_authorization_recorded_is_not_found() {
-    for topology in [Topology::NoOrganization, Topology::ManagedByTheCaller] {
+    for topology in [
+        Topology::NoOrganization,
+        Topology::ManagedByTheCaller,
+        Topology::ManagedByAnotherAccount,
+    ] {
         for team_id in never_authorized_team_ids() {
             // Rows differ in how much the account holds besides the named workspace: an
             // empty account, and one already holding other authorized, registered

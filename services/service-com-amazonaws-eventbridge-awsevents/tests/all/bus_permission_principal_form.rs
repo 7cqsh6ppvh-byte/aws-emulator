@@ -6,8 +6,8 @@
 //!
 //! The RULE asserted here: in a resource-policy statement this service ASSEMBLES from a
 //! grant's members, a named Amazon Web Services account goes into the `Principal` element
-//! in the spelling a policy store writes a whole account in — that account's root-user ARN
-//! under the `AWS` principal type — while the wildcard, which names every principal there
+//! under the `AWS` principal type as the account id the request carried, VERBATIM — while
+//! the wildcard, which names every principal there
 //! is, stays the bare string the policy language writes it as. The rendering is a fixed
 //! point: a document a client reads back and submits again stores the same bytes, so a
 //! policy diff against the document the client intended reports no drift.
@@ -44,9 +44,9 @@ fn event_bus_arn(name: &str) -> String {
     format!("arn:aws:events:{REGION}:{}:event-bus/{name}", account())
 }
 
-/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the spelling that
-/// stands for a whole account in a policy's `Principal` element. Composed here rather than
-/// read from the implementation.
+/// `arn:aws:iam::<account id>:root` — the ARN of an account's root user, the OTHER spelling
+/// of a whole account in a policy's `Principal` element, which this operation never writes.
+/// Composed here rather than read from the implementation.
 fn account_root_arn(account_id: &str) -> String {
     format!("arn:aws:iam::{account_id}:root")
 }
@@ -65,7 +65,7 @@ fn rows() -> Vec<Row> {
     let named = |case: &'static str, sid: &'static str, principal: String| Row {
         case,
         sid,
-        expected: json!({ "AWS": account_root_arn(&principal) }),
+        expected: json!({ "AWS": principal.clone() }),
         principal,
         condition: None,
     };
@@ -174,7 +174,7 @@ async fn grant(
 }
 
 #[tokio::test]
-async fn a_granted_account_principal_is_written_as_that_accounts_root_arn() {
+async fn a_granted_account_principal_is_written_as_the_account_id_the_grant_carried() {
     let router = emulator();
     let bus = "principal-form";
     create_bus(&router, bus).await;
@@ -220,13 +220,13 @@ async fn a_granted_account_principal_is_written_as_that_accounts_root_arn() {
                 "case {:?}: {reader} must report the bus ARN as the Resource, got {statement}",
                 row.case
             );
-            // A whole account is named in ONE spelling: the bare account id the request
-            // carried is never what a read reports back.
+            // A whole account is named in ONE spelling: the account id the request carried
+            // is never expanded into that account's root ARN.
             if row.principal != WILDCARD {
                 assert_ne!(
                     statement["Principal"],
-                    json!({ "AWS": row.principal.clone() }),
-                    "case {:?}: {reader} must not report the bare account id, got {statement}",
+                    json!({ "AWS": account_root_arn(&row.principal) }),
+                    "case {:?}: {reader} must not report the account's root ARN, got {statement}",
                     row.case
                 );
             }
@@ -281,8 +281,14 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
         .unwrap_or_else(|| panic!("the granted bus reports no Policy: {described}"))
         .to_string();
     assert!(
-        document.contains(&account_root_arn(principal)),
-        "case {:?}: expected the account's root ARN in the reported policy, got {document}",
+        document.contains(&format!("\"AWS\":\"{principal}\"")),
+        "case {:?}: expected the account id itself in the reported policy, got {document}",
+        "the first grant"
+    );
+    assert!(
+        !document.contains(&account_root_arn(principal)),
+        "case {:?}: the reported policy must not expand the account id into its root ARN, \
+         got {document}",
         "the first grant"
     );
 
@@ -319,8 +325,8 @@ async fn the_reported_account_principal_survives_a_read_modify_write() {
     );
     assert_eq!(
         held[0]["Principal"],
-        json!({ "AWS": account_root_arn(principal) }),
-        "expected the account's root ARN after the re-put, got {:?}",
+        json!({ "AWS": principal }),
+        "expected the account id itself after the re-put, got {:?}",
         held[0]
     );
 }

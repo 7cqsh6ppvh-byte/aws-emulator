@@ -328,19 +328,18 @@ async fn a_policy_statement_renders_the_principal_the_policy_language_writes() {
     // (case, the Principal granted, the member the statement must render).
     // `PutPermission$Principal`'s modelled pattern is `^(\d{12}|\*)$`, so the
     // rows are the wildcard and account ids — including one the issue did not
-    // cite. A whole account is written in the spelling a policy store keeps an
-    // account principal in: that account's root-user ARN.
+    // cite. A whole account is written as the account id the grant carried.
     let rows: Vec<(&str, &str, Value)> = vec![
         ("every account", "*", json!("*")),
         (
             "this account",
             engine::emulator_account_id(),
-            json!({ "AWS": format!("arn:aws:iam::{}:root", engine::emulator_account_id()) }),
+            json!({ "AWS": engine::emulator_account_id() }),
         ),
         (
             "another account",
             "210987654321",
-            json!({ "AWS": "arn:aws:iam::210987654321:root" }),
+            json!({ "AWS": "210987654321" }),
         ),
     ];
 

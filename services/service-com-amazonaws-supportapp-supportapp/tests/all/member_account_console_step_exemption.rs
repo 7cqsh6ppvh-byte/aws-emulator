@@ -3,25 +3,27 @@
 //! End-to-end tests for WHOSE precondition the manual Amazon Web Services Support Center
 //! console step is, in `RegisterSlackWorkspaceForOrganization`.
 //!
-//! The rule under test: the manual console authorization is the precondition of the
-//! account that registers a Slack workspace FOR THE ORGANIZATION, and a member account is
-//! exempt from it — "After the management account authorizes the Slack workspace, member
-//! accounts can call this API to authorize the same Slack workspace for their individual
-//! accounts. Member accounts don't need to authorize the Slack workspace manually through
-//! the Amazon Web Services Support Center"
-//! (`smithy_query(query="doc",shape="RegisterSlackWorkspaceForOrganization")`) — so a
-//! member account's call is decided only by whether the management account has registered
-//! that workspace for the organization: served when it has, and otherwise the modelled
-//! `ConflictException` (HTTP 409) that enumerates exactly that condition, "Call the
-//! RegisterSlackWorkspaceForOrganization API from a member account, but the management
-//! account hasn't registered that workspace yet for the organization"
-//! (`smithy_query(query="doc",shape="ConflictException")`) — never the
-//! `ResourceNotFoundException` that asks the caller for the console step.
+//! The rule under test: the console authorization is what makes a Slack workspace EXIST
+//! for this API, so the workspace a request identifies is looked up for EVERY caller and a
+//! `teamId` no authorization recorded is the modelled `ResourceNotFoundException` (HTTP
+//! 404) whatever role the organization gives the caller. The documented exemption — "After
+//! the management account authorizes the Slack workspace, member accounts can call this
+//! API to authorize the same Slack workspace for their individual accounts. Member accounts
+//! don't need to authorize the Slack workspace manually through the Amazon Web Services
+//! Support Center"
+//! (`smithy_query(query="doc",shape="RegisterSlackWorkspaceForOrganization")`) — is that a
+//! member account takes no console step OF ITS OWN: the authorizations are the
+//! organization's, so what a member account's call then turns on is whether the management
+//! account has registered that workspace for the organization. It is served when it has,
+//! and otherwise the modelled `ConflictException` (HTTP 409) that enumerates exactly that
+//! condition, "Call the RegisterSlackWorkspaceForOrganization API from a member account,
+//! but the management account hasn't registered that workspace yet for the organization"
+//! (`smithy_query(query="doc",shape="ConflictException")`).
 //!
-//! The same workspace, in the same account, is therefore answered differently depending on
-//! the role the organization gives the caller: the console step's miss is the 404
-//! [`crate::console_authorized_workspace`] covers for the account that has to take that
-//! step, and the registry conflict here for the one the model exempts from it.
+//! So the SAME existing workspace, in the same account, is answered differently depending
+//! on the role the organization gives the caller — registered by the management account,
+//! refused with the registry conflict for a member account — while a workspace that exists
+//! for nobody is the same 404 for both.
 //!
 //! Every assertion goes over the wire through the same router the production emulator
 //! mounts, reusing the harness in [`crate::slack_channel_configurations`]; the only things
@@ -128,6 +130,7 @@ async fn register(emulator: &Emulator, team_id: &str) -> Reply {
 /// withdrawing one has a wire path: the set this service's handlers answer from is edited
 /// through its state module, exactly as `Emulator::authorize_workspace_in_console` grants
 /// one. Every row that does this reads the effect back over the wire.
+#[allow(dead_code)]
 fn revoke_console_authorization(emulator: &Emulator, team_id: &str) {
     let engine = emulator.engine();
     let state = service_com_amazonaws_supportapp_supportapp::state::service_state(&*engine)
@@ -154,7 +157,7 @@ async fn organization_managed_by(emulator: &Emulator, label: &str, master_accoun
     );
 }
 
-/// The message template a caller the console step IS the precondition of is refused with:
+/// The message template a caller is refused with for a workspace that exists for nobody:
 /// fixed text, the request's `teamId` and the account the emulator presents.
 fn console_step_message(team_id: &str) -> String {
     format!(
@@ -177,7 +180,7 @@ fn member_conflict_message(team_id: &str) -> String {
 }
 
 /// Assert `reply` is the documented member-account conflict for `team_id`, and NOT the
-/// refusal that asks for the manual console step.
+/// refusal for a workspace that does not exist.
 fn assert_member_conflict(label: &str, team_id: &str, reply: &Reply) {
     assert_eq!(
         reply.status, 409,
@@ -198,7 +201,28 @@ fn assert_member_conflict(label: &str, team_id: &str, reply: &Reply) {
     assert_ne!(
         message,
         console_step_message(team_id),
-        "case {label:?}: a member account must not be asked for the manual console step"
+        "case {label:?}: an existing workspace must not be reported missing"
+    );
+}
+
+/// Assert `reply` is the modelled `ResourceNotFoundException` for a `teamId` the console
+/// authorized for nobody: HTTP 404, the error type on the wire, and that message.
+fn assert_workspace_not_found(label: &str, team_id: &str, reply: &Reply) {
+    assert_eq!(
+        reply.status, 404,
+        "case {label:?}: expected HTTP 404, got {} / {}",
+        reply.status, reply.body
+    );
+    assert_eq!(
+        reply.error_type, "ResourceNotFoundException",
+        "case {label:?}: expected x-amzn-errortype ResourceNotFoundException, got {:?} / {}",
+        reply.error_type, reply.body
+    );
+    let message = reply.string("message").unwrap_or_default();
+    assert_eq!(
+        message,
+        console_step_message(team_id),
+        "case {label:?}: expected the missing-workspace template, got {message:?}"
     );
 }
 
@@ -237,10 +261,11 @@ async fn a_member_account_registers_a_workspace_the_organization_registered_with
             registered.status, registered.body
         );
 
-        // Now the console authorization is gone, so nothing about the console can be what
-        // lets the member account's call through. That it really is gone is read back over
-        // the wire: the account that has to take the console step is refused for the very
-        // same workspace.
+        // Now the console authorization is gone. The workspace the management account
+        // registered still EXISTS for the organization — the registry is what a member
+        // account's call turns on — so the member account's call below is served, while
+        // the account that has to authorize a workspace in the console is refused for a
+        // workspace nothing authorized. That it really is gone is read back over the wire.
         revoke_console_authorization(&emulator, &team_id);
         let refused = register(&emulator, &team_id).await;
         assert_eq!(
@@ -255,6 +280,10 @@ async fn a_member_account_registers_a_workspace_the_organization_registered_with
             "case {label:?}: expected the console-step template, got {}",
             refused.body
         );
+        // The authorization is the ORGANIZATION's, not each account's: the member account
+        // below takes no console step of its own, so the workspace is authorized once and
+        // left authorized for the rest of this row.
+        emulator.authorize_workspace_in_console(&team_id);
 
         organization_managed_by(&emulator, &label, &master).await;
         let before = list_workspaces(&emulator, None).await;
@@ -265,8 +294,8 @@ async fn a_member_account_registers_a_workspace_the_organization_registered_with
             let served = register(&emulator, &team_id).await;
             assert_eq!(
                 served.status, 200,
-                "case {label:?} attempt {attempt}: a member account needs no console \
-                 authorization for a workspace the management account registered, got {} / {}",
+                "case {label:?} attempt {attempt}: a member account takes no console step \
+                 of its own for a workspace the management account registered, got {} / {}",
                 served.status, served.body
             );
             assert_eq!(
@@ -302,14 +331,14 @@ async fn a_member_account_registers_a_workspace_the_organization_registered_with
 }
 
 #[tokio::test]
-async fn a_member_account_is_refused_with_the_documented_conflict_not_the_console_step() {
+async fn a_member_account_is_refused_by_what_its_own_call_turns_on() {
     let neighbours_available = team_ids();
     for master in other_management_accounts() {
         for team_id in team_ids_outside_the_console_authorizations() {
-            // Rows differ in whether the console authorization is held at all — a member
-            // account's answer must be the same either way — and in how many other
-            // workspaces the organization already has registered, so no refusal is about
-            // an empty registry.
+            // Rows differ in whether the console authorization is held at all — which
+            // settles WHETHER the workspace exists, and so which of the two refusals a
+            // member account draws — and in how many other workspaces the organization
+            // already has registered, so no refusal is about an empty registry.
             for (authorized_in_console, neighbours) in
                 [(false, 0usize), (true, 0usize), (false, 2usize), (true, 2usize)]
             {
@@ -339,14 +368,18 @@ async fn a_member_account_is_refused_with_the_documented_conflict_not_the_consol
                 let before = reported_team_ids(&reported(&list_workspaces(&emulator, None).await));
 
                 // Twice: a refusal is not a state transition, so the second call is
-                // refused exactly as the first.
+                // refused exactly as the first. A workspace the organization's console
+                // authorizations hold but the management account has not registered is the
+                // documented member conflict; one nothing authorized does not exist at
+                // all, for this caller or any other.
                 for attempt in 1..=2 {
+                    let row = format!("{label} attempt {attempt}");
                     let refused = register(&emulator, &team_id).await;
-                    assert_member_conflict(
-                        &format!("{label} attempt {attempt}"),
-                        &team_id,
-                        &refused,
-                    );
+                    if authorized_in_console {
+                        assert_member_conflict(&row, &team_id, &refused);
+                    } else {
+                        assert_workspace_not_found(&row, &team_id, &refused);
+                    }
                 }
 
                 // Nothing was registered: the registry is exactly what the management
@@ -382,9 +415,10 @@ async fn a_member_account_is_refused_with_the_documented_conflict_not_the_consol
 
 #[tokio::test]
 async fn the_same_request_is_answered_by_the_role_the_organization_gives_the_caller() {
-    // One workspace no console authorization recorded, one account, one request: the
-    // account that has to take the console step is told to take it (404), and the account
-    // the model exempts from it is told what its own answer depends on instead (409).
+    // One EXISTING workspace, one account, one request: the account that manages the
+    // organization registers it for the organization (200), and a member account of that
+    // same organization is told what its own answer depends on instead (409) — while a
+    // workspace nothing authorized is the same missing resource for either role.
     let caller = engine::emulator_account_id();
     for team_id in team_ids_outside_the_console_authorizations() {
         for master in other_management_accounts() {
@@ -395,47 +429,56 @@ async fn the_same_request_is_answered_by_the_role_the_organization_gives_the_cal
             let emulator = Emulator::new();
             emulator.ensure_organization().await;
 
-            // The caller manages the organization: the console step is its own.
+            // Nothing authorized the workspace: it exists for nobody, so the caller that
+            // manages the organization is told so.
             let refused = register(&emulator, &team_id).await;
-            assert_eq!(
-                refused.status, 404,
-                "case {label:?}: the management account must be asked for the console \
-                 step, got {} / {}",
-                refused.status, refused.body
-            );
-            assert_eq!(
-                refused.error_type, "ResourceNotFoundException",
-                "case {label:?}: expected x-amzn-errortype ResourceNotFoundException, got {:?}",
-                refused.error_type
-            );
-            assert_eq!(
-                refused.string("message").unwrap_or_default(),
-                console_step_message(&team_id),
-                "case {label:?}: expected the console-step template, got {}",
-                refused.body
-            );
+            assert_workspace_not_found(&label, &team_id, &refused);
 
-            // The same request from a member account of the same organization: the model
-            // exempts it from that step, so it is the registry that decides.
+            // The same request from a member account of the same organization: the
+            // workspace still exists for nobody, so the role changes nothing.
             organization_managed_by(&emulator, &label, &master).await;
-            assert_member_conflict(&label, &team_id, &register(&emulator, &team_id).await);
-
-            // Handed back: the console step is the caller's own again.
-            organization_managed_by(&emulator, &label, caller).await;
-            let refused = register(&emulator, &team_id).await;
-            assert_eq!(
-                refused.status, 404,
-                "case {label:?}: the management account must be asked for the console step \
-                 again once it manages the organization, got {} / {}",
-                refused.status, refused.body
+            assert_workspace_not_found(
+                &format!("{label}, as a member account"),
+                &team_id,
+                &register(&emulator, &team_id).await,
             );
 
-            // Nothing any of those calls did registered a workspace.
+            // Nothing any of those refusals registered a workspace.
             let listed = reported_team_ids(&reported(&list_workspaces(&emulator, None).await));
             assert!(
                 listed.is_empty(),
                 "case {label:?}: no refused registration may register a workspace, the \
                  listing reported {listed:?}"
+            );
+
+            // Now the workspace EXISTS: the organization's console authorizations hold it.
+            // The member account is refused with the documented registry conflict, and the
+            // management account registers it — the same request, answered by the role.
+            emulator.authorize_workspace_in_console(&team_id);
+            assert_member_conflict(&label, &team_id, &register(&emulator, &team_id).await);
+            organization_managed_by(&emulator, &label, caller).await;
+            let served = register(&emulator, &team_id).await;
+            assert_eq!(
+                served.status, 200,
+                "case {label:?}: the management account must register an authorized \
+                 workspace, got {} / {}",
+                served.status, served.body
+            );
+
+            // And once it is registered, the member account's own call is served too.
+            organization_managed_by(&emulator, &label, &master).await;
+            let served = register(&emulator, &team_id).await;
+            assert_eq!(
+                served.status, 200,
+                "case {label:?}: a member account's call for a registered workspace must \
+                 be served, got {} / {}",
+                served.status, served.body
+            );
+            assert_eq!(
+                served.string("accountType").as_deref(),
+                Some(ACCOUNT_TYPE_MEMBER),
+                "case {label:?}: expected accountType {ACCOUNT_TYPE_MEMBER:?}, got {}",
+                served.body
             );
         }
     }

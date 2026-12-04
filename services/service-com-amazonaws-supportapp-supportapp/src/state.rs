@@ -480,15 +480,15 @@ impl ComAmazonawsSupportappSupportappState {
     /// doesn't exist, such as an account alias, Slack channel configuration, or Slack
     /// workspace configuration".
     ///
-    /// That console step is the step the model places on the account that registers a
-    /// workspace for its organization, so this is the precondition of a caller the model
-    /// asks to take it, settled — like every other lookup of the resource a request
-    /// IDENTIFIES — before any further precondition on the CALLING ACCOUNT. It is NOT
-    /// the precondition of a member account: "Member accounts don't need to authorize the
-    /// Slack workspace manually through the Amazon Web Services Support Center", so a
-    /// member account's call is decided by whether the management account has registered
-    /// the workspace for the organization ([`Self::workspace_is_registered`]) and this is
-    /// not consulted for it.
+    /// That console step is what makes a workspace EXIST for this API, so this is the
+    /// precondition of EVERY caller, settled — like every other lookup of the resource a
+    /// request IDENTIFIES — before any further precondition on the CALLING ACCOUNT. The
+    /// documented exemption "Member accounts don't need to authorize the Slack workspace
+    /// manually through the Amazon Web Services Support Center" is satisfied by these
+    /// authorizations being the organization's rather than each account's — a member account
+    /// takes no console step of its own — while what its call then turns on is whether the
+    /// management account has registered the workspace for the organization
+    /// ([`Self::workspace_is_registered`]).
     pub fn unauthorized_workspace_not_found(&self, team_id: &str) -> Option<String> {
         (!self.console_authorized_slack_workspaces.contains(team_id))
             .then(|| slack_workspace_not_authorized_message(team_id))

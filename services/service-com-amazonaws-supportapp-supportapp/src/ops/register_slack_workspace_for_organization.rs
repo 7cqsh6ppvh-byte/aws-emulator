@@ -283,32 +283,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The workspace the request IDENTIFIES is looked up before any further
         // precondition on the calling account, exactly as the operations that act on a
-        // stored Slack channel configuration do — but only for a caller the model asks to
-        // take the console step: a Slack workspace exists for this API once the Support
-        // Center console's interactive flow has authorized it, and the account that
-        // authorizes a workspace FOR THE ORGANIZATION is the one that takes that step, so
-        // for it a `teamId` no console authorization recorded names nothing this call can
-        // act on and is the modelled `ResourceNotFoundException`. A member account is
-        // exempt — "Member accounts don't need to authorize the Slack workspace manually
-        // through the Amazon Web Services Support Center" — so its call is decided by the
-        // management account's registration instead (the registry read below), never by a
-        // console authorization it is not asked to hold. The guard is dropped before
-        // anything else is read.
-        if account_type != Some(crate::state::ACCOUNT_TYPE_MEMBER) {
-            let not_found = {
-                let store = state.lock();
-                store.unauthorized_workspace_not_found(&input.team_id)
-            };
-            if let Some(message) = not_found {
-                return Err(
-                    RegisterSlackWorkspaceForOrganizationErrorModeled::ResourceNotFoundException(
-                        ResourceNotFoundException {
-                            message: Some(message),
-                        },
-                    )
-                    .into(),
-                );
-            }
+        // stored Slack channel configuration do, and for EVERY caller: a Slack workspace
+        // exists for this API once the Support Center console's interactive flow has
+        // authorized it, so a `teamId` no console authorization recorded names nothing this
+        // call can act on, whatever role the organization gives the caller, and is the
+        // modelled `ResourceNotFoundException`. "Member accounts don't need to authorize
+        // the Slack workspace manually through the Amazon Web Services Support Center" is
+        // satisfied by the authorizations being the ORGANIZATION's rather than each
+        // account's — a member account takes no console step of its own — and not by the
+        // existence of the workspace going unchecked for it: the conflict below is what a
+        // member account's call earns for a workspace that DOES exist and that the
+        // management account has not registered yet. The guard is dropped before anything
+        // else is read.
+        let not_found = {
+            let store = state.lock();
+            store.unauthorized_workspace_not_found(&input.team_id)
+        };
+        if let Some(message) = not_found {
+            return Err(
+                RegisterSlackWorkspaceForOrganizationErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
         }
 
         // An account in no organization is the first condition this operation's

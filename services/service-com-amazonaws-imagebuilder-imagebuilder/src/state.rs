@@ -4707,10 +4707,10 @@ pub const FILTERS_MEMBER: &str = "filters";
 /// The sentence every missing-resource report of this service carries except where
 /// [`resource_arn_not_found_message`] states otherwise: the components, recipes, pipelines,
 /// images and workflows are reported this way on every route that looks one up — a read, a
-/// delete, an update, a tagging write or a reference a create resolves — and so is a
-/// configuration a request only REFERENCED or mutated: its delete, its update and a tagging
-/// write naming it. A CONFIGURATION's own READ is where
-/// [`resource_arn_not_found_message`] states otherwise.
+/// delete, an update, a tagging write or a reference a create resolves — and so is either
+/// configuration a request only REFERENCED or mutated, and a DISTRIBUTION configuration's
+/// own read. The INFRASTRUCTURE configuration's routes addressed by that ARN alone are
+/// where [`resource_arn_not_found_message`] states otherwise.
 #[must_use]
 pub fn required_resource_not_found_message(arn: &str) -> String {
     missing_resource_message(&arn_resource_type(arn), arn)
@@ -4730,15 +4730,15 @@ pub fn missing_resource_message(resource_type: &str, identifier: &str) -> String
 
 /// Why a call addressing a CONFIGURATION this Region holds nothing under reports it missing.
 ///
-/// The sentence a configuration's own READ carries — `GetDistributionConfiguration` and
-/// `GetInfrastructureConfiguration`, the routes whose whole subject is that ARN — plus
+/// The sentence the INFRASTRUCTURE configuration's own routes carry — the ones whose whole
+/// subject is that ARN, `GetInfrastructureConfiguration` and
 /// `DeleteInfrastructureConfiguration`: it quotes the ARN the request carried and names no
 /// kind. Every other report of this service — the components, recipes, pipelines, images and
-/// workflows, a configuration a request only referenced or mutated, and a tagging write on
-/// either configuration — names the kind its ARN identifies, through
-/// [`required_resource_not_found_message`]. Which sentence a refusal carries therefore
-/// follows the ROUTE that looked the resource up rather than the resource kind alone; see
-/// the note there.
+/// workflows, a configuration a request only referenced or mutated, a tagging write on
+/// either configuration, and a DISTRIBUTION configuration's own read — names the kind its
+/// ARN identifies, through [`required_resource_not_found_message`]. Which sentence a refusal
+/// carries therefore follows the ROUTE that looked the resource up rather than the resource
+/// kind alone; see the note there.
 #[must_use]
 pub fn resource_arn_not_found_message(arn: &str) -> String {
     format!("The resource ARN '{arn}' was not found.")
