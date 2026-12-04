@@ -1526,6 +1526,17 @@ pub struct ManagementEventLog {
     /// decision, because the service that records a call cannot read CloudTrail's store and
     /// the fan-out is decided on the recording path.
     delivering_trails: Vec<DeliveringTrail>,
+    /// WHEN the projection in force was read out of CloudTrail's own store
+    /// ([`Self::trails_delivering`]): the ordinal that store hands each reading, which is
+    /// what orders two readings of it.
+    ///
+    /// Carried because a projection is read under CloudTrail's lock and written under this
+    /// one, so two calls that each change which trails are logging can reach this store in
+    /// the opposite order to the one they read that store in — and a reading taken BEFORE
+    /// the newest change must not land on top of one taken after it, or a trail that is
+    /// logging stops being delivered to until the next trail call happens to rebuild the
+    /// projection. `0` is the projection no reading has replaced yet.
+    delivering_trails_read_at: u64,
 }
 
 /// Which class of management events a trail logs, as `EventSelector$ReadWriteType` states
@@ -1855,15 +1866,30 @@ impl ManagementEventLog {
             .collect()
     }
 
-    /// Replace the account's logging trails with `trails` — CloudTrail's own write, made
-    /// whenever a trail of the account is created, reconfigured, started, stopped or
-    /// deleted, so the projection is never stale between two of those.
+    /// Replace the account's logging trails with `trails`, as read out of CloudTrail's own
+    /// store at `read_at` — CloudTrail's own write, made whenever a trail of the account is
+    /// created, reconfigured, started, stopped or deleted, so the projection is never stale
+    /// between two of those.
     ///
     /// The whole set is replaced rather than one entry amended: CloudTrail recomputes it
     /// from its own store, which is the only account of what is logging, so there is no
     /// state here to fall out of step with it.
-    pub fn trails_delivering(&mut self, trails: Vec<DeliveringTrail>) {
+    ///
+    /// `read_at` is the ordinal CloudTrail's store handed that reading, and it is what makes
+    /// the replacement ORDERED: the reading is taken under CloudTrail's lock and applied
+    /// under this one, so two calls that each changed which trails are logging can arrive
+    /// here in the opposite order to the one they read in. An OLDER reading is therefore
+    /// dropped rather than applied — it describes trails as they were before a change this
+    /// store has already seen, and applying it would leave a trail that is logging out of the
+    /// projection, with nothing to put it back until some later trail call rebuilt it.
+    /// Answers whether the projection was replaced.
+    pub fn trails_delivering(&mut self, read_at: u64, trails: Vec<DeliveringTrail>) -> bool {
+        if read_at < self.delivering_trails_read_at {
+            return false;
+        }
+        self.delivering_trails_read_at = read_at;
         self.delivering_trails = trails;
+        true
     }
 
     /// The account's logging trails, as the last [`trails_delivering`](Self::trails_delivering)
@@ -2022,7 +2048,7 @@ mod tests {
         // legs and now only travels in the record.
         for (case, read_only) in [("a mutating call", false), ("a reporting call", true)] {
             let mut log = ManagementEventLog::default();
-            log.trails_delivering(vec![logging_trail()]);
+            log.trails_delivering(1, vec![logging_trail()]);
             let mut served = call("DescribeTrails");
             served.read_only = read_only;
             let delivered = log
@@ -2048,6 +2074,69 @@ mod tests {
                 1,
                 "case {case:?}: expected the call recorded in event history either way, got {}",
                 log.len()
+            );
+        }
+    }
+
+    /// RULE: a projection reading applies only if it is not OLDER than the one in force, so
+    /// a reading taken before the newest change to the account's trails can never replace one
+    /// taken after it.
+    ///
+    /// The rows differ along the order the readings arrive in and along what each one saw: a
+    /// newer reading, an older one, and a re-reading of the same ordinal (the reading a
+    /// retried publication repeats).
+    #[test]
+    fn an_older_projection_reading_never_replaces_a_newer_one() {
+        type Reading = (&'static str, u64, Vec<DeliveringTrail>, bool, usize);
+        let rows: Vec<Reading> = vec![
+            (
+                "the first reading, which nothing has replaced",
+                1,
+                vec![logging_trail()],
+                true,
+                1,
+            ),
+            (
+                "a reading taken AFTER it, seeing the trail stopped",
+                2,
+                Vec::new(),
+                true,
+                0,
+            ),
+            (
+                "a reading taken BEFORE that one, still seeing the trail logging",
+                1,
+                vec![logging_trail()],
+                false,
+                0,
+            ),
+            (
+                "a reading of the ordinal in force, which states the same instant",
+                2,
+                vec![logging_trail()],
+                true,
+                1,
+            ),
+            (
+                "the next reading after it",
+                3,
+                vec![logging_trail(), logging_trail()],
+                true,
+                2,
+            ),
+        ];
+        let mut log = ManagementEventLog::default();
+        for (case, read_at, trails, expected_applied, expected_delivering) in rows {
+            let applied = log.trails_delivering(read_at, trails);
+            assert_eq!(
+                applied, expected_applied,
+                "case {case:?}: expected applied == {expected_applied}, got {applied}"
+            );
+            let delivering = log.delivering_trails().len();
+            assert_eq!(
+                delivering, expected_delivering,
+                "case {case:?}: expected {expected_delivering} delivering trail(s), got \
+                 {delivering}"
             );
         }
     }

@@ -297,6 +297,19 @@ impl<Eng: Send + Sync + 'static> AuditedService for BucketManagementEvents<Eng> 
         crate::state::request_region(ctx.parts())
     }
 
+    fn served_region(
+        &self,
+        operation: &str,
+        request_parameters: &::serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> String {
+        // A call on a bucket is served by the Region that bucket is in, whichever endpoint
+        // the client signed it for — the one reading both legs of this service's auditing
+        // take ([`super::data_events::served_region`]).
+        let _ = operation;
+        super::data_events::served_region(&*self.engine, request_parameters, ctx)
+    }
+
     fn account_id(&self) -> String {
         ::engine::emulator_account_id().to_string()
     }

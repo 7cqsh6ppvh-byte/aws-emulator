@@ -449,6 +449,43 @@ pub(super) fn this_services_record(mut call: ServedApiCall) -> ServedApiCall {
     call
 }
 
+/// The Region a call on a bucket was SERVED in: the Region the addressed bucket is in.
+///
+/// Amazon S3's namespace is global and its buckets are not: a bucket "resides" in one Region,
+/// every request on it is served by that Region (a request that reaches another one is answered
+/// with a redirect to it), and a request addressed to the global endpoint "goes to" the Region
+/// the bucket is in ([`crate::state::refusals::addressed_global_endpoint`] states that
+/// documentation for `CreateBucket`). So the Region a record of such a call carries — and the
+/// Region of the account's trails that log it — is the BUCKET's, whichever endpoint the client
+/// signed its call for. A client configured for one Region that reads an object in another
+/// therefore leaves its record where that object's own Region's trails deliver it, rather than
+/// where neither Region's trails look.
+///
+/// `None` of that applies to a call that addresses no bucket (a listing of the account's
+/// buckets) or a bucket this emulator does not hold: the Region such a call was served in is
+/// the one the request itself names ([`crate::state::request_region`]), which is also the
+/// fallback for an engine carrying no object store.
+pub(super) fn served_region<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    request_parameters: &::serde_json::Value,
+    ctx: &OperationContext<'_>,
+) -> String {
+    let requested = crate::state::request_region(ctx.parts());
+    let Some(addressed) = addressed_bucket(request_parameters) else {
+        return requested;
+    };
+    let Some(state) = crate::state::service_state(engine) else {
+        return requested;
+    };
+    // The store's guard is taken and released inside this block: the record is built with no
+    // other store locked, exactly as every other reading on this path is.
+    let held = state.lock();
+    held.bucket(addressed)
+        .map(|bucket| bucket.region.clone())
+        .filter(|region| !region.is_empty())
+        .unwrap_or(requested)
+}
+
 /// What this service contributes to the record of one of its data events, and to the delivery
 /// of it: the log files the account's trails deliver it as.
 ///
@@ -494,6 +531,18 @@ impl<Eng: Send + Sync + 'static> AuditedService for ObjectDataEvents<Eng> {
         // The Region the call was served in, read off the request the way every other seam of
         // this service reads it ([`crate::state::request_region`]).
         crate::state::request_region(ctx.parts())
+    }
+
+    fn served_region(
+        &self,
+        operation: &str,
+        request_parameters: &::serde_json::Value,
+        ctx: &OperationContext<'_>,
+    ) -> String {
+        // A call on an object is served by the Region its BUCKET is in, which is the Region
+        // its record carries and the Region whose trails deliver it ([`served_region`]).
+        let _ = operation;
+        served_region(&*self.engine, request_parameters, ctx)
     }
 
     fn account_id(&self) -> String {

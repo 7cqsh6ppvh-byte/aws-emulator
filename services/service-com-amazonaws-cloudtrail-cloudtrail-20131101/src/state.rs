@@ -2191,6 +2191,18 @@ pub struct ComAmazonawsCloudtrailCloudtrail20131101State {
     /// Region would inherit a policy nobody attached to it. `DeleteDashboard` does;
     /// `DeleteEventDataStore` and `DeleteChannel` own that for their registries.
     pub resource_policies: BTreeMap<String, String>,
+    /// How many times the LOGGING trails of this account have been read out of this store
+    /// for the delivery projection ([`publish_logging_trails`]).
+    ///
+    /// Counted here, under this store's own guard, because it is what ORDERS two such
+    /// readings: each one is taken here and applied to the shared log afterwards, so two
+    /// calls that each change which trails are logging can reach that log in the opposite
+    /// order to the one they read this store in. The ordinal travels with the reading, and
+    /// the log keeps the newest it has seen
+    /// ([`service_common::management_events::ManagementEventLog::trails_delivering`]), so an
+    /// older reading can never land on top of a newer one and leave a logging trail out of
+    /// the projection.
+    pub logging_trails_read: u64,
 }
 
 /// What a reporting operation found for the identifier it was given: the registry
@@ -4135,18 +4147,25 @@ pub fn publish_logging_trails<Eng: Send + Sync + 'static>(engine: &Eng) {
         return;
     };
     // The guard is taken and dropped inside this statement: the projection is built here so
-    // no other store's lock is held while this one is.
-    let logging: Vec<DeliveringTrail> = state
-        .lock()
-        .trails
-        .values()
-        .filter(|trail| trail.status.is_logging)
-        .map(delivering_trail)
-        .collect();
+    // no other store's lock is held while this one is. The reading's own ordinal is counted
+    // under the same guard, so two readings are ordered by WHEN they read this store rather
+    // than by which of them reaches the log first.
+    let (read_at, logging) = {
+        let mut store = state.lock();
+        store.logging_trails_read += 1;
+        let read_at = store.logging_trails_read;
+        let logging: Vec<DeliveringTrail> = store
+            .trails
+            .values()
+            .filter(|trail| trail.status.is_logging)
+            .map(delivering_trail)
+            .collect();
+        (read_at, logging)
+    };
     let Some(log) = management_event_log(engine) else {
         return;
     };
-    log.lock().trails_delivering(logging);
+    log.lock().trails_delivering(read_at, logging);
 }
 
 /// Refresh the logging-trail projection ([`publish_logging_trails`]) when the call that may

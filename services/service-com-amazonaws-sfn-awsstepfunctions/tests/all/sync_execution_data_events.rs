@@ -222,11 +222,16 @@ impl Emulator {
     /// Replace the account's logging trails with `trails`, the way CloudTrail recomputes the
     /// projection whenever a trail of the account is created, reconfigured, started or
     /// stopped.
+    ///
+    /// Each replacement states WHEN it read those trails, as CloudTrail's own store counts
+    /// its readings, so the newest reading is the one in force.
     fn trails_delivering(&self, trails: Vec<DeliveringTrail>) {
+        static READINGS: ::std::sync::atomic::AtomicU64 = ::std::sync::atomic::AtomicU64::new(0);
+        let read_at = READINGS.fetch_add(1, ::std::sync::atomic::Ordering::Relaxed) + 1;
         let log = management_event_log(&*self.engine)
             .expect("this engine carries the shared management-event log");
         let mut projection = log.lock();
-        projection.trails_delivering(trails);
+        projection.trails_delivering(read_at, trails);
     }
 
     /// Every record in the shared management-event log, oldest first, as the CloudTrail event
