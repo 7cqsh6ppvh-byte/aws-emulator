@@ -2214,12 +2214,20 @@ impl StoredEnvironment {
     /// entitlements that are associated with the same vCenter"
     /// (`DeleteEnvironmentConnector` doc).
     ///
-    /// The vCenter is the APPLIANCE the connector targets, not the connector record, so
-    /// every connector of this environment reaching the same `applianceFqdn` counts —
-    /// an entitlement created through a connector that was replaced by a new one for
-    /// the same appliance is associated with that same vCenter. Which appliance an
-    /// `applianceFqdn` names is [`same_dns_name`], case-insensitive because a DNS
-    /// name is.
+    /// A vCenter is reached only through a connector OF that appliance type
+    /// ([`CONNECTOR_TYPE_VCENTER`]) — "`VCENTER`: Connector to a vCenter Server
+    /// appliance" — so a connector of any other type is associated with no vCenter at
+    /// all and no entitlement can be in the way of its deletion: an entitlement exists
+    /// only through a vCenter connector (`CreateEntitlement` refuses every other type),
+    /// which is why the type of the addressed connector, and of the connectors it is
+    /// compared against, decides this count before the appliance name does.
+    ///
+    /// Within that type the vCenter is the APPLIANCE the connector targets, not the
+    /// connector record, so every vCenter connector of this environment reaching the
+    /// same `applianceFqdn` counts — an entitlement created through a connector that was
+    /// replaced by a new one for the same appliance is associated with that same
+    /// vCenter. Which appliance an `applianceFqdn` names is [`same_dns_name`],
+    /// case-insensitive because a DNS name is.
     ///
     /// Zero for an id this environment holds no connector for: there is no vCenter to
     /// compare against, and the caller is told about the connector instead.
@@ -2227,10 +2235,16 @@ impl StoredEnvironment {
         let Some(connector) = self.connectors.get(connector_id) else {
             return 0;
         };
+        if connector.connector_type != CONNECTOR_TYPE_VCENTER {
+            return 0;
+        }
         let same_vcenter: BTreeSet<&str> = self
             .connectors
             .values()
-            .filter(|other| same_dns_name(&other.appliance_fqdn, &connector.appliance_fqdn))
+            .filter(|other| {
+                other.connector_type == CONNECTOR_TYPE_VCENTER
+                    && same_dns_name(&other.appliance_fqdn, &connector.appliance_fqdn)
+            })
             .map(|other| other.connector_id.as_str())
             .collect();
         self.live_entitlements()

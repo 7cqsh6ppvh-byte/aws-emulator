@@ -83,7 +83,7 @@ fn delete_request(environment_id: &str, connector_id: &str) -> Value {
 }
 
 /// Create one connector in `environment_id` and return the record the create reported.
-async fn create_connector(
+pub(crate) async fn create_connector(
     router: &Emulator,
     case: &str,
     environment_id: &str,
@@ -134,7 +134,7 @@ async fn listed_connectors(router: &Emulator, case: &str, environment_id: &str) 
 }
 
 /// The record `ListEnvironmentConnectors` reports for one connector of one environment.
-async fn stored_connector(
+pub(crate) async fn stored_connector(
     router: &Emulator,
     case: &str,
     environment_id: &str,
@@ -193,7 +193,7 @@ fn seconds(case: &str, reported: &Value, member: &str) -> f64 {
 }
 
 /// Create `vm_ids` entitlements through one vCenter connector.
-async fn create_entitlements(
+pub(crate) async fn create_entitlements(
     router: &Emulator,
     case: &str,
     environment_id: &str,

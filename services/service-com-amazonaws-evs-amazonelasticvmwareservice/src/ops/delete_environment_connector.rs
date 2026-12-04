@@ -28,7 +28,10 @@
 //! License entitlements is refused with the operation's modelled `ValidationException`
 //! — the only client-input error it declares for a precondition no single member
 //! carries — and NOTHING about it changes
-//! ([`crate::state::StoredEnvironment::entitlements_sharing_vcenter`]).
+//! ([`crate::state::StoredEnvironment::entitlements_sharing_vcenter`]). The precondition
+//! is about a vCenter, so it only ever stands in the way of a connector that targets one
+//! — a connector of another appliance type is associated with no vCenter, however its
+//! `applianceFqdn` reads.
 //!
 //! The operation is `@idempotent`
 //! (`smithy_query(query="operation",operation="DeleteEnvironmentConnector")`): a
@@ -244,7 +247,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Before deleting a connector, you must remove all entitlements that are
         // associated with the same vCenter": the entitlements in the way, counted before
         // the connector record is borrowed mutably below. Zero for an id this
-        // environment holds no connector for, which the lookup after it reports.
+        // environment holds no connector for, which the lookup after it reports, and zero
+        // for a connector that targets no vCenter at all.
         let blocking_entitlements = environment.entitlements_sharing_vcenter(&input.connector_id);
 
         // A connector record this environment never held is the missing resource,
