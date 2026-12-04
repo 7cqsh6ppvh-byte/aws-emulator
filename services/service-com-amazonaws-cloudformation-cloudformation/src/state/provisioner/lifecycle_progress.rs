@@ -1072,6 +1072,18 @@ impl Provisioner {
             // once that service no longer holds it
             // ([`compute_and_developer_tools::eks_cluster_removal`]).
             Self::EksCluster => eks_cluster_removal(ctx, region, physical_resource_id).await,
+            // The association's delete is the same `PutClusterCapacityProviders` its create is,
+            // with nothing associated, so it leaves the cluster's attachments
+            // `UPDATE_IN_PROGRESS` — "the available capacity providers for the cluster are
+            // updating" — exactly as the create does, and Amazon ECS takes no further mutation
+            // of that cluster while it is in that state. So the resource is still being removed
+            // until that service reports the update finished
+            // ([`ecs_cluster_capacity_providers::cluster_capacity_providers_removal`]), which is
+            // what keeps the teardown from deleting the CLUSTER the association configures while
+            // the disassociation is still being applied.
+            Self::EcsClusterCapacityProviderAssociations => {
+                cluster_capacity_providers_removal(ctx, region, physical_resource_id).await
+            }
             _ => Ok(Removal::Gone),
         }
     }

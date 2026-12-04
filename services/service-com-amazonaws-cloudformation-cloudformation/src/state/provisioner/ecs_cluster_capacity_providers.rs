@@ -212,6 +212,38 @@ pub(super) async fn cluster_capacity_providers_readiness(
     }
 }
 
+/// Whether Amazon ECS has finished APPLYING the disassociation the resource's delete asked for.
+///
+/// The delete is the same `PutClusterCapacityProviders` the create is
+/// ([`disassociate_cluster_capacity_providers`]), with nothing associated, so it leaves the
+/// cluster's attachments in the very state the create leaves them in:
+/// `Cluster$attachmentsStatus` is [`ATTACHMENTS_UPDATE_IN_PROGRESS`] while "the available
+/// capacity providers for the cluster are updating", and that service brings the cluster out of
+/// it on its own clock. Until it does, the cluster takes no further mutation of its own —
+/// "cluster attachments must be in UPDATE_COMPLETE or UPDATE_FAILED state before they can be
+/// updated" — so the resource is still being removed, and the removal this reports is what keeps
+/// the teardown from deleting the CLUSTER the association configures while that update is in
+/// flight.
+///
+/// [`ATTACHMENTS_UPDATE_FAILED`] is an update nothing will finish, a cluster reporting any other
+/// status has the disassociation applied, and a cluster that read no longer holds has nothing
+/// left to disassociate — each of them the resource being gone.
+pub(super) async fn cluster_capacity_providers_removal(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    region: &str,
+    physical_resource_id: &str,
+) -> Result<Removal, Refusal> {
+    let Some(cluster) = described_cluster(ctx, region, physical_resource_id).await? else {
+        return Ok(Removal::Gone);
+    };
+    match reported_text(&cluster, ATTACHMENTS_STATUS_MEMBER).as_deref() {
+        Some(ATTACHMENTS_UPDATE_IN_PROGRESS) => {
+            Ok(Removal::Pending(ATTACHMENTS_UPDATE_IN_PROGRESS.to_string()))
+        }
+        _ => Ok(Removal::Gone),
+    }
+}
+
 /// The association's configuration as Amazon ECS reports it, for drift detection: the cluster it
 /// is the configuration OF, projected onto the property name the type declares it under.
 ///
