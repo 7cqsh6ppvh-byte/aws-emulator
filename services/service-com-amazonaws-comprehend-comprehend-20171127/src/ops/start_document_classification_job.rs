@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartDocumentClassificationJob
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartDocumentClassificationJob`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartDocumentClassificationJob::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! IMPLEMENTED. Resolves the custom classification model the submission names, mints
+//! the job's id and ARN, persists the whole submitted record in [`crate::state`],
+//! RUNS that model over the input documents and answers `SUBMITTED`. A
+//! `ClientRequestToken` re-presented with the same request resolves to the job it
+//! already created instead of creating a second one. A submission that names no
+//! model, or one the service does not hold, mints no job: see the refusals in
+//! [`StartDocumentClassificationJob::handle`].
 //!
 //! ## Shape of an operation
 //!
@@ -133,6 +132,96 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use std::time::{Duration, SystemTime};
+
+use crate::state::{
+    run_analysis_job, AnalysisJob, Document, JobFamily, JobOutcome, JobSubmission, ModelSelection,
+    RunOutcomeRecorder, SubmissionKey, TrainedClassifier, TrainingBudget, MULTI_LABEL_MODE,
+    PROCESSING_SPAN, QUEUE_SPAN, RESOURCE_NOT_FOUND_MESSAGE,
+};
+
+/// The family every job this operation creates belongs to.
+const FAMILY: JobFamily = JobFamily::DocumentClassification;
+
+/// The sentence the `InvalidRequestException` carries when a submission names no
+/// model to classify its documents with.
+///
+/// The service's own fixed text for a classifier reference it cannot use: it states
+/// the class of fault and echoes nothing the caller sent, so it is written out in
+/// full rather than built from the request.
+const NO_CLASSIFIER_NAMED_MESSAGE: &str =
+    "CLASSIFIER_ARN_INVALID_MESSAGE: The provided classifier ARN is invalid.";
+
+/// The number of (label, token) passes one classification run performs at most.
+///
+/// The EMULATOR's bound on the WORK one job does, not on any one factor of it:
+/// classifying one document charges one operation per token occurrence per label of
+/// the model, so the budget bounds the product of documents, labels and tokens
+/// however an input distributes them. A run that exhausts it ends in the modelled
+/// `FAILED` state naming the bound rather than occupying a core for as long as its
+/// input asks. It matches the budget a classifier's own training spends
+/// ([`crate::state::MAX_CLASSIFIER_FIT_OPERATIONS`]), so a model this emulator could
+/// fit is a model it can classify with.
+const MAX_CLASSIFICATION_OPERATIONS: u64 = 20_000_000;
+
+/// How long one job's classification pass may spend, enforced INSIDE the pass
+/// through [`TrainingBudget`] so it bounds the work rather than only the caller's
+/// wait. Chosen so every input within the run's own document and byte bounds
+/// finishes well inside it.
+const CLASSIFICATION_TIME_BUDGET: Duration = Duration::from_secs(10);
+
+/// What the two bounds above are spent on, named in the reason a pass that stopped
+/// gives.
+const CLASSIFICATION_WORK: &str = "classifying the documents of one job";
+
+/// The output line for one classified document: the file it came from, its line for a
+/// `ONE_DOC_PER_LINE` input, and what the job's own model made of it.
+///
+/// Scored by [`TrainedClassifier::score`], the ONE place a fitted model decides a
+/// document, so a document this job classifies gets the labels that model gives it.
+/// A `MULTI_LABEL` model decides each label on its own, so the entry reports the
+/// labels it GAVE the document under `Labels` ("individual labels represent
+/// different categories that are related in some manner and are not mutually
+/// exclusive"); a `MULTI_CLASS` model compares its classes against one another, so
+/// the entry reports every class with the confidence that comparison gave it under
+/// `Classes` ("individual classes are mutually exclusive"). Each entry carries the
+/// modelled `DocumentClass`/`DocumentLabel` members `Name` and `Score`, named one by
+/// one so the archive's shape is this file's own statement.
+///
+/// `stopped` takes the reason the pass could not finish, from the first document it
+/// could not classify: such an entry names the document and claims no classification,
+/// and the run reports the modelled `FAILED` state rather than an archive of results
+/// nothing produced.
+fn output_entry(
+    document: &Document<'_>,
+    model: &TrainedClassifier,
+    budget: &mut TrainingBudget,
+    stopped: &mut Option<String>,
+) -> ::serde_json::Value {
+    let mut entry = ::serde_json::json!({ "File": document.file });
+    if let Some(line) = document.line {
+        entry["Line"] = ::serde_json::json!(line);
+    }
+    if stopped.is_some() {
+        return entry;
+    }
+    let multi_label = model.mode == MULTI_LABEL_MODE;
+    let scored = match model.score(document.text, budget) {
+        Ok(scored) => scored,
+        Err(reason) => {
+            *stopped = Some(reason);
+            return entry;
+        }
+    };
+    let reported: Vec<::serde_json::Value> = scored
+        .iter()
+        .filter(|label| !multi_label || label.given)
+        .map(|label| ::serde_json::json!({ "Name": label.name, "Score": label.score }))
+        .collect();
+    entry[if multi_label { "Labels" } else { "Classes" }] = ::serde_json::Value::Array(reported);
+    entry
+}
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -208,18 +297,309 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartDocumentClassificationJob` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartDocumentClassificationJobErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartDocumentClassificationJobErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some(
+                        "The service store is unavailable. Retry your request.".to_string(),
+                    ),
+                },
+            )
+        })?;
+
+        // The tag bound every Comprehend resource shares, stated once in
+        // `crate::state`; only the exception wrapper is this operation's own.
+        let tags = input.tags.unwrap_or_default();
+        if let Some(message) = crate::state::too_many_tags_message(&tags) {
+            return Err(
+                StartDocumentClassificationJobErrorModeled::TooManyTagsException(
+                    TooManyTagsException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The input configurations no analysis job accepts, read once for every
+        // family in `crate::state`: a submission naming one mints no job, so the
+        // refusal is answered before anything is persisted.
+        if let Some(message) = crate::state::input_data_config_refusal(&input.input_data_config) {
+            return Err(
+                StartDocumentClassificationJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(message),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A submission may name the model to classify with through the flywheel that
+        // holds it — "the flywheel associated with the model to use". No operation in
+        // this crate persists a flywheel yet (`CreateFlywheel` is still a scaffold),
+        // so every flywheel ARN a caller can name here names a resource that does not
+        // exist. That is the modelled 404, not a 501: the operation is implemented,
+        // the resource is absent.
+        if input.flywheel_arn.is_some() {
+            return Err(
+                StartDocumentClassificationJobErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // A document classification job is performed BY a custom classification model
+        // — this operation "starts an asynchronous document classification job using a
+        // custom classification model", and the service has no pre-trained classifier
+        // to fall back on — so a submission that names neither a classifier nor a
+        // flywheel names nothing that could classify its documents, and mints no job.
+        let Some(classifier_arn) = input.document_classifier_arn.clone() else {
+            return Err(
+                StartDocumentClassificationJobErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: Some(NO_CLASSIFIER_NAMED_MESSAGE.to_string()),
+                        reason: None,
+                        detail: None,
+                    },
+                )
+                .into(),
+            );
+        };
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = SystemTime::now();
+        // The model that will classify this job's documents, resolved BEFORE anything
+        // is persisted: the classifier has to be one this account holds, and it has to
+        // carry a fitted model, because a job is only accepted when there is something
+        // to classify its documents with.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartDocumentClassificationJob"))
+        // The guard is scoped so the store lock is released before this handler awaits
+        // the job's own object-storage work below; the store's clock-owed changes are
+        // materialised first, so the status read here is the status the classifier
+        // already had at `now`.
+        let model = {
+            let mut store = state.lock();
+            store.settle_document_classifiers(now);
+            let Some(classifier) = store.document_classifiers.get(&classifier_arn) else {
+                return Err(
+                    StartDocumentClassificationJobErrorModeled::ResourceNotFoundException(
+                        ResourceNotFoundException {
+                            // The same fixed sentence every operation of this service
+                            // answers an ARN that names no resource it holds with
+                            // (`CreateEndpoint` resolves a classifier the same way):
+                            // it states that the service holds no such resource and
+                            // echoes nothing of the request back.
+                            message: Some(RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                        },
+                    )
+                    .into(),
+                );
+            };
+            // `TRAINED` is "the classifier is trained and ready to use": a classifier
+            // still submitted or training, one whose training ended in error or was
+            // stopped, and one being deleted all have no model to classify with, which
+            // is the "specified resource is not available" this operation models.
+            let available = classifier
+                .model
+                .clone()
+                .filter(|_| classifier.is_trained());
+            match available {
+                Some(model) => model,
+                None => {
+                    return Err(
+                        StartDocumentClassificationJobErrorModeled::ResourceUnavailableException(
+                            ResourceUnavailableException {
+                                message: Some(format!(
+                                    "The model {classifier_arn} is in status {}, so it holds no \
+                                     trained model to classify this job's documents with. Check \
+                                     the resource and try your request again.",
+                                    classifier.status
+                                )),
+                            },
+                        )
+                        .into(),
+                    )
+                }
+            }
+        };
+
+        // The submission's identity, beside its token: what makes a second call a
+        // RETRY of this one rather than a new job (see `state::JobSubmission`). The
+        // model this family lets a submission name is part of it, so the same token
+        // re-sent naming another classifier is a different submission.
+        let request_digest = JobSubmission {
+            family: FAMILY,
+            job_name: input.job_name.as_deref(),
+            input_data_config: &input.input_data_config,
+            output_data_config: &input.output_data_config,
+            // The classification family's input models no `LanguageCode`: a job is
+            // read in the language its classifier was trained for.
+            language_code: None,
+            data_access_role_arn: &input.data_access_role_arn,
+            volume_kms_key_id: input.volume_kms_key_id.as_deref(),
+            vpc_config: input.vpc_config.as_ref(),
+            tags: &tags,
+            // Nor does it model a mode or a redaction configuration.
+            mode: None,
+            redaction_config: None,
+            model: ModelSelection {
+                // The entities family's members: a classification job names no
+                // entity recognizer, and a submission that reaches here named no
+                // flywheel.
+                entity_recognizer_arn: None,
+                flywheel_arn: None,
+                document_classifier_arn: Some(classifier_arn.as_str()),
+            },
+        }
+        .digest();
+
+        // `ClientRequestToken` is `@idempotencyToken`: the same token re-submitted
+        // with the same request names the job it already created, which is what an
+        // SDK retrying a submission needs to make "did my first attempt land?"
+        // answerable. A request that carries none is a fresh submission, as the
+        // member's documentation says, and so is the same token carrying a DIFFERENT
+        // request: the pair identifies the submission, and the model declares no
+        // error for a token reused on another request.
+        let (job_id, job_arn) = {
+            let mut store = state.lock();
+            if let Some(token) = input.client_request_token.as_ref() {
+                let key = SubmissionKey {
+                    family: FAMILY,
+                    client_request_token: token.clone(),
+                    request_digest: request_digest.clone(),
+                };
+                if let Some(existing) = store.replayed_job_id(&key) {
+                    if let Some(job) = store.analysis_jobs.get_mut(&(FAMILY, existing)) {
+                        // Report the status the clock already owed this job, so a
+                        // retried token and a Describe an instant apart cannot
+                        // disagree.
+                        job.settle(now);
+                        return Ok(StartDocumentClassificationJobOutput {
+                            job_id: Some(job.job_id.clone()),
+                            job_arn: Some(job.job_arn.clone()),
+                            job_status: Some(job.job_status.clone()),
+                            document_classifier_arn: job.document_classifier_arn.clone(),
+                        });
+                    }
+                }
+            }
+
+            let (seq, job_id) = store.mint_job_id(now);
+            let job_arn = ::emulator_server::emulator_arn(
+                "comprehend",
+                &region,
+                &format!("{}/{job_id}", FAMILY.arn_resource_type()),
+            );
+            // The record is persisted BEFORE the run starts, so the job exists (and
+            // its token is claimed) from the instant the submission is accepted. Its
+            // terminal outcome is unknown until the run reports, which is exactly what
+            // a job still being processed has.
+            store.insert_analysis_job(
+                FAMILY,
+                AnalysisJob {
+                    seq,
+                    job_id: job_id.clone(),
+                    job_arn: job_arn.clone(),
+                    job_name: input.job_name.clone(),
+                    job_status: "SUBMITTED".to_string(),
+                    message: None,
+                    submit_time: now,
+                    end_time: None,
+                    in_progress_due_at: now + QUEUE_SPAN,
+                    terminal_due_at: now + QUEUE_SPAN + PROCESSING_SPAN,
+                    stopped_due_at: None,
+                    terminal_outcome: None,
+                    input_data_config: input.input_data_config.clone(),
+                    output_data_config: input.output_data_config.clone(),
+                    // The classification family models no `LanguageCode`, so this
+                    // record carries none.
+                    language_code: None,
+                    data_access_role_arn: input.data_access_role_arn.clone(),
+                    volume_kms_key_id: input.volume_kms_key_id.clone(),
+                    vpc_config: input.vpc_config.clone(),
+                    tags,
+                    client_request_token: input.client_request_token.clone(),
+                    // Nor a mode or a redaction configuration.
+                    mode: None,
+                    redaction_config: None,
+                    entity_recognizer_arn: None,
+                    flywheel_arn: None,
+                    // Resolved above: the classifier whose model classifies this
+                    // job's documents, which is what the family's properties report.
+                    document_classifier_arn: Some(classifier_arn.clone()),
+                    request_digest,
+                },
+            );
+            (job_id, job_arn)
+        };
+
+        // From here on the job exists, so whatever the run does — including this
+        // handler never getting to report it — is recorded against the record by the
+        // recorder's `Drop`.
+        let mut recorder = RunOutcomeRecorder::new(state.clone(), FAMILY, job_id.clone());
+        let mut budget = TrainingBudget::for_work(
+            MAX_CLASSIFICATION_OPERATIONS,
+            CLASSIFICATION_TIME_BUDGET,
+            CLASSIFICATION_WORK,
+        );
+        let mut stopped: Option<String> = None;
+        let outcome = run_analysis_job(
+            ctx,
+            &region,
+            FAMILY,
+            &job_id,
+            &input.input_data_config,
+            &input.output_data_config,
+            |document| output_entry(document, &model, &mut budget, &mut stopped),
+        )
+        .await;
+        // A pass that could not classify every document it read reports the reason it
+        // stopped rather than the archive it wrote: no result is reported for work
+        // that did not finish.
+        let outcome = match stopped {
+            Some(reason) => JobOutcome::failed(format!(
+                "Could not classify the documents of the input at {} with the model \
+                 {classifier_arn}: {reason}",
+                input.input_data_config.s3_uri
+            )),
+            None => outcome,
+        };
+        // The outcome is RECORDED, not revealed: the clock owes the terminal status
+        // (and, with it, the archive's location in `OutputDataConfig$S3Uri`) only once
+        // the job's processing span is over, which `AnalysisJob::settle` applies.
+        recorder.report(outcome);
+        drop(recorder);
+
+        let store = state.lock();
+        // The record can only be missing if the store's own bound evicted it while the
+        // run was in flight — a job no later Describe can report, so the submission
+        // cannot be answered as accepted: the store could not keep it.
+        let Some(job) = store.analysis_jobs.get(&(FAMILY, job_id.clone())) else {
+            return Err(
+                StartDocumentClassificationJobErrorModeled::InternalServerException(
+                    InternalServerException {
+                        message: Some(format!(
+                            "The job {job_id} ({job_arn}) could not be retained. Retry your \
+                             request."
+                        )),
+                    },
+                )
+                .into(),
+            );
+        };
+        Ok(StartDocumentClassificationJobOutput {
+            job_id: Some(job.job_id.clone()),
+            job_arn: Some(job.job_arn.clone()),
+            job_status: Some(job.job_status.clone()),
+            // "The ARN of the custom classification model" this job classifies with:
+            // the classifier the submission named, as the record holds it.
+            document_classifier_arn: job.document_classifier_arn.clone(),
+        })
     }
 }

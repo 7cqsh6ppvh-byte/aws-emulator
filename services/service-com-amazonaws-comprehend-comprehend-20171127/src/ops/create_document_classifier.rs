@@ -155,7 +155,8 @@ use crate::state::{
     document_classifier_arn, input_objects_within_bounds, parse_s3_uri, read_input_object,
     s3_client, ClassifierTrainingOutcome, DocumentClassifier, TrainedClassifier, TrainingBudget,
     DEFAULT_CLASSIFIER_DATA_FORMAT, MAX_CLASSIFIER_FIT_OPERATIONS, MAX_CLASSIFIER_LABELS,
-    MAX_TEST_DOCUMENTS, MAX_TOTAL_INPUT_BYTES, MAX_TRAINING_DOCUMENTS, TRAINING_TEST_SPLIT,
+    MAX_TEST_DOCUMENTS, MAX_TOTAL_INPUT_BYTES, MAX_TRAINING_DOCUMENTS, MULTI_LABEL_MODE,
+    TRAINING_TEST_SPLIT,
 };
 
 /// How long a creation waits for its training to fit and measure a model.
@@ -189,9 +190,6 @@ static TRAINING_PERMITS: ::tokio::sync::Semaphore =
 /// `DocumentClassifierInputDataConfig$LabelDelimiter`: "If you do not specify a
 /// delimiter, the default delimiter is the pipe character."
 const DEFAULT_LABEL_DELIMITER: &str = "|";
-
-/// The `DocumentClassifierMode` whose rows carry more than one label.
-const MULTI_LABEL_MODE: &str = "MULTI_LABEL";
 
 /// One labelled training row: the labels it carries, and the document text.
 type LabelledDocument = (Vec<String>, String);

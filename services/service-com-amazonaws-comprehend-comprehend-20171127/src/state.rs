@@ -124,10 +124,11 @@ use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::ops::types::{
-    ClassifierMetadata, DocumentClassifierInputDataConfig, DocumentClassifierOutputDataConfig,
-    DocumentClassifierProperties, DominantLanguageDetectionJobProperties, EndpointProperties,
-    EntitiesDetectionJobProperties, InputDataConfig, KeyPhrasesDetectionJobProperties,
-    OutputDataConfig, PiiEntitiesDetectionJobProperties, PiiOutputDataConfig, RedactionConfig,
+    ClassifierMetadata, DocumentClassificationJobProperties, DocumentClassifierInputDataConfig,
+    DocumentClassifierOutputDataConfig, DocumentClassifierProperties,
+    DominantLanguageDetectionJobProperties, EndpointProperties, EntitiesDetectionJobProperties,
+    InputDataConfig, KeyPhrasesDetectionJobProperties, OutputDataConfig,
+    PiiEntitiesDetectionJobProperties, PiiOutputDataConfig, RedactionConfig,
     SentimentDetectionJobProperties, Tag, TargetedSentimentDetectionJobProperties, VpcConfig,
 };
 
@@ -489,6 +490,8 @@ pub enum JobFamily {
     TargetedSentimentDetection,
     /// `StartEntitiesDetectionJob` and its Describe/List/Stop operations.
     EntitiesDetection,
+    /// `StartDocumentClassificationJob` and its Describe operation.
+    DocumentClassification,
 }
 
 impl JobFamily {
@@ -510,6 +513,9 @@ impl JobFamily {
             // The entities family's `JobArn` documentation states
             // `arn:<partition>:comprehend:<region>:<account-id>:entities-detection-job/<job-id>`.
             Self::EntitiesDetection => "entities-detection-job",
+            // The classification family's `JobArn` documentation states
+            // `arn:<partition>:comprehend:<region>:<account-id>:document-classification-job/<job-id>`.
+            Self::DocumentClassification => "document-classification-job",
         }
     }
 
@@ -533,6 +539,10 @@ impl JobFamily {
             // `<account-id>-NER-<JobId>`, after the named-entity recognition the
             // job performs.
             Self::EntitiesDetection => "NER",
+            // AWS names a document classification job's output directory
+            // `<account-id>-CLN-<JobId>`, after the custom classification the job
+            // performs.
+            Self::DocumentClassification => "CLN",
         }
     }
 }
@@ -627,6 +637,9 @@ pub struct ModelSelection<'a> {
     /// The `FlywheelArn` the submission named — "the flywheel associated with the
     /// model to use".
     pub flywheel_arn: Option<&'a str>,
+    /// The `DocumentClassifierArn` the submission named: "The Amazon Resource Name
+    /// (ARN) of the document classifier to use to process the job."
+    pub document_classifier_arn: Option<&'a str>,
 }
 
 impl JobSubmission<'_> {
@@ -721,6 +734,7 @@ impl JobSubmission<'_> {
             redaction_config,
             rendered(self.model.entity_recognizer_arn),
             rendered(self.model.flywheel_arn),
+            rendered(self.model.document_classifier_arn),
         ];
         let mut hasher = Sha256::new();
         for part in &parts {
@@ -831,6 +845,10 @@ pub struct AnalysisJob {
     /// whose input models one (the entities family's `FlywheelArn`); `None`
     /// otherwise.
     pub flywheel_arn: Option<String>,
+    /// The custom document classifier this job was submitted to classify with, for
+    /// the family whose input models one (the classification family's
+    /// `DocumentClassifierArn`); `None` for every other family.
+    pub document_classifier_arn: Option<String>,
     /// [`JobSubmission::digest`] of the request that created this job — the other
     /// half of its idempotency-index key. Held for the same reason as
     /// `client_request_token`: together they identify the submission, so a retried
@@ -1068,6 +1086,30 @@ impl AnalysisJob {
             input_data_config: Some(self.input_data_config.clone()),
             output_data_config: Some(self.output_data_config.clone()),
             language_code: self.language_code.clone(),
+            data_access_role_arn: Some(self.data_access_role_arn.clone()),
+            volume_kms_key_id: self.volume_kms_key_id.clone(),
+            vpc_config: self.vpc_config.clone(),
+            flywheel_arn: self.flywheel_arn.clone(),
+        }
+    }
+
+    /// Project this record into the classification family's modelled properties
+    /// shape, which declares the `DocumentClassifierArn` of the classifier the job
+    /// classifies with and the `FlywheelArn` that supplied it, and models no
+    /// `LanguageCode`: a custom classification job is read in the language its
+    /// classifier was trained for.
+    pub fn document_classification_job_properties(&self) -> DocumentClassificationJobProperties {
+        DocumentClassificationJobProperties {
+            job_id: Some(self.job_id.clone()),
+            job_arn: Some(self.job_arn.clone()),
+            job_name: self.job_name.clone(),
+            job_status: Some(self.job_status.clone()),
+            message: self.message.clone(),
+            submit_time: Some(::aws_smithy_types::DateTime::from(self.submit_time)),
+            end_time: self.end_time.map(::aws_smithy_types::DateTime::from),
+            document_classifier_arn: self.document_classifier_arn.clone(),
+            input_data_config: Some(self.input_data_config.clone()),
+            output_data_config: Some(self.output_data_config.clone()),
             data_access_role_arn: Some(self.data_access_role_arn.clone()),
             volume_kms_key_id: self.volume_kms_key_id.clone(),
             vpc_config: self.vpc_config.clone(),
@@ -1794,6 +1836,11 @@ pub const TRAINING_TEST_SPLIT: usize = 10;
 /// rather than occupying a core for as long as its input asks.
 pub const MAX_CLASSIFIER_FIT_OPERATIONS: u64 = 20_000_000;
 
+/// The work [`TrainingBudget::new`] is spent on, named in the reasons its charges
+/// answer with: fitting a classifier and measuring it on the held-out documents is
+/// what that budget was written for.
+pub const CLASSIFIER_FIT_WORK: &str = "fitting and measuring one classifier";
+
 /// How many charges the budget makes between two looks at the clock.
 ///
 /// Reading the clock is itself work, so the deadline is checked every so many
@@ -1817,17 +1864,29 @@ pub struct TrainingBudget {
     deadline: Instant,
     wall_clock: Duration,
     charges: u64,
+    /// What this budget is spent on, named in the reason a pass that stopped gives,
+    /// so the same budget serves a training and an inference pass without either
+    /// reporting the other's work.
+    work: &'static str,
 }
 
 impl TrainingBudget {
-    /// A budget of `limit` token operations, expiring `wall_clock` from now.
+    /// A budget of `limit` token operations for [`CLASSIFIER_FIT_WORK`], expiring
+    /// `wall_clock` from now.
     pub fn new(limit: u64, wall_clock: Duration) -> Self {
+        Self::for_work(limit, wall_clock, CLASSIFIER_FIT_WORK)
+    }
+
+    /// A budget of `limit` token operations for `work`, expiring `wall_clock` from
+    /// now.
+    pub fn for_work(limit: u64, wall_clock: Duration, work: &'static str) -> Self {
         Self {
             limit,
             remaining: limit,
             deadline: Instant::now() + wall_clock,
             wall_clock,
             charges: 0,
+            work,
         }
     }
 
@@ -1835,9 +1894,9 @@ impl TrainingBudget {
     pub fn charge(&mut self, operations: u64) -> Result<(), String> {
         self.remaining = self.remaining.checked_sub(operations).ok_or_else(|| {
             format!(
-                "the training data asks for more than the {} token operations this emulator \
-                 spends on fitting and measuring one classifier",
-                self.limit
+                "the data asks for more than the {} token operations this emulator spends on \
+                 {}",
+                self.limit, self.work
             )
         })?;
         self.charges += 1;
@@ -1845,9 +1904,9 @@ impl TrainingBudget {
             && Instant::now() >= self.deadline
         {
             return Err(format!(
-                "the training did not finish within the {} seconds this emulator spends on \
-                 fitting and measuring one classifier",
-                self.wall_clock.as_secs()
+                "the pass did not finish within the {} seconds this emulator spends on {}",
+                self.wall_clock.as_secs(),
+                self.work
             ));
         }
         Ok(())
@@ -2011,27 +2070,33 @@ impl TrainedClassifier {
         self.corpus.token_counts.len()
     }
 
-    /// The labels this model gives `text`, in label order.
+    /// What this model makes of `text`: every label, with the confidence the model
+    /// gives it and whether it gives the label to the document, highest confidence
+    /// first.
     ///
-    /// A `MULTI_CLASS` model answers the single likeliest label, as its mode's
-    /// documentation says ("the document is assigned exactly one class"); a
-    /// `MULTI_LABEL` model answers every label whose one-versus-rest comparison comes
-    /// out positive ("an individual class represents a different category").
+    /// The ONE place a fitted model decides a document, so an inference pass and the
+    /// measuring pass behind `ClassifierMetadata` cannot disagree about what the
+    /// model says. A `MULTI_CLASS` model compares its labels against ONE ANOTHER —
+    /// "the document is assigned exactly one class" — so each label's confidence is
+    /// its share of that comparison and exactly one label is given; a `MULTI_LABEL`
+    /// model decides each label on its own one-versus-rest comparison ("an individual
+    /// class represents a different category"), so each label's confidence is that
+    /// comparison's own and every label it comes out positive for is given.
     ///
     /// Charged against `budget` per label per token, like the fit, so a classification
     /// pass over many documents stops itself rather than running for as long as the
     /// model's labels and the document's tokens multiply out to. `Err` is the reason
     /// it stopped: no label is answered for a comparison that was not finished.
-    pub fn predict(
+    pub fn score(
         &self,
         text: &str,
         budget: &mut TrainingBudget,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Vec<ScoredLabel>, String> {
         let tokens = tokenize(text);
         let vocabulary = self.vocabulary();
         let documents = self.corpus.documents.max(1) as f64;
-        let mut given: Vec<String> = Vec::new();
-        if self.mode == "MULTI_LABEL" {
+        let mut scored: Vec<ScoredLabel> = Vec::with_capacity(self.labels.len());
+        if self.mode == MULTI_LABEL_MODE {
             for (label, counts) in &self.labels {
                 budget.charge(tokens.len() as u64)?;
                 let positive_prior = (counts.documents as f64 / documents).max(f64::MIN_POSITIVE);
@@ -2043,31 +2108,106 @@ impl TrainedClassifier {
                     positive += counts.token_log_probability(token, vocabulary);
                     negative += counts.complement_log_probability(&self.corpus, token, vocabulary);
                 }
-                if positive > negative {
-                    given.push(label.clone());
+                scored.push(ScoredLabel {
+                    name: label.clone(),
+                    // The probability the comparison gives the label: the two sides'
+                    // log likelihoods normalised against each other.
+                    score: logistic(positive - negative),
+                    given: positive > negative,
+                });
+            }
+        } else {
+            let mut log_scores: Vec<(&String, f64)> = Vec::with_capacity(self.labels.len());
+            for (label, counts) in &self.labels {
+                budget.charge(tokens.len() as u64)?;
+                let mut score = (counts.documents as f64 / documents)
+                    .max(f64::MIN_POSITIVE)
+                    .ln();
+                for token in &tokens {
+                    score += counts.token_log_probability(token, vocabulary);
                 }
+                log_scores.push((label, score));
             }
-            return Ok(given);
-        }
-        // The highest score wins; ties go to the label that sorts first, so one model
-        // always answers one document the same way.
-        let mut best: Option<(&String, f64)> = None;
-        for (label, counts) in &self.labels {
-            budget.charge(tokens.len() as u64)?;
-            let mut score = (counts.documents as f64 / documents)
-                .max(f64::MIN_POSITIVE)
-                .ln();
-            for token in &tokens {
-                score += counts.token_log_probability(token, vocabulary);
+            // The highest score wins; ties go to the label that sorts first, so one
+            // model always answers one document the same way.
+            let highest = log_scores
+                .iter()
+                .map(|(_, score)| *score)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let winner = log_scores.iter().position(|(_, score)| *score == highest);
+            // Each label's confidence is its share of the comparison: the log scores
+            // normalised over the labels, shifted by the highest of them so no
+            // exponential overflows.
+            let total: f64 = log_scores
+                .iter()
+                .map(|(_, score)| (score - highest).exp())
+                .sum();
+            for (index, (label, score)) in log_scores.iter().enumerate() {
+                scored.push(ScoredLabel {
+                    name: (*label).clone(),
+                    score: (score - highest).exp() / total,
+                    given: winner == Some(index),
+                });
             }
-            if best.is_none_or(|(_, highest)| score > highest) {
-                best = Some((label, score));
-            }
         }
-        if let Some((label, _)) = best {
-            given.push(label.clone());
-        }
-        Ok(given)
+        // Highest confidence first, by a STABLE sort: labels of equal confidence keep
+        // the label order they were scored in.
+        scored.sort_by(|left, right| {
+            right
+                .score
+                .partial_cmp(&left.score)
+                .unwrap_or(::std::cmp::Ordering::Equal)
+        });
+        Ok(scored)
+    }
+
+    /// The labels this model gives `text`, highest confidence first: the single
+    /// likeliest for a `MULTI_CLASS` model, every positive one for a `MULTI_LABEL`
+    /// model. [`Self::score`] is where that decision is made.
+    pub fn predict(
+        &self,
+        text: &str,
+        budget: &mut TrainingBudget,
+    ) -> Result<Vec<String>, String> {
+        Ok(self
+            .score(text, budget)?
+            .into_iter()
+            .filter(|label| label.given)
+            .map(|label| label.name)
+            .collect())
+    }
+}
+
+/// The `DocumentClassifierMode` whose labels are decided one by one, out of
+/// `ops::types::DOCUMENT_CLASSIFIER_MODE_VALUES`: "an individual class represents a
+/// different category" and a document may carry several.
+pub const MULTI_LABEL_MODE: &str = "MULTI_LABEL";
+
+/// What a fitted model made of one label for one document.
+///
+/// Carried as one value because the three travel together: an inference answer
+/// reports the confidence beside the label, and the decision whether the label is
+/// GIVEN to the document is the model's, never the caller's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoredLabel {
+    /// The label, as the training data spelled it.
+    pub name: String,
+    /// The confidence the model gives this label, in 0..=1.
+    pub score: f64,
+    /// Whether the model gives this label to the document.
+    pub given: bool,
+}
+
+/// The logistic of `difference`: the probability the positive side of a
+/// one-versus-rest comparison holds, given the difference of the two sides' log
+/// likelihoods. Written in the form that cannot overflow for either sign of the
+/// difference.
+fn logistic(difference: f64) -> f64 {
+    if difference >= 0.0 {
+        1.0 / (1.0 + (-difference).exp())
+    } else {
+        let exponential = difference.exp();
+        exponential / (1.0 + exponential)
     }
 }
 

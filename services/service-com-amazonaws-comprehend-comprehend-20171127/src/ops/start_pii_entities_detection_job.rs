@@ -548,9 +548,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     mode: Some(input.mode.clone()),
                     redaction_config: input.redaction_config.clone(),
                     // The PII family's input names no model, so this record carries
-                    // neither of the members that would say which one analysed it.
+                    // none of the members that would say which one analysed it.
                     entity_recognizer_arn: None,
                     flywheel_arn: None,
+                    document_classifier_arn: None,
                     request_digest,
                 },
             );

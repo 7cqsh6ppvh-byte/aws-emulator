@@ -370,6 +370,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             model: ModelSelection {
                 entity_recognizer_arn: input.entity_recognizer_arn.as_deref(),
                 flywheel_arn: input.flywheel_arn.as_deref(),
+                // The entities family's input models no classifier: a document
+                // classifier classifies rather than recognises entities.
+                document_classifier_arn: None,
             },
         }
         .digest();
@@ -450,6 +453,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // family's properties report back.
                     entity_recognizer_arn: input.entity_recognizer_arn.clone(),
                     flywheel_arn: input.flywheel_arn.clone(),
+                    // The entities family's input models no classifier.
+                    document_classifier_arn: None,
                     request_digest,
                 },
             );

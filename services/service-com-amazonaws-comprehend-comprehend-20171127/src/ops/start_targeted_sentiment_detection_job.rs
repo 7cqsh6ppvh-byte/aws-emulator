@@ -411,10 +411,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // nor a redaction configuration, so this record carries neither.
                     mode: None,
                     redaction_config: None,
-                    // Nor does it name a model, so this record carries neither of
-                    // the members that would say which one analysed it.
+                    // Nor does it name a model, so this record carries none of the
+                    // members that would say which one analysed it.
                     entity_recognizer_arn: None,
                     flywheel_arn: None,
+                    document_classifier_arn: None,
                     request_digest,
                 },
             );
