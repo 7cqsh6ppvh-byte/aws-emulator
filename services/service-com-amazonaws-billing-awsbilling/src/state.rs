@@ -824,6 +824,20 @@ impl Credit {
                 .is_none_or(|end| epoch_secs(end) >= start_secs)
     }
 
+    /// Whether this credit's validity period has CLOSED by `now` — the credit
+    /// has ended.
+    ///
+    /// `end_date` is "the date the credit expires" (the modeled
+    /// `CreditData$endDate`), so the clock alone decides this: the period is
+    /// closed once that instant has been reached, and a credit with no
+    /// `end_date` never expires and so has never ended. This is the state the
+    /// writers of this ledger refuse to move a balance out of — a credit whose
+    /// validity period has closed can pay for nothing, and neither can anything
+    /// minted from it.
+    pub fn has_ended(&self, now: SystemTime) -> bool {
+        self.end_date.is_some_and(|end| end <= now)
+    }
+
     /// Whether this credit's sharing scope is the one a Cost Category rule
     /// controls — its `credit_sharing_type` being
     /// [`CREDIT_SHARING_TYPE_COST_CATEGORY_RULE`].

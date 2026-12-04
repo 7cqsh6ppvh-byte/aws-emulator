@@ -293,7 +293,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the available balance below, which is also what leaves the original credit
         // of a split untransferable — a split moves the whole available balance into
         // the credits it creates.
-        if credit.end_date.is_some_and(|end| end <= now) {
+        if credit.has_ended(now) {
             return Err(credit_conflict(&credit.credit_id, ENDED_MESSAGE));
         }
         // The third of those conditions, which the credit's split lineage records

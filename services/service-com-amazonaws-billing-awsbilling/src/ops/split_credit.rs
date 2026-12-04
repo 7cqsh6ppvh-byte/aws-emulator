@@ -10,7 +10,8 @@
 //! description gets the original's description followed by its position in the request
 //! (see the `credit_splits` module of `crate::state`). A caller that neither owns the
 //! credit nor pays for the account that owns it, a credit this ledger does not hold, a
-//! credit a split already cancelled, portions that do not add up to exactly the
+//! credit a split already cancelled, a credit whose validity period has already
+//! closed, portions that do not add up to exactly the
 //! available balance or fall below the documented minimum, and a split that would take
 //! the credit's split family past its credit limit are each refused with the error the
 //! model declares for them. A `dryRun` reports the same credits without their ids and
@@ -281,6 +282,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(not_the_owner_or_payer());
         }
 
+        // A credit's end date is "the date the credit expires", so the clock
+        // alone closes its validity period — and a credit whose period has
+        // closed can be applied to no bill. A split moves the WHOLE available
+        // balance out of the credit and cancels it, so splitting such a credit
+        // would move a balance no bill can use into credits that expire before
+        // they become valid; that is the current state of the credit rather
+        // than anything a caller could fix in the request, which is what the
+        // modeled conflict reports — the same refusal `TransferCredit` answers
+        // the same state with.
+        if credit.has_ended(now) {
+            return Err(credit_conflict(&parent_credit_id, ENDED_MESSAGE));
+        }
+
         // "After a split, you can't split or transfer the original credit." That is
         // the current state of the credit rather than anything a caller could fix in
         // the request, which is what the modeled conflict reports.
@@ -491,6 +505,11 @@ const NOT_THE_OWNER_OR_PAYER_MESSAGE: &str =
 /// can't split or transfer the original credit", which `TransferCredit`'s own doc
 /// words as a credit that "is the original credit of a split".
 const ALREADY_SPLIT_MESSAGE: &str = "You can't split a credit that is the original credit of a split.";
+
+/// The refusal of a credit whose validity period has closed, worded for this
+/// operation the way the same state is worded for the sibling writer of this
+/// ledger — "you can't transfer a credit that has ended".
+const ENDED_MESSAGE: &str = "You can't split a credit that has ended.";
 
 /// The refusal of portions that do not divide the whole of the available balance,
 /// as the operation documents the rule.
