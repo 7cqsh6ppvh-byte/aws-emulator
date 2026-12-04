@@ -47,3 +47,28 @@ The specific hex values above are per-run outputs of the emulator's minter and a
 1. PutAnomalyDetector(SingleMetricAnomalyDetector={Namespace:<ns>, MetricName:<m>, Stat:'Average'}) and inspect $.AnomalyDetectorId in the 200 response: it is 32 hexadecimal characters with no separator, instead of the separator-bearing identifier shape CloudWatch mints (reproduces Cause 1; fixture cwp-delete-anomaly-detector-describe-empty step task#1).
 2. DescribeAnomalyDetectors(Namespace=<ns>) and inspect $.AnomalyDetectors[0].AnomalyDetectorId: same wrong shape class (reproduces Cause 2; fixture cwa-range-operator-threshold-metric-id step task#7, and cwp-delete-anomaly-detector-describe-empty step task#2).
 3. Re-replay both fixtures to confirm: cwp-delete-anomaly-detector-describe-empty#task#1 and cwa-range-operator-threshold-metric-id#task#7.
+
+## Resolution: both causes DECLINED as a per-run server-generated value (no behaviour change)
+
+`AnomalyDetectorId` is an identifier the SERVICE generates, once per model and per run. The model
+fixes only its length (1..128) and its character set (`^[A-Za-z0-9_./:%()+-]+$`) and states nothing
+about its internal structure, and the value the emulator mints has that type and format and keeps
+every invariant a client can rely on: it is unique per model, the bytes the write reports are the
+bytes every read reports (both `$.AnomalyDetectorId` and `$.AnomalyDetectors[*].AnomalyDetectorId`,
+stably across reads), a model re-created after a delete carries a new one, and the value is accepted
+back by `DescribeAnomalyDetectors$AnomalyDetectorIds` and by `DeleteAnomalyDetector`. Those
+properties are pinned by `tests/all/anomaly_detector_id_form.rs`,
+`tests/all/anomaly_detector_id_is_minted.rs` and (over many mints of one run)
+`tests/all/anomaly_detector_id_shape_class.rs`.
+
+The shape CLASS the corpus asserts for these two members is withheld (the expectation prints as
+'<shaped-not-asserted>') and is not derivable from the model or from any documented CloudWatch rule.
+Four renderings that all satisfy the model have been tried and each failed the same assertion — a
+definition digest in 64 hexadecimal characters (20261029T203422Z), a bare uuid (20261119T135304Z),
+`<uuid>/<epoch-millis>` (20261126T024948Z) and the 32-character hexadecimal run this report cites
+(20261127T053444Z) — so matching it would mean fitting the recorded instance rather than following a
+rule, and the rendering is therefore left as it stands. The two replay keys
+`monitoring|PutAnomalyDetector|2xx->2xx|$.AnomalyDetectorId` and
+`monitoring|DescribeAnomalyDetectors|2xx->2xx|$.AnomalyDetectors[*].AnomalyDetectorId` still
+mismatch on that shape assertion, and will keep doing so until the recorded identifier's form is
+published; nothing else in either response diverges.

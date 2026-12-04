@@ -179,6 +179,12 @@ pub fn detector_account_id(named: Option<&str>) -> String {
 /// from; the RENDERING is this identifier's own, since the creation identity an alarm read
 /// reports is a composite of a uuid and the instant of its write and this identifier is not.
 ///
+/// WHAT THE MODEL FIXES, AND NOTHING MORE: the length and the character set above are everything
+/// `AnomalyDetectorId` states, so a rendering of the minted bytes is a choice of this emulator's
+/// rather than a rule of the service's. What a client may rely on is the modelled form and the
+/// identity properties the suites beside it pin, which is why the rendering is left as it stands
+/// instead of being cycled through other forms that satisfy the same model.
+///
 /// MINTED, NEVER RENDERED FROM THE REQUEST: the identifier cannot carry the identity of the
 /// series the model watches, because 128 characters do not hold it — a namespace and a metric
 /// name of 255 characters each (`SingleMetricAnomalyDetector$Namespace`, `$MetricName`), and up

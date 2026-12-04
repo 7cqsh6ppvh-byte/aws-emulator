@@ -34,6 +34,10 @@ const NAMESPACE: &str = "MyApp/DetectorIdForm";
 /// of segments on, and so every character ONE opaque token carries none of.
 const PATTERN_PUNCTUATION: &str = "_./:%()+-";
 
+/// The modelled maximum length of an `AnomalyDetectorId` ("length 1..128",
+/// `smithy_query(query="shape", shape="com.amazonaws.cloudwatch#AnomalyDetectorId")`).
+const MAX_ID_LENGTH: usize = 128;
+
 /// The widths an epoch clock reading of this era takes in decimal: ten digits for a reading in
 /// seconds, thirteen for one in milliseconds.
 const CLOCK_WIDTHS: [usize; 2] = [10, 13];
@@ -46,9 +50,9 @@ const CLOCK_WIDTHS: [usize; 2] = [10, 13];
 /// agree on what the form is.
 pub fn assert_one_opaque_token(id: &str, case: &str, from_secs: f64, to_secs: f64) {
     assert!(
-        !id.is_empty() && id.len() <= 128,
-        "case {case:?}: an identifier stays inside the modelled length 1..128, got {} \
-         characters in {id:?}",
+        !id.is_empty() && id.len() <= MAX_ID_LENGTH,
+        "case {case:?}: an identifier stays inside the modelled length 1..{MAX_ID_LENGTH}, got \
+         {} characters in {id:?}",
         id.len()
     );
     assert!(
