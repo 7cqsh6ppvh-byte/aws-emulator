@@ -192,7 +192,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             input.details,
             &job_id,
             &UploadAddress::of(ctx),
-            created_at,
         ) {
             Ok(plan) => plan,
             Err(message) => {
@@ -333,7 +332,7 @@ pub const DETAILS_MEMBER_FOR_TYPE: &[(&str, &str)] = &[
 /// that the expiry is a real deadline rather than a formality. The upload plane
 /// refuses a PUT past the instant announced with the URL, so this is the window a
 /// client actually has.
-const UPLOAD_URL_VALIDITY_SECONDS: f64 = 3600.0;
+const UPLOAD_URL_VALIDITY_SECONDS: u64 = 3600;
 
 /// What the request asked the job to do, resolved against the model's
 /// `Type` <-> `Details` correspondence.
@@ -438,34 +437,41 @@ impl UploadAddress {
             &self.signing_name,
             &path,
         );
-        let validity = ::std::time::Duration::from_secs(UPLOAD_URL_VALIDITY_SECONDS as u64);
+        let validity = ::std::time::Duration::from_secs(UPLOAD_URL_VALIDITY_SECONDS);
         let signed = self.signer.sign(request, validity).ok()?;
-        SignedUpload::of(signed.as_str())
+        SignedUpload::of(&signed)
     }
 }
 
-/// One announced upload: the URL a client follows, and the authenticator that URL
-/// carries.
+/// One announced upload: the URL a client follows, the authenticator that URL carries,
+/// and the instant it stops verifying.
 ///
-/// The two are inseparable, which is the whole point of the type: an upload record is
+/// The three are inseparable, which is the whole point of the type: an upload record is
 /// what admits a PUT, so one may exist only where there IS an authenticator to admit it
-/// by. [`SignedUpload::of`] is the only constructor and it refuses a URL carrying none,
-/// so no code path can announce an address while storing a vacuous credential for it.
+/// by, and only until the signature it carries expires. [`SignedUpload::of`] is the only
+/// constructor and it refuses a URL carrying no authenticator, so no code path can
+/// announce an address while storing a vacuous credential for it.
 struct SignedUpload {
     /// The presigned URL, as the announcing member carries it.
     url: String,
     /// The authenticator the URL carries, never empty.
     authenticator: String,
+    /// The instant the URL stops verifying, as the signer fixed it — which is the
+    /// deadline announced beside the URL and the one the stored upload accepts bytes
+    /// until, so a client is never pointed past the life of the signature it holds.
+    expires_at: ::aws_smithy_types::DateTime,
 }
 
 impl SignedUpload {
-    /// The announced upload `url` names, or `None` when `url` carries no authenticator —
-    /// a URL nothing could be held to, which is announced to nobody.
-    fn of(url: &str) -> Option<Self> {
+    /// The announced upload `signed` names, or `None` when its URL carries no
+    /// authenticator — a URL nothing could be held to, which is announced to nobody.
+    fn of(signed: &::smithy_server_runtime::SignedUrl) -> Option<Self> {
+        let url = signed.as_str();
         let authenticator = crate::state::upload_authenticator(url)?;
         Some(Self {
             url: url.to_string(),
             authenticator,
+            expires_at: ::aws_smithy_types::DateTime::from(signed.expires_at()),
         })
     }
 }
@@ -512,7 +518,6 @@ fn plan_job(
     details: RequestDetails,
     job_id: &str,
     address: &UploadAddress,
-    created_at: ::aws_smithy_types::DateTime,
 ) -> Result<Plan, String> {
     let expected = details_member_for(job_type).ok_or_else(|| {
         crate::state::parameter_not_in_value_set_message("Type", TYPE_VALUES)
@@ -639,7 +644,9 @@ fn plan_job(
                      Details.ImportAssetFromApiGatewayApi.ApiSpecificationUploadUrl at"
                         .to_string()
                 })?;
-            let expires_at = crate::state::later(created_at, UPLOAD_URL_VALIDITY_SECONDS);
+            // The deadline is the URL's own: the instant the signature it carries stops
+            // verifying, not a window measured from this handler's clock reading.
+            let expires_at = upload.expires_at;
             Ok(Plan {
                 data_set_id: detail.data_set_id.clone(),
                 revision_ids: vec![detail.revision_id.clone()],
@@ -683,7 +690,8 @@ fn plan_job(
             // the same instant the upload stops accepting bytes at.
             let upload = signed.as_ref().map(|signed| crate::state::JobUpload {
                 leaf: crate::state::UPLOAD_LEAF_ASSET,
-                expires_at: crate::state::later(created_at, UPLOAD_URL_VALIDITY_SECONDS),
+                // As above: the announced window ends when the URL stops verifying.
+                expires_at: signed.expires_at,
                 md5_hash: detail.md5_hash.clone(),
                 authenticator: signed.authenticator.clone(),
                 content: None,

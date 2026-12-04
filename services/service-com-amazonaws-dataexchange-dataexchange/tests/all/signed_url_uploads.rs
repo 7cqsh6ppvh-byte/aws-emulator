@@ -24,6 +24,10 @@
 //!    the start, the revision the job's details name holds the uploaded content as an
 //!    asset, so the revision can be finalized — and an import whose target no longer
 //!    admits an asset ends in `ERROR` instead, adding none.
+//! 4. The URL announced for such an upload is a SigV4 query-PRESIGNED target: it carries
+//!    its own complete signature, so a credential-free client can follow it, and the
+//!    expiry announced beside it is the instant that signature stops verifying. Every
+//!    later read of the job reports the same minted value.
 //!
 //! The rows span what the rules generalise over: both URL members the model announces,
 //! content that is empty, text, binary and many kilobytes, both ways a declared digest
@@ -35,11 +39,11 @@ use bytes::Bytes;
 use md5::{Digest, Md5};
 use serde_json::{json, Value};
 use service_com_amazonaws_dataexchange_dataexchange as dataexchange;
-use smithy_server_runtime::MultiServiceRouter;
+use smithy_server_runtime::{percent_decode, MultiServiceRouter};
 
 use crate::data_sets::{call, create_data_set, harness, seconds, ACCOUNT, REGION};
 use crate::job_lifecycle::{get_job, settle_past_the_execution_span, start_job};
-use crate::jobs::create_job;
+use crate::jobs::{create_job, query_field, PRESIGN_FIELDS};
 
 /// The `Type` whose details announce an asset upload URL.
 const SIGNED_URL_TYPE: &str = "IMPORT_ASSET_FROM_SIGNED_URL";
@@ -1005,4 +1009,247 @@ async fn an_import_into_a_revision_that_cannot_receive_it_ends_in_error() {
         stored_assets(&engine, &data_set_id, &revision_id).is_empty(),
         "case \"closed revision\": expected the refused import to add no asset"
     );
+}
+
+/// The algorithm every SigV4 signature names, which `X-Amz-Algorithm` carries.
+///
+/// Source: the SigV4 query form AWS documents under *Authenticating requests: using
+/// query parameters*, the same catalog `crate::jobs::PRESIGN_FIELDS` comes from.
+const SIGV4_ALGORITHM: &str = "AWS4-HMAC-SHA256";
+
+/// How many characters a SigV4 signature is written in: the HMAC-SHA256 digest, 32
+/// bytes, as lowercase hex.
+const SIGNATURE_HEX_CHARS: usize = 64;
+
+/// The header every presigned URL's signature has to cover, because the host is what
+/// decides which endpoint the signed request was for.
+const SIGNED_HOST_HEADER: &str = "host";
+
+/// The instant a SigV4 `X-Amz-Date` names, in epoch seconds.
+///
+/// That field is written in ISO 8601's BASIC form (`YYYYMMDDTHHMMSSZ`), which this
+/// checks and then reads through the suite's one timestamp parser by writing it out in
+/// the extended form.
+fn amz_date_seconds(label: &str, raw: &str) -> f64 {
+    let characters: Vec<char> = raw.chars().collect();
+    let shaped = characters.len() == 16
+        && characters[8] == 'T'
+        && characters[15] == 'Z'
+        && characters
+            .iter()
+            .enumerate()
+            .all(|(index, character)| matches!(index, 8 | 15) || character.is_ascii_digit());
+    assert!(
+        shaped,
+        "case {label}: expected X-Amz-Date in the basic ISO 8601 form YYYYMMDDTHHMMSSZ, \
+         got {raw:?}"
+    );
+    let extended = format!(
+        "{}-{}-{}T{}:{}:{}Z",
+        &raw[0..4],
+        &raw[4..6],
+        &raw[6..8],
+        &raw[9..11],
+        &raw[11..13],
+        &raw[13..15]
+    );
+    seconds(&json!(extended), label)
+}
+
+/// Assert `url` is the presigned FORM a self-authorizing upload target has, and answer
+/// the instant it stops verifying (epoch seconds): the signing instant the URL carries
+/// plus the window it carries.
+///
+/// This is the whole of what makes such a value usable without credentials — a client
+/// PUTs to it as it stands, and tooling that inspects it reads the window and the
+/// signature out of the query — so it is asserted on every path that reports one.
+fn presigned_target_expiry(label: &str, member: &str, url: &str) -> f64 {
+    assert!(
+        url.starts_with("https://"),
+        "case {label}: expected {member} to be an absolute https URL, got {url:?}"
+    );
+    for field in PRESIGN_FIELDS {
+        assert!(
+            query_field(url, field).is_some_and(|value| !value.is_empty()),
+            "case {label}: expected {member} to carry {field}, got {url:?}"
+        );
+    }
+    let field = |name: &str| percent_decode(query_field(url, name).unwrap_or_default());
+    let algorithm = field("X-Amz-Algorithm");
+    assert_eq!(
+        algorithm, SIGV4_ALGORITHM,
+        "case {label}: expected {member} signed with {SIGV4_ALGORITHM}, got {algorithm:?}"
+    );
+    let signature = field("X-Amz-Signature");
+    let hex = signature.len() == SIGNATURE_HEX_CHARS
+        && signature
+            .chars()
+            .all(|character| character.is_ascii_digit() || matches!(character, 'a'..='f'));
+    assert!(
+        hex,
+        "case {label}: expected {member} to carry a {SIGNATURE_HEX_CHARS}-character \
+         lowercase hex signature, got {signature:?}"
+    );
+    // The credential a presigned URL carries states the scope it was signed in, which is
+    // what routes a client following it back to this service in the region it asked in.
+    let credential = field("X-Amz-Credential");
+    let scope = format!("/{REGION}/dataexchange/aws4_request");
+    assert!(
+        credential.ends_with(&scope),
+        "case {label}: expected {member} signed in the scope {scope:?}, got {credential:?}"
+    );
+    let signed_headers = field("X-Amz-SignedHeaders");
+    assert!(
+        signed_headers
+            .split(';')
+            .any(|header| header == SIGNED_HOST_HEADER),
+        "case {label}: expected {member}'s signature to cover {SIGNED_HOST_HEADER:?}, \
+         got {signed_headers:?}"
+    );
+    let window: u64 = field("X-Amz-Expires")
+        .parse()
+        .unwrap_or_else(|_| panic!("case {label}: X-Amz-Expires is not a number of seconds"));
+    assert!(
+        window > 0,
+        "case {label}: expected {member} to carry a window of at least a second, got {window}"
+    );
+    amz_date_seconds(label, &field("X-Amz-Date")) + window as f64
+}
+
+/// RULE: a URL this service announces for a later credential-free upload is SigV4
+/// query-presigned — an absolute https URL whose query carries the complete signature
+/// (the algorithm, the credential scope of this service and region, the signing instant,
+/// the window, the covered headers, and the signature itself) — and the expiry announced
+/// beside it is the instant that signature stops verifying.
+#[tokio::test]
+async fn an_announced_upload_url_is_a_complete_sigv4_query_presignature() {
+    // The rows are every URL member the model announces, each against content of a
+    // different size: the form is a property of the minted target, so it holds whatever
+    // the upload carries and whichever member announces it.
+    for case in upload_cases() {
+        let (router, _engine) = harness();
+        let label = case.label;
+        let (data_set_id, revision_id) =
+            data_set_with_revision(&router, label, case.asset_type).await;
+        let digest = base64_md5(&case.content);
+        let created = create_job(
+            &router,
+            case.job_type,
+            details_for(&case, &data_set_id, &revision_id, &digest),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label}: expected 201 from CreateJob, got {} body {:?}",
+            created.status, created.body
+        );
+        let detail = created.member("Details")[case.member].clone();
+        let url = detail[case.url_member]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {label}: no {} in {detail:?}", case.url_member));
+
+        let stops_verifying = presigned_target_expiry(label, case.url_member, url);
+        let announced = seconds(&detail[case.expiry_member], label);
+        // Both instants are whole seconds — SigV4 writes its date to the second, and the
+        // window is a whole number of them — so the announced deadline is the signature's
+        // own exactly, not within a second of it.
+        assert_eq!(
+            announced, stops_verifying,
+            "case {label}: expected {} to be the instant {} stops verifying, got \
+             {announced} against the URL's own {stops_verifying}",
+            case.expiry_member,
+            case.url_member
+        );
+    }
+}
+
+/// RULE: the presigned target is minted once and persisted, so every later report of the
+/// job — the read of that one job and the listing it appears in — carries the same value,
+/// and that reported value is the live upload target: a credential-free PUT to the URL
+/// as a reader got it back is accepted and retains the bytes.
+#[tokio::test]
+async fn every_read_of_a_job_reports_the_same_presigned_target_and_it_still_uploads() {
+    for case in upload_cases() {
+        let (router, engine) = harness();
+        let label = case.label;
+        let (data_set_id, revision_id) =
+            data_set_with_revision(&router, label, case.asset_type).await;
+        let digest = base64_md5(&case.content);
+        let created = create_job(
+            &router,
+            case.job_type,
+            details_for(&case, &data_set_id, &revision_id, &digest),
+            None,
+        )
+        .await;
+        assert_eq!(
+            created.status, 201,
+            "case {label}: expected 201 from CreateJob, got {} body {:?}",
+            created.status, created.body
+        );
+        let job_id = created.string("Id");
+        let minted = created.member("Details")[case.member].clone();
+
+        // The read of the one job, and the listing the job appears in, both report the
+        // minted details — URL, expiry and all — exactly as the create call answered.
+        let fetched = get_job(&router, &job_id).await;
+        let listed = call(
+            &router,
+            "GET",
+            &format!("/v1/jobs?dataSetId={data_set_id}&revisionId={revision_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(
+            listed.status, 200,
+            "case {label}: expected 200 from ListJobs, got {} body {:?}",
+            listed.status, listed.body
+        );
+        let entry = listed
+            .member("Jobs")
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .find(|entry| entry["Id"].as_str() == Some(job_id.as_str()))
+            .unwrap_or_else(|| panic!("case {label}: ListJobs did not report the job"));
+        for (reader, reported) in [
+            ("GetJob", fetched.member("Details")[case.member].clone()),
+            ("ListJobs", entry["Details"][case.member].clone()),
+        ] {
+            assert_eq!(
+                reported, minted,
+                "case {label}: expected {reader} to report the minted details {minted:?}, \
+                 got {reported:?}"
+            );
+            let url = reported[case.url_member]
+                .as_str()
+                .unwrap_or_else(|| panic!("case {label}: no {} in {reported:?}", case.url_member))
+                .to_string();
+            presigned_target_expiry(
+                &format!("{label} read back by {reader}"),
+                case.url_member,
+                &url,
+            );
+        }
+
+        // What the reader got back is the live target: a PUT carrying no credential of
+        // its own is accepted, and the bytes are retained as this job's content.
+        let url = fetched.member("Details")[case.member][case.url_member]
+            .as_str()
+            .expect("the read reports the URL")
+            .to_string();
+        let uploaded = put_upload(&router, &url, &case.content).await;
+        assert_eq!(
+            uploaded, 200,
+            "case {label}: expected 200 from a credential-free PUT to the reported URL, \
+             got {uploaded}"
+        );
+        assert_eq!(
+            staged_content(&engine, &job_id).as_deref(),
+            Some(case.content.as_slice()),
+            "case {label}: expected the bytes uploaded to the reported URL retained"
+        );
+    }
 }

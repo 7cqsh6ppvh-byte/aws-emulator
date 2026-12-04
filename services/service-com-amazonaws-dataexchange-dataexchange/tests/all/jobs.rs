@@ -35,16 +35,24 @@ const ASSET_ID: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 /// (`@length(min: 24, max: 24)` plus the base64 pattern): the base64 MD5 of no bytes.
 const MD5_HASH: &str = "1B2M2Y8AsgTpgAmY7PhCfg==";
 
-/// The query fields a presigned URL carries its authorization in: the credential scope
-/// that names the service and the caller, the window, and the signature that makes the
-/// URL unguessable.
+/// Every query field a SigV4 query-presigned URL carries its authorization in: the
+/// algorithm, the credential scope that names the service and the caller, the signing
+/// instant, the window, the headers the signature covers, and the signature itself,
+/// which is what makes the URL unguessable.
 ///
 /// Source: the SigV4 query form AWS documents under *Authenticating requests: using
 /// query parameters*, which is what `smithy_server_runtime::UrlSigner` writes.
-const PRESIGN_FIELDS: &[&str] = &["X-Amz-Credential", "X-Amz-Expires", "X-Amz-Signature"];
+pub(crate) const PRESIGN_FIELDS: &[&str] = &[
+    "X-Amz-Algorithm",
+    "X-Amz-Credential",
+    "X-Amz-Date",
+    "X-Amz-Expires",
+    "X-Amz-SignedHeaders",
+    "X-Amz-Signature",
+];
 
 /// The value of one query field of `url`, as written, or `None` when it carries none.
-fn query_field<'u>(url: &'u str, field: &str) -> Option<&'u str> {
+pub(crate) fn query_field<'u>(url: &'u str, field: &str) -> Option<&'u str> {
     let query = url.split_once('?').map(|(_, query)| query)?;
     query
         .split('&')
