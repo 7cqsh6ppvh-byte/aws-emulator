@@ -43,8 +43,10 @@ use super::{
 ///
 /// From the modeled `CreditData$creditStatus` doc — "Whether the credit
 /// participates in billing runs. Valid values: `ENABLED`, `DISABLED`" — so a
-/// credit recording this status is applied to no bill, while one recording
-/// nothing records no such restriction and is applied.
+/// credit recording this status is applied to no charge, while one recording
+/// nothing records no such restriction and is applied. It does not undo an
+/// application already recorded: one made to a bill then in flight is still
+/// finalized when that bill is ([`CreditBudget::applicable_minor`]).
 pub const CREDIT_STATUS_DISABLED: &str = "DISABLED";
 
 /// One application the pass has decided on: the allocation entry to persist and
@@ -88,6 +90,14 @@ struct CreditBudget {
     /// have not yet been finalized" — the balance an application may still
     /// draw on.
     estimated_minor: i64,
+    /// Whether the credit participates in billing runs, which the modeled
+    /// `CreditData$creditStatus` states (see [`CREDIT_STATUS_DISABLED`]).
+    ///
+    /// A credit that participates in none is applied to no charge; finalizing an
+    /// application it had ALREADY recorded against a bill then in flight is not
+    /// an application of it but bookkeeping on money already committed, so that
+    /// is the one thing the pass still does with it.
+    in_billing_runs: bool,
 }
 
 impl CreditBudget {
@@ -112,11 +122,25 @@ impl CreditBudget {
                     .any(|product| product == service))
     }
 
-    /// Whether this credit can still change anything: it has a balance to draw
-    /// on, or an application of it to a bill still in flight that the pass
-    /// finalizes once that bill is.
+    /// The balance a NEW application to a charge may draw on: "the estimated
+    /// remaining balance, including in-flight (open) bills that have not yet
+    /// been finalized" of a credit that participates in billing runs, and
+    /// nothing at all of one that participates in none.
+    fn applicable_minor(&self) -> i64 {
+        if self.in_billing_runs {
+            self.estimated_minor.max(0)
+        } else {
+            0
+        }
+    }
+
+    /// Whether this credit can still change anything: it has a balance a new
+    /// application may draw on, or an application of it to a bill still in
+    /// flight that the pass finalizes once that bill is — which a credit
+    /// participating in no billing run has just as much, that amount being
+    /// already committed to that bill.
     fn has_work(&self) -> bool {
-        self.estimated_minor > 0 || self.remaining_minor > self.estimated_minor
+        self.applicable_minor() > 0 || self.remaining_minor > self.estimated_minor
     }
 }
 
@@ -147,7 +171,8 @@ impl ComAmazonawsBillingAwsbillingState {
     /// estimated balance — the bill is not final, so the credit's unused
     /// balance is not spent yet — and is finalized, against the credit's
     /// `remainingAmount`, by the pass that sees the same bill recorded as
-    /// finalized.
+    /// finalized, whatever the credit's status then says about billing runs:
+    /// that amount is already committed to that bill.
     pub fn apply_credits_to_bills(&mut self, at: SystemTime) -> usize {
         let mut recorded = 0;
         for planned in self.planned_credit_applications() {
@@ -223,7 +248,7 @@ impl ComAmazonawsBillingAwsbillingState {
                     // the pass that sees it finalized takes it out of the unused
                     // balance as well.
                     let finalizing = already_minor > 0 && was_in_flight && !spend.is_estimated_bill;
-                    let applied_minor = uncovered_minor.min(budget.estimated_minor).max(0);
+                    let applied_minor = uncovered_minor.min(budget.applicable_minor()).max(0);
                     if applied_minor == 0 && !finalizing {
                         continue;
                     }
@@ -265,10 +290,10 @@ impl ComAmazonawsBillingAwsbillingState {
                     }
                 }
             }
-            // A credit with nothing left to draw on and nothing in flight to
-            // finalize pays no later bill, so it leaves the walk: the work one
-            // pass does is bounded by the bills that have charges and the
-            // credits that can still pay for them.
+            // A credit with no balance a new application may draw on and
+            // nothing in flight to finalize pays no later bill, so it leaves the
+            // walk: the work one pass does is bounded by the bills that have
+            // charges and the credits that can still pay for them.
             budgets.retain(CreditBudget::has_work);
             if budgets.is_empty() {
                 break;
@@ -286,16 +311,21 @@ impl ComAmazonawsBillingAwsbillingState {
     /// three are ordered by their `creditId` read as the number the modeled
     /// `^[0-9]+$` makes it, so the order is total and a pass is deterministic.
     ///
-    /// Left out: a credit recording [`CREDIT_STATUS_DISABLED`], which
-    /// participates in no billing run; one with neither a balance to draw on nor
-    /// an application still to finalize ([`CreditBudget::has_work`]); and one
-    /// whose balance is not an amount this service's money arithmetic can read,
-    /// which is applied rather than rounded nowhere.
+    /// Left out: a credit with neither a balance a new application may draw on
+    /// nor an application still to finalize ([`CreditBudget::has_work`]), and
+    /// one whose balance is not an amount this service's money arithmetic can
+    /// read, which is applied rather than rounded nowhere.
+    ///
+    /// A credit recording [`CREDIT_STATUS_DISABLED`] participates in no billing
+    /// run, which [`CreditBudget::applicable_minor`] is what makes true: it is
+    /// applied to no charge, while an application of it the pass had already
+    /// recorded against a bill then in flight is still finalized with that bill.
+    /// Dropping such a credit here instead would leave that application in
+    /// flight for ever.
     fn credit_budgets(&self) -> Vec<CreditBudget> {
         let mut budgets: Vec<CreditBudget> = self
             .credits
             .values()
-            .filter(|credit| credit.credit_status.as_deref() != Some(CREDIT_STATUS_DISABLED))
             .filter_map(|credit| {
                 let remaining_minor = amount_minor(&credit.remaining_amount.currency_amount)?;
                 let estimated_minor = match credit.estimated_amount.as_ref() {
@@ -312,6 +342,8 @@ impl ComAmazonawsBillingAwsbillingState {
                     end_secs: credit.end_date.map(epoch_secs),
                     remaining_minor,
                     estimated_minor,
+                    in_billing_runs: credit.credit_status.as_deref()
+                        != Some(CREDIT_STATUS_DISABLED),
                 };
                 budget.has_work().then_some(budget)
             })

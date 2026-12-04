@@ -12,8 +12,10 @@
 //! ledger: it mints a credit per portion, each owned by the account that owns
 //! the credit being split, and leaves the original cancelled — recording
 //! [`super::CREDIT_STATUS_DISABLED`], the status of a credit that participates
-//! in no billing run, so the credit-application pass applies it to nothing
-//! more.
+//! in no billing run, so the credit-application pass applies it to no further
+//! charge. What it reserved for a bill that isn't finalized "still applies to
+//! that bill", so that one application is still finalized by the pass when the
+//! bill is (see the `credit_application` module).
 //!
 //! The balance follows the same sentences. "The available balance is the
 //! remaining balance minus any amount reserved for a bill that isn't
@@ -488,8 +490,10 @@ impl ComAmazonawsBillingAwsbillingState {
                 stored.exhaust_date = Some(at);
             }
             // "Cancels the original credit": a cancelled credit participates in
-            // no billing run, so the credit-application pass applies it to
-            // nothing more.
+            // no billing run, so the credit-application pass applies it to no
+            // further charge — and still finalizes the application of the
+            // reserved amount that "still applies to that bill" once the bill
+            // is finalized.
             stored.credit_status = Some(CREDIT_STATUS_DISABLED.to_string());
         }
         self.credit_split_lineage.insert(

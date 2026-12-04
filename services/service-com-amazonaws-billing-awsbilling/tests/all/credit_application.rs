@@ -72,14 +72,14 @@ const CATALOG: &str = "AWS";
 
 /// `DISABLED`, the `CreditStatus` of a credit that participates in no billing
 /// run (`billing_state::CREDIT_STATUS_DISABLED`).
-const CREDIT_STATUS_DISABLED: &str = "DISABLED";
+pub(crate) const CREDIT_STATUS_DISABLED: &str = "DISABLED";
 
 /// Services a bill below charges for. Any `appliedServiceName` is a string the
 /// bill names, so these are only distinct names in a deliberate alphabetical
 /// spread: the pass walks a bill's charges in ascending service order.
-const EC2: &str = "AmazonEC2";
-const LAMBDA: &str = "AWSLambda";
-const S3: &str = "AmazonS3";
+pub(crate) const EC2: &str = "AmazonEC2";
+pub(crate) const LAMBDA: &str = "AWSLambda";
+pub(crate) const S3: &str = "AmazonS3";
 
 /// One row of the redemption table: the case, the bill's per-service charges,
 /// and the amount of the promotion the redeemed code names, in minor units.
@@ -96,7 +96,7 @@ type CoverageCase = (&'static str, fn(SystemTime) -> Credit);
 
 /// One bill: the per-service charges of one account for one billing month, in
 /// the minor units the store holds money in.
-fn bill(
+pub(crate) fn bill(
     account_id: &str,
     billing_month: &str,
     lines: &[(&str, i64)],
@@ -124,7 +124,11 @@ fn bill(
 }
 
 /// Record one bill, the way a billing run records it.
-fn record_bill(engine: &Arc<engine::InMemoryEngine>, case: &str, spend: SupportEligibleSpend) {
+pub(crate) fn record_bill(
+    engine: &Arc<engine::InMemoryEngine>,
+    case: &str,
+    spend: SupportEligibleSpend,
+) {
     let state = engine.state::<ComAmazonawsBillingAwsbillingState>();
     let mut state = state.lock();
     assert!(
@@ -161,7 +165,7 @@ fn now_millis() -> i64 {
 /// One allocation entry as this suite compares them: which credit was applied to
 /// which service of which month's bill, how much of it, and whether that bill
 /// was still in flight.
-type Application = (String, String, String, String, bool);
+pub(crate) type Application = (String, String, String, String, bool);
 
 /// The applications `GetCreditAllocationHistory` reports for `account_id` over
 /// every billing month this suite records a bill in, in the order it reports
@@ -171,7 +175,7 @@ type Application = (String, String, String, String, bool);
 /// current instant, which is a range of two billing months — well inside the 24
 /// the operation documents — and `endDate` is exclusive of nothing this suite
 /// records, every bill being of the current month or the one before it.
-async fn applications(router: &MultiServiceRouter, case: &str) -> Vec<Application> {
+pub(crate) async fn applications(router: &MultiServiceRouter, case: &str) -> Vec<Application> {
     let (status, body) = call(
         router,
         "GetCreditAllocationHistory",
@@ -235,7 +239,11 @@ fn credits_request() -> Value {
 }
 
 /// The one `CreditData` `GetCredits` reports for `credit_id`.
-async fn reported_credit(router: &MultiServiceRouter, case: &str, credit_id: &str) -> Value {
+pub(crate) async fn reported_credit(
+    router: &MultiServiceRouter,
+    case: &str,
+    credit_id: &str,
+) -> Value {
     let (status, body) = call(router, "GetCredits", &credits_request()).await;
     assert_eq!(
         status, 200,
@@ -412,7 +420,7 @@ async fn minted_credit(router: &MultiServiceRouter, case: &str) -> Value {
 /// A credit of `ACCOUNT_ID` with `balance_minor` of `CURRENCY_CODE` left, valid
 /// from `started` until `expires`, restricted to `products` (none of them being
 /// every service).
-fn candidate(
+pub(crate) fn candidate(
     credit_id: &str,
     balance_minor: i64,
     started: SystemTime,
@@ -432,12 +440,12 @@ fn candidate(
 }
 
 /// `days` before `now`.
-fn before(now: SystemTime, days: u64) -> SystemTime {
+pub(crate) fn before(now: SystemTime, days: u64) -> SystemTime {
     now - Duration::from_secs(days * DAY)
 }
 
 /// `days` after `now`.
-fn after(now: SystemTime, days: u64) -> SystemTime {
+pub(crate) fn after(now: SystemTime, days: u64) -> SystemTime {
     now + Duration::from_secs(days * DAY)
 }
 
