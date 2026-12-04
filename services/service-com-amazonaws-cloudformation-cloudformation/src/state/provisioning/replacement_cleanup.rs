@@ -153,10 +153,15 @@ fn claimed_cleanup(stack: &mut super::super::StoredStack) -> Option<Owed> {
 /// A failure the operation has already reached but not reported yet
 /// ([`crate::state::StoredStack::hold_failed_deployment`]) is one of those, and so is an
 /// operation still held at a wait of its own: the replacement is not in force until the
-/// signals it waits for have arrived.
+/// signals it waits for have arrived, nor until the service that owns the new physical
+/// resource reports it there and every resource the deployment WITHHELD has been acted on
+/// ([`super::deferred`]) — a resource still outstanding is one whose own old half is yet to be
+/// taken down, which has to happen before what that half depends on
+/// ([`super::reconcile`] holds those halves back for exactly this phase).
 fn cleanup_is_due(stack: &super::super::StoredStack) -> bool {
     stack.held_failure.is_none()
         && !stack.waiting_for_signals()
+        && !stack.waiting_for_stabilisation()
         && stack
             .pending
             .as_ref()

@@ -165,13 +165,17 @@ pub(crate) const DB_CLUSTER_PROPERTIES_NOT_SENT: &[&str] = &[
     // Members of a DIFFERENT call, which say nothing about the cluster a create makes:
     // `ModifyDBCluster` takes `ApplyImmediately`, `AllowMajorVersionUpgrade` and
     // `DBInstanceParameterGroupName` (each governs how a LATER modification is applied),
-    // and the restore calls take where a cluster is rebuilt FROM —
-    // `RestoreDBClusterFromSnapshot`'s `SnapshotIdentifier` and
-    // `RestoreDBClusterToPointInTime`'s `SourceDBClusterIdentifier`, `RestoreType`,
-    // `RestoreToTime`, `UseLatestRestorableTime` and `SourceRegion`.
+    // `DeleteDBCluster` takes `DeleteAutomatedBackups` (`smithy_query(query="operation",
+    // operation="DeleteDBCluster")`) — which is why [`delete_db_cluster`] reads that one off
+    // the resource's own record when it deletes the cluster — and the restore calls take
+    // where a cluster is rebuilt FROM — `RestoreDBClusterFromSnapshot`'s
+    // `SnapshotIdentifier` and `RestoreDBClusterToPointInTime`'s
+    // `SourceDBClusterIdentifier`, `RestoreType`, `RestoreToTime`,
+    // `UseLatestRestorableTime` and `SourceRegion`.
     "AllowMajorVersionUpgrade",
     "ApplyImmediately",
     "DBInstanceParameterGroupName",
+    "DeleteAutomatedBackups",
     "RestoreToTime",
     "RestoreType",
     "SnapshotIdentifier",
@@ -412,6 +416,7 @@ const DB_CLUSTER_UPDATE_PROPERTIES_NOT_SENT: &[&str] = &[
     "DBSubnetGroupName",
     "DBSystemId",
     "DatabaseName",
+    "DeleteAutomatedBackups",
     "EnableCloudwatchLogsExports",
     "EnableLimitlessDatabase",
     "Endpoint",
@@ -493,15 +498,22 @@ const MODIFY_DB_CLUSTER_MEMBERS: &[(&str, QueryMember)] = &[
 /// instance's delete does: the `FinalDBSnapshotIdentifier` a `Snapshot` deletion policy's
 /// snapshot is taken under, and without one the form CloudFormation makes for the `Delete`
 /// policy, which skips the final snapshot.
+///
+/// The one member the type's own declaration carries for the delete,
+/// `DeleteAutomatedBackups`, is read off the record and sent as declared — exactly as
+/// [`super::application_services::databases_and_networks::delete_db_instance`] reads the DB
+/// instance's. A declaration that states none sends none, which is how the sibling types
+/// riding this same arm (Amazon Neptune's and Amazon DocumentDB's clusters, neither of which
+/// publishes the property) reach that service unchanged.
 pub(crate) async fn delete_db_cluster(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
-    physical_resource_id: &str,
+    resource: &StoredResource,
     final_snapshot: Option<&str>,
 ) -> Result<(), Refusal> {
     let mut parameters = vec![(
         "DBClusterIdentifier".to_string(),
-        physical_resource_id.to_string(),
+        resource.physical_resource_id.clone(),
     )];
     match final_snapshot {
         Some(snapshot_identifier) => parameters.push((
@@ -509,6 +521,13 @@ pub(crate) async fn delete_db_cluster(
             snapshot_identifier.to_string(),
         )),
         None => parameters.push(("SkipFinalSnapshot".to_string(), "true".to_string())),
+    }
+    if let Some(declared) = resource
+        .properties
+        .get("DeleteAutomatedBackups")
+        .and_then(scalar_text)
+    {
+        parameters.push(("DeleteAutomatedBackups".to_string(), declared));
     }
     match call_query(
         ctx,

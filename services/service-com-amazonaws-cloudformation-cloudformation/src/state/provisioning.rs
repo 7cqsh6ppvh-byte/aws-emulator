@@ -3729,6 +3729,21 @@ pub async fn reconcile(
     // the stack stops recording must not be left behind. Judged against what the stack
     // now records (not against the walk above, which a failed create may have stopped
     // early), so one logical resource is never recorded twice.
+    //
+    // A resource this pass WITHHELD is not among them: its declaration was not acted on at
+    // all, so whatever it would replace is still the resource in force. One whose declaration
+    // asks for a new identity ([`is_same_resource`]) would otherwise be read as a resource
+    // this pass superseded — on the strength of a record it only PLANS to create — and taken
+    // down before anything replaced it, and then again by the pass that really carries the
+    // change out ([`deferred::resume`], whose own walk supersedes it). That is the same
+    // reading the signal-gated replacement below gets: taking the resource a replacement
+    // replaces down belongs to the phase after the change has gone through.
+    let withheld: BTreeSet<&str> = outcome
+        .stabilising
+        .iter()
+        .filter(|waiting| waiting.awaited == super::stabilising::Awaited::Deferred)
+        .map(|waiting| waiting.logical_id.as_str())
+        .collect();
     let replaced: Vec<StoredResource> = previous
         .iter()
         .filter(|existing| {
@@ -3736,6 +3751,7 @@ pub async fn reconcile(
                 // One this walk already took down to make room for its replacement is gone
                 // ([`taken_down`]), so there is nothing left to ask its owning service for.
                 && !taken_down.contains(&existing.physical_resource_id)
+                && !withheld.contains(existing.logical_id.as_str())
                 && !outcome
                     .resources
                     .iter()
@@ -3753,9 +3769,23 @@ pub async fn reconcile(
     // ([`Materialised::superseded`]): the resource is still there, the stack holds it against
     // both ways the deployment can end, and a deployment the signals REJECT rolls back onto
     // it without touching it.
+    //
+    // The old physical resource of a replacement a WITHHELD resource DEPENDS ON is held back
+    // for the same reason, and for one more: "CloudFormation deletes the resources in reverse
+    // order", so what the withheld resource's own old half still uses cannot go first — a
+    // renamed data source its old resolver still resolves against, the DB cluster its old
+    // writer still sits in. The pass that resumes the withheld resource takes that half down
+    // ([`deferred::resume`]), and what the half depended on follows in the cleanup phase
+    // ([`replacement_cleanup`], which waits until nothing of the deployment is still
+    // outstanding).
+    let needed_by_withheld: BTreeSet<String> = withheld
+        .iter()
+        .flat_map(|logical_id| needed_by(&stack.dependencies, logical_id))
+        .collect();
     let (held_back, replaced): (Vec<StoredResource>, Vec<StoredResource>) =
         replaced.into_iter().partition(|existing| {
-            stack.gated_by_signals.contains(&existing.logical_id)
+            (stack.gated_by_signals.contains(&existing.logical_id)
+                || needed_by_withheld.contains(&existing.logical_id))
                 && outcome
                     .resources
                     .iter()

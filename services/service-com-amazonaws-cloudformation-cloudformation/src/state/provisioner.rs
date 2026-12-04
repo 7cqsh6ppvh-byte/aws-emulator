@@ -2916,15 +2916,10 @@ impl Provisioner {
                 delete_db_instance(ctx, region, resource, final_snapshot).await
             }
             // The final snapshot a `Snapshot` deletion policy asks for is a member of the
-            // delete itself, so the arm takes it beside the cluster's identifier.
+            // delete itself, and the delete carries one member off the resource's own
+            // declaration (`DeleteAutomatedBackups`), so the arm takes the record.
             Self::RdsDbCluster => {
-                Box::pin(delete_db_cluster(
-                    ctx,
-                    region,
-                    physical_resource_id,
-                    final_snapshot,
-                ))
-                .await
+                Box::pin(delete_db_cluster(ctx, region, resource, final_snapshot)).await
             }
             // The final snapshot a `Snapshot` deletion policy asks for is a member of the
             // delete itself, so the arm takes it beside the cluster's identifier.
@@ -3045,13 +3040,7 @@ impl Provisioner {
             // snapshot a `Snapshot` deletion policy asks for, or the skip that policy's
             // absence means.
             Self::NeptuneDbCluster => {
-                Box::pin(delete_db_cluster(
-                    ctx,
-                    region,
-                    physical_resource_id,
-                    final_snapshot,
-                ))
-                .await
+                Box::pin(delete_db_cluster(ctx, region, resource, final_snapshot)).await
             }
             Self::NeptuneDbParameterGroup => {
                 delete_parameter_group(
@@ -3096,13 +3085,7 @@ impl Provisioner {
             // final snapshot a `Snapshot` deletion policy asks for, or the skip that policy's
             // absence means.
             Self::DocdbDbCluster => {
-                Box::pin(delete_db_cluster(
-                    ctx,
-                    region,
-                    physical_resource_id,
-                    final_snapshot,
-                ))
-                .await
+                Box::pin(delete_db_cluster(ctx, region, resource, final_snapshot)).await
             }
             Self::DocdbDbInstance => {
                 delete_db_instance(ctx, region, resource, final_snapshot).await
