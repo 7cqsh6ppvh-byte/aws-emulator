@@ -5,25 +5,27 @@
 //!
 //! Every assertion here is about ONE rule: a `nextToken` is a position among the
 //! bills ONE request selected, so this read takes it back only from a request
-//! that selects the same bills. The spend store is keyed billing month FIRST, so
-//! the `billingMonth` a request names is what SELECTS the walk: it travels in
-//! the token and is compared with the resuming request, and a token minted while
-//! paging another month is refused with the modeled `ValidationException`
-//! instead of being applied as a cut point of this month's walk — where it would
-//! drop every bill of the month sorting at or below it (an earlier month: all of
-//! them) or be passed by every key and restart the walk (a later month).
-//! `maxResults` is no part of a selection, and neither is `accountId`: a page
-//! size is how much of one walk a caller takes, and the account filter narrows
-//! one and the same walk, so a cursor stays a cut point of it.
+//! that selects the same bills. Both members that select them — the
+//! `billingMonth` whose bills are walked, the store being keyed billing month
+//! FIRST, and the `accountId` the breakdown is narrowed to, which decides which
+//! of the month's bills the walk holds at all — travel in the token and are
+//! compared with the resuming request; a token minted under another selection is
+//! refused with the modeled `ValidationException` instead of being applied as a
+//! cut point of this walk — where it would drop every bill sorting at or below
+//! it (an earlier month: all of them) or be passed by every key and restart the
+//! walk (a later month). `maxResults` is no part of a selection: a page size is
+//! how much of one walk a caller takes, so it may change between pages.
 //!
 //! The rows span what the rule generalises over: which month the resuming
 //! request names (the walked month again, the month just before it, a month
 //! further back, a later month, a month holding bills but none of this
-//! profile's), the account filter and the page size. The second test is the
-//! invariant behind the rule: for every ORDERED PAIR of months the profile is
-//! billed in, a token of one month is refused by the other, and that other month
-//! still reports every bill it selects exactly once when it is paged with its
-//! OWN tokens.
+//! profile's), which account it narrows the breakdown to (none, the account the
+//! first page reported, an account still to come, an account with no bill in the
+//! month) and the page size. The other two tests are the invariant behind the
+//! rule: for every ORDERED PAIR of selections — of months the profile is billed
+//! in, and of selections differing in month or in account filter — a token of
+//! one is refused by the other, and that other still reports every bill it
+//! selects exactly once when it is paged with its OWN tokens.
 
 use std::sync::Arc;
 
@@ -77,6 +79,15 @@ const UNUSABLE_TOKEN_REFUSAL: &str = "nextToken is not a token this service issu
 /// The `ValidationExceptionReason` a refusal about a request member carries
 /// (`fieldValidationFailed`, `state::VALIDATION_REASON_FIELD`).
 const REASON_FIELD: &str = "fieldValidationFailed";
+
+/// What the two members that select this read's sequence are called in the
+/// refusal of a token minted under another selection, as the handler words them.
+const SCOPE_BILLING_MONTH: &str = "billing month";
+const SCOPE_ACCOUNT_FILTER: &str = "account filter";
+
+/// A 12-digit account of the family that no seeded bill names, so narrowing a
+/// month to it selects nothing.
+const UNBILLED_ACCOUNT_ID: &str = "444444444444";
 
 /// One account-month of Support-eligible spend under the Support plan `plan`.
 fn spend_in(billing_month: &str, account_id: &str, plan: &str) -> SupportEligibleSpend {
@@ -246,12 +257,12 @@ async fn whole_walk(
 }
 
 /// Assert that `body` is the refusal this read answers a token minted while
-/// paging another billing month with: 400 `ValidationException` naming
+/// paging another selection of bills with: 400 `ValidationException` naming
 /// `nextToken` and the member that put the caller on another walk, in the
 /// wording this crate's sibling reads of a billing period refuse such a token
 /// with.
-fn assert_other_month_refusal(case: &str, status: u16, body: &Value) {
-    let constraint = "must have been issued for the billing month the request names";
+fn assert_other_selection_refusal(case: &str, status: u16, body: &Value, names: &str) {
+    let constraint = format!("must have been issued for the {names} the request names");
     assert_eq!(
         (status, error_code(body).as_str()),
         (400, "ValidationException"),
@@ -260,7 +271,7 @@ fn assert_other_month_refusal(case: &str, status: u16, body: &Value) {
     assert_eq!(
         body["message"].as_str(),
         Some(format!("InvalidArgument: nextToken (DetailedCode=nextToken {constraint})").as_str()),
-        "case {case:?}: expected the refusal naming the billing month the token was issued for, \
+        "case {case:?}: expected the refusal naming the {names} the token was issued for, \
          got {body}"
     );
     assert_ne!(
@@ -294,8 +305,8 @@ enum Owed {
     /// exactly the accounts of it that follow the cursor.
     Resumes(Vec<String>),
     /// The request selects other bills, so the token is refused as one issued
-    /// for another billing month.
-    RefusedForTheBillingMonth,
+    /// under another selection — named by the member that differs.
+    RefusedFor(&'static str),
 }
 
 #[tokio::test]
@@ -334,37 +345,42 @@ async fn a_charge_token_resumes_only_a_request_that_selects_the_same_bills() {
         (
             "the walked month narrowed to one account still to come",
             json!({ "billingMonth": WALKED_MONTH, "accountId": OTHER_MEMBER_ACCOUNT_ID }),
-            Owed::Resumes(vec![OTHER_MEMBER_ACCOUNT_ID.to_string()]),
+            Owed::RefusedFor(SCOPE_ACCOUNT_FILTER),
         ),
         (
             "the walked month narrowed to the account the cursor is at",
             json!({ "billingMonth": WALKED_MONTH, "accountId": ACCOUNT_ID }),
-            Owed::Resumes(Vec::new()),
+            Owed::RefusedFor(SCOPE_ACCOUNT_FILTER),
+        ),
+        (
+            "the walked month narrowed to an account with no bill in it",
+            json!({ "billingMonth": WALKED_MONTH, "accountId": UNBILLED_ACCOUNT_ID }),
+            Owed::RefusedFor(SCOPE_ACCOUNT_FILTER),
         ),
         (
             "the month just before the walked one, whose keys all sort below the cursor",
             json!({ "billingMonth": ADJACENT_EARLIER_MONTH }),
-            Owed::RefusedForTheBillingMonth,
+            Owed::RefusedFor(SCOPE_BILLING_MONTH),
         ),
         (
             "a month further back still",
             json!({ "billingMonth": EARLIER_MONTH }),
-            Owed::RefusedForTheBillingMonth,
+            Owed::RefusedFor(SCOPE_BILLING_MONTH),
         ),
         (
             "a later month, whose keys all sort above the cursor",
             json!({ "billingMonth": LATER_MONTH }),
-            Owed::RefusedForTheBillingMonth,
+            Owed::RefusedFor(SCOPE_BILLING_MONTH),
         ),
         (
             "a month billed under another Support plan, which selects no bill of this profile",
             json!({ "billingMonth": MONTH_WITHOUT_ENTERPRISE_BILLS }),
-            Owed::RefusedForTheBillingMonth,
+            Owed::RefusedFor(SCOPE_BILLING_MONTH),
         ),
         (
             "a later month with the page size the token was minted under",
             json!({ "billingMonth": LATER_MONTH, "maxResults": 1 }),
-            Owed::RefusedForTheBillingMonth,
+            Owed::RefusedFor(SCOPE_BILLING_MONTH),
         ),
     ];
 
@@ -389,9 +405,234 @@ async fn a_charge_token_resumes_only_a_request_that_selects_the_same_bills() {
                      nextToken, got {body}"
                 );
             }
-            Owed::RefusedForTheBillingMonth => {
-                assert_other_month_refusal(case, status, &body);
+            Owed::RefusedFor(names) => {
+                assert_other_selection_refusal(case, status, &body, names);
             }
+        }
+    }
+
+    // What the refusals kept: narrowed to the account the cursor is at, the
+    // month still reports that account's charge, and unnarrowed it still reports
+    // every billed account of the family — the entries a foreign cut point
+    // honoured here would have dropped.
+    let narrowed = walk(
+        &router,
+        "the walked month narrowed, after the refusals",
+        &json!({ "billingMonth": WALKED_MONTH, "accountId": ACCOUNT_ID }),
+    )
+    .await;
+    assert_eq!(
+        narrowed,
+        vec![ACCOUNT_ID.to_string()],
+        "case \"the walked month narrowed, after the refusals\": expected that account's charge, \
+         got {narrowed:?}"
+    );
+    let whole = walk(
+        &router,
+        "the walked month after the refusals",
+        &json!({ "billingMonth": WALKED_MONTH }),
+    )
+    .await;
+    assert_eq!(
+        whole,
+        billed_accounts(),
+        "case \"the walked month after the refusals\": expected every billed account of the \
+         family, got {whole:?}"
+    );
+}
+
+/// One sequence a request selects: the request itself, and the two things a
+/// `nextToken` of its walk carries — the billing month whose bills it walks and
+/// the account it is narrowed to.
+struct Selection {
+    case: &'static str,
+    request: Value,
+    month: &'static str,
+    account: Option<&'static str>,
+}
+
+/// The member whose value differs first between two selections — the one the
+/// refusal names, in the order a token carries them.
+fn differing_member(minted: &Selection, replayed: &Selection) -> Option<&'static str> {
+    if minted.month != replayed.month {
+        Some(SCOPE_BILLING_MONTH)
+    } else if minted.account != replayed.account {
+        Some(SCOPE_ACCOUNT_FILTER)
+    } else {
+        None
+    }
+}
+
+/// The selections the invariant below crosses with each other: they differ along
+/// the billing month walked and the account the breakdown is narrowed to —
+/// including a month holding bills under another Support plan only and an
+/// account of the family no bill names.
+fn selections() -> Vec<Selection> {
+    vec![
+        Selection {
+            case: "the walked month",
+            request: json!({ "billingMonth": WALKED_MONTH }),
+            month: WALKED_MONTH,
+            account: None,
+        },
+        Selection {
+            case: "the month just before it",
+            request: json!({ "billingMonth": ADJACENT_EARLIER_MONTH }),
+            month: ADJACENT_EARLIER_MONTH,
+            account: None,
+        },
+        Selection {
+            case: "a month further back still",
+            request: json!({ "billingMonth": EARLIER_MONTH }),
+            month: EARLIER_MONTH,
+            account: None,
+        },
+        Selection {
+            case: "a later month",
+            request: json!({ "billingMonth": LATER_MONTH }),
+            month: LATER_MONTH,
+            account: None,
+        },
+        Selection {
+            case: "a month billed under another Support plan",
+            request: json!({ "billingMonth": MONTH_WITHOUT_ENTERPRISE_BILLS }),
+            month: MONTH_WITHOUT_ENTERPRISE_BILLS,
+            account: None,
+        },
+        Selection {
+            case: "the walked month narrowed to the first billed account",
+            request: json!({ "billingMonth": WALKED_MONTH, "accountId": ACCOUNT_ID }),
+            month: WALKED_MONTH,
+            account: Some(ACCOUNT_ID),
+        },
+        Selection {
+            case: "the walked month narrowed to a later billed account",
+            request: json!({ "billingMonth": WALKED_MONTH, "accountId": MEMBER_ACCOUNT_ID }),
+            month: WALKED_MONTH,
+            account: Some(MEMBER_ACCOUNT_ID),
+        },
+        Selection {
+            case: "the walked month narrowed to the last billed account",
+            request: json!({ "billingMonth": WALKED_MONTH, "accountId": OTHER_MEMBER_ACCOUNT_ID }),
+            month: WALKED_MONTH,
+            account: Some(OTHER_MEMBER_ACCOUNT_ID),
+        },
+        Selection {
+            case: "the walked month narrowed to an account with no bill in it",
+            request: json!({ "billingMonth": WALKED_MONTH, "accountId": UNBILLED_ACCOUNT_ID }),
+            month: WALKED_MONTH,
+            account: Some(UNBILLED_ACCOUNT_ID),
+        },
+        Selection {
+            case: "an earlier month narrowed to one billed account",
+            request: json!({ "billingMonth": EARLIER_MONTH, "accountId": OTHER_MEMBER_ACCOUNT_ID }),
+            month: EARLIER_MONTH,
+            account: Some(OTHER_MEMBER_ACCOUNT_ID),
+        },
+    ]
+}
+
+/// The token a first page of ONE charge of `request` carries.
+async fn first_token_of(router: &MultiServiceRouter, case: &str, request: &Value) -> String {
+    let mut paged = request.clone();
+    paged["maxResults"] = json!(1);
+    let (status, body) = charges(router, &paged).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected HTTP 200 for a first page of one charge, got {status} {body}"
+    );
+    body["nextToken"]
+        .as_str()
+        .unwrap_or_else(|| {
+            panic!(
+                "case {case:?}: a first page of one of several charges must carry a nextToken, \
+                 got {body}"
+            )
+        })
+        .to_string()
+}
+
+/// Walk `request` to the end one charge a page, following only the tokens the
+/// read itself issues, and report every account it reported in order.
+///
+/// The loop is bounded by the number of accounts the suite bills, so a walk that
+/// fails to advance fails the test instead of running forever.
+async fn paged_walk(router: &MultiServiceRouter, case: &str, request: &Value) -> Vec<String> {
+    let mut reported: Vec<String> = Vec::new();
+    let mut token: Option<String> = None;
+    for _ in 0..=billed_accounts().len() + 1 {
+        let mut page = request.clone();
+        page["maxResults"] = json!(1);
+        if let Some(token) = &token {
+            page["nextToken"] = json!(token);
+        }
+        let (status, body) = charges(router, &page).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected HTTP 200 for a page of {request}, got {status} {body}"
+        );
+        reported.extend(accounts(&body));
+        token = body["nextToken"].as_str().map(ToString::to_string);
+        if token.is_none() {
+            return reported;
+        }
+    }
+    panic!("case {case:?}: the paged walk of {request} must end, got {reported:?}")
+}
+
+/// The invariant behind the rule, over every ORDERED PAIR of selections that
+/// differ in the month walked or in the account the breakdown is narrowed to: a
+/// token of one selection is refused by the other, and the other still reports
+/// every charge it selects, exactly once and in order, when it is paged with its
+/// OWN tokens.
+#[tokio::test]
+async fn a_selection_still_reports_every_charge_it_holds_after_another_selection_s_token() {
+    let (router, engine) = standalone_emulator_with_engine();
+    seed(&engine);
+    let selections = selections();
+
+    for minted in &selections {
+        let held = walk(&router, minted.case, &minted.request).await;
+        // The store holds one bill per account-month, so a selection narrowed to
+        // one account reports that single charge: its walk has no second entry
+        // to cut and mints no token at all. Only the unnarrowed selections below
+        // mint one, and the pairs they are crossed with cover both directions of
+        // the rule — a token replayed under another month, and one replayed
+        // under another account filter.
+        if minted.account.is_some() {
+            assert!(
+                held.len() <= 1,
+                "case {:?}: a selection narrowed to one account holds at most its one charge, \
+                 got {held:?}",
+                minted.case
+            );
+        }
+        if held.len() < 2 {
+            continue;
+        }
+        let token = first_token_of(&router, minted.case, &minted.request).await;
+
+        for replayed in &selections {
+            let Some(names) = differing_member(minted, replayed) else {
+                continue;
+            };
+            let case = format!("{} resuming a {} token", replayed.case, minted.case);
+            let mut request = replayed.request.clone();
+            request["nextToken"] = json!(token.clone());
+            let (status, body) = charges(&router, &request).await;
+            assert_other_selection_refusal(&case, status, &body, names);
+
+            // The refusal is what keeps the other selection's charges from being
+            // dropped: paged with its OWN tokens it still reports every charge
+            // it holds, exactly once and in the order one page reports them.
+            let whole = walk(&router, &case, &replayed.request).await;
+            let paged = paged_walk(&router, &case, &replayed.request).await;
+            assert_eq!(
+                paged, whole,
+                "case {case:?}: expected the paged walk to report every charge of {} exactly \
+                 once, got {paged:?} against {whole:?}",
+                replayed.request
+            );
         }
     }
 }
@@ -413,7 +654,7 @@ async fn every_month_reports_its_own_bills_whatever_month_a_token_came_from() {
                 &json!({ "billingMonth": replayed_with, "nextToken": token.clone() }),
             )
             .await;
-            assert_other_month_refusal(&case, status, &body);
+            assert_other_selection_refusal(&case, status, &body, SCOPE_BILLING_MONTH);
 
             // The refusal is what keeps the replayed month's breakdown from
             // being dropped: paged with its OWN tokens, that month still
