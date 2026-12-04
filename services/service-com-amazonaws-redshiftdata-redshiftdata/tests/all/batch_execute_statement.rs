@@ -1024,26 +1024,33 @@ async fn batch_execute_statement_refuses_a_request_it_cannot_run() {
     );
 
     // The session-reuse form carries its connection on the SESSION, so a
-    // `SessionId` that names no live session names no warehouse and no
-    // database either: a missing resource, not a 400 that would blame the
-    // request.
+    // `SessionId` that names no live session selects no compute target at all:
+    // a malformed input value, refused as invalid input in the sentence that
+    // reports the id.
+    const UNKNOWN_SESSION: &str = "3dc6a4b5-5e2b-4b5a-9f1d-6b6d2b6c7a8e";
     let (status, response) = emulator
         .call(
             "BatchExecuteStatement",
             &json!({
-                "SessionId": "3dc6a4b5-5e2b-4b5a-9f1d-6b6d2b6c7a8e",
+                "SessionId": UNKNOWN_SESSION,
                 "Sqls": ["SELECT 1"],
             }),
         )
         .await;
     assert_eq!(
-        status, 404,
-        "a SessionId naming no live session is a missing resource: got {status} {response}"
+        status, 400,
+        "a SessionId naming no live session is invalid input: got {status} {response}"
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "expected ResourceNotFoundException, got {response}"
+        "ValidationException",
+        "expected ValidationException, got {response}"
+    );
+    let expected = format!("Session with Id: {UNKNOWN_SESSION} is invalid.");
+    assert_eq!(
+        response["Message"].as_str(),
+        Some(expected.as_str()),
+        "expected {expected:?}, got {response}"
     );
     let page = emulator.ok("ListStatements", &json!({})).await;
     assert!(

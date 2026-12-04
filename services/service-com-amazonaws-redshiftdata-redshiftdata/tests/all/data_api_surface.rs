@@ -772,21 +772,30 @@ async fn a_statement_naming_only_a_session_runs_on_that_session_s_connection() {
         "a session's writes belong to the database it was opened with, got {fetched}"
     );
 
-    // A SessionId no session carries names no connection at all.
+    // A SessionId no session carries names no connection at all: on a submit
+    // the id IS the compute target, so one that resolves to nothing is a
+    // malformed input value.
+    const UNKNOWN_SESSION: &str = "3dc6a4b5-5e2b-4b5a-9f1d-6b6d2b6c7a8e";
     let (status, response) = emulator
         .call(
             "ExecuteStatement",
-            &json!({"SessionId": "3dc6a4b5-5e2b-4b5a-9f1d-6b6d2b6c7a8e", "Sql": "SELECT 1"}),
+            &json!({"SessionId": UNKNOWN_SESSION, "Sql": "SELECT 1"}),
         )
         .await;
     assert_eq!(
-        status, 404,
-        "a SessionId naming no session is not found, got {status} {response}"
+        status, 400,
+        "a SessionId naming no session is invalid input, got {status} {response}"
     );
     assert_eq!(
         error_code(&response),
-        "ResourceNotFoundException",
-        "expected ResourceNotFoundException, got {response}"
+        "ValidationException",
+        "expected ValidationException, got {response}"
+    );
+    let expected = format!("Session with Id: {UNKNOWN_SESSION} is invalid.");
+    assert_eq!(
+        response["Message"].as_str(),
+        Some(expected.as_str()),
+        "expected {expected:?}, got {response}"
     );
 
     // And a session named BESIDE a warehouse names two targets, which is

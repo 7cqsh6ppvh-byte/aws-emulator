@@ -113,9 +113,22 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    decode_cursor, encode_cursor, listing_continues, non_empty, to_timestamp, Statement,
-    CURSOR_STATEMENTS, DEFAULT_LIST_PAGE_SIZE, INVALID_PAGINATION_TOKEN_MESSAGE,
+    decode_cursor, encode_cursor, listing_continues, mutually_exclusive_message, non_empty,
+    to_timestamp, Statement, CURSOR_STATEMENTS, DEFAULT_LIST_PAGE_SIZE,
+    INVALID_PAGINATION_TOKEN_MESSAGE,
 };
+
+/// The two members this operation documents as mutually exclusive: "When
+/// providing WorkgroupName, then ClusterIdentifier can't be specified"
+/// (`smithy_query(query="doc",shape="ListStatementsRequest",member="WorkgroupName")`).
+///
+/// Both are OPTIONAL filters over the statements this service holds rather than
+/// a selection of the one endpoint a statement runs on, so a request naming
+/// NEITHER is served (it filters by neither) while one naming BOTH is refused
+/// with the mutual-exclusion sentence — not with the sentence an operation that
+/// must resolve exactly one compute target states
+/// ([`crate::state::TargetSelectors`]).
+const EXCLUSIVE_TARGET_FILTERS: [&str; 2] = ["ClusterIdentifier", "WorkgroupName"];
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
@@ -197,6 +210,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // "Data API does a case-sensitive match of SQL statement names to the
+        // prefix value you provide."
+        let name_prefix = non_empty(input.statement_name.as_ref());
+        // ALL "includes all query statuses", so it filters nothing.
+        let status = non_empty(input.status.as_ref()).filter(|status| status != "ALL");
+        let database = non_empty(input.database.as_ref());
+        let cluster_identifier = non_empty(input.cluster_identifier.as_ref());
+        let workgroup_name = non_empty(input.workgroup_name.as_ref());
+
+        // "When providing WorkgroupName, then ClusterIdentifier can't be
+        // specified": a statement ran on ONE data warehouse, so a request that
+        // names both filters names no set of statements. Judged on the request
+        // alone, before any state is read.
+        if cluster_identifier.is_some() && workgroup_name.is_some() {
+            return Err(validation(&mutually_exclusive_message(
+                &EXCLUSIVE_TARGET_FILTERS,
+            )));
+        }
+
         // The cursor is the submission sequence number the previous page stopped
         // at; the next page continues strictly before it. Naming the submission
         // rather than an index means a statement submitted between two pages
@@ -216,14 +248,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .filter(|size| *size > 0)
             .unwrap_or(DEFAULT_LIST_PAGE_SIZE);
 
-        // "Data API does a case-sensitive match of SQL statement names to the
-        // prefix value you provide."
-        let name_prefix = non_empty(input.statement_name.as_ref());
-        // ALL "includes all query statuses", so it filters nothing.
-        let status = non_empty(input.status.as_ref()).filter(|status| status != "ALL");
-        let database = non_empty(input.database.as_ref());
-        let cluster_identifier = non_empty(input.cluster_identifier.as_ref());
-        let workgroup_name = non_empty(input.workgroup_name.as_ref());
         // `RoleLevel` chooses between every statement run by the caller's IAM
         // role and only those run in the current IAM session. This emulator
         // serves one caller in one session, so both selections are the same set

@@ -9,9 +9,11 @@
 //!    envelope QUOTING the value the caller submitted — verbatim for a string,
 //!    however long it is, as its digits for a number, as its bracketed elements
 //!    for a list, and as `null` for a member that was absent;
-//! 2. a `SessionId` that names no session is RESOLVED and refused as a missing
-//!    resource, in fixed words that carry no part of the id — not degraded to a
-//!    filter that matches nothing;
+//! 2. a `SessionId` that names no session is RESOLVED and refused — as a
+//!    missing resource by the metadata read, in fixed words that carry no part
+//!    of the id, and as invalid input by a submit, whose `SessionId` is the
+//!    compute target it asks to run on — not degraded to a filter that matches
+//!    nothing;
 //! 3. members the operation documents as mutually exclusive are refused with
 //!    the service's mutual-exclusion sentence over exactly those members;
 //! 4. a request that does not select exactly one compute target is refused with
@@ -230,9 +232,12 @@ async fn a_constraint_refusal_quotes_the_value_the_caller_submitted() {
 
 /// RULE: a `SessionId` names ONE session, so every operation that takes one
 /// resolves it against session state: an id the account holds no session for is
-/// the missing-resource error in fixed words, never an empty answer.
+/// a refusal in that operation's own fixed words, never an empty answer. The
+/// metadata read states the missing resource it asked for, and a submit — whose
+/// `SessionId` selects the compute target its statement runs on — states the
+/// invalid input it was given, naming the id.
 #[tokio::test]
-async fn a_session_id_that_names_no_session_is_refused_as_a_missing_resource() {
+async fn a_session_id_that_names_no_session_is_resolved_and_refused() {
     let emulator = Emulator::new();
 
     // Each row is a `SessionId` the `UUID` pattern accepts that names no
@@ -256,23 +261,36 @@ async fn a_session_id_that_names_no_session_is_refused_as_a_missing_resource() {
     ];
 
     for (case, id) in &ids {
-        // The metadata read answers this refusal as a client-input failure; the
-        // submit operations answer the same error at the status its `@httpError`
-        // declares. The CODE and the WORDS are the same on every path.
-        let paths: [(&str, Value, u16); 3] = [
-            ("ListSessions", json!({"SessionId": id}), 400),
+        // The metadata read asks for ONE session's report, so an id it holds no
+        // session for is the missing resource it was asked about, in fixed words
+        // carrying no part of the id. A SUBMIT names its `SessionId` as the
+        // compute target the statement runs on, so an id that selects no session
+        // is a malformed input VALUE, refused as invalid input in the sentence
+        // that reports the id.
+        let paths: [(&str, Value, u16, &str, String); 3] = [
+            (
+                "ListSessions",
+                json!({"SessionId": id}),
+                400,
+                "ResourceNotFoundException",
+                "Session not found.".to_string(),
+            ),
             (
                 "ExecuteStatement",
                 json!({"SessionId": id, "Sql": "SELECT 1"}),
-                404,
+                400,
+                "ValidationException",
+                format!("Session with Id: {id} is invalid."),
             ),
             (
                 "BatchExecuteStatement",
                 json!({"SessionId": id, "Sqls": ["SELECT 1"]}),
-                404,
+                400,
+                "ValidationException",
+                format!("Session with Id: {id} is invalid."),
             ),
         ];
-        for (operation, request, expected_status) in &paths {
+        for (operation, request, expected_status, expected_code, expected_message) in &paths {
             let (status, response) = emulator.call(operation, request).await;
             assert_eq!(
                 status, *expected_status,
@@ -280,18 +298,13 @@ async fn a_session_id_that_names_no_session_is_refused_as_a_missing_resource() {
             );
             assert_eq!(
                 error_code(&response),
-                "ResourceNotFoundException",
-                "case {case:?} on {operation}: expected ResourceNotFoundException, got {response}"
+                *expected_code,
+                "case {case:?} on {operation}: expected {expected_code}, got {response}"
             );
             assert_eq!(
                 message(&response),
-                Some("Session not found."),
-                "case {case:?} on {operation}: expected the fixed wording, got {response}"
-            );
-            assert!(
-                !message(&response).unwrap_or_default().contains(id.as_str()),
-                "case {case:?} on {operation}: the message carries no part of the id, got \
-                 {response}"
+                Some(expected_message.as_str()),
+                "case {case:?} on {operation}: expected {expected_message:?}, got {response}"
             );
         }
     }

@@ -15,8 +15,8 @@
 //!    a statement — one already running a statement, or one its keep-alive clock
 //!    has closed — is refused as an invalid request in the service's fixed words
 //!    for a session that is not available, and is accepted again as soon as the
-//!    session frees; only an id naming no session at all is the missing-resource
-//!    refusal;
+//!    session frees; an id naming no session at all is the invalid-input refusal
+//!    that reports the id;
 //! 3. a continuation token the service did not issue is refused with the message
 //!    for the KIND of token it is: a listing's pagination token and a statement
 //!    result's fetch token have one sentence each;
@@ -40,8 +40,11 @@ const CLUSTER: &str = "my-cluster";
 /// take it with.
 const SESSION_UNAVAILABLE: &str = "Session is not available";
 
-/// The fixed words it answers a `SessionId` it holds no session for with.
-const UNKNOWN_SESSION: &str = "Session not found.";
+/// The sentence it answers a submission whose `SessionId` selects no session
+/// with, around the id that submission supplied.
+fn unknown_session(session_id: &str) -> String {
+    format!("Session with Id: {session_id} is invalid.")
+}
 
 /// The fixed words a listing of the service's OWN records (its statements, its
 /// sessions) refuses a continuation token it did not issue with.
@@ -189,7 +192,7 @@ fn submissions_into(session: &str) -> [(&'static str, Value); 2] {
 /// cannot take another and a session its keep-alive clock has closed can take
 /// none at all — both refused `ValidationException` with the fixed sentence for a
 /// session that is not available, and the busy one accepted again once it frees.
-/// A `SessionId` naming NO session stays the missing-resource refusal.
+/// A `SessionId` naming NO session is the invalid-input refusal that names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_session_that_cannot_take_a_statement_is_refused() {
     let emulator = Emulator::new();
@@ -243,23 +246,25 @@ async fn a_session_that_cannot_take_a_statement_is_refused() {
     }
 
     // A `SessionId` no session was ever minted with is the OTHER answer: there
-    // is no session to be unavailable.
+    // is no session to be unavailable, so the id itself is what the request got
+    // wrong and the refusal reports it.
+    let expected = unknown_session(ABSENT_SESSION_ID);
     for (operation, request) in submissions_into(ABSENT_SESSION_ID) {
         let (status, response) = emulator.call(operation, &request).await;
         assert_eq!(
-            status, 404,
-            "case an id naming no session on {operation}: expected 404, got {status} {response}"
+            status, 400,
+            "case an id naming no session on {operation}: expected 400, got {status} {response}"
         );
         assert_eq!(
             error_code(&response),
-            "ResourceNotFoundException",
-            "case an id naming no session on {operation}: expected ResourceNotFoundException, \
+            "ValidationException",
+            "case an id naming no session on {operation}: expected ValidationException, \
              got {response}"
         );
         assert_eq!(
             message(&response),
-            Some(UNKNOWN_SESSION),
-            "case an id naming no session on {operation}: expected {UNKNOWN_SESSION:?}, got \
+            Some(expected.as_str()),
+            "case an id naming no session on {operation}: expected {expected:?}, got \
              {response}"
         );
     }

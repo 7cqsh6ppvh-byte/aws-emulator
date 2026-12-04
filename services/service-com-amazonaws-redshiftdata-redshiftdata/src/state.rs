@@ -339,25 +339,38 @@ pub const INVALID_CATALOG_PAGINATION_TOKEN_MESSAGE: &str = "Invalid pagination t
 /// these words rather than in [`INVALID_PAGINATION_TOKEN_MESSAGE`].
 pub const INVALID_RESULT_TOKEN_MESSAGE: &str = "Failed to process fetch result token.";
 
-/// The message the Data API answers a `SessionId` it holds no session for with.
+/// The message the metadata read of ONE session answers a `SessionId` it holds
+/// no session for with.
 ///
-/// Fixed text, carrying no part of the request: the service states that the
-/// session does not exist and nothing about the id that was asked for. It lives
-/// here so every operation that RESOLVES a `SessionId` — the two submit
-/// operations, which run a statement on the session's connection, and
-/// `ListSessions`, which reports one session's metadata — states the same
-/// sentence for the same missing resource.
+/// Fixed text, carrying no part of the request: the reporting read states that
+/// the session does not exist and nothing about the id that was asked for. A
+/// SUBMIT names its `SessionId` as the compute TARGET its statement runs on, so
+/// an id that selects no session is a malformed input value there and is worded
+/// as such ([`invalid_session_message`]) rather than as this missing resource.
 pub const UNKNOWN_SESSION_MESSAGE: &str = "Session not found.";
 
 /// The HTTP status `ListSessions` answers that refusal at.
 ///
-/// The missing-resource shape it carries declares `@httpError 404`, which is the
-/// status the submit operations answer it at; on the metadata read the service
-/// answers it as a client-input failure instead, so that reader states the status
-/// here and serves the error at it
+/// The missing-resource shape it carries declares `@httpError 404`; on the
+/// metadata read the service answers it as a client-input failure instead, so
+/// that reader states the status here and serves the error at it
 /// ([`crate::scaffolded::Scaffolded::ModeledWithStatus`]) rather than swapping
 /// the error code to move the status.
 pub const UNKNOWN_SESSION_STATUS: u16 = 400;
+
+/// The message a SUBMIT operation answers a `SessionId` that selects no session
+/// with.
+///
+/// On a submit, `SessionId` is one of the compute-target selectors the statement
+/// runs on ([`TargetSelectors::Submit`]), so an id that resolves to no session
+/// names no endpoint and is a malformed input VALUE rather than a resource that
+/// has gone missing: the request is refused as invalid. The sentence is fixed
+/// text around the one variable part, the `SessionId` the request supplied, so
+/// the caller learns WHICH session id it may not reuse. It lives here so both
+/// submit operations word the same refusal the same way.
+pub fn invalid_session_message(session_id: &str) -> String {
+    format!("Session with Id: {session_id} is invalid.")
+}
 
 /// The message the Data API answers a submission into a session it holds that
 /// cannot take a statement with.

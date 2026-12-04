@@ -159,9 +159,9 @@
 #[allow(unused_imports)]
 use super::types::*;
 use crate::state::{
-    non_empty, to_timestamp, BadConnection, ConnectionRequest, NoDatabase, SessionUse, Statement,
-    Submission, SubmissionKind, TargetSelectors, ABSENT_ENDPOINT_MESSAGE,
-    SESSION_UNAVAILABLE_MESSAGE, UNKNOWN_SESSION_MESSAGE,
+    invalid_session_message, non_empty, to_timestamp, BadConnection, ConnectionRequest, NoDatabase,
+    SessionUse, Statement, Submission, SubmissionKind, TargetSelectors, ABSENT_ENDPOINT_MESSAGE,
+    SESSION_UNAVAILABLE_MESSAGE,
 };
 
 /// The compute-target selectors THIS operation accepts: beside the two
@@ -786,20 +786,15 @@ fn unavailable() -> ExecuteStatementError {
     .into()
 }
 
-/// Refuse a `SessionId` that names no live session: a session this service does
-/// not hold, or one the clock has closed, which "can no longer run SQL
-/// statements".
+/// Refuse a `SessionId` that selects no session at all.
 ///
-/// The fixed words the Data API states for a session it holds none of
-/// ([`UNKNOWN_SESSION_MESSAGE`]) — no part of the id reaches the message —
-/// carried by the missing-resource error at the status its `@httpError`
-/// declares, which is the status this path answers.
+/// `SessionId` is one of the compute-target selectors a submission runs on, so
+/// an id that resolves to no session names no endpoint: it is a malformed input
+/// VALUE and not a resource that has gone missing, which is why this is the
+/// invalid-request refusal and carries the id the request supplied
+/// ([`invalid_session_message`]).
 fn no_such_session(session_id: &str) -> ExecuteStatementError {
-    ExecuteStatementErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: UNKNOWN_SESSION_MESSAGE.to_string(),
-        resource_id: session_id.to_string(),
-    })
-    .into()
+    validation(&invalid_session_message(session_id))
 }
 
 /// The connection a statement named `SessionId` runs on, or the refusal that
@@ -809,8 +804,8 @@ fn no_such_session(session_id: &str) -> ExecuteStatementError {
 /// time: a session already running one, and a session the clock has closed, are
 /// both sessions this service HOLDS which cannot take this statement, so each
 /// is refused as an invalid request in the service's fixed words for a session
-/// that is not available. Only an id naming no session at all is the
-/// missing-resource refusal.
+/// that is not available. An id naming no session at all is refused as invalid
+/// too, in the words that name the id ([`no_such_session`]).
 fn resolve_session(
     state: &::engine::ServiceState<crate::state::ComAmazonawsRedshiftdataRedshiftdataState>,
     session_id: &str,
