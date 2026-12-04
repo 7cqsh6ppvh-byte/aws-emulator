@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DescribeVpnConcentrators
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DescribeVpnConcentrators`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DescribeVpnConcentrators::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports the VPN concentrators this account holds, as the store holds them: the id list
+//! narrows the report to the concentrators it names, every `Filters` entry must then hold, and
+//! the remaining set is paged in `VpnConcentratorId` order through the crate's one page codec.
+//! An id this account was never issued is refused; one whose concentrator a delete has taken
+//! away narrows the report to nothing. Nothing is written beyond the moves the clock has
+//! already made due.
+//!
+//! This is the ONLY file to touch for this operation.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +140,287 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DescribeVpnConcentrators` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DescribeVpnConcentratorsErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DescribeVpnConcentrators"))
+        // `ctx` carries request metadata only; this operation reads none of it — a VPN
+        // concentrator is named by id, and the modelled `VpnConcentrator` carries no Region or
+        // ARN member. The store is reached through the engine held on `self`.
+        let _ = ctx;
+        use crate::state;
+
+        // "Checks whether you have the required permissions for the action, without actually
+        // making the request, and provides an error response. If you have the required
+        // permissions, the error response is DryRunOperation"
+        // (`DescribeVpnConcentratorsRequest$DryRun`). Every caller of this emulator is
+        // permitted, so a dry run reports that outcome and reads nothing — the order every
+        // other describe of this crate answers the flag in.
+        if input.dry_run.unwrap_or(false) {
+            return Err(state::dry_run_operation());
+        }
+
+        // "The token for the next page of results" (`$NextToken`) — anything else is refused
+        // rather than read as an id, and it is refused before any other member is looked at,
+        // so whether a bogus token is caught never depends on the rest of the request.
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                state::decode_page_token(token)
+                    .ok_or_else(|| state::invalid_pagination_token_for(token))?,
+            ),
+        };
+
+        // Matching cost is filters x values x value length x stored concentrators, and the
+        // model bounds none of them (`FilterList` and `Filter$Values` carry no `@length`), so
+        // every request-controlled factor is capped HERE, before any work proportional to it
+        // is done and before the store is locked — the same ceilings the sibling describes
+        // enforce, from `crate::state`.
+        let filters: &[Filter] = input.filters.as_deref().unwrap_or_default();
+        if filters.len() > state::MAX_FILTERS {
+            return Err(state::invalid_parameter_value(format!(
+                "The request carries {supplied} filters, above the maximum of {maximum}",
+                supplied = filters.len(),
+                maximum = state::MAX_FILTERS,
+            )));
+        }
+        // A filter name this operation does not serve is refused whether or not any
+        // concentrator would have matched it, so an unsupported filter can never read as "no
+        // results". Each value is compiled into its pattern ONCE here, rather than recompiled
+        // for every candidate concentrator.
+        let mut compiled: Vec<state::CompiledFilter> = Vec::with_capacity(filters.len());
+        for filter in filters {
+            let name = filter.name.as_deref().unwrap_or_default();
+            let served = served_filter_name(name).ok_or_else(|| {
+                state::invalid_parameter_value(format!("The filter '{name}' is invalid"))
+            })?;
+            let values: &[String] = filter.values.as_deref().unwrap_or_default();
+            if values.len() > state::MAX_FILTER_VALUES {
+                return Err(state::invalid_parameter_value(format!(
+                    "The filter '{name}' carries {supplied} values, above the maximum of \
+                     {maximum}",
+                    supplied = values.len(),
+                    maximum = state::MAX_FILTER_VALUES,
+                )));
+            }
+            // A capped NUMBER of comparisons is not capped WORK: the matcher's cost is the
+            // product of the pattern's length and the value's, so a value's size is bounded
+            // here too.
+            if let Some(oversize) = values
+                .iter()
+                .find(|value| value.len() > state::MAX_FILTER_VALUE_BYTES)
+            {
+                return Err(state::invalid_parameter_value(format!(
+                    "A value of the filter '{name}' carries {supplied} bytes, above the \
+                     maximum of {maximum}",
+                    supplied = oversize.len(),
+                    maximum = state::MAX_FILTER_VALUE_BYTES,
+                )));
+            }
+            compiled.push(state::CompiledFilter::new(
+                served.to_string(),
+                values.to_vec(),
+            ));
+        }
+
+        // "One or more VPN concentrator IDs" (`$VpnConcentratorIds`): the model publishes no
+        // bound on the list and each entry is resolved against the store, so it is capped the
+        // way every other EC2 describe of this crate caps a resource-id list.
+        let requested: &[String] = input.vpn_concentrator_ids.as_deref().unwrap_or_default();
+        if requested.len() > state::MAX_RESOURCE_IDS {
+            return Err(state::invalid_parameter_value(format!(
+                "VpnConcentratorIds carries {supplied} ids, above the maximum of {maximum}",
+                supplied = requested.len(),
+                maximum = state::MAX_RESOURCE_IDS,
+            )));
+        }
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+        // The clock-owed moves this read is allowed to apply: a concentrator
+        // `CreateVpnConcentrator` answered as `pending` is `available` once its due instant
+        // has passed, whether or not anybody called, so applying it here changes nothing a
+        // later caller would not have seen anyway.
+        store.materialize_due_transitions();
+
+        // The ids are held as an ordered SET, so the selection below costs one lookup per
+        // candidate rather than a walk of the asked-for list.
+        let named_ids: ::std::collections::BTreeSet<&str> =
+            requested.iter().map(String::as_str).collect();
+        // "One or more VPN concentrator IDs" (`$VpnConcentratorIds`) is a set of ids this
+        // account must have been ISSUED, not a set each of which must still name a
+        // concentrator: an id a create here was answered with stays an id of this account
+        // after a delete has taken its concentrator away, so naming it narrows the report to
+        // nothing, while a value no create was ever answered with is refused
+        // ([`state::was_issued_vpn_concentrator_id`]). Which of the two an unresolvable id
+        // gets is a fact of the OPERATION — the recorded corpus shows this describe serving a
+        // concentrator a delete has just taken away and refusing an id this account never
+        // had, where `DescribeVpnConnections` refuses either and
+        // `DescribeEgressOnlyInternetGateways` serves either.
+        for id in &named_ids {
+            if !store.was_issued_vpn_concentrator_id(id) {
+                return Err(state::described_vpn_concentrator_id_not_found(id));
+            }
+        }
+
+        // The ids narrow the store, and every filter must then hold ("If you specify multiple
+        // filters, the filters are joined with an AND" — `Filter`). Every comparison is
+        // charged to ONE budget — one step per candidate even when no filter was given, so an
+        // unfiltered scan is counted too — which bounds the PRODUCT of stored concentrators,
+        // filters, values and value length however the caller combines them, and with it how
+        // long this holds the store's lock.
+        let mut budget = state::MatchBudget::new(state::MAX_FILTER_MATCH_STEPS);
+        let mut selected: Vec<&VpnConcentrator> = Vec::new();
+        for concentrator in store.vpn_concentrators.values() {
+            if budget.exhausted() {
+                break;
+            }
+            let id = concentrator
+                .vpn_concentrator_id
+                .as_deref()
+                .unwrap_or_default();
+            if !named_ids.is_empty() && !named_ids.contains(id) {
+                continue;
+            }
+            if state::matches_every_filter(&compiled, &mut budget, &|name| {
+                filter_values(concentrator, name)
+            }) {
+                selected.push(concentrator);
+            }
+        }
+        // A spent budget means the answer is INCOMPLETE, which is not something to report as a
+        // result: the request asked for more filtering than one call will do, and is told so
+        // rather than given a silently truncated report.
+        if budget.exhausted() {
+            return Err(crate::scaffolded::Scaffolded::request_limit_exceeded(
+                format!(
+                    "The request's filters would take more than {steps} comparisons to \
+                     evaluate; narrow them or page with MaxResults",
+                    steps = state::MAX_FILTER_MATCH_STEPS,
+                ),
+            ));
+        }
+
+        // Page in `VpnConcentratorId` order, which the cursor below names a position in. The
+        // store is an ordered map, so its iteration order already satisfies this sort; doing
+        // it here establishes the invariant the cursor depends on at the point of use rather
+        // than inheriting it from the container `crate::state` happens to hold.
+        selected.sort_by(|left, right| left.vpn_concentrator_id.cmp(&right.vpn_concentrator_id));
+
+        // "The maximum number of results to return with a single call. To retrieve the
+        // remaining results, make another call with the returned nextToken value"
+        // (`$MaxResults`). A request that names none gets the largest page the model
+        // publishes, so the `NextToken` path below behaves the same whether or not a page size
+        // was asked for. `GVCDMaxResults`'s `range 200..1000` has already refused anything
+        // outside it; the ceiling and the floor are held here as well, so this handler cannot
+        // serve a page larger than the one it publishes — nor an empty page that would name a
+        // cursor a walk never advances past — even if nothing refused the size first.
+        let limit = input
+            .max_results
+            .and_then(|max_results| usize::try_from(max_results).ok())
+            .unwrap_or(MAX_PAGE_SIZE)
+            .clamp(1, MAX_PAGE_SIZE);
+
+        // The page and the token that follows it, through the one definition of EC2 paging
+        // ([`crate::state::page_from_cursor`]): the cursor names the concentrator this page
+        // ends at, and "this value is null when there are no more results to return"
+        // (`$NextToken`) — so a token only while a further concentrator follows the page.
+        let (page, next_token) = state::page_from_cursor(
+            &selected,
+            start_at.as_deref(),
+            Some(limit),
+            state::PageTokenRule::WhenAnotherItemFollows,
+            |concentrator| {
+                concentrator
+                    .vpn_concentrator_id
+                    .as_deref()
+                    .unwrap_or_default()
+            },
+        );
+
+        Ok(DescribeVpnConcentratorsOutput {
+            // "Information about the VPN concentrators"
+            // (`DescribeVpnConcentratorsResult$VpnConcentrators`), reported as the store holds
+            // them so this operation and every other report of the same concentrator cannot
+            // drift apart.
+            vpn_concentrators: Some(
+                page.iter()
+                    .map(|concentrator| (*concentrator).clone())
+                    .collect(),
+            ),
+            next_token,
+        })
+    }
+}
+
+/// The largest page this operation serves, and the page a request naming no `MaxResults`
+/// gets: the maximum `GVCDMaxResults` publishes
+/// (`smithy_query(query="shape",shape="GVCDMaxResults")`, `range 200..1000`).
+const MAX_PAGE_SIZE: usize = 1000;
+
+/// The filter names this operation serves for the MEMBERS of the records it reports, from
+/// `VpnConcentrator`:
+///
+/// ```text
+/// smithy_query(query="shape",shape="VpnConcentrator",model_path="services/service-com-amazonaws-ec2-amazonec2/smithy-model/com-amazonaws-ec2-amazonec2.json")
+/// ```
+///
+/// `DescribeVpnConcentratorsRequest$Filters` says only "one or more filters to limit the
+/// results" and enumerates none, so the set served is the one EC2 serves for any describe:
+/// the hyphenated spelling of each member of the record it reports, plus the tag family. The
+/// member carrying the tags is answered by the crate's one tag resolver rather than listed
+/// here, and every entry below must be answered by [`filter_values`].
+const VPN_CONCENTRATOR_FILTERS: [&str; 5] = [
+    "state",
+    "transit-gateway-attachment-id",
+    "transit-gateway-id",
+    "type",
+    "vpn-concentrator-id",
+];
+
+/// The name [`filter_values`] answers for the filter the request called `name`, or `None`
+/// when this operation serves no such filter.
+///
+/// The tag family — `tag:<key>`, `tag-key` and `tag-value` — is the crate's one resolver
+/// ([`crate::state::is_tag_filter_name`]), so this operation holds no second spelling of it,
+/// and a `tag:` prefix with no key names no tag. Everything else is a member of the reported
+/// record, resolved through [`crate::state::documented_filter_name`] so the camelCase
+/// spelling EC2 also serves (`transitGatewayId`) names the same filter as the hyphenated one.
+/// "Filter names are case-sensitive" (`Filter$Name`), so every comparison is exact.
+fn served_filter_name(name: &str) -> Option<&str> {
+    if crate::state::is_tag_filter_name(name) {
+        return Some(name);
+    }
+    crate::state::documented_filter_name(name, &VPN_CONCENTRATOR_FILTERS)
+}
+
+/// The values the EC2 filter `name` compares against this VPN concentrator.
+///
+/// A filter naming an attribute the concentrator does not carry compares against NO values,
+/// so it selects nothing rather than everything. `name` is a name [`served_filter_name`]
+/// resolved. The AND/OR evaluation of these values, and the budget that bounds it, live in
+/// [`crate::state::matches_every_filter`], which every filtered describe of this crate shares.
+fn filter_values<'a>(
+    concentrator: &'a VpnConcentrator,
+    name: &str,
+) -> Vec<::std::borrow::Cow<'a, str>> {
+    use ::std::borrow::Cow;
+
+    let tags: &[Tag] = concentrator.tags.as_deref().unwrap_or_default();
+    if let Some(values) = crate::state::tag_filter_values(name, tags) {
+        return values;
+    }
+
+    let text = |value: Option<&'a str>| -> Vec<Cow<'a, str>> {
+        value.map(Cow::Borrowed).into_iter().collect()
+    };
+    match name {
+        "state" => text(concentrator.state.as_deref()),
+        "transit-gateway-attachment-id" => {
+            text(concentrator.transit_gateway_attachment_id.as_deref())
+        }
+        "transit-gateway-id" => text(concentrator.transit_gateway_id.as_deref()),
+        "type" => text(concentrator.r#type.as_deref()),
+        "vpn-concentrator-id" => text(concentrator.vpn_concentrator_id.as_deref()),
+        // Unreachably, every name `served_filter_name` has already refused: an attribute
+        // nothing is stored for compares against nothing, so it could never widen a result
+        // even if that check were bypassed.
+        _ => Vec::new(),
     }
 }

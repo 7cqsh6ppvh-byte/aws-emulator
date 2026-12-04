@@ -3502,6 +3502,33 @@ pub struct ComAmazonawsEc2Amazonec2State {
     /// [`TRANSITION_DELAY`] after that attachment's — see
     /// [`Self::insert_created_vpn_concentrator`].
     pub vpn_concentrator_available_at: BTreeMap<String, Instant>,
+    /// The IDENTIFIERS of the VPN concentrators this account WAS issued an id for and no
+    /// longer holds a concentrator under: the identifiers
+    /// [`Self::remove_vpn_concentrator`] has taken a record away under, as
+    /// [`issued_vpn_concentrator_identifier`] reads one out of the printed id.
+    ///
+    /// An id space is the account's, so an id a create was once answered with stays an id of
+    /// this account after the resource it named is gone, and that is a different thing from a
+    /// value no create here was ever answered with. `DescribeVpnConcentrators` is the
+    /// operation that tells the two apart ([`Self::was_issued_vpn_concentrator_id`], which
+    /// says there why the store's shared id counter cannot answer it), so the record of what
+    /// was issued lives beside the concentrators themselves.
+    ///
+    /// Bounded by [`MAX_RELEASED_VPN_CONCENTRATOR_IDS`]: a caller that creates and deletes in
+    /// a loop would otherwise grow this without end, so at the ceiling the LOWEST identifier
+    /// is dropped and [`Self::released_vpn_concentrator_identifier_floor`] rises to cover it.
+    pub released_vpn_concentrator_identifiers: ::std::collections::BTreeSet<u64>,
+    /// The identifier at or below which
+    /// [`Self::released_vpn_concentrator_identifiers`] has had to FORGET what it was issued:
+    /// zero while that record is still complete, and the highest identifier its bound has
+    /// dropped once it is not.
+    ///
+    /// Eviction takes the lowest identifier first and the mint counts up, so everything
+    /// forgotten is at or below this value; a concentrator id carrying such an identifier is
+    /// therefore read as one this account may have been issued rather than refused as one it
+    /// never was ([`Self::was_issued_vpn_concentrator_id`]). No identifier the mint hands out
+    /// is zero, so nothing is read that way until eviction has actually happened.
+    pub released_vpn_concentrator_identifier_floor: u64,
     /// Every transit gateway attachment the account holds, by
     /// `TransitGatewayAttachmentId` — ONE map for every kind of attachment, because one id
     /// space serves them all and an id therefore identifies at most one attachment of one
@@ -4626,6 +4653,9 @@ impl Default for ComAmazonawsEc2Amazonec2State {
             // A fresh account has created no VPN concentrator.
             vpn_concentrators: BTreeMap::new(),
             vpn_concentrator_available_at: BTreeMap::new(),
+            // And so has been issued no concentrator id to remember either, nor forgotten one.
+            released_vpn_concentrator_identifiers: ::std::collections::BTreeSet::new(),
+            released_vpn_concentrator_identifier_floor: 0,
             transit_gateway_attachments: BTreeMap::new(),
             transit_gateway_multicast_domains: BTreeMap::new(),
             transit_gateway_route_table_announcements: BTreeMap::new(),

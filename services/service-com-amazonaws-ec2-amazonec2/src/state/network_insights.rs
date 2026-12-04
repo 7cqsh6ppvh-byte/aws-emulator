@@ -35,6 +35,70 @@ pub fn invalid_vpn_concentrator_id_not_found<E>(vpn_concentrator_id: &str) -> Sc
     )
 }
 
+/// The code EC2 answers a `DescribeVpnConcentrators` that named a VPN concentrator id this
+/// account was never issued: the resource's own `Invalid<Kind>.NotFound` with the name spelled
+/// `Id`, rather than the `ID` of [`INVALID_VPN_CONCENTRATOR_ID_NOT_FOUND`].
+///
+/// TWO spellings of one resource's name, each from the recording of the operation that answers
+/// it, because EC2 does not word them alike:
+///
+/// * the recorded unit `ec2.op-contract-describe-vpn-concentrators` describes an id this
+///   account was never issued and asserts the code `InvalidVpnConcentratorId.NotFound` and the
+///   message `The VPN concentrator '<id>' does not exist`;
+/// * the recorded wire unit `ec2-vpn-concentrator-negative-paths#task#2` deletes an id nothing
+///   holds and records `InvalidVpnConcentratorID.NotFound` with `The vpn-concentrator ID
+///   '<id>' does not exist` ([`INVALID_VPN_CONCENTRATOR_ID_NOT_FOUND`]).
+///
+/// A client branches on the code and reads the message, so each operation answers the pair it
+/// was recorded with rather than one spelling chosen here for both. Only the id inside the
+/// sentence comes from the request; both sentences are the one template
+/// ([`id_not_found_message`]), so neither carries a value out of one recording.
+pub const DESCRIBED_VPN_CONCENTRATOR_ID_NOT_FOUND: &str = "InvalidVpnConcentratorId.NotFound";
+
+/// Refuse a `DescribeVpnConcentrators` that named a VPN concentrator id this account was never
+/// issued: HTTP 400 [`DESCRIBED_VPN_CONCENTRATOR_ID_NOT_FOUND`], in the one sentence this
+/// module words a missing resource id with ([`id_not_found`]) from the id the REQUEST carried.
+///
+/// The sentence names the resource the way THIS operation is recorded naming it — `The VPN
+/// concentrator '<id>' does not exist` — where the delete names the parameter's own kind (`The
+/// vpn-concentrator ID '<id>' does not exist`, [`invalid_vpn_concentrator_id_not_found`]): one
+/// template, the kind each operation was recorded wording it with.
+pub fn described_vpn_concentrator_id_not_found<E>(vpn_concentrator_id: &str) -> Scaffolded<E> {
+    id_not_found(
+        DESCRIBED_VPN_CONCENTRATOR_ID_NOT_FOUND,
+        "VPN concentrator",
+        vpn_concentrator_id,
+    )
+}
+
+/// How many identifiers of concentrators this account no longer holds the store remembers one
+/// by one ([`ComAmazonawsEc2Amazonec2State::released_vpn_concentrator_identifiers`]): as many
+/// as it will hold concentrators at once, so a caller cannot grow that record past the store's
+/// own ceiling by creating and deleting in a loop.
+pub const MAX_RELEASED_VPN_CONCENTRATOR_IDS: usize = MAX_STORED_RECORDS_PER_STORE;
+
+/// The IDENTIFIER `vpn_concentrator_id` carries, if the value is one this store could have
+/// ISSUED a concentrator id as — `None` for anything else.
+///
+/// The printed form first ([`issued_long_id_is_well_formed`]): a `vcn-` prefix, the long form's
+/// [`LONG_RESOURCE_ID_DIGITS`] lowercase hexadecimal digits under a leading `0`, and not the
+/// all-zero placeholder the mint counting from one can never produce. So a value of another
+/// kind's prefix, of the short form EC2 no longer issues, or of no id form at all carries no
+/// identifier at all and was issued to nothing, whatever this store remembers.
+///
+/// Then the identifier itself, which is what [`ComAmazonawsEc2Amazonec2State::next_id`] writes
+/// into that form: the suffix read as hexadecimal. A long form under a leading `0` is 64 bits,
+/// so a well-formed one always fits.
+pub fn issued_vpn_concentrator_identifier(vpn_concentrator_id: &str) -> Option<u64> {
+    if !issued_long_id_is_well_formed(VPN_CONCENTRATOR_ID_PREFIX, vpn_concentrator_id) {
+        return None;
+    }
+    vpn_concentrator_id
+        .strip_prefix(VPN_CONCENTRATOR_ID_PREFIX)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|suffix| u64::from_str_radix(suffix, 16).ok())
+}
+
 /// The `ResourceType` a `TagSpecification` names to tag a VPN concentrator as it is
 /// created: `vpn-concentrator`, a member of that enum
 /// (`smithy_query(query="shape",shape="ResourceType")`).
@@ -99,6 +163,50 @@ impl ComAmazonawsEc2Amazonec2State {
     /// The VPN concentrator `vpn_concentrator_id` names, if this account holds one.
     pub fn vpn_concentrator(&self, vpn_concentrator_id: &str) -> Option<&VpnConcentrator> {
         self.vpn_concentrators.get(vpn_concentrator_id)
+    }
+
+    /// Whether `vpn_concentrator_id` is an id this account WAS ISSUED — one a create here was
+    /// answered with — whether or not it still holds the concentrator it named.
+    ///
+    /// An id space belongs to the account, so an id a create answered stays one of this
+    /// account's after the concentrator it named has been deleted
+    /// ([`Self::released_vpn_concentrator_identifiers`] is what remembers those), and that is a
+    /// different thing from a value no create was ever answered with. The operation that
+    /// tells the two apart is `DescribeVpnConcentrators`: it reports no row for a
+    /// concentrator that is gone and refuses an id this account never had
+    /// ([`described_vpn_concentrator_id_not_found`]).
+    ///
+    /// NOT [`Self::id_was_issued`], which answers a different question: that reading compares
+    /// the identifier against the store's ONE id counter, shared by every resource kind, so it
+    /// reports a value the mint spent on a VPC or a transit gateway as a concentrator id this
+    /// account was issued. That is the right conservative direction where the question is
+    /// whether an id is READABLE at all, and the wrong answer here, where a concentrator id no
+    /// create was answered with has to be told from one a delete has since freed — so this
+    /// kind is asked of the ids actually handed out for it.
+    ///
+    /// A value outside the form this store ISSUES a concentrator id in was never issued one,
+    /// whatever else is remembered: the printed form is read FIRST
+    /// ([`issued_vpn_concentrator_identifier`]), so no value of another kind's prefix, of the
+    /// short form, or of no id form at all can reach the identifier readings below.
+    ///
+    /// The last of those readings is what keeps the record's bound from refusing an id the
+    /// account really was issued: eviction takes the LOWEST identifier first and the mint
+    /// counts up, so the identifiers it has had to forget are exactly the ones at or below
+    /// [`Self::released_vpn_concentrator_identifier_floor`], and one of those is treated as an
+    /// identifier this account may have been issued — served, reporting no concentrator —
+    /// rather than refused as a value no create ever answered. That floor stays at zero until
+    /// eviction raises it, and no issued identifier is zero, so nothing falls under this
+    /// reading while the record is still complete.
+    pub fn was_issued_vpn_concentrator_id(&self, vpn_concentrator_id: &str) -> bool {
+        if self.vpn_concentrators.contains_key(vpn_concentrator_id) {
+            return true;
+        }
+        let Some(identifier) = issued_vpn_concentrator_identifier(vpn_concentrator_id) else {
+            return false;
+        };
+        self.released_vpn_concentrator_identifiers
+            .contains(&identifier)
+            || identifier <= self.released_vpn_concentrator_identifier_floor
     }
 
     /// The VPN concentrator `vpn_concentrator_id` names — or the one refusal the operations
@@ -260,6 +368,23 @@ impl ComAmazonawsEc2Amazonec2State {
     ) -> Option<VpnConcentrator> {
         let view = self.vpn_concentrators.remove(vpn_concentrator_id)?;
         self.vpn_concentrator_available_at.remove(vpn_concentrator_id);
+        // The id stays one this account was ISSUED after the record it named is gone, which is
+        // what lets a describe of it report no concentrator rather than refuse an id this
+        // account never had ([`Self::was_issued_vpn_concentrator_id`]). The IDENTIFIER is what
+        // is remembered, and the record is bounded: at its ceiling the lowest identifier is
+        // forgotten one by one and the floor rises to cover it, so a create-and-delete loop
+        // cannot grow this without end and nothing the record forgets starts being refused.
+        if let Some(identifier) = issued_vpn_concentrator_identifier(vpn_concentrator_id) {
+            self.released_vpn_concentrator_identifiers.insert(identifier);
+            while self.released_vpn_concentrator_identifiers.len() > MAX_RELEASED_VPN_CONCENTRATOR_IDS
+            {
+                if let Some(forgotten) = self.released_vpn_concentrator_identifiers.pop_first() {
+                    self.released_vpn_concentrator_identifier_floor = self
+                        .released_vpn_concentrator_identifier_floor
+                        .max(forgotten);
+                }
+            }
+        }
         if let Some(record) = view
             .transit_gateway_attachment_id
             .as_deref()

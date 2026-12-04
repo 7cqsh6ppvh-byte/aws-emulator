@@ -25,12 +25,11 @@
 //! the account holds no concentrator for — is ONE row of
 //! [`delete_refuses_an_id_the_account_holds_no_concentrator_for_and_writes_nothing`].
 //!
-//! `CreateVpnConcentrator` is still a scaffold under its own issue and so is
-//! `DescribeVpnConcentrators`, so the concentrator a row deletes is seeded through the
-//! store the way the VPN connection suite seeds a connection
-//! ([`super::vpn_connection_routes::seed`]), and what the delete took away is read back
-//! both through the API — the repeat delete's refusal for the same id — and off the store
-//! itself.
+//! The concentrator a row deletes is seeded through the store the way the VPN connection
+//! suite seeds a connection ([`super::vpn_connection_routes::seed`]) — a row chooses the
+//! state the concentrator is deleted in, which a create does not — and what the delete took
+//! away is read back both through the API, in the repeat delete's refusal for the same id,
+//! and off the store itself.
 
 use ec2::ops::types::{Tag, VPN_CONCENTRATOR_TYPE_VALUES, VpnConcentrator};
 use ec2::state::{

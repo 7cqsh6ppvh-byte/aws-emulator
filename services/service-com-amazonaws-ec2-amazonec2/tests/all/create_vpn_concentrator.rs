@@ -31,10 +31,11 @@
 //! concentrators the account already holds on that gateway, which parameter the request left
 //! out, and which form an unresolvable gateway id takes.
 //!
-//! `DescribeVpnConcentrators` is still a scaffold under its own issue, so what a create wrote
-//! is read back through the API by the operations that DO resolve a concentrator
-//! (`CreateVpnConnection`, `DeleteVpnConcentrator`) and through
-//! `DescribeTransitGatewayAttachments` for the attachment it minted, beside the store itself.
+//! What a create wrote is read back through the API by the operations that resolve a
+//! concentrator (`CreateVpnConnection`, `DeleteVpnConcentrator`) and through
+//! `DescribeTransitGatewayAttachments` for the attachment it minted, beside the store itself;
+//! the round trip through `DescribeVpnConcentrators` is that operation's own suite
+//! ([`super::describe_vpn_concentrators`]).
 
 use std::time::{Duration, Instant};
 
