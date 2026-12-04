@@ -368,10 +368,41 @@ pub const CRON_FIELD_COUNTS: &[usize] = &[5, 6];
 /// simply behaves as a fresh token.
 pub const MAX_IDEMPOTENCY_ENTRIES: usize = 1024;
 
-/// How long a client token stays replayable. CHOSEN bound: the model gives no
-/// lifetime for `ClientToken`, and an entry that no retry will ever ask about
-/// must not be kept for the life of the process.
-pub const IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long a client token stays replayable when the operation that recorded it
+/// documents no lifetime for its own token member. CHOSEN bound: the `ClientToken`
+/// shape itself carries no lifetime
+/// (`smithy_query(query="shape",shape="ClientToken")`), and an entry that no
+/// retry will ever ask about must not be kept for the life of the process.
+pub const DEFAULT_IDEMPOTENCY_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The replay window the model DOCUMENTS for an operation's `clientToken`, by
+/// operation name.
+///
+/// DOCUMENTED, not chosen: a token's lifetime is stated on the member that
+/// carries it, so the window it is replayable for is that operation's own. Of
+/// this service's tokened operations, exactly one member states a number —
+/// `AssociateAccountsRequest$clientToken` is "A unique identifier to ensure
+/// idempotency of the request. Valid for 30 minutes after creation."
+/// (`smithy_query(query="doc",shape="AssociateAccountsRequest",member="clientToken")`).
+/// Every other one documents only that the token ensures idempotency, with no
+/// lifetime, and so falls back to [`DEFAULT_IDEMPOTENCY_TTL`].
+pub const DOCUMENTED_IDEMPOTENCY_TTLS: &[(&str, Duration)] =
+    &[("AssociateAccounts", Duration::from_secs(30 * 60))];
+
+/// How long a client token first used by `operation` stays replayable: the
+/// lifetime that operation's token member documents when it documents one, and
+/// [`DEFAULT_IDEMPOTENCY_TTL`] otherwise.
+///
+/// The window belongs to the operation that RECORDED the token, since that is
+/// the call whose token the lifetime is stated on; a later call under the same
+/// token — the same operation retried, or a different one — is judged against
+/// it.
+pub fn idempotency_ttl(operation: &str) -> Duration {
+    DOCUMENTED_IDEMPOTENCY_TTLS
+        .iter()
+        .find(|(documented_for, _)| *documented_for == operation)
+        .map_or(DEFAULT_IDEMPOTENCY_TTL, |(_, ttl)| *ttl)
+}
 
 /// The account id every emulated caller presents. Built through the engine's
 /// canonical accessor rather than a literal, so every `accountId` and ARN this
@@ -3486,8 +3517,21 @@ pub struct IdempotencyRecord {
     pub operation: &'static str,
     pub request_fingerprint: String,
     pub subject: Option<TokenSubject>,
-    /// When the token was first used, for the [`IDEMPOTENCY_TTL`] window.
+    /// When the token was first used, for the [`idempotency_ttl`] window of
+    /// [`Self::operation`].
     pub recorded_at: SystemTime,
+}
+
+impl IdempotencyRecord {
+    /// Is this entry past the replay window at `now`?
+    ///
+    /// The window is the one [`idempotency_ttl`] gives the operation that
+    /// recorded the entry, so each operation's token is replayable for exactly
+    /// as long as its own member documents.
+    pub fn is_expired_at(&self, now: SystemTime) -> bool {
+        now.duration_since(self.recorded_at)
+            .is_ok_and(|age| age > idempotency_ttl(self.operation))
+    }
 }
 
 /// Per-service state for com-amazonaws-computeoptimizerautomation-computeoptimizerautomationservice. A handler reaches it through [`service_state`].
@@ -3529,7 +3573,8 @@ pub struct ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationservi
     /// scopes them to the accounts the caller currently reaches.
     pub events: EventStore,
     /// `clientToken` -> what the call that first used it did. Bounded by
-    /// [`MAX_IDEMPOTENCY_ENTRIES`] and [`IDEMPOTENCY_TTL`].
+    /// [`MAX_IDEMPOTENCY_ENTRIES`] and by the recording operation's
+    /// [`idempotency_ttl`].
     pub idempotency: HashMap<String, IdempotencyRecord>,
     /// The tokens in `idempotency`, oldest first, so the ledger can evict.
     idempotency_order: VecDeque<String>,
@@ -4059,17 +4104,12 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         let Some(token) = token else {
             return TokenOutcome::Fresh;
         };
+        let now = SystemTime::now();
         match self.idempotency.get(token) {
             None => TokenOutcome::Fresh,
-            // Past its replay window: the token is as good as unseen.
-            Some(record)
-                if record
-                    .recorded_at
-                    .elapsed()
-                    .is_ok_and(|age| age > IDEMPOTENCY_TTL) =>
-            {
-                TokenOutcome::Fresh
-            }
+            // Past the replay window the operation that recorded it documents:
+            // the token is as good as unseen.
+            Some(record) if record.is_expired_at(now) => TokenOutcome::Fresh,
             Some(record) if record.operation != operation => TokenOutcome::TokenInUse,
             Some(record) if record.request_fingerprint != request_fingerprint => {
                 TokenOutcome::ParameterMismatch
@@ -4113,13 +4153,14 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         }
     }
 
-    /// Forget every token past its [`IDEMPOTENCY_TTL`] window.
+    /// Forget every token past the replay window of the operation that recorded
+    /// it ([`idempotency_ttl`]).
     fn evict_expired_tokens(&mut self, now: SystemTime) {
         while let Some(oldest) = self.idempotency_order.front() {
-            let expired = self.idempotency.get(oldest).is_none_or(|record| {
-                now.duration_since(record.recorded_at)
-                    .is_ok_and(|age| age > IDEMPOTENCY_TTL)
-            });
+            let expired = self
+                .idempotency
+                .get(oldest)
+                .is_none_or(|record| record.is_expired_at(now));
             if !expired {
                 return;
             }

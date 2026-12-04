@@ -76,7 +76,7 @@
 //! * `accountIds` (AccountIdList) **required** — The IDs of the member accounts to associate.
 //!   You can specify up to 50 account IDs.
 //! * `clientToken` (ClientToken, pattern ^[a-zA-Z0-9_-]{1,64}$, @idempotencyToken) — A unique
-//!   identifier to ensure idempotency of the request. Valid for 24 hours after creation.
+//!   identifier to ensure idempotency of the request. Valid for 30 minutes after creation.
 //!
 //! ## Output
 //!
