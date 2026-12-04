@@ -14,8 +14,9 @@
 //! The reading is a pure function of the value: nothing here touches the store or the clock.
 
 use super::{
-    DNS_VIEW_KIND, DNS_VIEW_RESOURCE, FIREWALL_DOMAIN_LIST_KIND, FIREWALL_DOMAIN_LIST_RESOURCE,
-    GLOBAL_RESOLVER_KIND, GLOBAL_RESOLVER_RESOURCE,
+    ACCESS_SOURCE_KIND, ACCESS_SOURCE_RESOURCE, DNS_VIEW_KIND, DNS_VIEW_RESOURCE,
+    FIREWALL_DOMAIN_LIST_KIND, FIREWALL_DOMAIN_LIST_RESOURCE, GLOBAL_RESOLVER_KIND,
+    GLOBAL_RESOLVER_RESOURCE,
 };
 use crate::ops::types::{
     ServiceQuotaExceededException, ValidationException, ValidationExceptionField,
@@ -45,11 +46,10 @@ pub use ::service_common::addressed_resource::RESOURCE_ARN_MEMBER;
 
 /// Which collection of this service a tag-family ARN addresses.
 ///
-/// One variant per resource kind this emulator HOLDS. The kinds the model's `@references`
-/// also names — an Access Source and an Access Token — have no collection yet, because the
-/// operations that would mint one are scaffolds: an ARN naming one addresses nothing this
-/// store can hold, so it is read as no resource of this service rather than as an empty
-/// collection.
+/// One variant per resource kind this emulator HOLDS. The one kind the model's `@references`
+/// also names and this store has no collection for — an Access Token — is the one whose
+/// create is still a scaffold: an ARN naming it addresses nothing this store can hold, so it
+/// is read as no resource of this service rather than as an empty collection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaggedResourceKind {
     /// A Global Resolver.
@@ -58,6 +58,8 @@ pub enum TaggedResourceKind {
     DnsView,
     /// A DNS Firewall domain list.
     FirewallDomainList,
+    /// An access source.
+    AccessSource,
 }
 
 impl TaggedResourceKind {
@@ -68,6 +70,7 @@ impl TaggedResourceKind {
             Self::GlobalResolver => GLOBAL_RESOLVER_RESOURCE,
             Self::DnsView => DNS_VIEW_RESOURCE,
             Self::FirewallDomainList => FIREWALL_DOMAIN_LIST_RESOURCE,
+            Self::AccessSource => ACCESS_SOURCE_RESOURCE,
         }
     }
 
@@ -78,15 +81,21 @@ impl TaggedResourceKind {
             Self::GlobalResolver => GLOBAL_RESOLVER_KIND,
             Self::DnsView => DNS_VIEW_KIND,
             Self::FirewallDomainList => FIREWALL_DOMAIN_LIST_KIND,
+            Self::AccessSource => ACCESS_SOURCE_KIND,
         }
     }
 
     /// The kind an ARN's resource-type token names, or `None` when it names none of this
     /// service's collections.
     fn of_arn_resource_type(resource_type: &str) -> Option<Self> {
-        [Self::GlobalResolver, Self::DnsView, Self::FirewallDomainList]
-            .into_iter()
-            .find(|kind| kind.arn_resource_type() == resource_type)
+        [
+            Self::GlobalResolver,
+            Self::DnsView,
+            Self::FirewallDomainList,
+            Self::AccessSource,
+        ]
+        .into_iter()
+        .find(|kind| kind.arn_resource_type() == resource_type)
     }
 }
 
@@ -171,6 +180,10 @@ impl super::ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiStat
                 .firewall_domain_lists
                 .get(resource.id)
                 .map(|list| &list.tags),
+            TaggedResourceKind::AccessSource => self
+                .access_sources
+                .get(resource.id)
+                .map(|source| &source.asked.tags),
         }
     }
 
@@ -192,6 +205,10 @@ impl super::ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiStat
                 .firewall_domain_lists
                 .get_mut(resource.id)
                 .map(|list| &mut list.tags),
+            TaggedResourceKind::AccessSource => self
+                .access_sources
+                .get_mut(resource.id)
+                .map(|source| &mut source.asked.tags),
         }
     }
 }
@@ -214,7 +231,7 @@ mod tests {
     /// vendor, a resource type or an id this service does not hold addresses nothing.
     #[test]
     fn an_arn_addresses_a_resource_by_its_vendor_and_resource_field() {
-        let rows: [ArnRow; 11] = [
+        let rows: [ArnRow; 12] = [
             (
                 "a Global Resolver of this account",
                 "arn:aws:route53globalresolver:us-east-2:000000000000:global-resolver/gr-000000000001",
@@ -244,6 +261,11 @@ mod tests {
                 "the colon form of the resource field",
                 "arn:aws:route53globalresolver:us-east-2:000000000000:dns-view:dnsv-6",
                 Some((TaggedResourceKind::DnsView, "dnsv-6")),
+            ),
+            (
+                "an access source",
+                "arn:aws:route53globalresolver:us-east-2:000000000000:access-source/as-000000000008",
+                Some((TaggedResourceKind::AccessSource, "as-000000000008")),
             ),
             (
                 "another vendor's resource",

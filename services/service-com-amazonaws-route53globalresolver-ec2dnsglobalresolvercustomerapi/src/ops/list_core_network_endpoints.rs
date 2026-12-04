@@ -119,61 +119,20 @@ impl From<ListCoreNetworkEndpointsErrorModeled> for ListCoreNetworkEndpointsErro
 /// by the framework's HTTP binding.
 ///
 /// WHY it is bound here: `filters` carries `@httpQueryParams` over a map whose VALUE is a
-/// LIST, so a repeated query key is one entry holding several values. The framework's
-/// `@httpQueryParams` binding reads a map of STRINGS and refuses a list-valued one
-/// ("cannot read a list from a single HTTP-bound string value"), and it collects EVERY
-/// query parameter into that map — so a request carrying any query parameter at all,
-/// `max_results` and `next_token` included, never becomes an input and is refused 400
-/// where the service answers a page. The vendored binding is read-only from a service
-/// crate, so this operation binds its own input and `crate::service` serves it through
-/// that binding instead of the generated walk. The gap itself is filed as
-/// `issues/things-that-do-not-work/20261022T170500Z-gap-smithy-schema-server-httpqueryparams-cannot-read-a-map-of-value-lists.md`
-/// — this binding is to be DELETED, not copied, once the framework reads a list-valued
-/// `@httpQueryParams` map.
-///
-/// Nothing about the binding is invented: `max_results` and `next_token` are the
-/// `@httpQuery` members the model declares (`smithy_query(query="operation",\
-/// operation="ListCoreNetworkEndpoints")`) and — as the `@httpQueryParams` trait requires
-/// — they are NOT also collected into `filters`, which holds every remaining query key
-/// with that key's values in arrival order. A query naming no filter leaves the member
-/// ABSENT rather than empty. The query string itself is decoded by the framework's own
-/// parser, so this file states no decoding rule of its own.
-///
-/// The error is this service's modelled `ValidationException`: a `max_results` that is not
-/// an integer is a member this operation cannot read, which is the caller's to fix.
+/// LIST, which the framework's binding cannot read — the gap and the gate that serves this
+/// operation around it are stated in
+/// [`crate::service::query_bound_listing`]. The reading of the three members every listing
+/// of this service binds is that module's too
+/// ([`crate::service::query_bound_listing::listing_query`]), so this file only names which
+/// input they become.
 pub fn input_from_query(
     query: &str,
 ) -> Result<ListCoreNetworkEndpointsInput, ValidationException> {
-    let mut filters: ::std::collections::HashMap<String, Vec<String>> =
-        ::std::collections::HashMap::new();
-    let mut next_token: Option<String> = None;
-    let mut max_results: Option<i32> = None;
-
-    for (key, value) in ::aws_smithy_schema_server::query::parse_form_urlencoded(query.as_bytes())
-    {
-        match key.as_str() {
-            // `@httpQuery("next_token")`, a string. A scalar query member takes the FIRST
-            // value of a repeated key, which is what the framework's own binding does for
-            // every other operation's `@httpQuery` member.
-            "next_token" if next_token.is_none() => next_token = Some(value),
-            // `@httpQuery("max_results")`, an Integer. A value that is not one cannot
-            // become the member at all.
-            "max_results" if max_results.is_none() => {
-                max_results = Some(value.parse::<i32>().map_err(|_| {
-                    crate::state::field_validation("maxResults", "must be an integer")
-                })?);
-            }
-            // A repeat of either `@httpQuery` member: the first one already won, and it is
-            // NOT a filter.
-            "next_token" | "max_results" => {}
-            _ => filters.entry(key).or_default().push(value),
-        }
-    }
-
+    let bound = crate::service::query_bound_listing::listing_query(query)?;
     Ok(ListCoreNetworkEndpointsInput {
-        filters: (!filters.is_empty()).then_some(filters),
-        next_token,
-        max_results,
+        filters: bound.filters,
+        next_token: bound.next_token,
+        max_results: bound.max_results,
     })
 }
 
@@ -251,7 +210,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A filter key that names no member of the item this list reports selects nothing a
         // caller could have meant, so it is refused rather than served unfiltered.
-        if let Some(refusal) = crate::state::unknown_filter(input.filters.as_ref()) {
+        if let Some(refusal) = crate::state::unknown_filter(
+            input.filters.as_ref(),
+            crate::state::CORE_NETWORK_ENDPOINT_LISTED,
+            crate::state::CORE_NETWORK_ENDPOINT_FILTER_KEYS,
+        ) {
             return Err(ListCoreNetworkEndpointsErrorModeled::ValidationException(refusal).into());
         }
 

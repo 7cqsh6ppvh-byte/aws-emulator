@@ -1,15 +1,11 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op CreateAccessSource
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `CreateAccessSource`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`CreateAccessSource::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Mints an access source under a DNS View into [`crate::state`] and answers out of the
+//! stored record, so the following `ListAccessSources` reports the same source. The members
+//! the request asks for are read once ([`crate::state::RequestedAccessSource`]), which is
+//! also what an idempotent replay of a `clientToken` is compared against.
 //!
 //! ## Shape of an operation
 //!
@@ -194,18 +190,143 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `CreateAccessSource` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(CreateAccessSourceErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("CreateAccessSource"))
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(CreateAccessSourceErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // What the request asks this service to hold, before any id it names is resolved: a
+        // request that does not describe an access source is refused for its own members
+        // rather than for the DNS View it points at.
+        let asked = crate::state::RequestedAccessSource::of(&input).map_err(|refusal| {
+            CreateAccessSourceError::from(CreateAccessSourceErrorModeled::ValidationException(
+                refusal,
+            ))
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        let now = ::std::time::SystemTime::now();
+        let mut state = state.lock();
+        state.settle(now);
+
+        // An access source only exists under a DNS View, so an unknown parent is a 404 — and
+        // it is answered BEFORE the idempotency record is consulted or written, so a refused
+        // create persists nothing for a later call carrying the same `clientToken` to be
+        // answered from. The instant the parent is itself ready is read here: a source is
+        // ready only once the view it is defined on is.
+        let Some(view) = state.dns_views.get(&asked.dns_view_id) else {
+            return Err(CreateAccessSourceErrorModeled::ResourceNotFoundException(
+                crate::state::not_found(crate::state::DNS_VIEW_KIND, &asked.dns_view_id),
+            )
+            .into());
+        };
+        let mut ready_at = view.operational_at;
+
+        // A source that names a core network endpoint names one this store holds, for the
+        // same reason, and waits for that endpoint too.
+        if let Some(endpoint_id) = asked.core_network_endpoint_id.as_deref() {
+            let Some(endpoint) = state.core_network_endpoints.get(endpoint_id) else {
+                return Err(CreateAccessSourceErrorModeled::ResourceNotFoundException(
+                    crate::state::core_network_endpoint_not_found(endpoint_id),
+                )
+                .into());
+            };
+            ready_at = ready_at.max(endpoint.operational_at);
+        }
+
+        // The `@idempotent` replay: the same `clientToken` answers with the source it
+        // already minted, and only when this request asks for the same source — a token
+        // reused with different parameters is a conflict.
+        if let Some(token) = input.client_token.as_deref() {
+            let minted = state.access_source_idempotency.get(token).cloned();
+            if let Some(source) = minted.and_then(|id| state.access_sources.get(&id)) {
+                if source.matches_create(&asked) {
+                    return Ok(output(source));
+                }
+                return Err(CreateAccessSourceErrorModeled::ConflictException(
+                    crate::state::idempotency_conflict(
+                        crate::state::ACCESS_SOURCE_RESOURCE,
+                        &source.id,
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // Not a replay, so this request would add a source: refuse it when the view is
+        // already at its ceiling, rather than growing without limit.
+        let held = state
+            .access_sources
+            .values()
+            .filter(|source| source.asked.dns_view_id == asked.dns_view_id)
+            .count();
+        if held >= crate::state::MAX_ACCESS_SOURCES_PER_DNS_VIEW {
+            return Err(
+                CreateAccessSourceErrorModeled::ServiceQuotaExceededException(
+                    crate::state::quota_exceeded(
+                        crate::state::ACCESS_SOURCE_RESOURCE,
+                        Some(&asked.dns_view_id),
+                        crate::state::MAX_ACCESS_SOURCES_PER_DNS_VIEW,
+                    ),
+                )
+                .into(),
+            );
+        }
+
+        let sequence = state.next_sequence();
+        let id = crate::state::access_source_id(sequence);
+        let client_token = input
+            .client_token
+            .clone()
+            .unwrap_or_else(|| crate::state::minted_client_token(sequence));
+        let source = crate::state::AccessSource {
+            arn: crate::state::resource_arn(&region, crate::state::ACCESS_SOURCE_RESOURCE, &id),
+            id: id.clone(),
+            asked,
+            client_token: client_token.clone(),
+            // A source is being provisioned, not ready: it reports CREATING until the clock
+            // owes it OPERATIONAL, and one defined on a view that is itself still
+            // provisioning waits for that view first.
+            status: crate::state::CrResourceStatus::Creating,
+            created_at: now,
+            updated_at: now,
+            operational_at: now.max(ready_at) + crate::state::PROVISIONING_DELAY,
+        };
+
+        state
+            .access_source_idempotency
+            .insert(client_token, id.clone());
+        state.access_sources.insert(id.clone(), source);
+        // Read the stored record back, so the response is the state rather than the value
+        // that went into it.
+        let stored = state.access_sources.get(&id).ok_or_else(|| {
+            CreateAccessSourceErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+        })?;
+        Ok(output(stored))
+    }
+}
+
+/// This operation's output for a stored source, read off the one wire form of an access
+/// source ([`crate::state::AccessSource::item`]) — so a create answers exactly what a list
+/// page reports for the same record.
+fn output(source: &crate::state::AccessSource) -> CreateAccessSourceOutput {
+    let item = source.item();
+    CreateAccessSourceOutput {
+        id: item.id,
+        arn: item.arn,
+        cidr: item.cidr,
+        core_network_endpoint_id: item.core_network_endpoint_id,
+        segment: item.segment,
+        name: item.name,
+        dns_view_id: item.dns_view_id,
+        ip_address_type: item.ip_address_type,
+        protocol: item.protocol,
+        status: item.status,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
     }
 }

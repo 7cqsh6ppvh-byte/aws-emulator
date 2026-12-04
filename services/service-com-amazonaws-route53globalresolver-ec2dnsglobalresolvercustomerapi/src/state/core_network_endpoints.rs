@@ -213,25 +213,17 @@ impl CoreNetworkEndpoint {
         regions
     }
 
-    /// Whether this endpoint satisfies every filter the request named: a key selects the
-    /// endpoints whose value for that member is one of the key's values, and a key with no
-    /// value selects every endpoint, so several keys narrow the page while several values
-    /// of one key widen it.
+    /// Whether this endpoint satisfies every filter the request named, by the rule
+    /// [`super::matches_filters`] states.
     pub fn matches_filters(&self, filters: Option<&HashMap<String, Vec<String>>>) -> bool {
-        let Some(filters) = filters else {
-            return true;
-        };
-        filters.iter().all(|(key, values)| {
-            let held = match key.as_str() {
-                "arn" => Some(self.arn.clone()),
-                "coreNetworkArn" => Some(self.core_network_arn.clone()),
-                "globalResolverId" => Some(self.global_resolver_id.clone()),
-                "id" => Some(self.id.clone()),
-                "name" => self.name.clone(),
-                "status" => Some(self.status.as_wire().to_string()),
-                _ => None,
-            };
-            values.is_empty() || held.is_some_and(|held| values.contains(&held))
+        super::matches_filters(filters, |key| match key {
+            "arn" => Some(self.arn.clone()),
+            "coreNetworkArn" => Some(self.core_network_arn.clone()),
+            "globalResolverId" => Some(self.global_resolver_id.clone()),
+            "id" => Some(self.id.clone()),
+            "name" => self.name.clone(),
+            "status" => Some(self.status.as_wire().to_string()),
+            _ => None,
         })
     }
 }
@@ -273,10 +265,6 @@ pub fn conflicting_dns_ip(
 /// with in the item the list reports
 /// (`smithy_query(query="shape",shape="CoreNetworkEndpointsItem")`); the list carries only
 /// the members whose value is a single string, because a filter selects by equality.
-///
-/// `Filters` is an open map of strings to strings in the model, so which keys this service
-/// answers is its own to state: a key outside this list names nothing of the listed item,
-/// which the list refuses rather than serving as though no filter had been asked for.
 pub const CORE_NETWORK_ENDPOINT_FILTER_KEYS: &[&str] = &[
     "arn",
     "coreNetworkArn",
@@ -286,27 +274,9 @@ pub const CORE_NETWORK_ENDPOINT_FILTER_KEYS: &[&str] = &[
     "status",
 ];
 
-/// The modelled 400 for a filter key outside [`CORE_NETWORK_ENDPOINT_FILTER_KEYS`], or
-/// `None` when every key the request named is one of them.
-pub fn unknown_filter(
-    filters: Option<&HashMap<String, Vec<String>>>,
-) -> Option<ValidationException> {
-    let named = filters?;
-    // Ordered, so a request naming two unknown keys is refused for the same one every time.
-    let mut unknown: Vec<&String> = named
-        .keys()
-        .filter(|key| !CORE_NETWORK_ENDPOINT_FILTER_KEYS.contains(&key.as_str()))
-        .collect();
-    unknown.sort();
-    let key = unknown.first()?;
-    Some(super::field_validation(
-        "filters",
-        format!(
-            "{key:?} is not a member a core network endpoint can be filtered by; must be one of {}",
-            CORE_NETWORK_ENDPOINT_FILTER_KEYS.join(", ")
-        ),
-    ))
-}
+/// How a refusal of a `ListCoreNetworkEndpoints` filter names the resource it lists
+/// ([`super::unknown_filter`]).
+pub const CORE_NETWORK_ENDPOINT_LISTED: &str = "a core network endpoint";
 
 /// The modelled 400 for an entry of a request's IP address list, naming the entry by its
 /// position in the list the request carried it in.

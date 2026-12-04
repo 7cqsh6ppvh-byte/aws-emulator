@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListAccessSources
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListAccessSources`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListAccessSources::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Reports a page of the access sources [`crate::state`] holds, in id order, narrowed by the
+//! `filters` the request named. `@readonly`, like the other lists of this service: the only
+//! change it makes is to materialize the status transitions the clock has already made due.
 //!
 //! ## Shape of an operation
 //!
@@ -119,6 +114,25 @@ impl From<ListAccessSourcesErrorModeled> for ListAccessSourcesError {
     }
 }
 
+/// This operation's input, bound from the request's QUERY STRING by this file rather than
+/// by the framework's HTTP binding.
+///
+/// WHY it is bound here: `filters` carries `@httpQueryParams` over a map whose VALUE is a
+/// LIST, which the framework's binding cannot read — the gap and the gate that serves this
+/// operation around it are stated in
+/// [`crate::service::query_bound_listing`]. The reading of the three members every listing
+/// of this service binds is that module's too
+/// ([`crate::service::query_bound_listing::listing_query`]), so this file only names which
+/// input they become.
+pub fn input_from_query(query: &str) -> Result<ListAccessSourcesInput, ValidationException> {
+    let bound = crate::service::query_bound_listing::listing_query(query)?;
+    Ok(ListAccessSourcesInput {
+        filters: bound.filters,
+        next_token: bound.next_token,
+        max_results: bound.max_results,
+    })
+}
+
 /// The `ListAccessSources` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -155,18 +169,70 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListAccessSources` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListAccessSourcesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListAccessSources"))
+        let _ = ctx;
+        let Some(state) = crate::state::service_state(&*self.engine) else {
+            return Err(ListAccessSourcesErrorModeled::InternalServerException(
+                crate::state::state_unavailable(),
+            )
+            .into());
+        };
+
+        // `maxResults` is a plain `Integer` with no `@range`, so the page size is this
+        // service's rule to enforce: a page holds at least one item.
+        if let Some(max_results) = input.max_results {
+            if max_results < 1 {
+                return Err(ListAccessSourcesErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "maxResults",
+                        format!("must be at least 1, got {max_results}"),
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // `nextToken` is one of this service's own access source ids, as it is in the other
+        // lists of this service: a token of any other shape was never issued here.
+        if let Some(token) = input.next_token.as_deref() {
+            if !crate::state::is_page_token(crate::state::ACCESS_SOURCE_ID_PREFIX, token) {
+                return Err(ListAccessSourcesErrorModeled::ValidationException(
+                    crate::state::field_validation(
+                        "nextToken",
+                        "is not a token this service issued",
+                    ),
+                )
+                .into());
+            }
+        }
+
+        // A filter key that names no member of the item this list reports selects nothing a
+        // caller could have meant, so it is refused rather than served unfiltered.
+        if let Some(refusal) = crate::state::unknown_filter(
+            input.filters.as_ref(),
+            crate::state::ACCESS_SOURCE_LISTED,
+            crate::state::ACCESS_SOURCE_FILTER_KEYS,
+        ) {
+            return Err(ListAccessSourcesErrorModeled::ValidationException(refusal).into());
+        }
+
+        let mut state = state.lock();
+        state.settle(::std::time::SystemTime::now());
+
+        let (page, next_token) = crate::state::page(
+            state
+                .access_sources
+                .iter()
+                .filter(|(_, source)| source.matches_filters(input.filters.as_ref())),
+            input.next_token.as_deref(),
+            input.max_results,
+        );
+
+        Ok(ListAccessSourcesOutput {
+            next_token,
+            access_sources: page
+                .into_iter()
+                .map(crate::state::AccessSource::item)
+                .collect(),
+        })
     }
 }

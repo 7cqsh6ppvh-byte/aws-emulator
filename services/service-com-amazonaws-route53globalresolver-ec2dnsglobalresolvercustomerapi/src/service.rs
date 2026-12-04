@@ -23,8 +23,8 @@
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly, or answer one before the modelled walk runs. This service uses it for
 //!   the authorization it takes on a caller-supplied resource ARN ahead of that walk
-//!   (`resource_arn_authorization`), and for the one listing whose input the framework's
-//!   HTTP binding cannot read (`core_network_endpoint_listing`); every other request
+//!   (`resource_arn_authorization`), and for the listings whose input the framework's
+//!   HTTP binding cannot read (`query_bound_listing`); every other request
 //!   resolves through the generated routing table.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
@@ -56,6 +56,14 @@ mod resource_arn_authorization;
 /// `ListCoreNetworkEndpoints`'s own query-string binding, which the framework's
 /// `@httpQueryParams` binding cannot do — see that module.
 mod core_network_endpoint_listing;
+
+/// `ListAccessSources`'s own query-string binding, for the same reason.
+mod access_source_listing;
+
+/// The gate both of those listings are served through, and the reading of the members they
+/// bind from the query string. Reached from `crate::ops` too: the per-operation half of the
+/// binding lives in the operation's own file.
+pub(crate) mod query_bound_listing;
 
 /// The error code this service answers a request refused for a modelled input
 /// constraint with: the `ValidationException` (`@httpError 400`) every operation of
@@ -112,10 +120,12 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// state, because the denial is built from the request alone.
     deny_unnamed_resource: resource_arn_authorization::DenyUnnamedResource,
     /// `ListCoreNetworkEndpoints` served off its own query-string binding, for the reason
-    /// [`core_network_endpoint_listing`] states. Held here for the same reason as above:
+    /// [`query_bound_listing`] states. Held here for the same reason as above:
     /// [`Service::override_operation`] hands back a borrow.
     list_core_network_endpoints:
         core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery<Eng>,
+    /// `ListAccessSources` served off its own query-string binding, held for the same reason.
+    list_access_sources: access_source_listing::ListAccessSourcesFromQuery<Eng>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -126,8 +136,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
         Self {
             entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
             deny_unnamed_resource: resource_arn_authorization::DenyUnnamedResource,
-            list_core_network_endpoints:
-                core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery::new(engine),
+            list_core_network_endpoints: core_network_endpoint_listing::serving(Arc::clone(
+                &engine,
+            )),
+            list_access_sources: access_source_listing::serving(engine),
         }
     }
 
@@ -171,16 +183,20 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // have granted and is refused `AccessDeniedException` (403) here rather than falling
         // to the modelled `@pattern` rejection (400) the framework's pre-handler walk would
         // answer with. See [`resource_arn_authorization`]. Every other request resolves
-        // through the generated routing table — bar the one listing whose input the
-        // framework cannot bind at all, which is served off its own binding
-        // ([`core_network_endpoint_listing`]).
+        // through the generated routing table — bar the listings whose input the framework
+        // cannot bind at all, which are served off their own bindings
+        // ([`query_bound_listing`]).
         if self.names_no_resource_to_authorize(req) {
             return Some(&self.deny_unnamed_resource);
         }
         let key = self.entry.protocol().routing_key(req).ok()?;
-        (key
-            == core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery::<Eng>::routing_key())
-            .then_some(&self.list_core_network_endpoints as &dyn ErasedOperation)
+        if key
+            == core_network_endpoint_listing::ListCoreNetworkEndpointsFromQuery::<Eng>::routing_key()
+        {
+            return Some(&self.list_core_network_endpoints as &dyn ErasedOperation);
+        }
+        (key == access_source_listing::ListAccessSourcesFromQuery::<Eng>::routing_key())
+            .then_some(&self.list_access_sources as &dyn ErasedOperation)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {

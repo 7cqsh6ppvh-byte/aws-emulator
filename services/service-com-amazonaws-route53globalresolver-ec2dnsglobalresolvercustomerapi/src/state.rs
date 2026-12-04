@@ -30,6 +30,10 @@ pub use firewall_rules::*;
 mod core_network_endpoints;
 pub use core_network_endpoints::*;
 
+/// The access source resource: the record, and the reading of a create request's members.
+mod access_sources;
+pub use access_sources::*;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, SystemTime};
@@ -602,6 +606,8 @@ pub struct ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState
     pub firewall_rules: BTreeMap<String, FirewallRule>,
     /// Every core network endpoint, keyed by id, for the same reason.
     pub core_network_endpoints: BTreeMap<String, CoreNetworkEndpoint>,
+    /// Every access source, keyed by id, for the same reason.
+    pub access_sources: BTreeMap<String, AccessSource>,
     /// `clientToken` -> resolver id, so an `@idempotent` create replayed with the
     /// same token answers with the resolver it already minted.
     pub resolver_idempotency: HashMap<String, String>,
@@ -619,6 +625,9 @@ pub struct ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState
     /// `clientToken` -> core network endpoint id, for the same reason and kept separate
     /// for the same one.
     pub core_network_endpoint_idempotency: HashMap<String, String>,
+    /// `clientToken` -> access source id, for the same reason and kept separate for the
+    /// same one.
+    pub access_source_idempotency: HashMap<String, String>,
     /// Source of the per-resource sequence number behind every minted id, client
     /// token and anycast address. Monotonic, so no two resources in one store ever
     /// share an id or a client token. The anycast addresses are drawn from a fixed
@@ -644,6 +653,9 @@ impl ComAmazonawsRoute53globalresolverEc2dnsglobalresolvercustomerapiState {
         }
         for endpoint in self.core_network_endpoints.values_mut() {
             endpoint.settle(now);
+        }
+        for source in self.access_sources.values_mut() {
+            source.settle(now);
         }
     }
 
@@ -899,6 +911,56 @@ pub fn field_validation(member: &str, message: impl Into<String>) -> ValidationE
             message,
         }]),
     }
+}
+
+/// Whether an item a `@paginated` list reports satisfies every filter the request named:
+/// a key selects the items whose value for that member is one of the key's values, and a
+/// key with no value selects every item, so several keys narrow the page while several
+/// values of one key widen it.
+///
+/// `held` is the item's own table of filterable members — the one thing that differs between
+/// the lists of this service — so each record states which members it can be selected by and
+/// nothing else about filtering.
+pub fn matches_filters(
+    filters: Option<&HashMap<String, Vec<String>>>,
+    held: impl Fn(&str) -> Option<String>,
+) -> bool {
+    let Some(filters) = filters else {
+        return true;
+    };
+    filters
+        .iter()
+        .all(|(key, values)| values.is_empty() || held(key).is_some_and(|held| values.contains(&held)))
+}
+
+/// The modelled 400 for a filter key outside `keys`, or `None` when every key the request
+/// named is one of them. `listed` is how the refusal names the resource the page reports
+/// ("a core network endpoint").
+///
+/// `Filters` is an open map of strings to strings in the model, so which keys a list answers
+/// is this service's own to state: a key outside the listed item's own members names nothing
+/// a caller could have meant, which the list refuses rather than serving as though no filter
+/// had been asked for.
+pub fn unknown_filter(
+    filters: Option<&HashMap<String, Vec<String>>>,
+    listed: &str,
+    keys: &[&str],
+) -> Option<ValidationException> {
+    let named = filters?;
+    // Ordered, so a request naming two unknown keys is refused for the same one every time.
+    let mut unknown: Vec<&String> = named
+        .keys()
+        .filter(|key| !keys.contains(&key.as_str()))
+        .collect();
+    unknown.sort();
+    let key = unknown.first()?;
+    Some(field_validation(
+        "filters",
+        format!(
+            "{key:?} is not a member {listed} can be filtered by; must be one of {}",
+            keys.join(", ")
+        ),
+    ))
 }
 
 /// One page of a `@paginated` list over id-ordered `(id, item)` pairs: at most

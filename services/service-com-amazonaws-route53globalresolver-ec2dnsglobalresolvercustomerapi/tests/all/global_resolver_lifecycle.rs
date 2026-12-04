@@ -43,6 +43,11 @@ mod core_network_endpoints;
 #[path = "global_resolver_lifecycle/public_ip_status.rs"]
 mod public_ip_status;
 
+// The ACCESS SOURCE resource — what a DNS View answers queries for — as a fifth child module
+// of this suite, in the same directory and reusing this file's emulator for the same reason.
+#[path = "global_resolver_lifecycle/access_sources.rs"]
+mod access_sources;
+
 /// The Region the request's SigV4 credential scope names. Route 53 Global
 /// Resolver's own docs tell callers to use US East (Ohio).
 const REGION: &str = "us-east-2";
