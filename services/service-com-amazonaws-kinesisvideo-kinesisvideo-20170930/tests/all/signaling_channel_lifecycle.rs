@@ -2792,6 +2792,128 @@ async fn an_endpoint_request_before_a_channel_is_active_is_refused_as_in_use() {
     }
 }
 
+/// RULE: a WRITE of a stored signaling channel is served in the ONE status a channel
+/// record is available to be acted on — `ACTIVE` — so a record the store holds in any
+/// other value of the modeled `Status` enum is the modeled `ResourceInUseException`
+/// (HTTP 400) carrying this surface's non-active sentence, and nothing of the record
+/// moves: not its configuration, not its `Version`, and not the status itself, so the
+/// transition the clock still owes that record is the one the next caller reads.
+///
+/// Stated over EVERY value of `Status` (`kvs::ops::types::STATUS_VALUES`, from
+/// `smithy_query(query="shape", shape="Status")`) rather than only over the two a channel
+/// of this service passes through on its own, and with the FORM of the write varied per
+/// row — each published `MessageTtlSeconds` bound (`@range` 5..120, from
+/// `smithy_query(query="shape", shape="SingleMasterConfiguration")`), one value between
+/// them, and a request naming no configuration at all — because the gate reads the stored
+/// status and nothing of the request. Every row quotes the LIVE `CurrentVersion`, so the
+/// status is the only reason a refused row is refused.
+#[tokio::test]
+async fn an_update_is_served_only_for_a_channel_in_active_status() {
+    /// The `MessageTtlSeconds` each row writes, cycled over the statuses below.
+    const WRITTEN_TTLS: [Option<i64>; 4] = [Some(5), Some(120), Some(37), None];
+
+    let (engine, router) = harness_with_engine();
+
+    for (index, status) in kvs::ops::types::STATUS_VALUES.iter().enumerate() {
+        let ttl = WRITTEN_TTLS[index % WRITTEN_TTLS.len()];
+        let case = format!("a channel in {status} written with MessageTtlSeconds {ttl:?}");
+        let name = format!("update-status-gate-{index}");
+        let arn = create_channel(&router, &name).await;
+        // The create is asynchronous, so a row starts from the settled record and then
+        // puts it into the status the row is about.
+        let live = wait_until_active(&router, &name).await;
+        set_channel_status(&engine, &name, status);
+
+        let mut request = serde_json::json!({
+            "ChannelARN": arn.clone(),
+            "CurrentVersion": live.clone(),
+        });
+        if let Some(ttl) = ttl {
+            request["SingleMasterConfiguration"] = serde_json::json!({ "MessageTtlSeconds": ttl });
+        }
+        let answer = call(&router, "/updateSignalingChannel", request.clone()).await;
+
+        if *status == kvs::state::STATUS_ACTIVE {
+            assert_eq!(
+                answer.status, 200,
+                "case {case:?}: an ACTIVE channel must be served, got {} {:?}",
+                answer.status, answer.body
+            );
+            // The served write moved the record: the configuration it named, a fresh
+            // version, and the non-terminal status the asynchronous update owes `ACTIVE`
+            // from.
+            let info = describe_channel(&router, &name).await;
+            let expected_ttl = ttl.unwrap_or(i64::from(kvs::state::DEFAULT_MESSAGE_TTL_SECONDS));
+            assert_eq!(
+                info["SingleMasterConfiguration"]["MessageTtlSeconds"],
+                serde_json::json!(expected_ttl),
+                "case {case:?}: expected the stored TTL to be {expected_ttl}, got {info:?}"
+            );
+            // The status is read as the PAIR that holds at every instant: the update
+            // leaves the channel in the non-terminal status, and the clock owes it
+            // `ACTIVE` from there, so a read that lands past that instant is the other
+            // half of the same claim rather than a different one.
+            let reported = info["ChannelStatus"].as_str().unwrap_or_default().to_string();
+            assert!(
+                reported == "UPDATING" || reported == kvs::state::STATUS_ACTIVE,
+                "case {case:?}: a served update leaves the channel UPDATING until the clock \
+                 owes it ACTIVE, got {info:?}"
+            );
+            assert_ne!(
+                info["Version"],
+                serde_json::json!(live.clone()),
+                "case {case:?}: a served update re-mints the Version, got {info:?}"
+            );
+            continue;
+        }
+
+        assert_eq!(
+            (answer.status, answer.error_code().as_str()),
+            (400, "ResourceInUseException"),
+            "case {case:?}: expected HTTP 400 ResourceInUseException, got {} {:?}",
+            answer.status,
+            answer.body
+        );
+        let actual = answer.message();
+        assert_eq!(
+            actual, CHANNEL_NOT_ACTIVE,
+            "case {case:?}: expected Message {CHANNEL_NOT_ACTIVE:?}, got {actual:?}"
+        );
+        assert_eq!(
+            answer.error_type, "ResourceInUseException",
+            "case {case:?}: a restJson1 error names its shape in x-amzn-errortype, got {:?}",
+            answer.error_type
+        );
+
+        // The refusal wrote nothing: the status the next caller reads, the version it has
+        // to quote and the configuration the channel carries are the ones it had.
+        let info = describe_channel(&router, &name).await;
+        assert_eq!(
+            (
+                info["ChannelStatus"].clone(),
+                info["Version"].clone(),
+                info["SingleMasterConfiguration"]["MessageTtlSeconds"].clone()
+            ),
+            (
+                serde_json::json!(status),
+                serde_json::json!(live.clone()),
+                serde_json::json!(kvs::state::DEFAULT_MESSAGE_TTL_SECONDS)
+            ),
+            "case {case:?}: a refused update must change nothing, got {info:?}"
+        );
+
+        // And the gate is on the STATUS alone: the very same write, quoting the very same
+        // version, is served once the record is back in the one status it is served in.
+        set_channel_status(&engine, &name, kvs::state::STATUS_ACTIVE);
+        let answer = call(&router, "/updateSignalingChannel", request).await;
+        assert_eq!(
+            answer.status, 200,
+            "case {case:?}: the same write must be served in ACTIVE, got {} {:?}",
+            answer.status, answer.body
+        );
+    }
+}
+
 /// The media-storage configuration `DescribeMediaStorageConfiguration` reports for
 /// `channel_arn`, as the pair a caller branches on: its `Status`, and the `StreamARN` it
 /// names while there is a mapping.
