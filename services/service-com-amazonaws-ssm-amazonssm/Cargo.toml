@@ -140,6 +140,11 @@ base64 = "0.22"
 # read by the framework's streaming request reader, so what this map preserves is the request's
 # own order whatever any serializer in this workspace does with a map of its own.
 indexmap = "2.14"
+# The AEAD an ADVANCED `SecureString`'s envelope encrypts its content under: the value is
+# sealed with a data key of the message's own, which the key service wraps for the chosen key
+# (`state::secure_string::envelope`). The same AES-256-GCM implementation the key service's own
+# ciphertext envelope uses, so this crate implements no cipher of its own.
+ring = "0.17"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

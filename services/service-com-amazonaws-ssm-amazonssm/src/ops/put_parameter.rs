@@ -1036,12 +1036,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 let parameter_arn = crate::state::parameter_arn(&region, name);
                 match crate::state::secure_string::seal(
                     &*self.engine,
+                    ctx,
                     &region,
                     key_id,
                     &parameter_arn,
                     &input.value,
+                    // An ADVANCED parameter's value is larger than one KMS cryptographic
+                    // operation carries, so what is stored for it is the envelope that holds
+                    // its own data key wrapped for the key; every other value is the
+                    // ciphertext KMS answered for the value itself.
+                    tier == crate::state::TIER_ADVANCED,
                 ) {
                     Ok(sealed) => sealed,
+                    // The encrypt is performed as the CALLER, so a caller the key does not
+                    // permit it is refused the denial KMS worded and no version of the
+                    // parameter is created, the store below never being reached.
+                    Err(crate::state::secure_string::SealRefusal::Denied(why)) => {
+                        return Err(PutParameterErrorModeled::AccessDeniedException(
+                            AccessDeniedException { message: why },
+                        )
+                        .into())
+                    }
                     // "The query key ID isn't valid": the request named a key this
                     // endpoint has none of, so there is nothing to encrypt the value
                     // under and the put is refused rather than stored in the clear.
@@ -1059,6 +1074,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     Err(crate::state::secure_string::SealRefusal::UnusableKey(why)) => {
                         return Err(PutParameterErrorModeled::InvalidKeyId(InvalidKeyId {
                             message: Some(why),
+                        })
+                        .into())
+                    }
+                    // And the same class for a key that performs no symmetric encryption at
+                    // all — an asymmetric or an HMAC key, which holds no such value whatever
+                    // its state. What is wrong is the identifier the request supplied, so the
+                    // refusal is the client-side one this service words for it rather than a
+                    // server fault.
+                    Err(crate::state::secure_string::SealRefusal::UnusableKeySpec) => {
+                        return Err(PutParameterErrorModeled::InvalidKeyId(InvalidKeyId {
+                            message: Some(
+                                crate::state::secure_string::UNUSABLE_KEY_SPEC_MESSAGE
+                                    .to_string(),
+                            ),
                         })
                         .into())
                     }

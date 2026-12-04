@@ -58,6 +58,10 @@ const VIA_SERVICE_CONDITION: &str = "kms:ViaService";
 /// The KMS action a read that reports a decrypted `SecureString` performs on the key.
 const DECRYPT_ACTION: &str = "kms:Decrypt";
 
+/// The KMS action the WRITE that stores a `SecureString` performs on the key, which every
+/// row of this suite needs before it has a value to read back.
+const ENCRYPT_ACTION: &str = "kms:Encrypt";
+
 /// The parameter each table scopes the key to.
 const IN_SCOPE: &str = "/scoped/alpha";
 
@@ -158,9 +162,25 @@ async fn key_with_policy(
     (key_id, arn)
 }
 
-/// A key policy document carrying exactly `statements`.
+/// A key policy document carrying `statements`, beside the one allowance every row of this
+/// suite needs in order to have a parameter to read at all: a `SecureString`'s value is
+/// encrypted under the key AS THE CALLER, so a key whose policy admits no `kms:Encrypt`
+/// stores no value. What each row is ABOUT is the decrypt its own statements decide.
 fn policy(statements: Vec<Value>) -> String {
-    json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+    let mut all = vec![allow_caller_to_encrypt()];
+    all.extend(statements);
+    json!({ "Version": "2012-10-17", "Statement": all }).to_string()
+}
+
+/// The statement that lets this suite's caller store a value under the key.
+fn allow_caller_to_encrypt() -> Value {
+    json!({
+        "Sid": "WriteTheParameter",
+        "Effect": "Allow",
+        "Principal": {"AWS": caller()},
+        "Action": ENCRYPT_ACTION,
+        "Resource": "*",
+    })
 }
 
 /// A statement allowing the calling principal `actions` on the key, gated by `condition`

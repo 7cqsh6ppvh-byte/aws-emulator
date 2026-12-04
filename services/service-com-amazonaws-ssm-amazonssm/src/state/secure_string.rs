@@ -40,15 +40,28 @@
 //! A key's own KEY STATE decides a call its POLICY has already admitted: KMS runs no
 //! cryptographic operation under a key that is not usable right now, so a value can neither be
 //! sealed nor opened under a key that is disabled or awaiting deletion or key material
-//! ([`key_state_refusal`]). The order matters where both would refuse a read: KMS decides
+//! ([`key_state_refusal`]). The order matters where both would refuse a call: KMS decides
 //! whether the principal may USE the key first, so a principal the key does not permit is
 //! refused the same way whatever state the key is in and learns nothing about that state from
 //! the refusal, while a principal the key does permit is told what about the state refuses the
-//! call. A write names no principal for a key policy to be read against, so a put is decided
-//! by the key state alone. Parameter Store words none of that itself — it RELAYS what its KMS
-//! call failed with ([`relayed`]), KMS's own sentence followed by the metadata block an AWS
-//! error carries — and reports it as the `InvalidKeyId` both the read and the write model for
-//! a key that cannot serve the request.
+//! call. A WRITE is decided the same way, because the value is encrypted AS THE CALLER
+//! ([`authorize_encrypt`]): a caller the key does not permit `kms:Encrypt` is refused
+//! `AccessDeniedException` and no version of the parameter is created. Parameter Store words
+//! none of the key-state refusals itself — it RELAYS what its KMS call failed with
+//! ([`relayed`]), KMS's own sentence followed by the metadata block an AWS error carries — and
+//! reports it as the `InvalidKeyId` both the read and the write model for a key that cannot
+//! serve the request.
+//!
+//! WHICH KEY the value is encrypted under is settled once, by the put: a value is sealed
+//! under the key the `KeyId` resolved to AT WRITE TIME and the stored bytes record that key,
+//! so a read resolves the key off the CIPHERTEXT ([`sealing_key_identifier`]) rather than off
+//! the identifier again. A `KeyId` naming an alias therefore keeps reading back after the
+//! alias is moved to another key, each version under the key that encrypted it.
+//!
+//! A key that performs no symmetric encryption at all — an asymmetric key, an HMAC key —
+//! holds no such value: that is a property of the identifier the request supplied, so the put
+//! is refused with the client-side `InvalidKeyId` this service words for it
+//! ([`UNUSABLE_KEY_SPEC_MESSAGE`]) and nothing is stored.
 //!
 //! An Amazon Web Services managed key — the one [`super::DEFAULT_SECURE_STRING_KEY_ID`]
 //! names — carries a policy AWS manages for the service that owns it, so a caller needs
@@ -60,6 +73,8 @@
 //! service ([`may_open_as_role`], used by [`super::parameter_retrieval`]): the key's policy
 //! together with the documents in force on that role, and then the key's state.
 
+pub mod envelope;
+
 use std::collections::HashMap;
 
 use ::service_com_amazonaws_kms_trentservice::state as kms_store;
@@ -70,6 +85,11 @@ pub const PARAMETER_ARN_CONTEXT_KEY: &str = "PARAMETER_ARN";
 
 /// The KMS operation a read that reports a decrypted `SecureString` performs on the key.
 const DECRYPT_OPERATION: &str = "Decrypt";
+
+/// The KMS operation a write that stores a `SecureString` performs on the key: the value is
+/// encrypted under the named key AS THE CALLER, so the caller's own permission on that key
+/// is what the write turns on.
+const ENCRYPT_OPERATION: &str = "Encrypt";
 
 /// The service name KMS's own error metadata carries, which is the service a relayed KMS
 /// refusal names.
@@ -160,6 +180,9 @@ pub fn value_to_open(
 /// Why a put cannot store a `SecureString`, named by the modelled error that reports it.
 #[derive(Debug)]
 pub enum SealRefusal {
+    /// The key is there and its policy does not permit this caller the encrypt:
+    /// `AccessDeniedException`. Carries the sentence KMS words for the refusal.
+    Denied(String),
     /// The `KeyId` names no key this endpoint holds, so there is no key to encrypt the
     /// value under: `InvalidKeyId`. Carries KMS's own sentence for the identifier.
     UnknownKey(String),
@@ -168,25 +191,48 @@ pub enum SealRefusal {
     /// write model for a key that cannot serve the request. Carries the refusal KMS
     /// answered, relayed ([`key_state_refusal`]).
     UnusableKey(String),
+    /// The key is there and is not a key this kind of value can be encrypted under at all
+    /// — an asymmetric or an HMAC key, which performs no symmetric encryption:
+    /// `InvalidKeyId`, in the service's own fixed sentence
+    /// ([`UNUSABLE_KEY_SPEC_MESSAGE`]).
+    UnusableKeySpec,
     /// The key is there and the value still could not be sealed under it, which nothing
     /// about the request explains: a server fault.
     Unavailable(String),
 }
 
+/// How Parameter Store refuses a `KeyId` naming a key that performs NO symmetric
+/// encryption — an asymmetric key or an HMAC key.
+///
+/// A value is encrypted under a symmetric encryption key, so a key of any other kind cannot
+/// hold a `SecureString` at all. That is a property of the identifier the request supplied
+/// and so a CLIENT-side refusal, which this service words itself rather than relaying: the
+/// sentence is fixed and echoes nothing of the request.
+pub const UNUSABLE_KEY_SPEC_MESSAGE: &str = "Invalid keyId.";
+
 /// Seal `plaintext` under the key `key_id` names, bound to `parameter_arn`, and report it
 /// in the form the store holds and a read reports: the ciphertext, base64-encoded.
 ///
 /// Reaches no state of THIS service, so a handler calls it with its own store guard
-/// released.
+/// released — the stores this consults (KMS's, and through it STS's and IAM's) are never
+/// read while this service's guard is held.
 ///
 /// `region` is the Region the request was signed for, which is where the key is resolved:
 /// a parameter and the key it is sealed under live at the same endpoint.
+///
+/// `envelope_encrypted` says which FORM the stored value takes: a value small enough for
+/// one KMS cryptographic operation is the ciphertext KMS answered, and an advanced
+/// parameter's larger value is the envelope that carries its own data key wrapped for the
+/// key ([`envelope`]). Either form records the key that sealed it, so a read opens it under
+/// that key and never under whatever the identifier resolves to later.
 pub fn seal<Eng: Send + Sync + 'static>(
     engine: &Eng,
+    ctx: &::smithy_server_runtime::OperationContext<'_>,
     region: &str,
     key_id: &str,
     parameter_arn: &str,
     plaintext: &str,
+    envelope_encrypted: bool,
 ) -> Result<String, SealRefusal> {
     let Some(kms) = kms_store::service_state(engine) else {
         return Err(SealRefusal::Unavailable(
@@ -195,6 +241,9 @@ pub fn seal<Eng: Send + Sync + 'static>(
                 .to_string(),
         ));
     };
+    // The caller is resolved before the KMS store is locked, because resolving it reads
+    // the STS and IAM stores.
+    let caller = kms_store::authorization::caller(engine, ctx);
     let mut store = kms.lock();
     // A predefined Amazon Web Services alias "has no key ID" until the first call that
     // asks for one, which is what a put naming no `KeyId` — and so falling back to the
@@ -209,21 +258,77 @@ pub fn seal<Eng: Send + Sync + 'static>(
             region, key_id,
         )));
     };
+    // The encrypt is performed AS THE CALLER, so the key's POLICY decides the write the way
+    // it decides a read: a principal the key does not permit the encrypt is refused and no
+    // version of the parameter is created.
+    authorize_encrypt(&caller, &store, region, key, parameter_arn)?;
     // The key's own key state decides the call before its material is reached: a key KMS
     // would run no `GenerateDataKey`/`Encrypt` under seals nothing here either, so the put
     // is refused rather than storing a value the key cannot open again.
     if let Some(refusal) = key_state_refusal(key) {
         return Err(SealRefusal::UnusableKey(refusal));
     }
-    let blob = kms_store::seal(key, plaintext.as_bytes(), Some(&context(parameter_arn))).ok_or_else(
-        || {
-            SealRefusal::Unavailable(format!(
-                "the value could not be encrypted under {}",
-                key.arn
-            ))
-        },
-    )?;
+    // And a key that performs no symmetric encryption at all cannot hold such a value
+    // whatever its state: that is what the supplied identifier NAMED, so the refusal is the
+    // client-side one this service words for it.
+    if !key.is_symmetric_encryption() {
+        return Err(SealRefusal::UnusableKeySpec);
+    }
+    let context = context(parameter_arn);
+    let sealed = if envelope_encrypted {
+        envelope_sealed(key, &context, plaintext)
+    } else {
+        kms_store::seal(key, plaintext.as_bytes(), Some(&context))
+    };
+    let blob = sealed.ok_or_else(|| {
+        SealRefusal::Unavailable(format!(
+            "the value could not be encrypted under {}",
+            key.arn
+        ))
+    })?;
     Ok(::aws_smithy_types::base64::encode(&blob))
+}
+
+/// Whether `key`'s policy and the documents in force on `caller` permit it the encrypt of
+/// the value of the parameter `parameter_arn` names, under the encryption context that
+/// value is bound to.
+fn authorize_encrypt(
+    caller: &kms_store::authorization::Caller,
+    store: &kms_store::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &kms_store::Cmk,
+    parameter_arn: &str,
+) -> Result<(), SealRefusal> {
+    authorized_use(
+        caller,
+        store,
+        region,
+        key,
+        ENCRYPT_OPERATION,
+        parameter_arn,
+    )
+    .map_err(SealRefusal::Denied)
+}
+
+/// `plaintext` as the ENVELOPE an advanced parameter's value is stored as: a data key of
+/// this message's own, wrapped for `key` by the key service, carrying the value encrypted
+/// under that data key ([`envelope`]).
+fn envelope_sealed(
+    key: &kms_store::Cmk,
+    context: &HashMap<String, String>,
+    plaintext: &str,
+) -> Option<Vec<u8>> {
+    let data_key = envelope::new_data_key()?;
+    let wrapped = kms_store::seal(key, &data_key, Some(context))?;
+    envelope::seal(
+        &data_key,
+        &envelope::WrappedDataKey {
+            provider_info: key.arn.clone(),
+            encrypted: wrapped,
+        },
+        context,
+        plaintext.as_bytes(),
+    )
 }
 
 /// Why a read cannot report a value decrypted, named by the modelled error that reports
@@ -347,12 +452,19 @@ pub fn may_open_as_role<Eng: Send + Sync + 'static>(
 
 /// The key `value` is sealed under, when the identifier it was stored under still resolves to
 /// a key of this endpoint.
+///
+/// The key is the one the CIPHERTEXT records ([`sealing_key_identifier`]) and not the one the
+/// version's `KeyId` resolves to now: a value is encrypted under the key its own put named at
+/// the time, and the ciphertext records that key, so a `KeyId` that named an ALIAS keeps
+/// opening under the key the alias named then even after the alias is moved to another key.
+/// The stored identifier answers only for a ciphertext that records none.
 fn resolved_key<'store>(
     store: &'store kms_store::ComAmazonawsKmsTrentserviceState,
     region: &str,
     value: &SealedValue,
 ) -> Result<&'store kms_store::Cmk, OpenRefusal> {
-    match store.resolve(region, &value.key_id) {
+    let identifier = sealing_key_identifier(&value.stored).unwrap_or_else(|| value.key_id.clone());
+    match store.resolve(region, &identifier) {
         kms_store::KeyRef::Found(key) => Ok(key),
         // An identifier whose account segment is not an account id is refused for
         // want of permission before any key is looked up, so the value cannot be
@@ -368,6 +480,20 @@ fn resolved_key<'store>(
     }
 }
 
+/// The key the STORED value itself records as having sealed it, and `None` for stored bytes
+/// that record none.
+///
+/// Both forms a `SecureString` is stored in name their own key: the ciphertext a KMS
+/// cryptographic operation answered carries the key that sealed it, and an advanced
+/// parameter's envelope names the key its data key was wrapped for ([`envelope`]).
+fn sealing_key_identifier(stored: &str) -> Option<String> {
+    let bytes = ::aws_smithy_types::base64::decode(stored).ok()?;
+    if let Some(envelope) = envelope::parse(&bytes) {
+        return Some(envelope.wrapped_data_key().provider_info.clone());
+    }
+    kms_store::parse_envelope(&bytes).map(|parsed| parsed.key_id)
+}
+
 /// Whether `key`'s own key state lets KMS run the decrypt: a key KMS runs no cryptographic
 /// operation under opens nothing here either, so a key suspended as a kill switch refuses
 /// every value sealed under it instead of the plaintext being served.
@@ -380,9 +506,6 @@ fn usable(key: &kms_store::Cmk) -> Result<(), OpenRefusal> {
 
 /// Whether `key`'s policy and the documents in force on `caller` permit it the decrypt of
 /// `value`, under the encryption context that value is bound to.
-///
-/// An Amazon Web Services managed key's policy is AWS's own, managed for the service that
-/// owns the key, so a caller needs no grant of its own on it.
 fn authorize_decrypt(
     caller: &kms_store::authorization::Caller,
     store: &kms_store::ComAmazonawsKmsTrentserviceState,
@@ -390,6 +513,36 @@ fn authorize_decrypt(
     key: &kms_store::Cmk,
     value: &SealedValue,
 ) -> Result<(), OpenRefusal> {
+    authorized_use(
+        caller,
+        store,
+        region,
+        key,
+        DECRYPT_OPERATION,
+        &value.parameter_arn,
+    )
+    .map_err(OpenRefusal::Denied)
+}
+
+/// Whether `key`'s policy and the documents in force on `caller` permit it `operation` on
+/// the value of the parameter `parameter_arn` names, under the encryption context that
+/// value is bound to.
+///
+/// The ONE place the decision both directions turn on is made, so the write and the read
+/// cannot ask it differently: the operation is performed on the caller's behalf THROUGH this
+/// service, so a key policy confining the key to this service's path to it governs either
+/// direction, and the context is the one binding the value to its own parameter.
+///
+/// An Amazon Web Services managed key's policy is AWS's own, managed for the service that
+/// owns the key, so a caller needs no grant of its own on it.
+fn authorized_use(
+    caller: &kms_store::authorization::Caller,
+    store: &kms_store::ComAmazonawsKmsTrentserviceState,
+    region: &str,
+    key: &kms_store::Cmk,
+    operation: &str,
+    parameter_arn: &str,
+) -> Result<(), String> {
     if key.key_manager != kms_store::KEY_MANAGER_CUSTOMER {
         return Ok(());
     }
@@ -398,14 +551,10 @@ fn authorize_decrypt(
         store,
         region,
         key,
-        kms_store::authorization::RequestedUse::through_service(
-            DECRYPT_OPERATION,
-            &via_service(region),
-        ),
-        Some(&context(&value.parameter_arn)),
+        kms_store::authorization::RequestedUse::through_service(operation, &via_service(region)),
+        Some(&context(parameter_arn)),
         None,
     )
-    .map_err(OpenRefusal::Denied)
 }
 
 /// The plaintext `key` opens `value` into.
@@ -415,18 +564,39 @@ fn authorize_decrypt(
 /// are not that key's envelope, has no plaintext to report rather than one being invented.
 fn plaintext_of(key: &kms_store::Cmk, value: &SealedValue) -> Result<String, OpenRefusal> {
     let context = context(&value.parameter_arn);
-    let decoded = ::aws_smithy_types::base64::decode(&value.stored).ok();
-    decoded
+    ::aws_smithy_types::base64::decode(&value.stored)
+        .ok()
         .as_deref()
-        .and_then(kms_store::parse_envelope)
-        .and_then(|envelope| kms_store::unseal(key, &envelope, Some(&context)))
-        .and_then(|opened| String::from_utf8(opened.plaintext).ok())
+        .and_then(|bytes| opened_bytes(key, bytes, &context))
+        .and_then(|opened| String::from_utf8(opened).ok())
         .ok_or_else(|| {
             OpenRefusal::Key(format!(
                 "the value of {} is not a ciphertext {} opens",
                 value.parameter_arn, key.arn
             ))
         })
+}
+
+/// `bytes` opened under `key` and `context`, whichever of the two forms a stored value takes.
+///
+/// An advanced parameter's value is the envelope that carries its own data key: the data key
+/// is opened under the key it was wrapped for, and the content under that data key. Every
+/// other value is the ciphertext one KMS cryptographic operation answered, opened under the
+/// key directly. Which form the bytes are is read off the bytes, so a parameter that held
+/// versions of both forms reads every one of them back.
+fn opened_bytes(
+    key: &kms_store::Cmk,
+    bytes: &[u8],
+    context: &HashMap<String, String>,
+) -> Option<Vec<u8>> {
+    if let Some(parsed) = envelope::parse(bytes) {
+        let wrapped = kms_store::parse_envelope(&parsed.wrapped_data_key().encrypted)?;
+        let data_key = kms_store::unseal(key, &wrapped, Some(context))?.plaintext;
+        let data_key: [u8; envelope::DATA_KEY_LEN] = data_key.try_into().ok()?;
+        return parsed.open(&data_key, context);
+    }
+    let direct = kms_store::parse_envelope(bytes)?;
+    Some(kms_store::unseal(key, &direct, Some(context))?.plaintext)
 }
 
 /// What a decrypt answers on an engine carrying no KMS service: there is no key service to

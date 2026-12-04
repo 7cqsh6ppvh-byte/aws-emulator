@@ -23378,6 +23378,7 @@ dependencies = [
  "iso8601",
  "percent-encoding",
  "regex",
+ "ring",
  "roxmltree",
  "rrule",
  "serde_json",
