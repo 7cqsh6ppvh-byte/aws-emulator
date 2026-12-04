@@ -26,7 +26,9 @@ pub struct CreateDBProxyEndpointInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#CreateDBProxyEndpointResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct CreateDBProxyEndpointOutput {
-    pub db_proxy_endpoint: Option<DBProxyEndpoint>,
+    /// The created endpoint, as a report of one answers it: the modelled `DBProxyEndpoint` plus
+    /// the `EndpointType` the model does not declare (`ReportedDBProxyEndpoint`).
+    pub db_proxy_endpoint: Option<ReportedDBProxyEndpoint>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DBProxyEndpointQuotaExceededFault")]

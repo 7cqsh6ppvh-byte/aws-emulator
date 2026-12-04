@@ -22,7 +22,9 @@
 //! same reason the default endpoint is a pure function of the proxy.
 
 use super::*;
-use crate::ops::types::{DBProxyEndpoint, D_B_PROXY_ENDPOINT_STATUS_VALUES};
+use crate::ops::types::{
+    DBProxyEndpoint, ReportedDBProxyEndpoint, D_B_PROXY_ENDPOINT_STATUS_VALUES,
+};
 
 /// The ARN resource type of a proxy's endpoint, as AWS writes it under the `rds` namespace.
 const ENDPOINT_ARN_RESOURCE_TYPE: &str = "db-proxy-endpoint";
@@ -125,6 +127,42 @@ pub fn db_proxy_endpoint_unsupported_state_message(named: &str, status: &str) ->
 /// `DBProxyEndpointTargetRole` — "`READ_ONLY`", the role of an endpoint that "can be used
 /// for ... only read operations".
 pub const DB_PROXY_ENDPOINT_TARGET_ROLE_READ_ONLY: &str = "READ_ONLY";
+
+/// The `EndpointType` of an endpoint a CALLER created: "for Aurora DB clusters, you can
+/// associate additional endpoints with the same DB proxy" (`DBProxyEndpoint`), and an endpoint
+/// `CreateDBProxyEndpoint` added is one of those — the kind Amazon RDS reports as `CUSTOM`,
+/// beside the `IsDefault` of `false` that says the same thing as a flag.
+pub const DB_PROXY_ENDPOINT_TYPE_CUSTOM: &str = "CUSTOM";
+
+/// The `EndpointType` of the endpoint RDS created WITH the proxy: "RDS automatically creates
+/// one endpoint for each DB proxy" (`DBProxyEndpoint`), the one
+/// `DBProxyEndpoint$IsDefault` is `true` for — the complement of
+/// [`DB_PROXY_ENDPOINT_TYPE_CUSTOM`], which is what the member exists to tell apart.
+pub const DB_PROXY_ENDPOINT_TYPE_DEFAULT: &str = "DEFAULT";
+
+/// `EndpointType` as the endpoint reports it, which is a function of ONE thing: whether this is
+/// the endpoint RDS created with the proxy or one a caller added. The member says in a word what
+/// `DBProxyEndpoint$IsDefault` says as a flag — "indicates whether this endpoint is the default
+/// endpoint for the associated DB proxy" — so the two are computed from the same answer here and
+/// cannot disagree about an endpoint.
+pub fn proxy_endpoint_type(is_default: bool) -> &'static str {
+    if is_default {
+        DB_PROXY_ENDPOINT_TYPE_DEFAULT
+    } else {
+        DB_PROXY_ENDPOINT_TYPE_CUSTOM
+    }
+}
+
+/// The report of one endpoint: the modelled shape and the `EndpointType` beside it, both read
+/// off the same `IsDefault`, so every operation that answers an endpoint answers it the one way
+/// ([`ReportedDBProxyEndpoint`]).
+fn reported_proxy_endpoint(endpoint: DBProxyEndpoint) -> ReportedDBProxyEndpoint {
+    let endpoint_type = proxy_endpoint_type(endpoint.is_default.unwrap_or_default()).to_string();
+    ReportedDBProxyEndpoint {
+        endpoint,
+        endpoint_type: Some(endpoint_type),
+    }
+}
 
 /// How many endpoints a caller may add to one proxy. The cap is this emulator's, and it
 /// bounds the store the same way [`DB_PROXY_QUOTA_PER_REGION`] does: an entry exists only
@@ -386,9 +424,10 @@ impl DbProxyCustomEndpointRecord {
             .unwrap_or_default()
     }
 
-    /// Project the stored endpoint onto the modelled `DBProxyEndpoint` wire shape — the
-    /// output of `CreateDBProxyEndpoint` and one entry of the `DescribeDBProxyEndpoints`
-    /// report, so neither can disagree about an endpoint.
+    /// Project the stored endpoint onto the wire shape a report of one answers it with — the
+    /// output of `CreateDBProxyEndpoint`, `ModifyDBProxyEndpoint` and `DeleteDBProxyEndpoint`
+    /// and one entry of the `DescribeDBProxyEndpoints` report, so none of them can disagree
+    /// about an endpoint ([`ReportedDBProxyEndpoint`]).
     ///
     /// `proxy` is the proxy record this endpoint belongs to, which is where its address comes
     /// from ([`Self::address`]) and what decides the status it reports: a proxy whose delete
@@ -396,14 +435,15 @@ impl DbProxyCustomEndpointRecord {
     /// [`DB_PROXY_ENDPOINT_STATUS_DELETING`] while it does, and otherwise an endpoint reports
     /// what it is doing itself. `IsDefault` is `false`: this endpoint exists because a caller
     /// created it, and "RDS automatically creates one endpoint for each DB proxy" — that
-    /// other one ([`default_proxy_endpoint`]) is the default.
-    pub fn to_wire(&self, proxy: Option<&DbProxyRecord>) -> DBProxyEndpoint {
+    /// other one ([`default_proxy_endpoint`]) is the default — so its `EndpointType` is the
+    /// value that says the same thing in a word ([`proxy_endpoint_type`]).
+    pub fn to_wire(&self, proxy: Option<&DbProxyRecord>) -> ReportedDBProxyEndpoint {
         let status = if self.is_deleting(proxy) {
             DB_PROXY_ENDPOINT_STATUS_DELETING.to_string()
         } else {
             self.status.clone()
         };
-        DBProxyEndpoint {
+        reported_proxy_endpoint(DBProxyEndpoint {
             db_proxy_endpoint_name: Some(self.name.clone()),
             db_proxy_endpoint_arn: Some(self.arn()),
             db_proxy_name: Some(self.db_proxy_name.clone()),
@@ -416,7 +456,7 @@ impl DbProxyCustomEndpointRecord {
             target_role: Some(self.target_role.clone()),
             is_default: Some(false),
             endpoint_network_type: Some(self.endpoint_network_type.clone()),
-        }
+        })
     }
 }
 
@@ -448,9 +488,10 @@ impl ComAmazonawsRdsAmazonrdsv19State {
 /// `DBProxyEndpoint$IsDefault` documents. Its address is exactly the one the proxy publishes
 /// ([`DbProxyRecord::endpoint`]) — a client connecting to the proxy's default endpoint
 /// connects to the proxy — and its network, VPC, subnets, security groups and creation
-/// instant are the proxy's, since RDS created the two together.
-pub fn default_proxy_endpoint(proxy: &DbProxyRecord) -> DBProxyEndpoint {
-    DBProxyEndpoint {
+/// instant are the proxy's, since RDS created the two together. Being the default one is also
+/// what its `EndpointType` reports ([`proxy_endpoint_type`]).
+pub fn default_proxy_endpoint(proxy: &DbProxyRecord) -> ReportedDBProxyEndpoint {
+    reported_proxy_endpoint(DBProxyEndpoint {
         db_proxy_endpoint_name: Some(proxy.name.clone()),
         db_proxy_endpoint_arn: Some(db_proxy_endpoint_arn(&proxy.region, &proxy.name)),
         db_proxy_name: Some(proxy.name.clone()),
@@ -463,5 +504,5 @@ pub fn default_proxy_endpoint(proxy: &DbProxyRecord) -> DBProxyEndpoint {
         target_role: Some(DB_PROXY_ENDPOINT_TARGET_ROLE_READ_WRITE.to_string()),
         is_default: Some(true),
         endpoint_network_type: Some(proxy.endpoint_network_type.clone()),
-    }
+    })
 }

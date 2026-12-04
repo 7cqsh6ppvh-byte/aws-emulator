@@ -20,6 +20,9 @@ pub struct DeleteDBProxyEndpointInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DeleteDBProxyEndpointResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteDBProxyEndpointOutput {
-    pub db_proxy_endpoint: Option<DBProxyEndpoint>,
+    /// The endpoint the delete was accepted for, as a report of one answers it: the modelled
+    /// `DBProxyEndpoint` plus the `EndpointType` the model does not declare
+    /// (`ReportedDBProxyEndpoint`).
+    pub db_proxy_endpoint: Option<ReportedDBProxyEndpoint>,
 }
 

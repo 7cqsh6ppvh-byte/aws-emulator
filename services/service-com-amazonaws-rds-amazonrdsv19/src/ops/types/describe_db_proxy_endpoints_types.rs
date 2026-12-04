@@ -24,7 +24,9 @@ pub struct DescribeDBProxyEndpointsInput {
 #[smithy_macros::smithy(shape = "com.amazonaws.rds#DescribeDBProxyEndpointsResponse")]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeDBProxyEndpointsOutput {
-    pub db_proxy_endpoints: Option<Vec<DBProxyEndpoint>>,
+    /// The endpoints, each as a report of one answers it: the modelled `DBProxyEndpoint` plus
+    /// the `EndpointType` the model does not declare (`ReportedDBProxyEndpoint`).
+    pub db_proxy_endpoints: Option<Vec<ReportedDBProxyEndpoint>>,
     pub marker: Option<String>,
 }
 

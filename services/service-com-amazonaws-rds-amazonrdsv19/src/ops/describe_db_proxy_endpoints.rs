@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // endpoint under a name already taken — so the NAME is the key the report pages on,
         // and the entries are served in that key's ascending order so that a marker resumes
         // where the caller left off ([`crate::state::paginate`]).
-        let mut reported: Vec<(String, DBProxyEndpoint)> = Vec::new();
+        let mut reported: Vec<(String, ReportedDBProxyEndpoint)> = Vec::new();
         for proxy in proxies {
             reported.push((
                 proxy.name.clone(),
@@ -223,8 +223,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // reports that endpoint alone, and a name that resolves none of the endpoints in
         // scope is the fault this operation models for it rather than an empty list.
         if let Some(named) = &input.db_proxy_endpoint_name {
-            reported.retain(|(_, endpoint)| {
-                endpoint.db_proxy_endpoint_name.as_deref() == Some(named.as_str())
+            reported.retain(|(_, reported)| {
+                reported.endpoint.db_proxy_endpoint_name.as_deref() == Some(named.as_str())
             });
             if reported.is_empty() {
                 return Err(

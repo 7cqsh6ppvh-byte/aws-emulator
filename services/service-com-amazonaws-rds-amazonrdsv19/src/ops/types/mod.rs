@@ -183,6 +183,10 @@ pub mod remove_role_from_db_cluster_types;
 pub mod remove_role_from_db_instance_types;
 pub mod remove_source_identifier_from_subscription_types;
 pub mod remove_tags_from_resource_types;
+// HAND-WRITTEN, not rendered from the model: the one type every report of a DB proxy endpoint
+// answers an endpoint through, which carries a member this model revision omits (see that
+// module's note).
+pub mod reported_db_proxy_endpoint_types;
 pub mod reset_db_cluster_parameter_group_types;
 pub mod reset_db_parameter_group_types;
 pub mod restore_db_cluster_from_s3_types;
@@ -541,6 +545,8 @@ pub use remove_db_cluster_from_db_cluster_group_types::*;
 pub use remove_from_global_cluster_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_role_from_db_cluster_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use reported_db_proxy_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_role_from_db_instance_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
