@@ -188,9 +188,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // WHICH of the two readings an operation takes is a fact of that operation, recorded
         // with it: the recorded refusals of THIS one (`ec2-dhcp-options-lifecycle#task#6` and
         // the `ec2.op-contract-delete-dhcp-options` contract check) answer a hand-written
-        // long-form id and the all-zero id as malformed, while `DescribeDhcpOptions` and
-        // `AssociateDhcpOptions` are recorded answering the not-found code for an id in that
-        // same gap — so this is not generalised to them.
+        // long-form id and the all-zero id as malformed, and `AssociateDhcpOptions` is
+        // recorded refusing an id whose identifier no issue of this service produced the same
+        // way ([`crate::state::dhcp_options_id_is_readable`], which keeps the retired short
+        // form readable), while `DescribeDhcpOptions` is recorded answering the not-found code
+        // for the all-zero id — so this is not generalised to that one.
         if !store.id_was_issued(state::DHCP_OPTIONS_ID_PREFIX, &input.dhcp_options_id) {
             return Err(state::invalid_dhcp_options_id_malformed(
                 &input.dhcp_options_id,

@@ -362,8 +362,9 @@ async fn a_set_stays_associable_after_the_vpc_it_was_minted_for_is_gone() {
 ///
 /// The rows differ along what makes the request unanswerable: each form an id can fail (no
 /// suffix, a non-hex suffix, one hex digit short of and one past each of the two published
-/// lengths, upper-case hex, another resource's prefix, the `default` word misspelt), both
-/// id lengths for an unknown-but-well-formed set, the VPC, and the dry run.
+/// lengths, upper-case hex, another resource's prefix, the `default` word misspelt), a
+/// long-form id whose identifier no issue of this service produced, the short form of an id
+/// no option set has, the VPC, and the dry run.
 #[tokio::test]
 async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
     let router = emulator();
@@ -372,11 +373,13 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
         reported_dhcp_options_id(&router, "the refusal table's VPC", REGION, &vpc_id).await;
     /// A VPC id of the right shape that no VPC of the account has.
     const ABSENT_VPC: &str = "vpc-0000000000000beef";
-    /// A dhcp-options id of the right shape, in its 17-digit form, that no option set of
-    /// the account has.
-    const ABSENT_SET_LONG: &str = "dopt-0000000000000beef";
-    /// The same, in the 8-digit short form — well-formed too, so it must be answered as
-    /// unknown rather than as malformed.
+    /// A dhcp-options id in the 17-digit form, carrying an identifier this service's mint
+    /// never counted — the long form is an obfuscated identifier the service decodes before
+    /// it resolves anything, so this is a value it cannot READ as an options set id
+    /// ([`super::associate_dhcp_options_id_decoding`] reads that rule over the class).
+    const UNISSUED_SET_LONG: &str = "dopt-0000000000000beef";
+    /// A dhcp-options id in the 8-digit short form, which carries no identifier to decode, so
+    /// it must be answered as unknown rather than as malformed.
     const ABSENT_SET_SHORT: &str = "dopt-0000beef";
 
     // (case, the DhcpOptionsId, the VpcId, the HTTP status, the EC2 error code)
@@ -445,11 +448,11 @@ async fn a_bad_request_is_refused_with_the_ec2_error_code_for_it() {
             ec2::state::INVALID_DHCP_OPTIONS_ID_MALFORMED,
         ),
         (
-            "a long id no option set has",
-            ABSENT_SET_LONG,
+            "a long id carrying an identifier no issue produced",
+            UNISSUED_SET_LONG,
             &vpc_id,
             400,
-            ec2::state::INVALID_DHCP_OPTION_ID_NOT_FOUND,
+            ec2::state::INVALID_DHCP_OPTIONS_ID_MALFORMED,
         ),
         (
             "a short id no option set has",

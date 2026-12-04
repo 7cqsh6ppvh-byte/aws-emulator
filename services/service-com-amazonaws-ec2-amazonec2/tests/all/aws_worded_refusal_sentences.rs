@@ -869,14 +869,14 @@ async fn an_unresolvable_id_is_classified_before_it_is_looked_up() {
             "Invalid id: \"dopt-00000000000000000\"".to_string(),
         ),
         (
-            "an association given an issued-form options-set id nothing holds",
+            "an association given a short-form options-set id nothing holds",
             "AssociateDhcpOptions",
             vec![
-                param("DhcpOptionsId", "dopt-0000000000000beef"),
+                param("DhcpOptionsId", "dopt-0000beef"),
                 param("VpcId", &vpc_id),
             ],
             "InvalidDhcpOptionID.NotFound",
-            "The dhcpOptions ID 'dopt-0000000000000beef' does not exist".to_string(),
+            "The dhcpOptions ID 'dopt-0000beef' does not exist".to_string(),
         ),
         (
             "a watermark attach given a long-form AMI id this service never issued",

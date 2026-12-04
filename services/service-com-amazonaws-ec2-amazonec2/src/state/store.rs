@@ -1479,11 +1479,43 @@ pub const INVALID_DHCP_OPTIONS_ID_MALFORMED: &str = "InvalidDhcpOptionsId.Malfor
 /// separates "not a dhcp-options id at all" from "no such options set", and what bounds the
 /// bytes of an id a VPC can be made to carry. The SHORT form is read as an id the service
 /// could have issued, which is why a short id naming nothing is reported absent rather than
-/// unreadable; the strictest reading of the same question, which also holds the value to the
-/// identifiers the mint has counted, is [`ComAmazonawsEc2Amazonec2State::id_was_issued`], and
-/// `DeleteDhcpOptions` answers through that one.
+/// unreadable.
+///
+/// The PRINTED-form half on its own: an operation that resolves a `DhcpOptionsId` to a set of
+/// this account reads [`dhcp_options_id_is_readable`], which adds the decode EC2 makes of a
+/// long-form id, and the strictest reading of the same question — the printed long form plus
+/// the identifiers the mint has counted — is
+/// [`ComAmazonawsEc2Amazonec2State::id_was_issued`], which `DeleteDhcpOptions` answers
+/// through.
 pub fn dhcp_options_id_is_well_formed(id: &str) -> bool {
     issued_id_is_well_formed(DHCP_OPTIONS_ID_PREFIX, id)
+}
+
+/// Whether this service can READ `id` as a DHCP options set id at all.
+///
+/// Two clauses, the printed form and the decode behind it:
+///
+/// * the printed form EC2 ISSUES ([`dhcp_options_id_is_well_formed`]) — `dopt-` and one of
+///   the two published digit counts, the long one under a leading `0` and never the all-zero
+///   placeholder;
+/// * the DECODE EC2 makes of a long-form id BEFORE it resolves anything: the long form is an
+///   obfuscated identifier rather than free text a caller may compose, so a value whose
+///   identifier this service never issued names no options set it could ever have held
+///   ([`ComAmazonawsEc2Amazonec2State::long_form_id_was_never_issued`], where that clause and
+///   its reasoning live) — the `dopt-0123456789abcdef0` shape documentation examples and
+///   hand-written or randomly generated probes reach for.
+///
+/// The retired SHORT form carries no identifier to decode, so a short-form id the account
+/// holds no options set for is reported absent rather than unreadable; and an id the mint DID
+/// hand out stays readable after the set is gone, so a deleted set's own id is resolved and
+/// reported absent. Those two are what keep the NOT-FOUND half of the pair
+/// ([`invalid_dhcp_option_id_not_found`]) reachable.
+///
+/// The ONE reading of a `DhcpOptionsId` an operation resolves to a set of this account, so the
+/// operations that act on one named options set cannot answer one value two ways — the same
+/// two clauses [`volume_id_is_readable`] states for a volume id.
+pub fn dhcp_options_id_is_readable(store: &ComAmazonawsEc2Amazonec2State, id: &str) -> bool {
+    dhcp_options_id_is_well_formed(id) && !store.long_form_id_was_never_issued(id)
 }
 
 /// Refuse a request that named something that is not a DHCP options set id at all: HTTP

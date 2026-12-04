@@ -168,16 +168,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // — the ordering every resource of this service keeps, so a caller can tell "not a
         // dhcp-options id" from "no such options set".
         let associating_default = input.dhcp_options_id == state::DHCP_OPTIONS_DEFAULT;
-        if !associating_default && !state::dhcp_options_id_is_well_formed(&input.dhcp_options_id) {
+
+        let state_handle = state::require_service_state(&*self.engine)?;
+        let mut store = state_handle.lock();
+
+        // Being an id of this kind is the printed form AND the DECODE behind it: EC2's long id
+        // form is an obfuscated identifier the service reads before it resolves anything, so a
+        // value whose identifier no issue of this service ever produced is not an id it can
+        // read at all ([`crate::state::dhcp_options_id_is_readable`]). The store is reached
+        // first because the identifiers this service has issued are the ones its mint has
+        // counted.
+        if !associating_default && !state::dhcp_options_id_is_readable(&store, &input.dhcp_options_id)
+        {
             // THIS operation's wording for that code is the shared quoted template
             // ([`crate::state::unreadable_dhcp_options_id`]); the delete of an options set
             // answers the resource's own sentence for the same class.
             return Err(state::unreadable_dhcp_options_id(&input.dhcp_options_id));
         }
 
-        let state_handle = state::require_service_state(&*self.engine)?;
-        let mut store = state_handle.lock();
-
+        // Screening the value above is what keeps THIS half of the pair reachable: a
+        // short-form id carries no identifier to decode, and an id the mint did hand out
+        // stays readable after the set it named is gone.
+        //
         // "Associates a set of DHCP options (that you've previously created) with the
         // specified VPC": a set this account holds no options set for is a refusal, not an
         // association with an id nothing names.
