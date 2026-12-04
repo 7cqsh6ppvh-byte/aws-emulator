@@ -26,16 +26,47 @@ use crate::deployment_parameters::{emulator, error_code, message, provision, put
 
 /// `Catalog`'s `@pattern`, unanchored. Model value: `^[a-zA-Z_-]+$`
 /// (`smithy_query(query="shape",shape="Catalog")`).
-const CATALOG_PATTERN: &str = "[a-zA-Z_-]+";
+pub(crate) const CATALOG_PATTERN: &str = "[a-zA-Z_-]+";
 /// `ResourceId`'s `@pattern`, unanchored — the shape `productId` and
 /// `agreementId` both target. Model value: `^[A-Za-z0-9_/-]+$`.
-const RESOURCE_ID_PATTERN: &str = "[A-Za-z0-9_/-]+";
+pub(crate) const RESOURCE_ID_PATTERN: &str = "[A-Za-z0-9_/-]+";
 /// `DeploymentParameterName`'s `@pattern`, unanchored. Model value:
 /// `^[a-zA-Z0-9/_+=.@-]+$`.
-const PARAMETER_NAME_PATTERN: &str = "[a-zA-Z0-9/_+=.@-]+";
+pub(crate) const PARAMETER_NAME_PATTERN: &str = "[a-zA-Z0-9/_+=.@-]+";
 /// `ClientToken`'s `@pattern`, unanchored. Model value:
 /// `^[a-zA-Z0-9/_+=.:@-]+$`.
-const CLIENT_TOKEN_PATTERN: &str = "[a-zA-Z0-9/_+=.:@-]+";
+pub(crate) const CLIENT_TOKEN_PATTERN: &str = "[a-zA-Z0-9/_+=.:@-]+";
+
+/// The AWS validation report for ONE `@pattern` violation of a member that is not
+/// `@sensitive`: the envelope, the echoed value, the member path, the pattern.
+///
+/// `pub(crate)` because the sibling suites that assert this wording for their own
+/// rules state the same template, and one wording rule lives in one place — this
+/// file, which owns it.
+pub(crate) fn pattern_report(value: &str, member: &str, pattern: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must satisfy regular expression pattern: {pattern}"
+    )
+}
+
+/// The same report for ONE `@length` violation, stating `requirement` — the bound
+/// the model declares, as the report words it ("less than or equal to 64").
+pub(crate) fn length_report(value: &str, member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value '{value}' at '{member}' failed to satisfy \
+         constraint: Member must have length {requirement}"
+    )
+}
+
+/// The same report for a `@length` violation of a `@sensitive` member: the value
+/// half is the bare word, because a rejected secret is never echoed back.
+pub(crate) fn length_report_without_value(member: &str, requirement: &str) -> String {
+    format!(
+        "1 validation error detected: Value at '{member}' failed to satisfy \
+         constraint: Member must have length {requirement}"
+    )
+}
 
 #[tokio::test]
 async fn a_pattern_violation_quotes_the_pattern_without_the_models_anchors() {
@@ -134,10 +165,7 @@ async fn a_pattern_violation_quotes_the_pattern_without_the_models_anchors() {
             "case {case:?}: expected ValidationException, got {answer:?}"
         );
         let reported = message(&answer);
-        let expected = format!(
-            "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
-             constraint: Member must satisfy regular expression pattern: {pattern}"
-        );
+        let expected = pattern_report(&value, path, pattern);
         assert_eq!(
             reported, expected,
             "case {case:?}: expected the AWS validation report quoting the unanchored pattern, \
@@ -168,10 +196,7 @@ async fn a_bound_violation_states_the_bound_and_a_sensitive_value_is_not_echoed(
                 "agreementId": "agmt-held",
                 "deploymentParameter": { "name": "N", "secretString": "s" },
             }),
-            format!(
-                "1 validation error detected: Value '{over_long_catalog}' at 'catalog' failed to \
-                 satisfy constraint: Member must have length less than or equal to 64"
-            ),
+            length_report(&over_long_catalog, "catalog", "less than or equal to 64"),
         ),
         (
             "an idempotency token shorter than its minimum",
@@ -182,9 +207,7 @@ async fn a_bound_violation_states_the_bound_and_a_sensitive_value_is_not_echoed(
                 "deploymentParameter": { "name": "N", "secretString": "s" },
                 "clientToken": "too-short",
             }),
-            "1 validation error detected: Value 'too-short' at 'clientToken' failed to satisfy \
-             constraint: Member must have length greater than or equal to 32"
-                .to_string(),
+            length_report("too-short", "clientToken", "greater than or equal to 32"),
         ),
     ];
 
@@ -223,8 +246,10 @@ async fn a_bound_violation_states_the_bound_and_a_sensitive_value_is_not_echoed(
     let reported = message(&answer);
     assert_eq!(
         reported,
-        "1 validation error detected: Value at 'deploymentParameter.secretString' failed to \
-         satisfy constraint: Member must have length greater than or equal to 1",
+        length_report_without_value(
+            "deploymentParameter.secretString",
+            "greater than or equal to 1"
+        ),
         "a @sensitive member must be refused without its value, got {reported:?}"
     );
     assert!(

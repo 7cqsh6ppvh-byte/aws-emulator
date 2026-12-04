@@ -60,7 +60,11 @@ const NOT_FOUND_CODE: &str = "ResourceNotFoundException";
 const NOT_FOUND_STATUS: u16 = 404;
 
 /// The one sentence the refusal states for the segment `member`.
-fn not_found_sentence(member: &str) -> String {
+///
+/// `pub(crate)` because the sibling `put_deployment_parameter_target` suite states
+/// the same sentence for the control call its own cases run against, and one
+/// template must not be written twice.
+pub(crate) fn not_found_sentence(member: &str) -> String {
     format!("{member}: Request references a resource which does not exist.")
 }
 

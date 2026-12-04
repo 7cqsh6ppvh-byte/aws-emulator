@@ -22,18 +22,41 @@
 //! resolved, so such a request is a `ValidationException` (HTTP 400) whether or
 //! not its target exists.
 //!
+//! That half of the rule is stated in FULL by the last case of this file: every
+//! judgement on the request's own input — each modelled `@pattern` and `@length`,
+//! the allowed-value set `catalog` belongs to, and the front door's refusal of an
+//! oversized `@sensitive` payload — carries the SAME status, wire error code and
+//! whole message whether or not the account holds the target the request names, and
+//! the modelled `ResourceNotFoundException` is reached only by a request every one
+//! of those judgements admits. So a request that gets one of those members wrong is
+//! never answered as a missing resource, and a request that gets them all right is
+//! answered on its target, naming the product its URI path addresses.
+//!
+//! Each row of that case is driven against BOTH a held and an unheld target on
+//! purpose: the rule is that the two answers are EQUAL, so neither half observes it
+//! alone, and the held half overlapping what `validation_messages` states for the
+//! same member is the point of comparison rather than a repetition of it.
+//!
 //! Every case drives the real wire path — the production `MultiServiceRouter`,
 //! restJson1 routing and serialization, the modelled-constraint walk and the
 //! handlers — through the harness the `deployment_parameters` suite owns.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_marketplacedeployment_awsmpdeploymentparametersservice::state::{
-    DEFAULT_AGREEMENTS, MAX_PROVISIONED_TARGETS, MAX_TAGS_PER_RESOURCE,
+    DEFAULT_AGREEMENTS, MAX_PROVISIONED_TARGETS, MAX_TAGS_PER_RESOURCE, SUPPORTED_CATALOGS,
 };
 
 use crate::deployment_parameters::{
-    emulator, error_code, holds_target, is_parameter_id, list_tags, message, provision, put,
-    recorded_targets, stored_parameters, tags_of, CATALOG, SECRET_MAX_LEN,
+    emulator, error_code, holds_agreement, holds_product, holds_target, is_parameter_id, list_tags,
+    message, provision, put, recorded_targets, stored_parameters, tags_of, CATALOG,
+    PARAMETER_NAME_MAX_LEN, SECRET_MAX_LEN,
+};
+// The patterns the refusals quote and the sentence an unresolved target states live
+// each in ONE place in this test target: the suites that own those rules.
+use crate::unresolved_target_precedence::not_found_sentence;
+use crate::validation_messages::{
+    length_report, length_report_without_value, pattern_report, CATALOG_PATTERN,
+    PARAMETER_NAME_PATTERN, RESOURCE_ID_PATTERN,
 };
 
 /// The modelled error a write against a target the account does not hold is
@@ -660,5 +683,374 @@ async fn the_target_ledger_is_bounded_and_refuses_a_target_past_its_ceiling() {
     assert!(
         stored <= 1,
         "every parameter past its expiration date must be purged, got {stored} stored"
+    );
+}
+
+/// `Catalog`'s modelled maximum length
+/// (`smithy_query(query="shape",shape="Catalog")`: `length 1..64`).
+const CATALOG_MAX_LEN: usize = 64;
+/// `ClientToken`'s modelled MINIMUM length
+/// (`smithy_query(query="shape",shape="ClientToken")`: `length 32..64`).
+const CLIENT_TOKEN_MIN_LEN: usize = 32;
+/// `SecretString`'s modelled minimum length
+/// (`smithy_query(query="shape",shape="SecretString")`: `length 1..15000`).
+const SECRET_MIN_LEN: usize = 1;
+
+/// The target every row of the table below is driven against twice: one the
+/// account holds, and one nothing holds.
+const REFUSAL_HELD_PRODUCT: &str = "prod-input-refusal-held";
+const REFUSAL_HELD_AGREEMENT: &str = "agmt-input-refusal-held";
+const REFUSAL_UNHELD_PRODUCT: &str = "prod-input-refusal-unheld";
+const REFUSAL_UNHELD_AGREEMENT: &str = "agmt-input-refusal-unheld";
+
+/// The members a request names when nothing about it is wrong: a parameter name
+/// inside `^[a-zA-Z0-9/_+=.@-]+$` and a secret inside `SecretString`'s bounds.
+const CONTROL_NAME: &str = "DbPassword";
+const CONTROL_SECRET: &str = "s3cr3t-value-1";
+
+/// The exact answer a request must be given: the HTTP status, the wire error code
+/// and the WHOLE message, which is what a client branching on the refusal reads.
+struct Refusal {
+    status: u16,
+    code: &'static str,
+    message: String,
+}
+
+/// The modelled `ValidationException` (HTTP 400) stating `message`.
+fn validation(message: String) -> Refusal {
+    Refusal {
+        status: 400,
+        code: "ValidationException",
+        message,
+    }
+}
+
+/// One row of the input-refusal table: a request breaking exactly ONE judgement on
+/// its own input, and the answer that judgement states.
+struct Refused {
+    case: &'static str,
+    /// The `catalog` label; the supported one unless the row is about it.
+    catalog: String,
+    /// The body's `agreementId`, or `None` to name the target the variant fixes.
+    agreement_id: Option<String>,
+    name: String,
+    secret: String,
+    client_token: Option<String>,
+    expected: Refusal,
+}
+
+impl Refused {
+    /// A row whose every member is inside the model, to be broken in one place by
+    /// the struct-update the caller writes around it.
+    fn new(case: &'static str, expected: Refusal) -> Self {
+        Self {
+            case,
+            catalog: CATALOG.to_string(),
+            agreement_id: None,
+            name: CONTROL_NAME.to_string(),
+            secret: CONTROL_SECRET.to_string(),
+            client_token: None,
+            expected,
+        }
+    }
+
+    /// This row's request body, aimed at `agreement_id` unless the row names its own.
+    fn body(&self, agreement_id: &str) -> Value {
+        let mut body = json!({
+            "agreementId": self.agreement_id.clone().unwrap_or_else(|| agreement_id.to_string()),
+            "deploymentParameter": { "name": self.name, "secretString": self.secret },
+        });
+        if let Some(token) = &self.client_token {
+            body.as_object_mut()
+                .expect("an object body")
+                .insert("clientToken".to_string(), json!(token));
+        }
+        body
+    }
+}
+
+/// The request a row's members are all valid in: the shape the control call takes.
+fn control_body(agreement_id: &str) -> Value {
+    json!({
+        "agreementId": agreement_id,
+        "deploymentParameter": { "name": CONTROL_NAME, "secretString": CONTROL_SECRET },
+    })
+}
+
+#[tokio::test]
+async fn an_input_refusal_is_stated_in_full_whether_or_not_the_target_is_held() {
+    let (router, engine) = emulator();
+    provision(
+        &engine,
+        CATALOG,
+        REFUSAL_HELD_AGREEMENT,
+        &[REFUSAL_HELD_PRODUCT],
+    );
+    // The supported-value list a `catalog` refusal states is the model's documented
+    // fixed value, read off the set the service serves — so the row below states
+    // what the service accepts and cannot drift from it.
+    assert_eq!(
+        SUPPORTED_CATALOGS,
+        &[CATALOG],
+        "expected the documented fixed value as the only supported catalog, \
+         got {SUPPORTED_CATALOGS:?}"
+    );
+    assert!(
+        !holds_product(&engine, CATALOG, REFUSAL_UNHELD_PRODUCT)
+            && !holds_agreement(&engine, CATALOG, REFUSAL_UNHELD_AGREEMENT),
+        "the unheld variant must name neither a held product nor a held agreement"
+    );
+
+    // Each row breaks ONE judgement on the request's own input, and the rows span
+    // the classes of judgement there are: a modelled `@pattern` (on a path label,
+    // on a body member and on a nested one), a modelled `@length` at each end of
+    // its range, the allowed-value set `catalog` belongs to, and the front door's
+    // own refusal of an oversized `@sensitive` payload — which is the one row that
+    // is not a 400 at all.
+    let over_long_catalog = "c".repeat(CATALOG_MAX_LEN + 1);
+    let over_long_name = "n".repeat(PARAMETER_NAME_MAX_LEN + 1);
+    let over_long_secret = "s".repeat(SECRET_MAX_LEN + 1);
+    let short_token = "too-short";
+    let rows: Vec<Refused> = vec![
+        Refused {
+            catalog: "AWS Marketplace!".to_string(),
+            ..Refused::new(
+                "a catalog carrying characters its pattern excludes",
+                validation(pattern_report(
+                    "AWS Marketplace!",
+                    "catalog",
+                    CATALOG_PATTERN,
+                )),
+            )
+        },
+        Refused {
+            catalog: "NotTheRealMarketplace".to_string(),
+            ..Refused::new(
+                "a pattern-valid catalog naming no catalog this service serves",
+                validation(format!(
+                    "Catalog: The provided Catalog is invalid. Provide a valid Catalog. \
+                     Supported values are [\"{CATALOG}\"]."
+                )),
+            )
+        },
+        Refused {
+            catalog: over_long_catalog.clone(),
+            ..Refused::new(
+                "a catalog one character past its modelled maximum",
+                validation(length_report(
+                    &over_long_catalog,
+                    "catalog",
+                    &format!("less than or equal to {CATALOG_MAX_LEN}"),
+                )),
+            )
+        },
+        Refused {
+            name: "bad name!".to_string(),
+            ..Refused::new(
+                "a parameter name carrying a space, which its pattern excludes",
+                validation(pattern_report(
+                    "bad name!",
+                    "deploymentParameter.name",
+                    PARAMETER_NAME_PATTERN,
+                )),
+            )
+        },
+        Refused {
+            name: over_long_name.clone(),
+            ..Refused::new(
+                "a parameter name one character past its modelled maximum",
+                validation(length_report(
+                    &over_long_name,
+                    "deploymentParameter.name",
+                    &format!("less than or equal to {PARAMETER_NAME_MAX_LEN}"),
+                )),
+            )
+        },
+        Refused {
+            secret: over_long_secret.clone(),
+            ..Refused::new(
+                "a secret one character past its modelled maximum",
+                // The front door's refusal, stated as the recordings state it and
+                // not read off the constants the service carries, so a drift in
+                // either direction is a failure here.
+                Refusal {
+                    status: 403,
+                    code: "ForbiddenException",
+                    message: "Forbidden".to_string(),
+                },
+            )
+        },
+        Refused {
+            secret: String::new(),
+            ..Refused::new(
+                "a secret short of its modelled minimum",
+                // The one `@sensitive` member in the model: the report names it and
+                // echoes NOTHING of what it held.
+                validation(length_report_without_value(
+                    "deploymentParameter.secretString",
+                    &format!("greater than or equal to {SECRET_MIN_LEN}"),
+                )),
+            )
+        },
+        Refused {
+            client_token: Some(short_token.to_string()),
+            ..Refused::new(
+                "an idempotency token shorter than its modelled minimum",
+                validation(length_report(
+                    short_token,
+                    "clientToken",
+                    &format!("greater than or equal to {CLIENT_TOKEN_MIN_LEN}"),
+                )),
+            )
+        },
+        Refused {
+            agreement_id: Some("agmt id!".to_string()),
+            ..Refused::new(
+                "an agreement id carrying a space, which its pattern excludes",
+                validation(pattern_report(
+                    "agmt id!",
+                    "agreementId",
+                    RESOURCE_ID_PATTERN,
+                )),
+            )
+        },
+    ];
+
+    for row in &rows {
+        for (variant, product_id, agreement_id) in [
+            (
+                "a target the account holds",
+                REFUSAL_HELD_PRODUCT,
+                REFUSAL_HELD_AGREEMENT,
+            ),
+            (
+                "a target nothing holds",
+                REFUSAL_UNHELD_PRODUCT,
+                REFUSAL_UNHELD_AGREEMENT,
+            ),
+        ] {
+            let case = format!("{} against {variant}", row.case);
+            let (status, answer) = put(
+                &router,
+                &row.catalog,
+                product_id,
+                &row.body(agreement_id),
+            )
+            .await;
+            assert_eq!(
+                status, row.expected.status,
+                "case {case:?}: expected HTTP {}, got {status} {answer:?}",
+                row.expected.status
+            );
+            assert_eq!(
+                error_code(&answer),
+                row.expected.code,
+                "case {case:?}: expected {}, got {answer:?}",
+                row.expected.code
+            );
+            let reported = message(&answer);
+            assert_eq!(
+                reported, row.expected.message,
+                "case {case:?}: expected {:?}, got {reported:?}",
+                row.expected.message
+            );
+            assert!(
+                !reported.contains("does not exist"),
+                "case {case:?}: a judgement on the input must not read as a missing \
+                 resource, got {reported:?}"
+            );
+        }
+    }
+
+    // None of those requests was answered on its target, and none of them wrote.
+    let stored = stored_parameters(&engine);
+    assert_eq!(
+        stored, 0,
+        "a refused request must store nothing, got {stored} stored"
+    );
+
+    // The control: the SAME request with every member inside the model reaches the
+    // target check, and that refusal names the product the URI path addresses when
+    // this catalog holds no such product — whatever the body's agreement is.
+    let (status, answer) = put(
+        &router,
+        CATALOG,
+        REFUSAL_UNHELD_PRODUCT,
+        &control_body(REFUSAL_UNHELD_AGREEMENT),
+    )
+    .await;
+    assert_eq!(
+        status, NOT_FOUND_STATUS,
+        "the control against an unheld target must be HTTP {NOT_FOUND_STATUS}, \
+         got {status} {answer:?}"
+    );
+    assert_eq!(
+        error_code(&answer),
+        NOT_FOUND_CODE,
+        "the control must be {NOT_FOUND_CODE}, got {answer:?}"
+    );
+    assert_eq!(
+        message(&answer),
+        not_found_sentence("ProductId"),
+        "the control must blame the product the path addresses, got {answer:?}"
+    );
+
+    // Once the product resolves, the agreement the body names is what the same
+    // refusal reports.
+    let (status, answer) = put(
+        &router,
+        CATALOG,
+        REFUSAL_HELD_PRODUCT,
+        &control_body(REFUSAL_UNHELD_AGREEMENT),
+    )
+    .await;
+    assert_eq!(
+        status, NOT_FOUND_STATUS,
+        "a held product under an unheld agreement must be HTTP {NOT_FOUND_STATUS}, \
+         got {status} {answer:?}"
+    );
+    assert_eq!(
+        message(&answer),
+        not_found_sentence("AgreementId"),
+        "a held product under an unheld agreement must blame the agreement, got {answer:?}"
+    );
+
+    // And the whole target resolving is the write the operation documents, readable
+    // back through an implemented read: nothing above refused a request it should
+    // have served.
+    let (status, created) = put(
+        &router,
+        CATALOG,
+        REFUSAL_HELD_PRODUCT,
+        &control_body(REFUSAL_HELD_AGREEMENT),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "the control against a held target must be written, got {status} {created:?}"
+    );
+    let id = created
+        .get("deploymentParameterId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(
+        is_parameter_id(&id),
+        "the served control must mint a parameter id, got {created:?}"
+    );
+    let arn = created
+        .get("resourceArn")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let (status, listed) = list_tags(&router, &arn).await;
+    assert_eq!(
+        status, 200,
+        "the written record must be readable, got {status} {listed:?}"
+    );
+    assert_eq!(
+        tags_of(&listed),
+        std::collections::BTreeMap::new(),
+        "a create carrying no tags must store none, got {listed:?}"
     );
 }
