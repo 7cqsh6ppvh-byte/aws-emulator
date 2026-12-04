@@ -11,9 +11,9 @@
 //! ground takes — a boundary beyond reach leaves a device inside it `IDLE` and a
 //! device outside it with no event at all, and a request naming no speed or no time
 //! horizon is the containment check the model documents. Distances are reported in
-//! the request's `DistanceUnit`, the events are paged in `GeofenceId` order under a
-//! cursor this service minted, and an unknown collection is a
-//! `ResourceNotFoundException`.
+//! the request's `DistanceUnit` at the resolution this API states one to, the events
+//! are paged in `GeofenceId` order under a cursor this service minted, and an unknown
+//! collection is a `ResourceNotFoundException`.
 //!
 //! REPORTING ONLY: a forecast is computed from the stored geofences and the request's
 //! own device state and persists nothing, so the next caller finds the collection
@@ -258,7 +258,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The horizon is measured from the instant the forecast was made, read from
         // the clock once so every event of one page is forecast against one instant.
         let forecast_at = crate::state::now_millis();
-        let metres_per_unit = crate::state::metres_per_distance_unit(&distance_unit);
 
         let store = state.lock();
         let collection = store
@@ -316,8 +315,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 geofence_id: geofence_id.clone(),
                 is_device_in_geofence: reach.inside,
                 // The stored distance is in metres; the response states it in the
-                // unit the request asked for.
-                nearest_distance: reach.boundary_metres / metres_per_unit,
+                // unit the request asked for, at the resolution this API reports a
+                // distance to.
+                nearest_distance: crate::state::reported_distance(
+                    reach.boundary_metres,
+                    &distance_unit,
+                ),
                 event_type: forecast.event_type.to_string(),
                 forecasted_breach_time: forecast
                     .breach_after_millis

@@ -443,10 +443,17 @@ impl ServerProtocol for DateTimeRestJson {
             operation_name,
             success_status,
         )?;
-        // The status and every header are the protocol's: only an answer whose status
-        // carries no content is emptied of the body rendered for it, by the tree's one
-        // reading of that framing (`super::no_content_answers`).
-        Ok(super::no_content_answers::without_content(rendered))
+        // The status and every header are the protocol's, with two corrections: an answer
+        // whose status carries no content is emptied of the body rendered for it, by the
+        // tree's one reading of that framing (`super::no_content_answers`), and the media
+        // type of the JSON document an answer DOES carry is announced as this service
+        // announces it (`super::announced_media_type`) — in that order, so an emptied
+        // answer carries no declaration of an encoding it has no document to encode.
+        let framed = super::no_content_answers::without_content(rendered);
+        Ok(super::announced_media_type::announced(
+            output_schema,
+            framed,
+        ))
     }
 
     fn serialize_error(

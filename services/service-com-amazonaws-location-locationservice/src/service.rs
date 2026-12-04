@@ -41,8 +41,9 @@
 //! A sixth seam, `override_protocol`, is the one this service DOES take: it serves the
 //! model's `restJson1` codec with every timestamp in the ISO 8601 `date-time` form this
 //! model's only timestamp shape declares, in both directions (see
-//! [`date_time_timestamps`]), and with an answer whose status carries no content framed as
-//! carrying none (see [`no_content_answers`]).
+//! [`date_time_timestamps`]), with an answer whose status carries no content framed as
+//! carrying none (see [`no_content_answers`]), and with the media type of a rendered JSON
+//! document announced as this service announces it (see [`announced_media_type`]).
 //!
 //! The model-derived half of this service — its identity, wire protocol, routing
 //! table, and the default error renderers — lives in the generated `ServiceDefinition`
@@ -63,6 +64,10 @@ pub(crate) mod no_content_answers;
 /// How a failure of this service names its error shape in the `x-amzn-errortype` response
 /// header, and why that name carries nothing beside it.
 pub mod error_type_locator;
+
+/// The media type this service ANNOUNCES on an answer carrying a rendered JSON document:
+/// the document's own, declared with the character set its bytes are encoded in.
+pub mod announced_media_type;
 
 /// How a request a MODELLED constraint refuses is answered: in this model's own
 /// `ValidationException`, carrying the `reason` and `fieldList` that shape requires beside

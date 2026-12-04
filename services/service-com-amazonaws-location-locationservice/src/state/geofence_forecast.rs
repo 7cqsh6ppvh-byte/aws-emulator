@@ -141,6 +141,38 @@ pub fn metres_per_distance_unit(distance_unit: &str) -> f64 {
     }
 }
 
+/// How many decimal places of its `DistanceUnit` a distance this API reports is stated
+/// to: the resolution `ForecastedEvent$NearestDistance` is reported at on the recorded
+/// wire, where the member carries exactly three decimals — a metre of a kilometre.
+///
+/// Source: recorded behaviour of `ForecastGeofenceEvents`. The model fixes no resolution
+/// (`NearestDistance` is a `double` with `@range min 0`), so the member's precision is a
+/// fact of the service's wire, and a client that compares, formats or snapshot-tests the
+/// payload — or that thresholds on it — reads a number of that shape.
+const REPORTED_DISTANCE_DECIMALS: i32 = 3;
+
+/// `metres` reported in `distance_unit` at the resolution this API states a distance to
+/// ([`REPORTED_DISTANCE_DECIMALS`]).
+///
+/// The conversion and the resolution are one step on purpose: the resolution is the
+/// REPORTED unit's, so a distance stated in miles is rounded in miles and one stated in
+/// kilometres in kilometres — rounding the metres first would state a different number in
+/// either unit.
+///
+/// A distance that has no rounding at all — one that is not a number, or so large that
+/// scaling it leaves the finite range — keeps the converted value rather than becoming a
+/// number the member cannot carry, which keeps this total for every `f64`.
+pub fn reported_distance(metres: f64, distance_unit: &str) -> f64 {
+    let stated = metres / metres_per_distance_unit(distance_unit);
+    let scale = 10_f64.powi(REPORTED_DISTANCE_DECIMALS);
+    let rounded = (stated * scale).round() / scale;
+    if rounded.is_finite() {
+        rounded
+    } else {
+        stated
+    }
+}
+
 /// Metres covered in one millisecond at `speed` stated in `speed_unit`.
 fn metres_per_millisecond(speed: f64, speed_unit: &str) -> f64 {
     let metres_per_hour = speed

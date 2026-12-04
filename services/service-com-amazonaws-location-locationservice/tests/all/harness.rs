@@ -248,19 +248,38 @@ impl RawAnswer {
     }
 }
 
-/// Send one request and keep the response body as raw bytes.
+/// Send one request and keep the response headers and the raw body bytes.
 ///
-/// [`call`] renders the body as text, which a PNG payload does not survive; a
-/// suite that reads a blob-payload operation uses this instead.
-pub async fn call_bytes(router: &MultiServiceRouter, method: &str, path: &str) -> RawAnswer {
+/// [`call`] renders the body as text and keeps only the status, the error shape and the
+/// body, so a suite that reads what an answer ANNOUNCES — its media type — or one whose
+/// body is not text uses this instead. Built through the one [`signed_request`] above,
+/// like every other call of these suites.
+pub async fn call_raw(
+    router: &MultiServiceRouter,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> RawAnswer {
+    let bytes = match &body {
+        Some(value) => bytes::Bytes::from(serde_json::to_vec(value).expect("test body serializes")),
+        None => bytes::Bytes::new(),
+    };
     let response = router
-        .dispatch(signed_request(method, path, bytes::Bytes::new(), REGION))
+        .dispatch(signed_request(method, path, bytes, REGION))
         .await;
     RawAnswer {
         status: response.status().as_u16(),
         headers: response.headers().clone(),
         body: response.body().to_vec(),
     }
+}
+
+/// Send one request and keep the response body as raw bytes.
+///
+/// [`call`] renders the body as text, which a PNG payload does not survive; a
+/// suite that reads a blob-payload operation uses this instead.
+pub async fn call_bytes(router: &MultiServiceRouter, method: &str, path: &str) -> RawAnswer {
+    call_raw(router, method, path, None).await
 }
 
 /// Epoch milliseconds of an ISO 8601 timestamp member (`timestampFormat: date-time`).
