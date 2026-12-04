@@ -11,7 +11,7 @@
 //! every call carries an `Authorization` header: it is the only place the wire states
 //! which Region "the Region in which you call this operation" means.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -1249,5 +1249,448 @@ async fn the_view_filter_intersects_the_query_string() {
         resource["Properties"][0]["Data"],
         json!([{ "Key": "env", "Value": "prod" }]),
         "the reported tags are the stored ones, as a list of Key/Value entries, got {resource}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Search relevance
+// ---------------------------------------------------------------------------
+
+/// The filter term every row of the ranking table carries, scoping the search to the
+/// views the fixture tagged with it and to nothing else the Region's index holds.
+const RANK_FILTER_TERM: &str = "tag:suite=ranking";
+
+/// One row of the ranking table: the free-form keywords the query asks FOR, and the ones
+/// it asks to be absent.
+struct KeywordQuery {
+    asked: &'static [&'static str],
+    excluded: &'static [&'static str],
+}
+
+impl KeywordQuery {
+    /// The `QueryString` a client sends for this row: its keywords, its negations, and
+    /// the filter term that scopes the search.
+    fn query_string(&self) -> String {
+        let mut terms: Vec<String> = self.asked.iter().map(|word| (*word).to_string()).collect();
+        terms.extend(self.excluded.iter().map(|word| format!("-{word}")));
+        terms.push(RANK_FILTER_TERM.to_string());
+        terms.join(" ")
+    }
+
+    /// The RULE, stated test-side over a resource's name: a resource is a result when
+    /// every restricting term holds — the filter term, which the fixture's tag gives every
+    /// candidate, and each negation — and, where the query asks for keywords at all, when
+    /// it carries ANY one of them; how many it carries is its relevance.
+    fn relevance(&self, name: &str) -> Option<usize> {
+        if self.excluded.iter().any(|word| name.contains(word)) {
+            return None;
+        }
+        let hits = self
+            .asked
+            .iter()
+            .filter(|word| name.contains(**word))
+            .count();
+        (self.asked.is_empty() || hits > 0).then_some(hits)
+    }
+}
+
+/// The ARNs of one `Search` answer, in the order the page reported them.
+fn searched_arns(body: &Value) -> Vec<String> {
+    body["Resources"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|resource| resource["Arn"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// RULE: the free-form keywords of a search query are matched DISJUNCTIVELY — a resource
+/// carrying any one of them is a result, while every filter term and every negation still
+/// restricts the match — and the results are ranked, the resource carrying MORE of the
+/// query's keywords coming first; `Count` is taken from the same match set.
+///
+/// The rows span what the rule generalises over: how many keywords the query carries (none,
+/// one, two, three), whether a keyword matches anything at all, the order the keywords are
+/// written in, and a negated keyword beside them. The fixture's names put the resource
+/// carrying the most keywords neither first nor last in ARN order — the order the index is
+/// read in — so no row can be satisfied by reporting the index unordered, and one view
+/// carries a keyword but not the marker tag, so a row that returned it would have let a
+/// keyword widen the search past its filter term.
+#[tokio::test]
+async fn search_returns_the_ranked_union_of_a_querys_free_form_keywords() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    create_index(&emulator, region, "ranking").await;
+    // The view the rows search through: it includes the `tags` property, which is what
+    // lets a query filter on a tag at all.
+    let searcher = create_view(
+        &emulator,
+        region,
+        json!({
+            "ViewName": "rank-searcher",
+            "IncludedProperties": [{ "Name": "tags" }],
+        }),
+    )
+    .await;
+
+    // The candidates, each carrying the marker tag and the keywords its name spells.
+    let names = [
+        "rank-aaa-alpha",
+        "rank-mmm-alpha-beta",
+        "rank-nnn-alpha-beta-gamma",
+        "rank-zzz-beta",
+    ];
+    let mut arns: BTreeMap<&str, String> = BTreeMap::new();
+    for name in names {
+        let arn = create_view(
+            &emulator,
+            region,
+            json!({ "ViewName": name, "Tags": { "suite": "ranking" } }),
+        )
+        .await;
+        arns.insert(name, arn);
+    }
+    // A view carrying a keyword but NOT the marker tag: the filter term restricts, so no
+    // row of the table may return it.
+    let untagged = create_view(&emulator, region, json!({ "ViewName": "rank-out-alpha" })).await;
+
+    let rows = vec![
+        KeywordQuery {
+            asked: &[],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["alpha"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["beta"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["gamma"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["alpha", "beta"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["gamma", "alpha"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["alpha", "beta", "gamma"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["alpha", "nosuchkeyword"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["nosuchkeyword", "neitherthisone"],
+            excluded: &[],
+        },
+        KeywordQuery {
+            asked: &["alpha", "beta"],
+            excluded: &["gamma"],
+        },
+        KeywordQuery {
+            asked: &[],
+            excluded: &["alpha"],
+        },
+    ];
+
+    for row in rows {
+        let query = row.query_string();
+        let case = format!("query {query:?}");
+        // What the rule says this query answers, and how relevant each answer is.
+        let relevance: BTreeMap<String, usize> = names
+            .iter()
+            .filter_map(|name| {
+                row.relevance(name)
+                    .map(|hits| (arns[name].clone(), hits))
+            })
+            .collect();
+        let expected: BTreeSet<String> = relevance.keys().cloned().collect();
+        // The single most relevant answer, where the query has one.
+        let best = relevance.values().copied().max();
+        let winners: Vec<&String> = relevance
+            .iter()
+            .filter(|(_, hits)| Some(**hits) == best)
+            .map(|(arn, _)| arn)
+            .collect();
+
+        // The whole answer in one page, and the same answer one resource at a time: the
+        // ranking is a property of the match, not of the page size.
+        for page_size in [10_usize, 1] {
+            let case = format!("{case} in pages of {page_size}");
+            let mut returned: Vec<String> = Vec::new();
+            let mut token: Option<String> = None;
+            loop {
+                let mut request = json!({
+                    "QueryString": query,
+                    "ViewArn": searcher,
+                    "MaxResults": page_size,
+                });
+                if let Some(resume) = &token {
+                    request["NextToken"] = json!(resume);
+                }
+                let answer = emulator.call(region, "Search", request).await;
+                let body = answer.ok(&case).clone();
+                assert_eq!(
+                    body["Count"]["TotalResources"].as_u64(),
+                    Some(expected.len() as u64),
+                    "case {case}: Count is the whole match set, expected {}, got {body}",
+                    expected.len()
+                );
+                assert_eq!(
+                    body["Count"]["Complete"].as_bool(),
+                    Some(true),
+                    "case {case}: a match below the result limit is complete, got {body}"
+                );
+                returned.extend(searched_arns(&body));
+                token = body["NextToken"].as_str().map(str::to_string);
+                if token.is_none() {
+                    break;
+                }
+            }
+
+            assert_eq!(
+                returned.iter().cloned().collect::<BTreeSet<String>>(),
+                expected,
+                "case {case}: expected the union of the keywords, got {returned:?}"
+            );
+            assert!(
+                !returned.contains(&untagged),
+                "case {case}: the filter term restricts the match, so {untagged:?} is not \
+                 a result, got {returned:?}"
+            );
+            let ranking: Vec<usize> = returned.iter().map(|arn| relevance[arn]).collect();
+            assert!(
+                ranking.windows(2).all(|pair| pair[0] >= pair[1]),
+                "case {case}: the results are ordered by how many keywords each matched, \
+                 got {ranking:?} for {returned:?}"
+            );
+            if let ([winner], Some(first)) = (winners.as_slice(), returned.first()) {
+                assert_eq!(
+                    first, *winner,
+                    "case {case}: the single most relevant resource is at position 0, \
+                     got {returned:?}"
+                );
+            }
+        }
+    }
+
+    // Two reads of one unchanged index answer in the SAME order, so a page is stable and
+    // resources of equal relevance do not shuffle between calls.
+    let request = json!({
+        "QueryString": format!("alpha beta {RANK_FILTER_TERM}"),
+        "ViewArn": searcher,
+        "MaxResults": 10,
+    });
+    let first = emulator.call(region, "Search", request.clone()).await;
+    let again = emulator.call(region, "Search", request).await;
+    assert_eq!(
+        searched_arns(first.ok("a repeated search")),
+        searched_arns(again.ok("a repeated search")),
+        "case \"a repeated search\": one unchanged index answers in one order"
+    );
+
+    // Without the filter term the SAME keyword reaches the untagged view too: it was the
+    // filter term that held the rows above to the tagged views, not the keyword.
+    let answer = emulator
+        .call(
+            region,
+            "Search",
+            json!({ "QueryString": "alpha", "ViewArn": searcher, "MaxResults": 10 }),
+        )
+        .await;
+    let found = searched_arns(answer.ok("a keyword with no filter term"));
+    assert!(
+        found.contains(&untagged),
+        "case \"a keyword with no filter term\": expected {untagged:?} among {found:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Pagination-token refusals
+// ---------------------------------------------------------------------------
+
+/// What a paginated operation states for a `NextToken` it cannot resume from. Spelled out
+/// here rather than imported, because the sentence itself is the requirement: it is fixed
+/// text for this validation class and carries nothing from the request or the store.
+const INVALID_NEXT_TOKEN_MESSAGE: &str = "The specified value for NextToken isn't valid.";
+
+/// RULE: a `NextToken` a paginated operation cannot resume from — one it never issued, one
+/// another request issued, or one that would resume past what the listing now holds — is
+/// refused with HTTP 400 `ValidationException` carrying that class's fixed sentence, while
+/// a token the operation DID issue still resumes the listing.
+///
+/// The rows span the forms a client can send inside `NextToken`'s modelled 1..2048 length
+/// (a base64-looking value, one character, a hex value that decodes to text, the full
+/// 2048), the operations that share the cursor (`Search`, `ListViews`, `ListIndexes`,
+/// `ListResources`, `ListSupportedResourceTypes`), a token issued for a different request,
+/// and a token whose offset the match no longer reaches.
+#[tokio::test]
+async fn a_next_token_that_cannot_be_resumed_is_refused_with_the_fixed_sentence() {
+    let emulator = Emulator::new();
+    let region = "us-east-1";
+    create_index(&emulator, region, "tokens").await;
+    let searcher = create_view(
+        &emulator,
+        region,
+        json!({
+            "ViewName": "token-searcher",
+            "IncludedProperties": [{ "Name": "tags" }],
+        }),
+    )
+    .await;
+    let mut candidates: Vec<String> = Vec::new();
+    for n in 0..4 {
+        candidates.push(
+            create_view(
+                &emulator,
+                region,
+                json!({
+                    "ViewName": format!("token-view-{n}"),
+                    "Tags": { "suite": "tokens" },
+                }),
+            )
+            .await,
+        );
+    }
+    let query = "tag:suite=tokens";
+
+    // The positive control: a token this search DID issue resumes it at the next match.
+    let first = emulator
+        .call(
+            region,
+            "Search",
+            json!({ "QueryString": query, "ViewArn": searcher, "MaxResults": 1 }),
+        )
+        .await;
+    let issued = first.ok("the first page")["NextToken"]
+        .as_str()
+        .expect("a first page of one of four matches leaves a NextToken")
+        .to_string();
+    let resumed = emulator
+        .call(
+            region,
+            "Search",
+            json!({
+                "QueryString": query,
+                "ViewArn": searcher,
+                "MaxResults": 1,
+                "NextToken": issued.clone(),
+            }),
+        )
+        .await;
+    assert_ne!(
+        searched_arns(resumed.ok("the resumed page")),
+        searched_arns(first.ok("the first page")),
+        "case \"the resumed page\": an issued token resumes AFTER the page that issued it"
+    );
+
+    // Values within NextToken's modelled length that no listing ever minted.
+    let forged: Vec<(&str, String)> = vec![
+        (
+            "a base64-looking value nothing minted",
+            "bm90LWEtdG9rZW4tc2VhcmNoLWV2ZXItaXNzdWVk".to_string(),
+        ),
+        ("one character, the modelled minimum", "x".to_string()),
+        (
+            "hex that decodes to text naming no listing",
+            "6e6f742d612d746f6b656e".to_string(),
+        ),
+        (
+            "2048 characters, the modelled maximum",
+            "a".repeat(2048),
+        ),
+    ];
+    // Every operation that shares the cursor, each with a request it can answer.
+    let operations: Vec<(&str, Value)> = vec![
+        (
+            "Search",
+            json!({ "QueryString": query, "ViewArn": searcher, "MaxResults": 1 }),
+        ),
+        ("ListViews", json!({ "MaxResults": 1 })),
+        ("ListIndexes", json!({ "MaxResults": 1 })),
+        ("ListResources", json!({ "MaxResults": 1 })),
+        ("ListSupportedResourceTypes", json!({ "MaxResults": 1 })),
+    ];
+    for (operation, base) in &operations {
+        for (form, token) in &forged {
+            let case = format!("{operation} with {form}");
+            let mut request = base.clone();
+            request["NextToken"] = json!(token);
+            let answer = emulator.call(region, operation, request).await;
+            answer.failed(&case, 400, "ValidationException");
+            assert_eq!(
+                answer.error_message(),
+                INVALID_NEXT_TOKEN_MESSAGE,
+                "case {case:?}: expected this class's fixed sentence, got {}",
+                answer.body
+            );
+        }
+        // A token is bound to the request it was issued for, so one another request minted
+        // is not a token THIS one issued either.
+        let case = format!("{operation} with a token another request issued");
+        let mut request = base.clone();
+        request["NextToken"] = json!(issued.clone());
+        if *operation == "Search" {
+            // Same operation, a different query: the other half of that binding.
+            request["QueryString"] = json!("");
+        }
+        let answer = emulator.call(region, operation, request).await;
+        answer.failed(&case, 400, "ValidationException");
+        assert_eq!(
+            answer.error_message(),
+            INVALID_NEXT_TOKEN_MESSAGE,
+            "case {case:?}: expected this class's fixed sentence, got {}",
+            answer.body
+        );
+    }
+
+    // A token this search DID issue, replayed once the matches it would resume at are
+    // gone: the value is no longer one the operation can resume from, which is the same
+    // failure to the caller and carries the same sentence.
+    let page = emulator
+        .call(
+            region,
+            "Search",
+            json!({ "QueryString": query, "ViewArn": searcher, "MaxResults": 3 }),
+        )
+        .await;
+    let deep = page.ok("a page of three")["NextToken"]
+        .as_str()
+        .expect("three of four matches leave a NextToken")
+        .to_string();
+    for arn in &candidates[..3] {
+        emulator
+            .call(region, "DeleteView", json!({ "ViewArn": arn }))
+            .await
+            .ok("remove a matched view");
+    }
+    let case = "a token past what the match now holds";
+    let answer = emulator
+        .call(
+            region,
+            "Search",
+            json!({
+                "QueryString": query,
+                "ViewArn": searcher,
+                "MaxResults": 3,
+                "NextToken": deep,
+            }),
+        )
+        .await;
+    answer.failed(case, 400, "ValidationException");
+    assert_eq!(
+        answer.error_message(),
+        INVALID_NEXT_TOKEN_MESSAGE,
+        "case {case:?}: expected this class's fixed sentence, got {}",
+        answer.body
     );
 }

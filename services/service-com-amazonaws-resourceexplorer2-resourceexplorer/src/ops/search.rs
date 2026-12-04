@@ -5,6 +5,10 @@
 //! `Filters.FilterString` over the contents of that Region's index in `crate::state`, and
 //! reports the matching resources with a `Count` taken from the same match.
 //!
+//! The answer is RANKED: the resources carrying more of the query's free-form keywords
+//! come first (`crate::state::free_form_matches`), so the most relevant match is at the
+//! head of the first page.
+//!
 //! An explicit `ViewArn` identifies the view wherever the request was signed for, and the
 //! index searched is the one belonging to THAT view's Region — a view ARN carries its own
 //! Region, and a view only ever reports its own Region's resources. The request's Region
@@ -266,10 +270,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::query_matches(&input.query_string, resource)
                     && crate::state::query_matches(&view_filter, resource)
             })
-            // ONE past the limit, so a match of exactly the limit can be told from a
-            // match that was truncated by it — that is what `Count.Complete` reports.
-            .take(crate::state::SEARCH_RESULT_LIMIT + 1)
             .collect();
+
+        // A search is RANKED: the resource carrying more of the query's free-form
+        // keywords is the more relevant answer, so it comes first — a client that reads
+        // `Resources[0]` as the best match gets the best match. Ranked over the WHOLE
+        // match, BEFORE the result limit cuts it, so the limit drops the least relevant
+        // resources rather than whichever the index happened to report last. The sort is
+        // STABLE, so resources of equal relevance keep the order the index reported them
+        // in and two reads of one unchanged index page the same way; the relevance of each
+        // resource is computed once rather than on every comparison.
+        matched.sort_by_cached_key(|resource| {
+            ::std::cmp::Reverse(crate::state::free_form_matches(&input.query_string, resource))
+        });
+
+        // "The operation can return only the first 1,000 results" — which is also what
+        // `Count.Complete` reports: a match of exactly the limit is complete, one the limit
+        // cut is not.
         let complete = matched.len() <= crate::state::SEARCH_RESULT_LIMIT;
         matched.truncate(crate::state::SEARCH_RESULT_LIMIT);
         let total = matched.len();

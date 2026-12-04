@@ -32,7 +32,8 @@
 //! * [`query_matches`] — the Resource Explorer search query syntax, used by
 //!   `Search` and `ListResources` for both the caller's own query and the view's
 //!   `Filters.FilterString`, with [`is_filter_name`] / [`free_form_term`] telling a
-//!   filter prefix from free-form text.
+//!   filter prefix from free-form text, and [`free_form_matches`] giving the relevance
+//!   `Search` ranks a match by.
 //! * [`ComAmazonawsResourceexplorer2ResourceexplorerState::query_view`] — the view a
 //!   query must use, and the single refusal both ways of failing to resolve one carry.
 //! * [`IndexedResource::to_wire`] — the modelled `Resource` structure, so the two query
@@ -1120,12 +1121,22 @@ pub fn decode_page_token(kind: &str, token: &str) -> Option<usize> {
     text.strip_prefix(&format!("{kind}:"))?.parse().ok()
 }
 
+/// What a paginated operation states for a `NextToken` it cannot resume from.
+///
+/// FIXED text for this validation class, carrying nothing from the request or from the
+/// store: the member name in it is the parameter at fault, which is `NextToken` for every
+/// paginated operation of this service. A caller recognises the class by this sentence, so
+/// it is part of the contract exactly like the `ValidationException` code it travels under
+/// — never service-authored prose, and never the token the request submitted.
+pub const INVALID_NEXT_TOKEN_MESSAGE: &str = "The specified value for NextToken isn't valid.";
+
 /// One page of `items`, plus the token that resumes after it.
 ///
 /// `max_results` absent means "no page limit from the caller", so the whole
-/// remainder is returned and no token is issued. An unparseable or out-of-range
-/// token is an error, with the message naming the member — the caller has to fix
-/// the request from that text.
+/// remainder is returned and no token is issued. A token this listing never issued and one
+/// that resumes past what the listing now holds are the same failure to the caller — the
+/// value it submitted for `NextToken` is not one this operation can resume from — so both
+/// carry [`INVALID_NEXT_TOKEN_MESSAGE`].
 pub fn paginate<T: Clone>(
     items: &[T],
     kind: &str,
@@ -1133,19 +1144,13 @@ pub fn paginate<T: Clone>(
     max_results: Option<i32>,
 ) -> Result<(Vec<T>, Option<String>), String> {
     let offset = match next_token {
-        Some(token) => decode_page_token(kind, token).ok_or_else(|| {
-            "NextToken is not a token this operation issued; omit it to start from \
-             the first page"
-                .to_string()
-        })?,
+        Some(token) => {
+            decode_page_token(kind, token).ok_or_else(|| INVALID_NEXT_TOKEN_MESSAGE.to_string())?
+        }
         None => 0,
     };
     if offset > items.len() {
-        return Err(
-            "NextToken refers to a page that no longer exists; omit it to start from \
-             the first page"
-                .to_string(),
-        );
+        return Err(INVALID_NEXT_TOKEN_MESSAGE.to_string());
     }
     let limit = match max_results {
         Some(max) if max > 0 => max as usize,
@@ -1169,20 +1174,52 @@ pub fn paginate<T: Clone>(
 /// Resource Explorer" that `SearchInput$QueryString` and
 /// `SearchFilter$FilterString` both point at:
 ///
-/// * a query is whitespace-separated TERMS, all of which must match (logical AND);
-/// * a term prefixed with `-` must NOT match;
-/// * `name:value` filters one field, for the filter names [`filter_fields`] lists;
-/// * any other term is free-form text, matched against every indexed field;
+/// * a query is whitespace-separated TERMS;
+/// * `name:value` filters one field, for the filter names [`filter_fields`] lists, and
+///   every filter term RESTRICTS the match: all of them must hold (logical AND);
+/// * any other term is free-form text ([`is_free_form`]), matched against every indexed
+///   field; the free-form KEYWORDS a query asks for are matched DISJUNCTIVELY, so a
+///   resource carrying any one of them is a result — several words are what a caller
+///   searching for a resource types, and the answer is the ranked union of what each word
+///   finds, not only what carries all of them ([`free_form_matches`] is how many of them
+///   one resource carried, which is what ranks the answer);
+/// * a term prefixed with `-` must NOT match, whether it filters a field or is text: a
+///   negation EXCLUDES, so it restricts like a filter term rather than widening the union;
 /// * a value ending in `*` matches by prefix;
 /// * "the search is completely case insensitive";
-/// * an empty query matches everything.
+/// * an empty query, and one of nothing but negations, matches everything.
 ///
 /// The syntax is proprietary to this service — no published crate parses it — so
 /// it is implemented here, from the grammar rather than from any one query.
 pub fn query_matches(query: &str, resource: &IndexedResource) -> bool {
+    let mut keywords = 0usize;
+    let mut hits = 0usize;
+    for term in query.split_whitespace() {
+        if is_free_form_keyword(term) {
+            keywords += 1;
+            if term_matches(term, resource) {
+                hits += 1;
+            }
+        } else if !term_matches(term, resource) {
+            // A filter term or a negation: it restricts, so one that fails ends the match.
+            return false;
+        }
+    }
+    keywords == 0 || hits > 0
+}
+
+/// How many of a query's free-form keywords `resource` carries: its RELEVANCE to that
+/// query, which is what orders a ranked answer (most keywords matched first).
+///
+/// Counted over the keywords alone — a filter term and a negation restrict which resources
+/// are results at all ([`query_matches`]) and say nothing about how relevant one is — so a
+/// query of nothing but filter terms ranks every result equally and leaves the order it
+/// was read in.
+pub fn free_form_matches(query: &str, resource: &IndexedResource) -> usize {
     query
         .split_whitespace()
-        .all(|term| term_matches(term, resource))
+        .filter(|term| is_free_form_keyword(term) && term_matches(term, resource))
+        .count()
 }
 
 /// One term of a query, split the one way the grammar splits it: whether it is negated,
@@ -1271,14 +1308,27 @@ fn valueless_resource() -> &'static IndexedResource {
 /// not a pair — it selects no value of the field it names. An empty term contributes
 /// nothing either way, so it is not free-form text.
 pub fn free_form_term(query: &str) -> Option<&str> {
-    query.split_whitespace().find(|term| {
-        let (_, body, filter) = split_term(term);
-        !body.is_empty()
-            && match filter {
-                Some((name, value)) => !is_filter_name(name) || value.is_empty(),
-                None => true,
-            }
-    })
+    query.split_whitespace().find(|term| is_free_form(term))
+}
+
+/// Whether one term is free-form TEXT rather than a complete filter operator — the ONE
+/// place that question is answered, so the terms [`free_form_term`] reports and the terms
+/// the evaluator matches as text cannot drift apart.
+fn is_free_form(term: &str) -> bool {
+    let (_, body, filter) = split_term(term);
+    !body.is_empty()
+        && match filter {
+            Some((name, value)) => !is_filter_name(name) || value.is_empty(),
+            None => true,
+        }
+}
+
+/// Whether one term is a free-form KEYWORD: free-form text the query asks FOR, as opposed
+/// to a negated one, which asks for its absence and so restricts the match instead of
+/// contributing to the union of what the keywords find.
+fn is_free_form_keyword(term: &str) -> bool {
+    let (negated, _, _) = split_term(term);
+    !negated && is_free_form(term)
 }
 
 /// The candidate values of the field a documented filter name selects, or `None`
