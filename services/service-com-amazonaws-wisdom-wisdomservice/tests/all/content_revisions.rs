@@ -65,8 +65,9 @@ const TYPE_PDF: &str = "application/pdf";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
-/// The sentence an `uploadId` naming no upload of this knowledge base is refused with.
-const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+/// The sentence an `uploadId` naming no upload of this knowledge base is refused with: the
+/// endpoint's own fixed text for the class, which names neither the member nor the id.
+const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid Upload Id";
 
 /// The optional member of the modelled `PreconditionFailedException`, which this endpoint
 /// leaves UNSET: the whole of that refusal is its 412 and its error code, so the assertions

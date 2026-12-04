@@ -6,8 +6,8 @@
 //! Every assertion goes over the wire: a request is built and dispatched through the same
 //! [`MultiServiceRouter`] the production emulator mounts. The store is read directly in
 //! exactly one place — the bytes a `PUT` to an upload URL persisted — because this model
-//! binds no operation that reads an upload back: `CreateContent` consumes the
-//! `uploadId` and reports the CONTENT it finalized, not the upload.
+//! binds no operation that reads an upload back: `CreateContent` reports the CONTENT it
+//! finalized out of the `uploadId`, not the upload the id points at.
 //!
 //! The rules under test, each asserted over a TABLE of inputs rather than one recorded
 //! request:
@@ -719,7 +719,10 @@ async fn the_upload_plane_refuses_a_write_the_url_does_not_authorise() {
             },
             b"an asset".to_vec(),
             403,
-            "AccessDenied",
+            // The published headers are SIGNED into the URL, so a write that does not
+            // carry them is the signature mismatch the object store this plane stands in
+            // for words that class with.
+            "SignatureDoesNotMatch",
         ),
         (
             "a PUT that contradicts a published header",
@@ -729,7 +732,7 @@ async fn the_upload_plane_refuses_a_write_the_url_does_not_authorise() {
             },
             b"an asset".to_vec(),
             403,
-            "AccessDenied",
+            "SignatureDoesNotMatch",
         ),
     ];
 

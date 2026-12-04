@@ -37,14 +37,14 @@ impl<Eng: Send + Sync + 'static> ContentDataPlane<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self { engine }
     }
+}
 
-    /// Whether `path` is one of the three data-plane paths, and so a request this
-    /// operation serves rather than one the routing table resolves.
-    pub fn serves(path: &str) -> bool {
-        crate::state::parse_content_upload_path(path).is_some()
-            || crate::state::parse_content_asset_path(path).is_some()
-            || crate::state::parse_message_template_attachment_path(path).is_some()
-    }
+/// Whether `path` is one of the three data-plane paths, and so a request this operation
+/// serves rather than one the routing table resolves.
+pub fn serves(path: &str) -> bool {
+    crate::state::parse_content_upload_path(path).is_some()
+        || crate::state::parse_content_asset_path(path).is_some()
+        || crate::state::parse_message_template_attachment_path(path).is_some()
 }
 
 impl<Eng: Send + Sync + 'static> ::smithy_server_runtime::ErasedOperation
@@ -85,6 +85,111 @@ impl<Eng: Send + Sync + 'static> ::smithy_server_runtime::ErasedOperation
         })
     }
 }
+
+/// This service's model-derived half with the AUTHENTICATION layer's refusal of a
+/// DATA-PLANE request stated in that plane's own envelope (see [`upload_error`]).
+///
+/// A request following one of the URLs this service hands out is a presigned object request:
+/// its credential travels in the URL's query, and every client of such a URL — the SDKs, the
+/// CLI, any S3-style uploader — reads a refusal of it as an XML `<Error>` document. The
+/// emulator verifies every signature centrally and a service never checks one itself, so the
+/// verdict about that credential is reached by the authentication layer and reported with a
+/// code of its own; the one seam handed that code is the service's own definition, where
+/// `refusal_response` renders it. A refusal rendered in this service's restJson1 envelope is
+/// a body such a client cannot parse at all, whatever its code says.
+///
+/// Nothing else is restated: identity, the routing table, the protocol, every other
+/// rendering and every refusal of a MODELLED operation come from the wrapped definition
+/// untouched. Nothing here reads a credential, a secret or any state — the request is read
+/// only for the PATH it addresses.
+pub struct DataPlaneRefusal<D> {
+    inner: D,
+}
+
+impl<D: ::smithy_server_runtime::ErasedServiceDefinition> DataPlaneRefusal<D> {
+    /// Wrap a service's definition.
+    pub fn new(inner: D) -> Self {
+        Self { inner }
+    }
+}
+
+impl<D: ::smithy_server_runtime::ErasedServiceDefinition>
+    ::smithy_server_runtime::ErasedServiceDefinition for DataPlaneRefusal<D>
+{
+    fn identity(&self) -> &::smithy_server_runtime::ServiceIdentity {
+        self.inner.identity()
+    }
+
+    fn protocol(&self) -> &dyn ::smithy_server_runtime::ServerHttpProtocol {
+        self.inner.protocol()
+    }
+
+    fn routing_table(&self) -> &::smithy_server_runtime::OperationRoutingTable {
+        self.inner.routing_table()
+    }
+
+    fn routing_error_response(&self, req: &RtRequest) -> RtResponse {
+        self.inner.routing_error_response(req)
+    }
+
+    fn framework_error_response(
+        &self,
+        error: ::aws_smithy_schema_server::ProtocolError,
+        req: &RtRequest,
+    ) -> RtResponse {
+        self.inner.framework_error_response(error, req)
+    }
+
+    fn refusal_response(
+        &self,
+        error: ::aws_smithy_schema_server::ProtocolError,
+        chosen: Option<Refused>,
+        req: &RtRequest,
+    ) -> RtResponse {
+        if let ::aws_smithy_schema_server::ProtocolError::Unauthenticated { code, .. } = &error {
+            if serves(request_path(req.uri())) {
+                let (code, message) = plane_credential_refusal(code, req);
+                return upload_error(PLANE_CREDENTIAL_REFUSAL_STATUS, code, message);
+            }
+        }
+        self.inner.refusal_response(error, chosen, req)
+    }
+
+    fn wire_protocol(&self, req: &RtRequest) -> ::smithy_server_runtime::WireProtocol<'_> {
+        self.inner.wire_protocol(req)
+    }
+}
+
+/// The status a presigned request the emulator's authentication layer refused is answered
+/// with: the object store these planes stand in for refuses every unusable credential at
+/// one status, and says WHICH way it was unusable in the document's `<Code>`.
+const PLANE_CREDENTIAL_REFUSAL_STATUS: u16 = 403;
+
+/// How a plane states the credential verdict the authentication layer `reported` about `req`.
+///
+/// The layer names the one class a caller can act on — a signature that does not verify
+/// under the credential it presented — and that is the class the object store words with its
+/// own signature sentence ([`SIGNATURE_MISMATCH_CODE`]). It reaches ONE verdict for the rest:
+/// a URL presented after its own window has passed, one presenting a credential that resolves
+/// to nothing, and one presenting none at all. The object store words the first of those as
+/// the expired request it is — the same sentence this plane answers a write past the UPLOAD's
+/// own `urlExpiry` with — and every other as an access denial, each with fixed text and
+/// nothing of the request; which it is is read back off the URL's own window
+/// ([`super::signature_window::presigned_window_passed`]).
+fn plane_credential_refusal(reported: &str, req: &RtRequest) -> (&'static str, &'static str) {
+    if reported == SIGNATURE_MISMATCH_CODE {
+        return (SIGNATURE_MISMATCH_CODE, SIGNATURE_MISMATCH_MESSAGE);
+    }
+    if super::signature_window::presigned_window_passed(req, ::std::time::SystemTime::now()) {
+        return (PLANE_ACCESS_DENIED_CODE, UPLOAD_EXPIRED_MESSAGE);
+    }
+    (PLANE_ACCESS_DENIED_CODE, PLANE_ACCESS_DENIED_MESSAGE)
+}
+
+/// The code and the fixed sentence a plane answers a request whose credential is unusable
+/// for any reason other than a signature that does not verify.
+const PLANE_ACCESS_DENIED_CODE: &str = "AccessDenied";
+const PLANE_ACCESS_DENIED_MESSAGE: &str = "Access Denied";
 
 /// The planes themselves: one method per path [`ContentDataPlane::serves`] admits, each
 /// reading and writing only the record the URL names.
@@ -135,8 +240,10 @@ impl<Eng: Send + Sync + 'static> ContentDataPlane<Eng> {
             store.reclaim_expired_content_uploads(now);
             return upload_error(403, "AccessDenied", UPLOAD_EXPIRED_MESSAGE);
         }
-        // `headersToInclude` is what the start call told the caller to send, so a write
-        // that does not carry them is refused rather than stored.
+        // `headersToInclude` is what the start call told the caller to send, and those
+        // headers are signed into the URL, so a write that does not carry them does not
+        // match the signature the URL presents: it is refused as that mismatch rather than
+        // stored.
         let headers_satisfied = store
             .content_upload(&target.upload_id)
             .is_some_and(|upload| {
@@ -147,7 +254,7 @@ impl<Eng: Send + Sync + 'static> ContentDataPlane<Eng> {
                 })
             });
         if !headers_satisfied {
-            return upload_error(403, "AccessDenied", UPLOAD_HEADERS_MESSAGE);
+            return upload_error(403, SIGNATURE_MISMATCH_CODE, SIGNATURE_MISMATCH_MESSAGE);
         }
         let body = req.body().bytes().unwrap_or_default();
         if body.len() > crate::state::MAX_CONTENT_UPLOAD_BYTES {

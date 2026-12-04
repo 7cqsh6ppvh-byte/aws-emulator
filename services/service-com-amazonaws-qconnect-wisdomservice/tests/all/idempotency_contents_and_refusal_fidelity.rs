@@ -14,10 +14,10 @@
 //!   table covers every `@idempotencyToken` create this crate implements and, per
 //!   create, one row per member a request can differ in;
 //! * `CreateContent` finalizes the asset an upload received: an `uploadId` this service
-//!   did not issue — never minted, another knowledge base's, one a content already
-//!   consumed, one whose URL expired — is refused with the modelled
-//!   `ValidationException` (HTTP 400), while a good one persists a content every later
-//!   `GetContent` and `ListContents` answers out of, whose asset URL is FOLLOWABLE;
+//!   did not issue — never minted, another knowledge base's, one whose URL expired — is
+//!   refused with the modelled `ValidationException` (HTTP 400), while a good one persists
+//!   a content every later `GetContent` and `ListContents` answers out of, whose asset URL
+//!   is FOLLOWABLE — and the receipt stays resolvable, so finalizing it does not spend it;
 //! * `UntagResource` removes exactly the named keys from the one tag map its resource's
 //!   create persisted, for every resource family the tagging surface addresses, leaves
 //!   every other key alone, and refuses an ARN that names no resource of this account
@@ -682,7 +682,9 @@ async fn a_client_token_is_scoped_to_its_create_and_parent() {
 
 /// RULE: `CreateContent` finalizes the asset an upload received, so an `uploadId` this
 /// service did not issue for that knowledge base — or no longer holds — names no asset
-/// and is refused with the modelled `ValidationException` (HTTP 400).
+/// and is refused with the modelled `ValidationException` (HTTP 400). Finalizing an upload
+/// does NOT spend it: the receipt the model calls "a pointer to the uploaded asset" stays
+/// resolvable, so a create naming it again is a second content rather than a refusal.
 #[tokio::test]
 async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
     let emulator = Emulator::new();
@@ -690,26 +692,45 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
     let (other_kb_id, _) = emulator.knowledge_base("content-other-kb", "CUSTOM").await;
 
     let foreign_upload = emulator.written_upload(&other_kb_id, b"foreign").await;
-    let consumed_upload = emulator.written_upload(&knowledge_base_id, b"consumed").await;
+    let reused_upload = emulator.written_upload(&knowledge_base_id, b"reused").await;
     let created = emulator
         .send(
             "POST",
             &format!("/knowledgeBases/{knowledge_base_id}/contents"),
-            Some(json!({ "name": "consumes-the-upload", "uploadId": consumed_upload })),
+            Some(json!({ "name": "finalizes-the-upload", "uploadId": reused_upload })),
         )
         .await;
     assert_eq!(
         created.status, 200,
-        "case \"consume an upload\": expected HTTP 200, got {} with {}",
+        "case \"finalize an upload\": expected HTTP 200, got {} with {}",
         created.status, created.body
     );
+    // The same receipt again: a second, independent content rather than a refusal.
+    let again = emulator
+        .send(
+            "POST",
+            &format!("/knowledgeBases/{knowledge_base_id}/contents"),
+            Some(json!({ "name": "finalizes-it-again", "uploadId": reused_upload })),
+        )
+        .await;
+    assert_eq!(
+        again.status, 200,
+        "case \"finalize the same upload twice\": expected HTTP 200, got {} with {}",
+        again.status, again.body
+    );
+    assert_ne!(
+        again.string("/content/contentId"),
+        created.string("/content/contentId"),
+        "case \"finalize the same upload twice\": expected an independent content, got {}",
+        again.body
+    );
+
     let expired_upload = emulator.written_upload(&knowledge_base_id, b"expired").await;
     emulator.expire_upload(&expired_upload);
 
     let table = [
         ("an uploadId this service never issued", format!("bogus-upload-{ABSENT_UUID}")),
         ("an uploadId of another knowledge base", foreign_upload),
-        ("an uploadId a content already consumed", consumed_upload),
         ("an uploadId whose URL has expired", expired_upload),
     ];
 
@@ -735,7 +756,7 @@ async fn create_content_refuses_an_upload_id_this_service_does_not_hold() {
         );
         assert_eq!(
             refused.message(),
-            "Invalid uploadId",
+            "Invalid Upload Id",
             "case {case:?}: unexpected message in {}",
             refused.body
         );

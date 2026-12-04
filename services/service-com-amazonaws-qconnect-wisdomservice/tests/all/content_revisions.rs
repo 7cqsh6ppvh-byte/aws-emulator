@@ -61,8 +61,9 @@ const TYPE_PDF: &str = "application/pdf";
 const MESSAGE_KNOWLEDGE_BASE_NOT_FOUND: &str = "Knowledge Base does not exist.";
 const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 
-/// The sentence an `uploadId` naming no upload of this knowledge base is refused with.
-const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+/// The sentence an `uploadId` naming no upload of this knowledge base is refused with: the
+/// endpoint's own fixed text for the class, which names neither the member nor the id.
+const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid Upload Id";
 
 /// The message text a write naming a revision the content no longer carries is refused
 /// with: NONE — the status and the error code are the whole refusal, so the optional member

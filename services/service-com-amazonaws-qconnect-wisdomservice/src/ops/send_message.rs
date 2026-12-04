@@ -415,12 +415,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(content) = store.content(knowledge_base_id, content_id) else {
                 continue;
             };
-            // Only an ingested content can be answered out of: one whose ingestion the clock
-            // has not finished yet is still `CREATE_IN_PROGRESS`, and a document the service
-            // has not taken in is not one it can cite.
-            if content.status(now) != crate::state::CONTENT_STATUS_ACTIVE {
-                continue;
-            }
+            // The answer is composed out of what the knowledge base HOLDS, for the reason
+            // `QueryAssistant` searches the same records that way: the text this search
+            // matches against is the content's own naming and the asset the create
+            // persisted, so a content can be cited from the instant that create stored it,
+            // and the `ContentStatus` transition the clock owes is what a READ of the content
+            // reports rather than a gate on what a search serves.
             // The work this content costs, charged against the budget BEFORE it is spent: the
             // terms are bounded above and the store bounds its own side, but their PRODUCT is
             // what a search actually costs, so that is what is bounded here — the same charge

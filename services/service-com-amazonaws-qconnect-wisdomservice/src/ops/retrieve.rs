@@ -213,7 +213,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // hands it to every service.
             crate::scaffolded::Scaffolded::not_implemented("Retrieve")
         })?;
-        let now = ::std::time::SystemTime::now();
         let configuration = &input.retrieval_configuration;
 
         // The query is the caller's, and every character of it is read against every
@@ -320,12 +319,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             else {
                 continue;
             };
-            // Only an ingested content is retrievable: one whose ingestion the clock has not
-            // finished yet is still `CREATE_IN_PROGRESS`, and a document the service has not
-            // taken in cannot be retrieved by a query.
-            if content.status(now) != crate::state::CONTENT_STATUS_ACTIVE {
-                continue;
-            }
+            // What is retrieved is what the knowledge base HOLDS, for the reason
+            // `QueryAssistant` searches the same records that way: the text a retrieval
+            // matches against is the content's own naming and the asset the create
+            // persisted, so a content is a candidate from the instant that create stored it,
+            // and the `ContentStatus` transition the clock owes is what a READ of the content
+            // reports rather than a gate on what a retrieval serves.
             // The work this content costs, charged against the budget BEFORE it is spent: the
             // terms are bounded above and the store bounds its own side, but their PRODUCT is
             // what a scan actually costs.

@@ -79,6 +79,14 @@ pub mod body_door;
 /// call says.
 pub mod content_route;
 
+/// How this endpoint states the authentication layer's refusal of a request following one of
+/// the URLs it hands out.
+mod plane_refusal;
+
+/// The validity window a presigned URL states, which is what tells that refusal's two
+/// credential classes apart.
+mod data_plane_refusal;
+
 /// The value sets this endpoint LISTS for an enumerated type whose live set is not the one
 /// the model snapshot declares, in the order the endpoint lists them
 /// (`::service_common::validation_message::StatedEnumValueSets`: the model's values on the
@@ -212,7 +220,7 @@ fn claims_own_registration_key(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: crate::ServiceDefinition<Eng>,
+    entry: plane_refusal::DataPlaneRefusal<crate::ServiceDefinition<Eng>>,
     /// The same modelled operations the generated table holds, each served behind the layer
     /// that validates a request's BODY against the operation's input schema ([`body_door`]),
     /// so a body outside a modelled `@length` or enumerated set is refused by that layer, in
@@ -240,7 +248,9 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: plane_refusal::DataPlaneRefusal::new(crate::ServiceDefinition::new(
+                Arc::clone(&engine),
+            )),
             body_door: body_door::table(&engine),
             content_plane: ContentPlane { engine },
         }
@@ -330,8 +340,10 @@ impl<Eng: Send + Sync + 'static> ContentPlane<Eng> {
             store.reclaim_expired_content_uploads(now);
             return upload_error(403, "AccessDenied", UPLOAD_EXPIRED_MESSAGE);
         }
-        // `headersToInclude` is what the start call told the caller to send, so a write
-        // that does not carry them is refused rather than stored.
+        // `headersToInclude` is what the start call told the caller to send, and those
+        // headers are signed into the URL, so a write that does not carry them does not
+        // match the signature the URL presents: it is refused as that mismatch rather than
+        // stored.
         let headers_satisfied = store
             .content_upload(&target.upload_id)
             .is_some_and(|upload| {
@@ -340,7 +352,7 @@ impl<Eng: Send + Sync + 'static> ContentPlane<Eng> {
                 })
             });
         if !headers_satisfied {
-            return upload_error(403, "AccessDenied", UPLOAD_HEADERS_MESSAGE);
+            return upload_error(403, SIGNATURE_MISMATCH_CODE, SIGNATURE_MISMATCH_MESSAGE);
         }
         let body = req.body().bytes().unwrap_or_default();
         if body.len() > crate::state::MAX_CONTENT_UPLOAD_BYTES {
@@ -543,9 +555,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // longer holds is answered by the plane as the thing it does not hold rather than
         // by the router as a request naming no operation.
         let path = request_path(req.uri());
-        if crate::state::parse_content_upload_path(path).is_some()
-            || crate::state::parse_content_asset_path(path).is_some()
-        {
+        if plane_refusal::serves(path) {
             return Some(&self.content_plane);
         }
         // Every other request is the operation its own routing key names, served behind the
@@ -648,10 +658,16 @@ const GENERIC_ASSET_CONTENT_TYPE: &str = "application/octet-stream";
 /// The body of an upload-plane refusal of a write after the URL's `urlExpiry`.
 const UPLOAD_EXPIRED_MESSAGE: &str = "Request has expired";
 
-/// The body of an upload-plane refusal of a write that does not carry the headers the
-/// start call published in `headersToInclude`.
-const UPLOAD_HEADERS_MESSAGE: &str =
-    "The request does not include the headers the upload was started with";
+/// The code and the fixed sentence a presigned upload URL refuses a write that does not
+/// carry the headers the start call published in `headersToInclude` with.
+///
+/// Those headers are SIGNED into the URL, so a write that leaves one out or contradicts it
+/// does not match the signature the URL carries: the object store this plane stands in for
+/// states that as `SignatureDoesNotMatch` with this one sentence, which carries no part of
+/// the request — not the headers it was missing, not the ones it sent.
+const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
+const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not \
+     match the signature you provided. Check your key and signing method.";
 
 /// The body of an upload-plane refusal of a body larger than this emulator stores
 /// (`crate::state::MAX_CONTENT_UPLOAD_BYTES`).
@@ -665,19 +681,29 @@ const UPLOAD_STORE_FULL_MESSAGE: &str =
     "This endpoint is holding as many written upload bytes as it accepts; retry once an \
      upload has been consumed or has expired";
 
-/// One upload-plane error response: the status, the code in `x-amzn-errortype`, and a
-/// JSON body carrying the reason.
+/// One data-plane error response: the status, the code in `x-amzn-errortype`, and the
+/// `<Error>` document the object store these planes stand in for answers a refused request
+/// with — its `<Code>` and its `<Message>`.
 ///
-/// The upload plane is plain HTTPS rather than a modelled operation, so it answers in
-/// its own small envelope instead of the service's restJson1 one. The message is built
-/// from constants, never from the request.
+/// Each plane is a presigned object request rather than a modelled operation, so it answers
+/// in that store's own envelope instead of this service's restJson1 one: every client of a
+/// presigned URL (the SDKs, the CLI, any S3-style uploader) reads a refusal as XML. Every
+/// code and message is a constant of this module, never built from the request, and each
+/// value is still output-encoded on the way into the document, through the one XML escape
+/// this tree's response encoders use.
 fn upload_error(status: u16, code: &str, message: &str) -> RtResponse {
-    let body = ::serde_json::json!({ "message": message, "code": code }).to_string();
+    let escape = ::aws_smithy_schema_server::xml_escape;
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code>\
+         <Message>{}</Message></Error>",
+        escape(code),
+        escape(message),
+    );
     let mut resp = RtResponse::new(
         StatusCode::try_from(status).expect("the status is a constant of this module"),
         SdkBody::from(body),
     );
-    resp.headers_mut().insert("content-type", "application/json");
+    resp.headers_mut().insert("content-type", "application/xml");
     resp.headers_mut()
         .insert("x-amzn-errortype", code.to_string());
     resp

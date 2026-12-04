@@ -23,6 +23,9 @@
 //!   what is searched is the content's `name`, its `title` and its stored asset — the asset
 //!   only when the asset IS text, so a binary document type is matched on its naming alone;
 //! * the results are RANKED by how much of the query a content carries;
+//! * `maxResults` asks for the best N of the matches and the answer carries NO continuation
+//!   token, so a token a request offers is one this query never issued and is the modelled
+//!   `ValidationException` (HTTP 400);
 //! * a content of a knowledge base this assistant is NOT associated with is never a result,
 //!   and neither is a content whose ingestion has not finished;
 //! * the query WRITES NOTHING: two identical queries report the same contents with the same
@@ -986,12 +989,14 @@ async fn the_results_are_ranked_by_how_much_of_the_query_a_content_carries() {
     );
 }
 
-/// RULE: `maxResults`/`nextToken` walk the matches once each, and the last page carries no
-/// token.
+/// RULE: a query answers ONE page of the ranked matches — at most `maxResults` of them —
+/// and hands NO continuation token back, whether it truncated the matches or reported every
+/// one of them; so every `nextToken` a request carries is one this query did not issue and
+/// is refused with the modelled `ValidationException` (HTTP 400).
 #[tokio::test]
-async fn the_matches_are_walked_by_max_results_and_next_token() {
+async fn a_query_answers_one_page_and_issues_no_next_token() {
     let pipeline = Pipeline::new().await;
-    let mut expected: Vec<String> = [
+    let mut matching: Vec<String> = [
         "a plain-text article whose asset carries the marker",
         "an HTML article whose asset carries the term in another case",
         "a plain-text table whose NAME carries the term",
@@ -999,46 +1004,125 @@ async fn the_matches_are_walked_by_max_results_and_next_token() {
     .iter()
     .map(|case| pipeline.content_id(case).to_string())
     .collect();
-    expected.sort();
+    matching.sort();
 
+    // Every page size the model allows up to the match count, plus the published maximum
+    // (`maxResults` is `range 1..100`): each answers the best `page_size` matches, and none
+    // of them carries a token — not the truncated pages, not the whole-result ones.
     for page_size in [1usize, 2, 3, 100] {
-        let mut walked: Vec<String> = Vec::new();
-        let mut token: Option<String> = None;
-        for _ in 0..=expected.len() {
-            let mut body = json!({ "queryText": "refund", "maxResults": page_size });
-            if let Some(token) = &token {
-                body["nextToken"] = json!(token);
-            }
-            let reply = pipeline.emulator.query(&pipeline.assistant_id, body).await;
-            assert_eq!(
-                reply.status, 200,
-                "case \"page size {page_size}\": expected HTTP 200, got {} with {}",
-                reply.status, reply.body
-            );
-            let page = reported_ids(&reply);
-            assert!(
-                page.len() <= page_size,
-                "case \"page size {page_size}\": expected at most {page_size} results, got {}",
-                reply.body
-            );
-            walked.extend(page);
-            token = reply
-                .body
-                .pointer("/nextToken")
-                .and_then(Value::as_str)
-                .map(str::to_string);
-            if token.is_none() {
-                break;
-            }
-        }
-        assert!(
-            token.is_none(),
-            "case \"page size {page_size}\": expected the walk to end, got a token {token:?}"
-        );
-        walked.sort();
+        let reply = pipeline
+            .emulator
+            .query(
+                &pipeline.assistant_id,
+                json!({ "queryText": "refund", "maxResults": page_size }),
+            )
+            .await;
         assert_eq!(
-            walked, expected,
-            "case \"page size {page_size}\": expected every match once, got {walked:?}"
+            reply.status, 200,
+            "case \"page size {page_size}\": expected HTTP 200, got {} with {}",
+            reply.status, reply.body
+        );
+        let page = reported_ids(&reply);
+        assert_eq!(
+            page.len(),
+            page_size.min(matching.len()),
+            "case \"page size {page_size}\": expected the best {} of {} matches, got {}",
+            page_size.min(matching.len()),
+            matching.len(),
+            reply.body
+        );
+        assert!(
+            page.iter().all(|found| matching.contains(found)),
+            "case \"page size {page_size}\": every result must be one of the matches \
+             {matching:?}, got {page:?}"
+        );
+        assert_eq!(
+            reply.body.pointer("/nextToken"),
+            None,
+            "case \"page size {page_size}\": a query issues no continuation token, got {}",
+            reply.body
+        );
+    }
+
+    // A query that names no `maxResults` at all answers every match, still with no token.
+    let whole = pipeline
+        .emulator
+        .query(&pipeline.assistant_id, json!({ "queryText": "refund" }))
+        .await;
+    let mut reported = reported_ids(&whole);
+    reported.sort();
+    assert_eq!(
+        reported, matching,
+        "case \"no maxResults\": expected every match, got {}",
+        whole.body
+    );
+    assert_eq!(
+        whole.body.pointer("/nextToken"),
+        None,
+        "case \"no maxResults\": a query issues no continuation token, got {}",
+        whole.body
+    );
+
+    // And since no token is ever issued, every token a request carries is refused. The rows
+    // differ in the FORM of the token: text nothing minted, a stored contentId, and a token
+    // another paginated operation of this endpoint really handed back.
+    let listed = pipeline
+        .emulator
+        .send(
+            "GET",
+            &format!(
+                "/knowledgeBases/{}/contents?maxResults=1",
+                pipeline.knowledge_base_id
+            ),
+            None,
+        )
+        .await;
+    let foreign_token = listed
+        .body
+        .pointer("/nextToken")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    assert!(
+        foreign_token.is_some(),
+        "case \"a token another operation issued\": the listing must hand a token back to \
+         offer this query, got {}",
+        listed.body
+    );
+    for (case, token) in [
+        (
+            "a token nothing minted",
+            Some("not-a-token-this-service-minted".to_string()),
+        ),
+        (
+            "a stored contentId offered as a token",
+            matching.first().cloned(),
+        ),
+        ("a token another operation issued", foreign_token),
+    ] {
+        let Some(token) = token else {
+            continue;
+        };
+        let refused = pipeline
+            .emulator
+            .query(
+                &pipeline.assistant_id,
+                json!({ "queryText": "refund", "nextToken": token }),
+            )
+            .await;
+        assert_eq!(
+            (refused.status, refused.error_type.as_str()),
+            (400, "ValidationException"),
+            "case {case:?}: expected HTTP 400 ValidationException, got {} {:?} ({})",
+            refused.status,
+            refused.error_type,
+            refused.body
+        );
+        assert_eq!(
+            refused.body.pointer("/message"),
+            None,
+            "case {case:?}: the whole of this refusal is its status and its code, so it \
+             carries no message, got {}",
+            refused.body
         );
     }
 }
@@ -1217,17 +1301,18 @@ async fn a_query_past_what_the_endpoint_searches_over_is_refused() {
     }
 }
 
-/// RULE: a content whose ingestion has not finished is not searchable — a document the
-/// service has not taken in yet cannot be found by a query.
+/// RULE: a content is searchable from the instant the create persisted it — the text a query
+/// is matched against is that stored record, so the `ContentStatus` transition the clock owes
+/// is what a READ of the content reports and not a gate on what a query finds.
 #[tokio::test]
-async fn a_content_still_being_ingested_is_not_searchable() {
+async fn a_content_is_searchable_from_the_create_whatever_status_the_clock_has_it_in() {
     let emulator = Emulator::new();
     let (assistant_id, _) = emulator.assistant("ingestion-gate-assistant").await;
     let (knowledge_base_id, _) = emulator.knowledge_base("ingestion-gate-kb").await;
     emulator.associate(&assistant_id, &knowledge_base_id).await;
 
     let document = Document {
-        case: "a content read while still being ingested",
+        case: "a content queried while its ingestion is still owed",
         name: "in-progress-article",
         content_type: "text/plain",
         title: Some("In progress"),
@@ -1235,13 +1320,17 @@ async fn a_content_still_being_ingested_is_not_searchable() {
     };
     let content_id = emulator.ingest(&knowledge_base_id, &document).await;
 
-    // The create answers in progress, so the status is read FIRST and the query is judged
-    // against what that read reported: whichever side of the transition this lands on, the
-    // query and the status agree.
+    // The create answers in progress, so the status is read FIRST: whichever side of the
+    // transition this lands on, the query serves the document the knowledge base holds.
     let status = emulator
         .get_content(&knowledge_base_id, &content_id)
         .await
         .string("/content/status");
+    assert!(
+        status == CONTENT_STATUS_CREATE_IN_PROGRESS || status == CONTENT_STATUS_ACTIVE,
+        "case {:?}: expected one of the two ingestion statuses, got {status:?}",
+        document.case
+    );
     let reply = emulator
         .query(&assistant_id, json!({ "queryText": "quebec-4412" }))
         .await;
@@ -1250,17 +1339,15 @@ async fn a_content_still_being_ingested_is_not_searchable() {
         "case {:?}: expected HTTP 200, got {} with {}",
         document.case, reply.status, reply.body
     );
-    if status == CONTENT_STATUS_CREATE_IN_PROGRESS {
-        assert_eq!(
-            reported_ids(&reply),
-            Vec::<String>::new(),
-            "case {:?}: expected no result while the content is {status}, got {}",
-            document.case,
-            reply.body
-        );
-    }
+    assert_eq!(
+        reported_ids(&reply),
+        vec![content_id.clone()],
+        "case {:?}: expected the stored content while it reads {status}, got {}",
+        document.case,
+        reply.body
+    );
 
-    // Once the ingestion the clock owed has finished, the same query finds it.
+    // And once the ingestion the clock owed has finished, the same query answers the same.
     emulator
         .active_content(&knowledge_base_id, &content_id)
         .await;
@@ -1270,7 +1357,7 @@ async fn a_content_still_being_ingested_is_not_searchable() {
     assert_eq!(
         reported_ids(&found),
         vec![content_id],
-        "case {:?}: expected the ingested content once it is {CONTENT_STATUS_ACTIVE}, got {}",
+        "case {:?}: expected the same content once it is {CONTENT_STATUS_ACTIVE}, got {}",
         document.case,
         found.body
     );

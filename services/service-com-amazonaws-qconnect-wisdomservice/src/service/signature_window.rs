@@ -174,6 +174,44 @@ fn expired(req: &RtRequest, now: SystemTime) -> Option<Refused> {
     })
 }
 
+/// Whether the PRESIGNED URL `req` presents states its own validity window and that window
+/// has already passed at `now`.
+///
+/// A query-signed URL carries the instant it was signed at and how long it stays usable
+/// (`X-Amz-Date`, `X-Amz-Expires`), and the authentication layer judges it by them — reaching
+/// one verdict for a URL presented too late and the same verdict for one presenting no usable
+/// credential at all, so WHICH of the two a refusal is about can only be read back off the
+/// URL. That is what this answers, for the data planes to word the two classes apart
+/// ([`super::data_plane`]); the window itself is not re-judged here, and a request stating no
+/// readable stamp or no window is not one this reports as late.
+///
+/// `false` for a header-signed request: one carries no window of its own, and its signing
+/// window is [`SignatureExpired`]'s subject instead.
+pub(super) fn presigned_window_passed(req: &RtRequest, now: SystemTime) -> bool {
+    let mut signed_at: Option<SystemTime> = None;
+    let mut window: Option<Duration> = None;
+    for (parameter, value) in request_query(req.uri())
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+    {
+        if parameter.eq_ignore_ascii_case(X_AMZ_DATE_PARAMETER) {
+            signed_at = amz_instant(value);
+        } else if parameter.eq_ignore_ascii_case(X_AMZ_EXPIRES) {
+            window = value.parse::<u64>().ok().map(Duration::from_secs);
+        }
+    }
+    let (Some(signed_at), Some(window)) = (signed_at, window) else {
+        return false;
+    };
+    to_the_second(now)
+        .duration_since(signed_at)
+        .is_ok_and(|elapsed| elapsed > window)
+}
+
+/// The query parameter a presigned URL states its signing instant in — the same stamp a
+/// header-signed request states in [`X_AMZ_DATE`].
+const X_AMZ_DATE_PARAMETER: &str = "X-Amz-Date";
+
 /// The one author-written operation that refuses a request whose signing window has passed.
 ///
 /// Named from `Service::override_operation`, which the router resolves before it runs

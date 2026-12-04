@@ -4,8 +4,10 @@
 //! Implemented: finalizes the asset a `StartContentUpload` URL received into a content
 //! of the knowledge base the route names — the record every later `GetContent` and the
 //! `contentArn` a tagging call addresses is answered out of. The `uploadId` is the
-//! receipt: one this service never issued, one another content already consumed, or one
-//! whose URL has expired is refused with the modelled `ValidationException` (400).
+//! receipt: one this service never issued, one of another knowledge base, or one whose
+//! URL has expired is refused with the modelled `ValidationException` (400). It is a
+//! POINTER, not a ticket: finalizing it into a content leaves it resolvable, so one
+//! uploaded asset backs as many contents as the caller creates from it.
 //!
 //! ## Shape of an operation
 //!
@@ -298,10 +300,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // The `uploadId` is a receipt THIS service issued (`StartContentUpload`), and it
         // names an upload of the knowledge base this content is being created in. An id
-        // no upload of it holds — one never issued, one a previous create already
-        // consumed, or one whose URL expired and was reclaimed — points at no asset, so
-        // the create is refused with the modelled input failure instead of storing a
-        // content with nothing behind it.
+        // no upload of it holds — one never issued, one of another knowledge base, or one
+        // whose URL expired and was reclaimed — points at no asset, so the create is
+        // refused with the modelled input failure instead of storing a content with
+        // nothing behind it.
         let upload = store
             .content_upload(&input.upload_id)
             .filter(|upload| upload.knowledge_base_id == knowledge_base_id)
@@ -412,9 +414,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        // The receipt is SPENT: the asset it named now belongs to this content, so the
-        // same `uploadId` cannot be finalized into a second content.
-        store.content_uploads.remove(&input.upload_id);
+        // The receipt is left exactly as it was: the model calls `uploadId` "a pointer to
+        // the uploaded asset" and puts nothing single-use about it, so the same uploaded
+        // asset backs every content a caller creates from it — publishing one document
+        // under several names takes one upload, not one per name. The slot is reclaimed by
+        // its own `urlExpiry` (`reclaim_expired_content_uploads`), as it is for an upload
+        // no create ever named.
         store.remember_create(
             &token_scope,
             input.client_token.as_deref(),

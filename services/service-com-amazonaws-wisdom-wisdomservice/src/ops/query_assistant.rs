@@ -7,13 +7,14 @@
 //! matched in, with the matched spans highlighted. The operation is `@readonly`, so it
 //! writes nothing: two queries of an unchanged store answer alike.
 //!
-//! What is searched is what a previous call persisted: a content is a candidate only once
-//! its ingestion has finished (`ContentStatus` `ACTIVE`, the status
-//! `CreateContent`/`GetContent` report), and only while one of this assistant's
-//! `KNOWLEDGE_BASE` associations names the knowledge base holding it. A content's
+//! What is searched is what a previous call persisted: a content is a candidate while one of
+//! this assistant's `KNOWLEDGE_BASE` associations names the knowledge base holding it, from
+//! the instant the create stored it — the text a query is matched against is the record
+//! `CreateContent` persisted, so the `ContentStatus` transition the clock owes is what a read
+//! of the content REPORTS rather than a gate on what a query finds. A content's
 //! searchable text is its own `name` and `title` plus its stored asset, the latter only
-//! when the asset IS text (`text/…` and `application/x.wisdom-json;…` of the modelled
-//! `ContentType` catalog, decoded as UTF-8); this emulator extracts no text from the
+//! when the asset IS text (`text/…`, the guide type and `application/x.wisdom-json;…` of the
+//! modelled `ContentType` catalog, decoded as UTF-8); this emulator extracts no text from the
 //! binary document types that catalog also admits, so such a content is matched on its
 //! name and title alone.
 //!
@@ -24,6 +25,11 @@
 //! is past what this endpoint searches over — too many characters, too many distinct terms,
 //! or more comparison than one request spends — is the modelled `ValidationException`,
 //! refused before the work it asks for runs.
+//!
+//! The answer carries no `nextToken`: this query reports the best `maxResults` of the
+//! ranked matches and hands no continuation token back, truncated or not, so every
+//! `nextToken` a request carries is one this query did not issue and is refused with the
+//! modelled `ValidationException`.
 //!
 //! ## Shape of an operation
 //!
@@ -185,7 +191,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // this operation models no error that says so.
             return Err(crate::scaffolded::Scaffolded::not_implemented("QueryAssistant"));
         };
-        let now = ::std::time::SystemTime::now();
 
         // The query is the caller's, and every character of it is read against every
         // searched character of every candidate content, so its size is bounded BEFORE any
@@ -231,6 +236,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .into());
             };
+            // This query hands no cursor back (see the answer below), so every `nextToken` a
+            // request carries is one it did not issue: it names no position in these ranked
+            // matches, and it is refused rather than silently read as "from the beginning" —
+            // a token another operation of this endpoint handed back names no position here
+            // either. The whole of this refusal is its status and its code: the recorded
+            // answer for this class carries NO message, and the member is optional in the
+            // model, so it is left absent rather than filled with text this service invents.
+            if input.next_token.is_some() {
+                return Err(QueryAssistantErrorModeled::ValidationException(
+                    ValidationException { message: None },
+                )
+                .into());
+            }
             // `maxResults` is modelled `range 1..100`, which the boundary validator has
             // already enforced; a call that names none gets the modelled maximum.
             let page_size = input
@@ -277,12 +295,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(content) = store.content(&knowledge_base_id, &content_id) else {
                 continue;
             };
-            // Only an ingested content is searchable: one whose ingestion the clock has not
-            // finished yet is still `CREATE_IN_PROGRESS`, and a document the service has not
-            // taken in cannot be found by a query.
-            if content.status(now) != crate::state::CONTENT_STATUS_ACTIVE {
-                continue;
-            }
+            // What is searched is what the knowledge base HOLDS: the text a query is matched
+            // against is the content's own naming and the asset the create persisted, so a
+            // content is a candidate from the instant that create stored it. The
+            // `ContentStatus` transition the clock owes is what a READ of the content
+            // reports, not a gate on what a search serves — the recorded answer to a query
+            // made right after a create is that content, and the other search over these
+            // same records (`SearchContent`) reports them whatever status they are in.
             // The work this content costs, charged against the budget BEFORE it is spent:
             // the terms are bounded above and the store bounds its own side, but their
             // PRODUCT is what a scan actually costs.
@@ -313,30 +332,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then_with(|| left.content_id.cmp(&right.content_id))
         });
 
-        // `nextToken` names the content the NEXT page opens at. A token naming a content
-        // this query no longer matches — its content deleted, its asset changed, its
-        // knowledge base no longer associated — opens an EMPTY last page: the matches it
-        // named are gone, and there is nothing after them to resume at.
-        let start = match input.next_token.as_deref() {
-            None => 0,
-            Some(token) => ranked
-                .iter()
-                .position(|hit| hit.content_id == token)
-                .unwrap_or(ranked.len()),
-        };
-        let next_token = ranked
-            .get(start + page_size)
-            .map(|hit| hit.content_id.clone());
+        // The answer is ONE page of the ranked matches — the best `maxResults` of them —
+        // and it carries NO cursor: this query hands no continuation token back, whether it
+        // truncated the matches or reported every one of them, so a client is never pointed
+        // at a page to walk to. A narrower `maxResults` therefore asks for fewer of the
+        // best matches rather than for the first slice of a walk.
         let results: Vec<ResultData> = ranked
             .into_iter()
-            .skip(start)
             .take(page_size)
             .map(Matched::into_result)
             .collect();
 
         Ok(QueryAssistantOutput {
             results,
-            next_token,
+            next_token: None,
         })
     }
 }

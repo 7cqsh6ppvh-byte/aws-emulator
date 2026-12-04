@@ -265,9 +265,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // An `uploadId` is a receipt THIS service issued (`StartContentUpload`) naming an
         // upload of the knowledge base this content lives in. An id no upload of it holds —
-        // one never issued, one a previous call already consumed, or one whose URL expired
-        // and was reclaimed — points at no asset, so the update is refused with the
-        // modelled input failure instead of leaving the content pointing at nothing.
+        // one never issued, one of another knowledge base, or one whose URL expired and was
+        // reclaimed — points at no asset, so the update is refused with the modelled input
+        // failure instead of leaving the content pointing at nothing.
         let replacement = match input.upload_id.as_deref() {
             None => None,
             Some(upload_id) => {
@@ -305,7 +305,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     )
                     .into());
                 }
-                Some((upload.upload_id.clone(), upload.content_type.clone(), body))
+                Some((upload.content_type.clone(), body))
             }
         };
 
@@ -333,7 +333,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(metadata) = input.metadata {
             content.metadata = metadata.into_iter().collect();
         }
-        if let Some((_, content_type, body)) = replacement.clone() {
+        if let Some((content_type, body)) = replacement {
             // The asset is the bytes the named upload received, and the media type is the
             // one that upload was STARTED for, so the content reports the type of the asset
             // it actually holds.
@@ -346,11 +346,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         content.revision_id = crate::state::new_resource_id();
         let content = content.to_data(now);
 
-        if let Some((upload_id, _, _)) = replacement {
-            // The receipt is SPENT: the asset it named now belongs to this content, so the
-            // same `uploadId` cannot be written into a second one.
-            state.content_uploads.remove(&upload_id);
-        }
+        // The receipt the replacement came from is left exactly as it was, for the reason
+        // `CreateContent` leaves it: `uploadId` is "a pointer to the uploaded asset" and
+        // nothing modelled makes that pointer single-use, so one uploaded asset can replace
+        // the asset of as many contents as the caller writes it into. The slot is reclaimed
+        // by its own `urlExpiry` instead.
 
         // Answer from what was just persisted, so this response and a later `GetContent`
         // cannot disagree.

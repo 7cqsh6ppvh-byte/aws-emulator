@@ -238,7 +238,9 @@ fn claims_endpoint_traffic(parts: &http::request::Parts) -> bool {
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    entry: signature_window::SignatureExpiryDefinition<crate::ServiceDefinition<Eng>>,
+    entry: data_plane::DataPlaneRefusal<
+        signature_window::SignatureExpiryDefinition<crate::ServiceDefinition<Eng>>,
+    >,
     /// The refusal of a request whose SIGNING WINDOW has passed, as the one author-written
     /// operation that answers it — see [`Service::override_operation`] below and
     /// `signature_window`. Held here for the same reason the two below are: that seam hands
@@ -297,8 +299,10 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             protocol: ::service_common::date_time_json::DateTimeRestJson::for_members(
                 DATE_TIME_MEMBERS,
             ),
-            entry: signature_window::SignatureExpiryDefinition::new(
-                crate::ServiceDefinition::new(Arc::clone(&engine)),
+            entry: data_plane::DataPlaneRefusal::new(
+                signature_window::SignatureExpiryDefinition::new(crate::ServiceDefinition::new(
+                    Arc::clone(&engine),
+                )),
             ),
             signature_expired: signature_window::SignatureExpired,
             body_door: body_door::table(&engine),
@@ -483,7 +487,7 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         if signature_window::SignatureExpired::refuses(req) {
             return Some(&self.signature_expired as &dyn ErasedOperation);
         }
-        if data_plane::ContentDataPlane::<Eng>::serves(path) {
+        if data_plane::serves(path) {
             return Some(&self.content_data_plane as &dyn ErasedOperation);
         }
         let routing_key = self.definition().protocol().routing_key(req).ok()?;
@@ -610,10 +614,16 @@ const GENERIC_ASSET_CONTENT_TYPE: &str = "application/octet-stream";
 /// The body of an upload-plane refusal of a write after the URL's `urlExpiry`.
 const UPLOAD_EXPIRED_MESSAGE: &str = "Request has expired";
 
-/// The body of an upload-plane refusal of a write that does not carry the headers the
-/// start call published in `headersToInclude`.
-const UPLOAD_HEADERS_MESSAGE: &str =
-    "The request does not include the headers the upload was started with";
+/// The code and the fixed sentence a presigned upload URL refuses a write that does not
+/// carry the headers the start call published in `headersToInclude` with.
+///
+/// Those headers are SIGNED into the URL, so a write that leaves one out or contradicts it
+/// does not match the signature the URL carries: the object store this plane stands in for
+/// states that as `SignatureDoesNotMatch` with this one sentence, which carries no part of
+/// the request — not the headers it was missing, not the ones it sent.
+const SIGNATURE_MISMATCH_CODE: &str = "SignatureDoesNotMatch";
+const SIGNATURE_MISMATCH_MESSAGE: &str = "The request signature we calculated does not \
+     match the signature you provided. Check your key and signing method.";
 
 /// The body of an upload-plane refusal of a body larger than this emulator stores
 /// (`crate::state::MAX_CONTENT_UPLOAD_BYTES`).
@@ -627,19 +637,29 @@ const UPLOAD_STORE_FULL_MESSAGE: &str =
     "This endpoint is holding as many written upload bytes as it accepts; retry once an \
      upload has been consumed or has expired";
 
-/// One upload-plane error response: the status, the code in `x-amzn-errortype`, and a
-/// JSON body carrying the reason.
+/// One data-plane error response: the status, the code in `x-amzn-errortype`, and the
+/// `<Error>` document the object store these planes stand in for answers a refused request
+/// with — its `<Code>` and its `<Message>`.
 ///
-/// The upload plane is plain HTTPS rather than a modelled operation, so it answers in
-/// its own small envelope instead of the service's restJson1 one. The message is built
-/// from constants, never from the request.
+/// Each plane is a presigned object request rather than a modelled operation, so it answers
+/// in that store's own envelope instead of this service's restJson1 one: every client of a
+/// presigned URL (the SDKs, the CLI, any S3-style uploader) reads a refusal as XML. Every
+/// code and message is a constant of this module, never built from the request, and each
+/// value is still output-encoded on the way into the document, through the one XML escape
+/// this tree's response encoders use.
 fn upload_error(status: u16, code: &str, message: &str) -> RtResponse {
-    let body = ::serde_json::json!({ "message": message, "code": code }).to_string();
+    let escape = ::aws_smithy_schema_server::xml_escape;
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code>\
+         <Message>{}</Message></Error>",
+        escape(code),
+        escape(message),
+    );
     let mut resp = RtResponse::new(
         StatusCode::try_from(status).expect("the status is a constant of this module"),
         SdkBody::from(body),
     );
-    resp.headers_mut().insert("content-type", "application/json");
+    resp.headers_mut().insert("content-type", "application/xml");
     resp.headers_mut()
         .insert("x-amzn-errortype", code.to_string());
     resp

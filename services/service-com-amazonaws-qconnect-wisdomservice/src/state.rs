@@ -1330,11 +1330,16 @@ pub const MESSAGE_CONTENT_NOT_FOUND: &str = "Content does not exist.";
 /// cannot read a different sentence depending on which model it addressed.
 pub const MESSAGE_RECOMMENDATION_NOT_PROCESSED: &str = "Could not process recommendation";
 
-/// The fixed text of the modelled `ValidationException` a `CreateContent` naming an
-/// `uploadId` this service never issued (or one already consumed, or one whose URL has
-/// expired) is refused with — the sentence the recorded answer of this endpoint carries
-/// for that class.
-pub const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid uploadId";
+/// The fixed text of the modelled `ValidationException` a `CreateContent` or
+/// `UpdateContent` naming an `uploadId` that is not an upload of the addressed knowledge
+/// base (one this service never issued, or one whose URL has expired and was reclaimed) is
+/// refused with — the sentence the recorded answer of this endpoint carries for that class.
+///
+/// Entirely FIXED text: it carries nothing from the request and nothing from the store. The
+/// Wisdom view of this same endpoint words the class from its own copy of this constant
+/// (`services/service-com-amazonaws-wisdom-wisdomservice/src/state.rs`), so a client cannot
+/// read a different sentence depending on which model it addressed.
+pub const MESSAGE_INVALID_UPLOAD_ID: &str = "Invalid Upload Id";
 
 /// The fixed text the recorded answers of this service's TAGGING endpoints carry for a
 /// `resourceArn` that names no resource of this account — the one sentence the whole
