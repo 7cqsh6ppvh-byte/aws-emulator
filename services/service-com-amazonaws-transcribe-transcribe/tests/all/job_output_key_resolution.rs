@@ -242,6 +242,7 @@ fn reported_location(case: &str, family: Family, job: &Value) -> String {
 /// Assert the document the finished job owes is at `path` and nothing is at `absent`.
 async fn assert_stored_only_at(
     router: &MultiServiceRouter,
+    family: Family,
     case: &str,
     name: &str,
     path: &str,
@@ -254,7 +255,7 @@ async fn assert_stored_only_at(
          {status} from {path} with body {:?}",
         String::from_utf8_lossy(&body)
     );
-    assert_document(case, name, path, &body);
+    assert_document(family, case, name, path, &body);
 
     let (status, body) = s3(router, "GET", absent, &[]).await;
     assert_eq!(
@@ -316,6 +317,7 @@ async fn the_trailing_separator_on_output_key_decides_the_object_name() {
         );
         assert_stored_only_at(
             &router,
+            case.family,
             case.case,
             case.name,
             &expected,
@@ -358,6 +360,7 @@ async fn a_call_analytics_folder_location_holds_its_output_under_the_family_fold
         );
         assert_stored_only_at(
             &router,
+            Family::CallAnalytics,
             case.case,
             case.name,
             &expected,

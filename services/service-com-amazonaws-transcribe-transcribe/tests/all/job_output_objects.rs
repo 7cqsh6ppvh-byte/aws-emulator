@@ -432,9 +432,14 @@ pub(crate) async fn finished_job(router: &MultiServiceRouter, row: &Row) -> Valu
     panic!("case {:?}: the job never finished", row.case);
 }
 
-/// Assert the document at `body` is the one the extension of `path` names, and that it
-/// carries the job's own identity rather than anything invented.
-pub(crate) fn assert_document(case: &str, name: &str, path: &str, body: &[u8]) {
+/// Assert the document at `body` is the one `family` and the extension of `path` name,
+/// and that it carries the job's own identity rather than anything invented.
+///
+/// WHICH document a location serves is the FAMILY's: a Call Analytics consumer reads the
+/// Call Analytics output document (`crate::call_analytics_output_document` is that
+/// schema's own suite), and the other families' transcript is the batch-transcription
+/// envelope.
+pub(crate) fn assert_document(family: Family, case: &str, name: &str, path: &str, body: &[u8]) {
     let text = std::str::from_utf8(body)
         .unwrap_or_else(|error| panic!("case {case:?}: {path} is not UTF-8: {error}"));
     if path.ends_with(".vtt") {
@@ -466,6 +471,35 @@ pub(crate) fn assert_document(case: &str, name: &str, path: &str, body: &[u8]) {
             "case {case:?}: the clinical note at {path} must hold no section, got \
              {document:?}"
         );
+        return;
+    }
+    if family == Family::CallAnalytics {
+        assert_eq!(
+            document["JobName"].as_str(),
+            Some(name),
+            "case {case:?}: the Call Analytics output document at {path} names the job it \
+             is the output of, got {document:?}"
+        );
+        assert_eq!(
+            document["JobStatus"].as_str(),
+            Some("COMPLETED"),
+            "case {case:?}: the Call Analytics output document at {path} reports the \
+             status the job finished in, got {document:?}"
+        );
+        for member in [
+            "AccountId",
+            "LanguageCode",
+            "Transcript",
+            "ChannelDefinitions",
+            "ConversationCharacteristics",
+            "Categories",
+        ] {
+            assert!(
+                document.get(member).is_some(),
+                "case {case:?}: the Call Analytics output document at {path} carries its \
+                 own schema's {member:?}, got {document:?}"
+            );
+        }
         return;
     }
     assert_eq!(
@@ -519,7 +553,7 @@ async fn every_reported_output_location_serves_its_document() {
                 row.case,
                 String::from_utf8_lossy(&body)
             );
-            assert_document(row.case, row.name, &path, &body);
+            assert_document(row.family, row.case, row.name, &path, &body);
         }
     }
 }
@@ -594,7 +628,7 @@ async fn an_unfinished_job_has_written_nothing() {
         row.case,
         String::from_utf8_lossy(&body)
     );
-    assert_document(row.case, row.name, &path, &body);
+    assert_document(row.family, row.case, row.name, &path, &body);
 }
 
 /// An output location of the `http(s)` form that names a HOST rather than this

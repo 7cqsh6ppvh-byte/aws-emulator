@@ -249,6 +249,9 @@ enum Expected {
     /// The transcript document of the job named here, which carries the job, the account
     /// and the status the job finished in.
     Transcript(String),
+    /// The CALL ANALYTICS output document of the job named here, this family's own
+    /// schema (`crate::call_analytics_output_document` is its own suite).
+    CallAnalytics(String),
     /// A file whose exact text is known (a subtitle file).
     Text(String),
 }
@@ -306,6 +309,26 @@ async fn assert_serves(router: &MultiServiceRouter, row: &Reported) {
                     && document["results"]["items"].is_array(),
                 "case {case:?}: the transcript document carries a results envelope, got \
                  {document:?}"
+            );
+        }
+        Expected::CallAnalytics(job) => {
+            let document: Value = serde_json::from_str(&text).unwrap_or_else(|error| {
+                panic!(
+                    "case {case:?}: the Call Analytics output document must be JSON \
+                     ({error}): {text:?}"
+                )
+            });
+            assert_eq!(
+                document["JobName"],
+                json!(job),
+                "case {case:?}: the Call Analytics output document names its job, got \
+                 {document:?}"
+            );
+            assert_eq!(
+                document["JobStatus"],
+                json!("COMPLETED"),
+                "case {case:?}: the Call Analytics output document states the status the \
+                 job finished in, got {document:?}"
             );
         }
         Expected::Text(expected) => assert_eq!(
@@ -516,7 +539,7 @@ async fn service_managed_locations(router: &MultiServiceRouter) -> Vec<Reported>
             "a finished Call Analytics job",
         ),
         object: object(format!("{account}/served-call.json")),
-        expected: Expected::Transcript("served-call".to_string()),
+        expected: Expected::CallAnalytics("served-call".to_string()),
     });
 
     rows

@@ -137,7 +137,11 @@
 //! `Transcript.TranscriptFileUri` — and, for a job that asked for redaction, the
 //! `RedactedTranscriptFileUri` beside it — a completed one reports names a location
 //! the output document with none of that in it is stored at, like every other
-//! family's ([`store_job_outputs`]). That family's start request carries no language,
+//! family's ([`store_job_outputs`]). That document is this family's OWN rather than the
+//! batch-transcription envelope: it names the job it is the output of, the status that
+//! job finished in, the language it identified and the channel definitions it was
+//! started with, with every member an analysis of the call would have filled present and
+//! empty ([`call_analytics_document`]). That family's start request carries no language,
 //! media-format or sample-rate member at all, because the service DETERMINES each of
 //! them, so a finished job of it reports the determination this emulator can make
 //! without decoding audio: the language the request narrowed identification to
@@ -193,6 +197,8 @@ use crate::ops::types::{
     TranscriptionJobSummary, VocabularyFilterInfo, VocabularyInfo, MEDIA_FORMAT_VALUES,
     MEDICAL_SCRIBE_LANGUAGE_CODE_VALUES, REDACTION_OUTPUT_VALUES, SUBTITLE_FORMAT_VALUES,
 };
+mod call_analytics_output;
+pub use call_analytics_output::*;
 mod download_locations;
 pub use download_locations::*;
 mod jobs;

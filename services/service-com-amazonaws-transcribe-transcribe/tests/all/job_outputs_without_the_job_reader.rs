@@ -341,7 +341,7 @@ async fn a_finished_job_serves_its_documents_without_being_read_back() {
             // The document a location owes is the same document whichever call left it
             // there, so WHAT is at it is asserted by the sibling suite's own check
             // (`crate::job_output_objects::assert_document`) rather than a second copy.
-            assert_document(case.row.case, case.row.name, path, body);
+            assert_document(case.row.family, case.row.case, case.row.name, path, body);
         }
         assert_eq!(
             served_now.len(),
@@ -418,7 +418,7 @@ async fn a_listing_writes_nothing_for_a_job_still_being_worked_on() {
          object stored with no stated type, got {content_type:?}",
         row.case
     );
-    assert_document(row.case, row.name, &path, &body);
+    assert_document(row.family, row.case, row.name, &path, &body);
 
     // The object store holds it, so a plain GET of the same address serves the same
     // bytes a second time: nothing about the write depended on the poll.

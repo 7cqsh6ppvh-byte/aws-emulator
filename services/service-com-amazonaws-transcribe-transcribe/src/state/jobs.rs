@@ -2230,9 +2230,16 @@ impl JobOutputs for MedicalTranscriptionJobRecord {
 }
 
 impl JobOutputs for CallAnalyticsJobRecord {
-    /// The transcript of the call, at each location this job reports one at
-    /// ([`transcript_outputs`]). No analysis of the call is in it, for the reason
-    /// [`transcript_document`] gives: nothing listened to it.
+    /// The Call Analytics output document of the call, at each location this job reports
+    /// one at ([`transcript_outputs`]) — the REDACTED location included, which holds the
+    /// same document for the same reason its unredacted twin does: there is no word in it
+    /// to redact.
+    ///
+    /// This family's own document ([`call_analytics_document`]), not the
+    /// batch-transcription envelope [`transcript_document`] builds: a family's reported
+    /// location serves the document a consumer of THAT family reads. No analysis of the
+    /// call is in it either way, for the reason [`call_analytics_document`] gives:
+    /// nothing listened to it.
     fn output_objects(&self) -> Vec<OutputObject> {
         let Some(transcript) = self.transcript.as_ref() else {
             return Vec::new();
@@ -2243,7 +2250,7 @@ impl JobOutputs for CallAnalyticsJobRecord {
         ]
         .into_iter()
         .flatten()
-        .filter_map(|uri| transcript_object(uri, &self.name, &self.status))
+        .filter_map(|uri| call_analytics_object(uri, self))
         .collect()
     }
 

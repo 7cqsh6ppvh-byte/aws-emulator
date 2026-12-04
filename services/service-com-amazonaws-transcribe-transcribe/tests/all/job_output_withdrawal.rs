@@ -271,7 +271,7 @@ async fn served_locations(
             row.case,
             String::from_utf8_lossy(&body)
         );
-        assert_document(row.case, row.name, &path, &body);
+        assert_document(row.family, row.case, row.name, &path, &body);
     }
     locations
 }
@@ -344,7 +344,7 @@ async fn a_job_delete_withdraws_this_services_own_documents_and_keeps_the_caller
                     row.case,
                     String::from_utf8_lossy(&body)
                 );
-                assert_document(row.case, row.name, &path, &body);
+                assert_document(row.family, row.case, row.name, &path, &body);
             }
         }
     }
@@ -419,7 +419,7 @@ async fn a_delete_withdraws_only_the_documents_of_its_own_job() {
                 row.case,
                 String::from_utf8_lossy(&body)
             );
-            assert_document(row.case, row.name, &path, &body);
+            assert_document(row.family, row.case, row.name, &path, &body);
         }
     }
 
