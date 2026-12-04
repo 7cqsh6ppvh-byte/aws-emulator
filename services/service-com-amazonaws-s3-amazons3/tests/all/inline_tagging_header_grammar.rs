@@ -14,21 +14,22 @@
 //! > example, "Key1=Value1")" (`PutObjectRequest$Tagging`, and the same sentence on
 //! > `CopyObjectRequest$Tagging` and `CreateMultipartUploadRequest$Tagging`) — so each pair of
 //! > the header NAMES a tag and gives its value as the URL-ENCODED form of that tag's value.
-//! > A pair whose value half is not the encoding of any tag value — an escape that is not one,
-//! > escapes whose bytes are not UTF-8, or text outside the class a tag value may carry — and
-//! > a header naming one tag twice encode no tag set at all, and are refused for the HEADER:
-//! > `InvalidArgument` (400) with the sentence stating that grammar, `<ArgumentName>` naming
-//! > the header and `<ArgumentValue>` echoing it as sent. A pair's NAME is the tag's key as it
-//! > stands, so a key the published restrictions refuse is the other refusal — `InvalidTag`
-//! > about that tag — and a header whose pairs break neither is stored.
+//! > A pair whose value half is not the encoding of any TEXT — an escape that is not a
+//! > complete `%XX`, or escapes whose bytes are not UTF-8 — and a header naming one tag twice
+//! > encode no tag set at all, and are refused for the HEADER: `InvalidArgument` (400) with
+//! > the sentence stating that grammar, `<ArgumentName>` naming the header and
+//! > `<ArgumentValue>` echoing it as sent. What the pairs DECODE to is the tag set, so a key
+//! > or a value the published tag restrictions refuse is the other refusal — `InvalidTag`
+//! > about that tag, with the sentence of the half at fault and the `<TagKey>` / `<TagValue>`
+//! > pair naming it — and a header whose pairs break neither is stored.
 //!
 //! The rows differ along what the grammar generalises over: how many pairs the header
 //! carries, how a value is escaped (percent escapes, `+` for a space, escaped reserved
 //! characters, an escaped non-ASCII pair), the degenerate forms a query string allows (an
-//! empty value, a pair with no `=`), each way a value half can be outside the grammar — a
-//! character no tag value may carry, an escape that is cut short or is not hexadecimal, and
-//! the same tag name twice — and, on the other side of that line, a NAME carrying the same
-//! character, which is the tag's key and is refused as one.
+//! empty value, a pair with no `=`), each way a value half can be outside the grammar — an
+//! escape that is cut short or is not hexadecimal, and the same tag name twice — and, on the
+//! other side of that line, a character no tag may carry in either half of a pair, which is
+//! that TAG's fault and is refused as one.
 //!
 //! Each row is driven through BOTH writes that take a tag set in that header — `PutObject`
 //! and the `CopyObject` that replaces the destination's tag set — so one grammar decides
@@ -57,16 +58,31 @@ enum Outcome {
     Stored,
     /// The header is outside the grammar, so it encodes no tag set at all.
     HeaderOutsideTheGrammar,
-    /// The header encodes a tag set whose own tag breaks a published restriction.
-    TagNotStorable,
+    /// The header encodes a tag set whose own tag breaks a published restriction: the
+    /// sentence S3 states for the half at fault, and the `<TagKey>` / `<TagValue>` pair
+    /// naming the tag — the value half only for a refusal about the value.
+    TagNotStorable {
+        /// The `<Message>` of that refusal.
+        message: &'static str,
+        /// The `<TagKey>` its document names.
+        key: &'static str,
+        /// The `<TagValue>` beside it, for a refusal about the value.
+        value: Option<&'static str>,
+    },
 }
+
+/// The `<Message>` S3 states for a tag whose VALUE breaks a published restriction.
+const INVALID_TAG_VALUE_MESSAGE: &str = "The TagValue you have provided is invalid";
+
+/// The same for a tag whose KEY does.
+const INVALID_TAG_KEY_MESSAGE: &str = "The TagKey you have provided is invalid";
 
 /// One row of the header table: the case, the header as sent, and what it earns.
 type HeaderRow = (&'static str, &'static str, Outcome);
 
 /// The headers every write delivering a tag set is judged over — see the rows' own classes in
 /// this file's header.
-const HEADER_ROWS: [HeaderRow; 15] = [
+const HEADER_ROWS: [HeaderRow; 16] = [
     ("the example the member's documentation gives", "Key1=Value1", Outcome::Stored),
     ("several pairs", "zeta=3&alpha=1&middle=2", Outcome::Stored),
     ("a pair with an empty value", "emptied=", Outcome::Stored),
@@ -92,7 +108,20 @@ const HEADER_ROWS: [HeaderRow; 15] = [
     (
         "a character no tag may carry in the value",
         "summary=quarterly(results)",
-        Outcome::HeaderOutsideTheGrammar,
+        Outcome::TagNotStorable {
+            message: INVALID_TAG_VALUE_MESSAGE,
+            key: "summary",
+            value: Some("quarterly(results)"),
+        },
+    ),
+    (
+        "an escaped character no tag may carry in the value",
+        "mood=%F0%9F%98%80",
+        Outcome::TagNotStorable {
+            message: INVALID_TAG_VALUE_MESSAGE,
+            key: "mood",
+            value: Some("\u{1F600}"),
+        },
     ),
     (
         "an escape cut short",
@@ -112,7 +141,11 @@ const HEADER_ROWS: [HeaderRow; 15] = [
     (
         "a character no tag may carry in the NAME",
         "summary(q3)=yes",
-        Outcome::TagNotStorable,
+        Outcome::TagNotStorable {
+            message: INVALID_TAG_KEY_MESSAGE,
+            key: "summary(q3)",
+            value: None,
+        },
     ),
 ];
 
@@ -192,7 +225,11 @@ fn assert_outcome(case: &str, tagging: &str, outcome: Outcome, answer: &Answer) 
                 answer.element("ArgumentValue")
             );
         }
-        Outcome::TagNotStorable => {
+        Outcome::TagNotStorable {
+            message,
+            key,
+            value,
+        } => {
             assert_eq!(
                 answer.status,
                 400,
@@ -205,6 +242,24 @@ fn assert_outcome(case: &str, tagging: &str, outcome: Outcome, answer: &Answer) 
                 "InvalidTag",
                 "case {case:?}: a tag the header DID encode is refused about the TAG, got {:?}",
                 answer.error_code()
+            );
+            assert_eq!(
+                answer.error_message(),
+                message,
+                "case {case:?}: expected the sentence of the half at fault, got {:?}",
+                answer.error_message()
+            );
+            assert_eq!(
+                answer.element("TagKey").as_deref(),
+                Some(key),
+                "case {case:?}: the document names the tag it refused, got {:?}",
+                answer.element("TagKey")
+            );
+            assert_eq!(
+                answer.element("TagValue").as_deref(),
+                value,
+                "case {case:?}: expected the value half {value:?}, got {:?}",
+                answer.element("TagValue")
             );
         }
     }
@@ -257,7 +312,7 @@ async fn a_write_judges_its_tagging_header_against_the_grammar_that_header_is_de
                 ),
             }
         }
-        if *outcome == Outcome::Stored {
+        if matches!(outcome, Outcome::Stored) {
             let from_write = get_object_tagging(&router, name, &written, "").await;
             let from_copy = get_object_tagging(&router, name, &copied, "").await;
             assert_eq!(

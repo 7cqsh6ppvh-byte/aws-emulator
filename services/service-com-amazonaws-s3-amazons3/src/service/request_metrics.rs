@@ -654,7 +654,13 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
         crate::ops::get_part::GetPart::new(Arc::clone(engine)),
         RequestKind::Get,
     );
-    meter(
+    // The one-shot object WRITE and the multipart INITIATION are served behind the door for
+    // the reason the two copies are: each binds headers whose value the model confines to a
+    // published set, and S3's refusal of a value outside one carries the `<ArgumentName>` /
+    // `<ArgumentValue>` pair naming the header and echoing the value — which only this
+    // service's own renderer can write ([`meter_behind_door`]), and which a client reads to
+    // learn which header it has to change.
+    meter_behind_door(
         table,
         engine,
         data_events,
@@ -675,7 +681,7 @@ pub fn serve_metered<Eng: Send + Sync + 'static>(
         crate::ops::upload_part::UploadPart::new(Arc::clone(engine)),
         RequestKind::Put,
     );
-    meter(
+    meter_behind_door(
         table,
         engine,
         data_events,

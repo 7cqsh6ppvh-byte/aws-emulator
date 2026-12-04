@@ -256,9 +256,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // "The maximum number of annotations to return in the response"
-        // (`MaxAnnotationResults`), whose `range 1..1000` the boundary already refused
-        // anything outside of, so what reaches here is a usable page size; a request naming
-        // none is answered with the published ceiling.
+        // (`MaxAnnotationResults`), an integer `range 1..1000`. TEXT that is no integer of
+        // that type names no page size, and it is judged HERE rather than at the boundary
+        // because the refusal carries members of its own — the `<ArgumentName>` /
+        // `<ArgumentValue>` pair naming the parameter and the text as sent — where a codec
+        // can only report a parse failure in a sentence about Rust types. See
+        // [`crate::service::wire::rejected_max_annotation_results`], which reads the
+        // request's own query and which withholds such text from the codec, and
+        // [`crate::state::not_an_integer_argument_message`], the one sentence S3
+        // states for every integer argument whose text is not one. An integer the codec DID
+        // bind is inside the range the member publishes, which the boundary refused anything
+        // outside of; a request naming no page size is answered with the published ceiling.
+        if let Some(value) = crate::service::wire::rejected_max_annotation_results(
+            ctx.parts(),
+            super::types::LIST_OBJECT_ANNOTATIONS_INPUT_SCHEMA,
+        ) {
+            return Err(crate::scaffolded::Scaffolded::invalid_argument(
+                crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
+                Some(&value),
+                crate::state::not_an_integer_argument_message(
+                    crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
+                ),
+            ));
+        }
         let max_annotation_results = input
             .max_annotation_results
             .unwrap_or(DEFAULT_MAX_ANNOTATION_RESULTS);

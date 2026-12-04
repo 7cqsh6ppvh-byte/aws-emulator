@@ -18,10 +18,12 @@
 //! That is a different fault from a tag set the header DID encode whose own key or value
 //! breaks one of the published tag restrictions (`InvalidTag`, [`super::TagSetRejection`]):
 //! the first says the caller has to encode the header, the second that a tag in it is not
-//! storable. Which of the two a header earns follows from WHERE the fault is: a pair's NAME is
-//! the tag's key, read as it stands and judged by the tag restrictions, while its VALUE is
-//! URL-encoded text — so text in the value half that no URL-encoder would have left there is
-//! the header's encoding, and everything the value DECODES to is the tag's.
+//! storable. Which of the two a header earns follows from WHERE the fault is: the header's
+//! own ENCODING is what cannot be decoded — an escape that names no UTF-8 text, or a tag
+//! named twice, neither of which any encoder of a tag set produces — while everything the
+//! pairs DECODE to is the tag set, so a key or a value the published restrictions refuse is
+//! that TAG's fault and not the header's. Reporting an encoding fault for a character fault
+//! would send a caller to re-encode a header it had already encoded correctly.
 //!
 //! ONE grammar and one reading, so every write that takes a tag set in a header — the object
 //! write, the two forms of copy, the multipart initiation and the browser-form upload — judges
@@ -48,18 +50,18 @@ pub const INLINE_TAGGING_ENCODING_MESSAGE: &str =
 ///
 /// Two conditions, one about each pair's VALUE half and one about the header as a whole:
 ///
-/// 1. the value is the URL-ENCODED form of a tag's value: its bytes decode as UTF-8 (the text
-///    having been encoded "as UTF-8 then URLEncoded"), and what they decode to is text a tag
-///    value may carry ([`super::tag_text_is_allowed`]) — text outside that class cannot be the
-///    encoding of any tag value, so the header is not the URL query string it is declared to
-///    be;
+/// 1. the value is the URL-ENCODED form of text at all: its escapes decode, and the bytes they
+///    decode to are UTF-8 (the text having been encoded "as UTF-8 then URLEncoded") — bytes no
+///    encoder of text produced are not the encoding of any tag value, so the header is not the
+///    URL query string it is declared to be;
 /// 2. no tag NAME appears twice, because a query string maps one parameter to one value.
 ///
-/// A pair's NAME is not judged here: it is the tag's KEY as it stands, and the published
-/// restrictions on a tag key are what judge it ([`super::validate_tag_set`]), so a key outside
-/// them is refused as that tag rather than as the header's encoding. Nor is the LENGTH of a
-/// decoded value: a value of text a tag may carry is a tag value, and how long one may be is a
-/// published restriction on the tag.
+/// What the DECODED text says is not judged here, in either half of a pair: a pair's NAME is
+/// the tag's KEY as it stands and the text its VALUE decodes to is that tag's VALUE, and the
+/// published restrictions on a tag are what judge both ([`super::validate_tag_set`]) — so a
+/// key or a value carrying a character no tag may hold, or more characters than one may hold,
+/// is refused as that TAG rather than as the header's encoding. The header encoded such a tag
+/// faithfully; what the caller has to change is the tag.
 ///
 /// An EMPTY header carries no pair, which is the empty tag set and is in the grammar.
 pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
@@ -68,23 +70,39 @@ pub fn inline_tagging_header_is_well_formed(header: &str) -> bool {
         .filter(|pair| !pair.is_empty())
         .all(|pair| {
             let encoded = pair.split_once('=').map(|(_, value)| value).unwrap_or("");
-            decoded_tag_value(encoded).is_some_and(|value| super::tag_text_is_allowed(&value))
+            decoded_tag_value(encoded).is_some()
         })
         && names_each_tag_once(header)
 }
 
 /// The text `encoded` is the URL-encoded form of, or `None` when it is not the encoding of any
-/// text: escapes whose bytes are not UTF-8.
+/// text: an escape that is not a complete `%XX`, and escapes whose bytes are not UTF-8.
 ///
 /// Decoded by the percent-encoding crate this service already reads and writes URL-encoded text
-/// with ([`percent_encoding`]), so the grammar judges what a decoder really produces. An escape
-/// that is not a complete `%XX` is no escape at all and survives as the literal `%` it was
-/// written with, which is then text a tag value may not carry.
+/// with ([`percent_encoding`]), so the grammar judges what a decoder really produces — with the
+/// one thing that crate is lenient about asked first: it leaves an incomplete or non-hexadecimal
+/// escape as the literal characters it was written with, where such text is no URL-encoded text
+/// at all and so no encoding of a tag value.
 fn decoded_tag_value(encoded: &str) -> Option<String> {
+    if !escapes_are_complete(encoded) {
+        return None;
+    }
     ::percent_encoding::percent_decode_str(encoded)
         .decode_utf8()
         .ok()
         .map(::std::borrow::Cow::into_owned)
+}
+
+/// Whether every `%` of `encoded` opens a complete `%XX` escape — two hexadecimal digits after
+/// it, which is the only form a percent-encoded octet is written in.
+fn escapes_are_complete(encoded: &str) -> bool {
+    let bytes = encoded.as_bytes();
+    bytes.iter().enumerate().all(|(at, byte)| {
+        *byte != b'%'
+            || bytes
+                .get(at + 1..at + 3)
+                .is_some_and(|escape| escape.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 /// Whether `header` names each tag at most once, read through the same form-urlencoded parse
@@ -118,10 +136,11 @@ mod tests {
             ("an escaped non-ASCII pair", "k%C3%A9y=v%C3%A4lue", true),
             ("punctuation a tag value may carry", "path=logs/2026:01@host", true),
             ("a space, which a tag value may carry", "summary=two words", true),
-            // A pair's NAME is read as it stands and judged as the TAG's key, so a character
-            // no tag may carry says nothing about the header's encoding when it is there.
+            // Both halves of a pair are read as the TAG's, so a character no tag may carry
+            // says nothing about the header's encoding: such a header encoded its pair
+            // faithfully and it is the tag the published restrictions refuse.
             ("a bracket in the name", "summary[q3]=yes", true),
-            ("a bracket in the value", "summary=two[words]", false),
+            ("a bracket in the value", "summary=two[words]", true),
             ("an escape cut short", "project=two%2", false),
             ("an escape that is not hexadecimal", "project=two%zzwords", false),
             ("the same tag name twice", "project=first&project=second", false),
@@ -137,16 +156,32 @@ mod tests {
                 }
             );
         }
-        // An escape naming a byte that is no UTF-8 sequence is outside the grammar too: the
-        // text was to be encoded as UTF-8 before it was URL-encoded. So is an escaped
-        // character no tag value may carry, which no encoding of a tag value can produce.
-        for (case, header) in [
-            ("an escape decoding to a byte that is not UTF-8", "key=%FF"),
-            ("an escaped character no tag value may carry", "mood=%F0%9F%98%80"),
+        // Two escaped cases, on either side of that line: an escape naming a byte that is no
+        // UTF-8 sequence is outside the grammar, the text having been encoded as UTF-8 before
+        // it was URL-encoded, while an escaped character no tag VALUE may carry is inside it —
+        // the escape decodes, so the header is the URL query string it is declared to be, and
+        // what the text says is the tag's own fault.
+        for (case, header, expected) in [
+            (
+                "an escape decoding to a byte that is not UTF-8",
+                "key=%FF",
+                false,
+            ),
+            (
+                "an escaped character no tag value may carry",
+                "mood=%F0%9F%98%80",
+                true,
+            ),
         ] {
-            assert!(
-                !inline_tagging_header_is_well_formed(header),
-                "case {case:?}: the header {header:?} must be outside the grammar"
+            let actual = inline_tagging_header_is_well_formed(header);
+            assert_eq!(
+                actual, expected,
+                "case {case:?}: expected the header {header:?} to be {}, got {actual:?}",
+                match expected {
+                    true => "in the grammar",
+                    false => "outside it",
+                }
             );
-        }    }
+        }
+    }
 }

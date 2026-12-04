@@ -2015,7 +2015,8 @@ impl<E> Scaffolded<E> {
     /// sentence of the rule it broke — the length, the reserved prefixes
     /// ([`crate::state::RESERVED_ANNOTATION_PREFIX_MESSAGE`]) or the characters a name is
     /// spelled out of ([`crate::state::INVALID_ANNOTATION_CHARACTERS_MESSAGE`]) — with
-    /// nothing of the request in it.
+    /// nothing of the request in it, the length's own `<Size>` / `<MaxSizeAllowed>` pair
+    /// beside its sentence excepted.
     ///
     /// ONE place, so the name is judged and reported identically wherever it arrives — the
     /// write that records an annotation, the read, the delete — and a name no write could
@@ -2023,12 +2024,24 @@ impl<E> Scaffolded<E> {
     /// that is simply not there.
     pub fn annotation_name(rejection: &crate::state::AnnotationNameRejection) -> Self {
         match rejection {
-            crate::state::AnnotationNameRejection::TooLong { .. } => Self::unmodeled(
+            // A name past the published byte maximum is refused on its SIZE, and S3's document
+            // for that class carries the `<Size>` / `<MaxSizeAllowed>` pair — the name's own
+            // byte count and the ceiling it was judged against — because the sentence names
+            // neither, so the pair is the only place the refusal says by how much the caller
+            // has to shorten the name. The same pair every size-refused value of this service
+            // carries ([`ErrorDetail::Size`], and
+            // `crate::service::object_write::KeyRefusal::detail` for an object key).
+            crate::state::AnnotationNameRejection::TooLong { bytes } => Self::unmodeled(
                 crate::state::ANNOTATION_NAME_TOO_LONG_CODE,
                 crate::state::ANNOTATION_NAME_TOO_LONG_STATUS,
                 documented_error_message(crate::state::ANNOTATION_NAME_TOO_LONG_CODE)
                     .unwrap_or_default(),
-            ),
+            )
+            .naming(ErrorDetail::Size {
+                size: i64::try_from(*bytes).unwrap_or(i64::MAX),
+                max_size_allowed: i64::try_from(crate::state::MAX_ANNOTATION_NAME_BYTES)
+                    .unwrap_or(i64::MAX),
+            }),
             crate::state::AnnotationNameRejection::ReservedPrefix { .. } => Self::invalid_annotation(
                 crate::state::RESERVED_ANNOTATION_PREFIX_MESSAGE,
             ),

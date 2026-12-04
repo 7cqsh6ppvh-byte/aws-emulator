@@ -919,6 +919,92 @@ fn published_refusal(violation: &Violation) -> Option<Refused> {
             crate::state::INVALID_ARGUMENT_CODE,
             "Unknown metadata directive.".to_string(),
         ),
+        // And its third: the ANNOTATION directive, which "specifies whether the object
+        // annotations are copied from the source object or excluded"
+        // (`CopyObjectRequest$AnnotationDirective`, an enum over
+        // [`crate::ops::types::ANNOTATION_DIRECTIVE_VALUES`]), so a value outside that set
+        // names no directive a copy could follow. S3 reports it against the DIRECTIVE, in
+        // that refusal's own fixed sentence — which states the directive and the values a
+        // caller may send ([`crate::state::invalid_annotation_directive_message`]), where the
+        // generic enum clause names the internal member path the value travelled on — with
+        // the header and the value as sent in the `<ArgumentName>` / `<ArgumentValue>` pair
+        // beside it ([`refused_argument`]).
+        "annotationDirective" => (
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::invalid_annotation_directive_message(),
+        ),
+        // `CreateSession`'s `x-amz-create-session-mode`: the header "specifies the mode of
+        // the session that will be created, either ReadWrite or ReadOnly"
+        // (`CreateSessionRequest$SessionMode`, an enum over
+        // [`crate::ops::types::SESSION_MODE_VALUES`]), so a value outside that set names no
+        // session S3 could create. The Zonal surface reports it as a request it cannot carry
+        // out, naming the HEADER alone
+        // ([`crate::state::invalid_zonal_header_message`]) — recorded behaviour, and a terser
+        // sentence than the one the last arm words a general purpose surface's header with.
+        "sessionMode" => (
+            crate::state::INVALID_REQUEST_CODE,
+            crate::state::invalid_zonal_header_message(crate::state::SESSION_MODE_HEADER),
+        ),
+        // The Object Lock MODE an object write asks for: "the Object Lock mode that you want
+        // to apply to the copied object" (`CopyObjectRequest$ObjectLockMode`, an enum over
+        // the two retention modes), so a value outside that set names no mode S3 could
+        // apply — which S3 reports as a directive of the write it does not recognise, in the
+        // fixed sentence it words that for ([`crate::state::UNKNOWN_OBJECT_LOCK_MODE_MESSAGE`],
+        // the wording the metadata and tagging directives above are refused with), with the
+        // header and the value as sent in the pair beside it.
+        "objectLockMode" => (
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::UNKNOWN_OBJECT_LOCK_MODE_MESSAGE.to_string(),
+        ),
+        // The LEGAL HOLD status an object write asks for: "specifies whether you want to
+        // apply a legal hold to the object"
+        // (`CopyObjectRequest$ObjectLockLegalHoldStatus`, an enum over
+        // [`crate::ops::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES`]), so a value outside
+        // that set names no hold S3 could apply. S3 reports it against the HOLD, in that
+        // refusal's own fixed sentence stating the two statuses a caller may ask for
+        // ([`crate::state::INVALID_LEGAL_HOLD_STATUS_MESSAGE`]), with the header and the
+        // value as sent in the `<ArgumentName>` / `<ArgumentValue>` pair beside it.
+        "objectLockLegalHoldStatus" => (
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::INVALID_LEGAL_HOLD_STATUS_MESSAGE.to_string(),
+        ),
+        // The CONTINUATION TOKEN a paged listing resumes at, refused for its LENGTH: the one
+        // token shape of this model that publishes bounds on one is the DIRECTORY-BUCKET
+        // listing's (`smithy_query(query="shape",shape="Token,DirectoryBucketToken")` reports
+        // `length {min 0, max 1024}` for `DirectoryBucketToken` and no constraint at all for
+        // the `Token` every general purpose listing binds), so a token outside the published
+        // bounds is one that listing was handed. A token that long is no cursor that listing
+        // could have issued, which the Zonal surface reports as a request it cannot carry out
+        // under that code's own terse sentence
+        // ([`crate::state::TERSE_INVALID_REQUEST_MESSAGE`]) — where the
+        // generic clause would quote the modelled member and the bound. A token the bounds
+        // ADMIT that names no page is the listing's own refusal, worded by the operation
+        // ([`crate::state::INVALID_DIRECTORY_BUCKET_TOKEN_MESSAGE`]).
+        "continuationToken"
+            if matches!(
+                violation.kind,
+                ViolationKind::MaxLength(_) | ViolationKind::MinLength(_)
+            ) =>
+        {
+            (
+                crate::state::INVALID_REQUEST_CODE,
+                crate::state::TERSE_INVALID_REQUEST_MESSAGE.to_string(),
+            )
+        }
+        // The `x-amz-optional-object-attributes` of the object listings: the header names the
+        // "optional fields that you want returned in the response"
+        // (`ListObjectVersionsRequest$OptionalObjectAttributes`, a list over the enum
+        // [`crate::ops::types::OPTIONAL_OBJECT_ATTRIBUTES_VALUES`]), so an entry outside that
+        // set names no field S3 could report — which S3 reports as an attribute NAME that is
+        // not one, in the same fixed sentence it refuses an unpublished
+        // `x-amz-object-attributes` entry with
+        // ([`crate::state::INVALID_OBJECT_ATTRIBUTE_MESSAGE`]), rather than by quoting the
+        // list INDEX the entry travelled on. The header and the entry as sent travel in the
+        // `<ArgumentName>` / `<ArgumentValue>` pair beside it ([`refused_argument`]).
+        "optionalObjectAttributes" => (
+            crate::state::INVALID_ARGUMENT_CODE,
+            crate::state::INVALID_OBJECT_ATTRIBUTE_MESSAGE.to_string(),
+        ),
         // The `partNumber` a part-scoped call addresses a part by: "a positive integer
         // between 1 and 10,000" (`UploadPartRequest$PartNumber`), so text that is no integer
         // at all addresses no part — which S3 reports against the published RANGE, in the
@@ -1690,6 +1776,26 @@ fn refused_argument(violation: &Violation) -> Option<crate::scaffolded::ErrorDet
             TAGGING_DIRECTIVE_HEADER,
             violation.value.clone().unwrap_or_default(),
         ),
+        // The third copy directive, the three other write headers whose value the model
+        // confines to a published set, and the listings' optional-attributes header: the
+        // document names the HEADER the caller has to fix — read off the OPERATION's own
+        // binding ([`wire::bound_header`], the same reading [`published_refusal`]'s last arm
+        // words a refused header by, so neither can drift from the model) — and echoes the
+        // value as the request sent it, exactly as it does for the two directives above. For
+        // the listings' header the value is bound to one ENTRY of a list, so the violation's
+        // path names the entry's position, which is no part of the request a caller wrote:
+        // the entry it carried is the whole of what says which of the names it listed was
+        // refused.
+        "annotationDirective"
+        | "objectLockMode"
+        | "objectLockLegalHoldStatus"
+        | "serverSideEncryption"
+        | "optionalObjectAttributes" => {
+            return Some(crate::scaffolded::ErrorDetail::Argument {
+                name: wire::bound_header(member)?,
+                value: Some(violation.value.clone().unwrap_or_default()),
+            })
+        }
         "encodingType" => (
             crate::state::ENCODING_TYPE_PARAMETER,
             violation.value.clone().unwrap_or_default(),

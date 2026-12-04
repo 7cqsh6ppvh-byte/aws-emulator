@@ -688,13 +688,15 @@ async fn paging_the_directory_bucket_listing_reports_every_bucket_once() {
     );
 
     // A token this listing did not mint names no cursor into it, and is refused rather than
-    // read as a position the caller chose.
+    // read as a position the caller chose — in the wording the ZONAL surface words that
+    // refusal in, which is its own (`header_and_query_refusal_envelopes` spans the widths a
+    // refused token can have).
     let refused = list_directory_buckets(&router, "?continuation-token=not-a-token").await;
     assert_eq!(
-        (refused.status, refused.error_code().as_str()),
-        (400, "InvalidArgument"),
+        (refused.status, refused.error_code().as_str(), refused.error_message().as_str()),
+        (400, "InvalidRequest", "Invalid Token"),
         "case \"a continuation token this listing did not mint\": expected 400 \
-         InvalidArgument, got {} {:?} with body {:?}",
+         InvalidRequest/\"Invalid Token\", got {} {:?} with body {:?}",
         refused.status,
         refused.error_code(),
         text(&refused)

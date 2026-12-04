@@ -2520,6 +2520,32 @@ pub(crate) fn rejected_max_keys(
     crate::state::max_keys_fault(&value).map(|fault| (value, fault))
 }
 
+/// The `max-annotation-results` text `parts` carried that is no INTEGER at all, as the request
+/// spelled it — or `None` for a request whose text is one, carrying none, and for an operation
+/// that binds no such parameter.
+///
+/// The page bound of the ANNOTATION listing, read the way the page bounds above are and for the
+/// same reason: S3's refusal of such text names the parameter and echoes it as sent in members
+/// only a handler's envelope can carry, and text the codec cannot read as the member's type is
+/// text it can only report as a parse failure, so it is withheld from the codec
+/// ([`without_withheld_parameters`]) through the one reading of which text that is
+/// ([`crate::state::withholds_max_annotation_results`]) — the same reading this asks, so the
+/// boundary that withholds a value and the handler that refuses it cannot disagree about which
+/// text is one. The parameter stated with NO text bounds no page and is served, which is why it
+/// is withheld and NOT refused; an integer binds, and the range the member publishes is what
+/// judges it.
+pub(crate) fn rejected_max_annotation_results(
+    parts: &::http::request::Parts,
+    input_schema: &Schema,
+) -> Option<String> {
+    let value = bound_query_value(
+        parts.uri.query().unwrap_or_default(),
+        input_schema,
+        crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
+    )?;
+    (!value.is_empty() && crate::state::withholds_max_annotation_results(&value)).then_some(value)
+}
+
 /// The `bucket-region` value `parts` carried that names no AWS Region, or `None` for a
 /// request naming one, carrying none, and for an operation that binds no such parameter.
 ///
@@ -2787,10 +2813,14 @@ type WithholdsValue = fn(&str) -> bool;
 /// ([`HEADERS_JUDGED_BY_THE_HANDLER`]), and the operation reads it from the request's own
 /// query ([`rejected_max_buckets`], [`rejected_max_keys`], [`response_expires_as_sent`]).
 /// Each rule is still enforced, in that one place.
-const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 6] = [
+const QUERY_PARAMETERS_JUDGED_BY_THE_HANDLER: [(&str, WithholdsValue); 7] = [
     (
         crate::state::MAX_BUCKETS_ARGUMENT,
         crate::state::withholds_max_buckets,
+    ),
+    (
+        crate::state::MAX_ANNOTATION_RESULTS_ARGUMENT,
+        crate::state::withholds_max_annotation_results,
     ),
     (
         crate::state::PART_NUMBER_ARGUMENT,

@@ -216,8 +216,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )
                 .ok_or_else(|| {
                     crate::scaffolded::Scaffolded::unmodeled(
-                        crate::state::INVALID_ARGUMENT_CODE,
-                        crate::state::INVALID_ARGUMENT_STATUS,
+                        crate::state::INVALID_REQUEST_CODE,
+                        crate::state::INVALID_REQUEST_STATUS,
                         CONTINUATION_TOKEN_REFUSAL,
                     )
                 })?,
@@ -297,9 +297,13 @@ const MAX_DIRECTORY_BUCKETS_PER_PAGE: i32 = 1_000;
 /// ([`crate::state::PagedListing`], the ONE token codec they all share).
 const LISTING: crate::state::PagedListing = crate::state::PagedListing::DirectoryBuckets;
 
-/// The sentence a continuation token this operation did not mint is refused with, the one
-/// S3 states for a bad continuation token (the same refusal `ListBuckets` answers).
-const CONTINUATION_TOKEN_REFUSAL: &str = "The continuation token provided is incorrect";
+/// The sentence a continuation token this operation did not mint is refused with — the one
+/// the DIRECTORY-BUCKET listing states for a token that names no page of its own, beside the
+/// code it reports such a request under
+/// ([`crate::state::INVALID_DIRECTORY_BUCKET_TOKEN_MESSAGE`]). Not the sentence the general
+/// purpose listings word that refusal with
+/// ([`crate::state::INVALID_CONTINUATION_TOKEN_MESSAGE`]): this surface words it its own way.
+const CONTINUATION_TOKEN_REFUSAL: &str = crate::state::INVALID_DIRECTORY_BUCKET_TOKEN_MESSAGE;
 
 /// The scope a token of this listing is minted under: this listing is the ACCOUNT's own —
 /// every directory bucket it holds — so there is no bucket to scope a token to, unlike the

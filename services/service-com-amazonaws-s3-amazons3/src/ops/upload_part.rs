@@ -375,15 +375,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // S3 does not address a part by is a parameter whose value is not valid, which is
         // `InvalidArgument` (400) — the code `ListParts` answers an out-of-range
         // `max-parts` with. The sentence is that class's own FIXED text, stating the range
-        // and nothing of the request ([`crate::state::invalid_part_number_message`]): the
-        // number the request carried is not part of it.
+        // and nothing of the request ([`crate::state::invalid_part_number_message`]), with
+        // the `<ArgumentName>` / `<ArgumentValue>` pair naming the parameter and echoing the
+        // number as sent beside it — the ONE refusal of a value that names no part
+        // ([`crate::scaffolded::Scaffolded::invalid_part_number_argument`]), so an uploader
+        // reads which part index it got wrong from the same members a part-scoped read
+        // reports.
         if !(crate::state::MIN_PART_NUMBER..=crate::state::MAX_PART_NUMBER)
             .contains(&input.part_number)
         {
-            return Err(crate::scaffolded::Scaffolded::unmodeled(
-                crate::state::INVALID_ARGUMENT_CODE,
-                crate::state::INVALID_ARGUMENT_STATUS,
-                crate::state::invalid_part_number_message(),
+            return Err(crate::scaffolded::Scaffolded::invalid_part_number_argument(
+                &input.part_number.to_string(),
             ));
         }
 

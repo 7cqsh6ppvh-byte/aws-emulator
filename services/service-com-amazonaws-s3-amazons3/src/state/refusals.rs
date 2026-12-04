@@ -233,6 +233,18 @@ pub const CONTINUATION_TOKEN_ARGUMENT: &str = "continuation-token";
 /// fix is named by the `<ArgumentName>` alone.
 pub const INVALID_CONTINUATION_TOKEN_MESSAGE: &str = "The continuation token provided is incorrect";
 
+/// The `<Message>` the DIRECTORY-BUCKET listing sends — with [`INVALID_REQUEST_CODE`] rather
+/// than [`INVALID_ARGUMENT_CODE`] — for a continuation token it did not issue.
+///
+/// The Zonal surface words that one refusal its own way: recorded behaviour of
+/// `ListDirectoryBuckets`, whose token is a `DirectoryBucketToken` of its own
+/// (`smithy_query(query="operation",operation="ListDirectoryBuckets")` reports
+/// `ContinuationToken: {httpQuery: "continuation-token", length {min 0, max 1024}}`), and
+/// whose refusal reports that the REQUEST cannot be carried out as given rather than naming a
+/// bad argument. Fixed text, and the document echoes no value beside it: a continuation token
+/// is "obfuscated and is not a real key", so there is nothing of it for a caller to fix.
+pub const INVALID_DIRECTORY_BUCKET_TOKEN_MESSAGE: &str = "Invalid Token";
+
 /// The bounds a page of buckets may be asked for within: `MaxBuckets`' own published range
 /// (`range {min 1, max 10000}`, the same source).
 pub const MAX_BUCKETS_BOUNDS: ::std::ops::RangeInclusive<i32> = 1..=10_000;
@@ -303,6 +315,20 @@ pub const MAX_ANNOTATION_RESULTS_ARGUMENT: &str = "max-annotation-results";
 /// `@range`, the same source — the ceiling being the 1,000 annotations an object may carry
 /// ([`MAX_ANNOTATIONS_PER_OBJECT`]).
 pub const MAX_ANNOTATION_RESULTS_BOUNDS: ::std::ops::RangeInclusive<i32> = 1..=1_000;
+
+/// Whether the codec must not be handed the `max-annotation-results` text a request carried:
+/// text that is no integer of the member's own type, which the codec can only report as a
+/// parse failure in a sentence about Rust types where S3 states the rule the text broke
+/// ([`not_an_integer_argument_message`]) and names the parameter in members of its
+/// own, and the parameter stated with NO text at all, which bounds no page and which S3
+/// serves the page an absent parameter asks for.
+///
+/// The same reading [`withholds_max_buckets`] states for the bucket listing's page bound, over
+/// this one: an integer binds and is judged against the range the member publishes
+/// ([`MAX_ANNOTATION_RESULTS_BOUNDS`]) by the boundary itself.
+pub fn withholds_max_annotation_results(value: &str) -> bool {
+    value.is_empty() || value.parse::<i32>().is_err()
+}
 
 /// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an integer ARGUMENT whose
 /// value is outside the range that argument publishes.
@@ -1621,6 +1647,75 @@ pub const DUPLICATE_CONFIGURATION_ID_MESSAGE: &str =
 pub const UNSATISFIED_ARN_CONSTRAINT_MESSAGE: &str =
     "The ARN failed to satisfy constraint: Member must satisfy regular expression pattern: ";
 
+/// The `<Message>` S3 sends for a copy whose ANNOTATION DIRECTIVE names no directive.
+///
+/// Fixed text around the DIRECTIVE's own published values: the set is the model's own enum
+/// (`crate::ops::types::ANNOTATION_DIRECTIVE_VALUES`, which
+/// `smithy_query(query="shape",shape="AnnotationDirective")` publishes as `[COPY, EXCLUDE]`),
+/// so the sentence states exactly the directives a copy may ask for and cannot drift from
+/// them — written the way S3 words a two-value list, one conjunction between the pair.
+/// Nothing of the request is in it: what a caller acts on is which values ARE a directive,
+/// and the value it sent travels in the `<ArgumentValue>` of the same document.
+pub fn invalid_annotation_directive_message() -> String {
+    format!(
+        "The annotation directive is not valid. Valid values are {}.",
+        crate::ops::types::ANNOTATION_DIRECTIVE_VALUES.join(" and ")
+    )
+}
+
+// The sentence lists the directives with ONE conjunction, which is only how a pair reads.
+const _: () = assert!(
+    crate::ops::types::ANNOTATION_DIRECTIVE_VALUES.len() == 2,
+    "the annotation-directive sentence reads the published pair of directives"
+);
+
+/// The `<Message>` the ZONAL surface sends with [`INVALID_REQUEST_CODE`] for one of its own
+/// headers whose value is outside the set that header publishes — the same refusal as
+/// [`invalid_header_value_message`], worded the terser way that surface words it: the header
+/// alone, with neither the value nor the published set in it, where the general purpose
+/// surface's wording of a refused header states the value beside the name
+/// ([`invalid_header_message`]).
+///
+/// Recorded behaviour, for `CreateSession`'s [`SESSION_MODE_HEADER`].
+pub fn invalid_zonal_header_message(header: &str) -> String {
+    format!("Invalid header: {header}")
+}
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an object write whose LEGAL
+/// HOLD status is outside the set that member publishes.
+///
+/// FIXED text, spelling the two statuses a caller may ask for in the order the model declares
+/// them (`smithy_query(query="shape",shape="ObjectLockLegalHoldStatus"` reports the enum
+/// `[ON, OFF]`; the generated value set `crate::ops::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES`
+/// carries the same two sorted, so the sentence spells them rather than joining that set and
+/// the assertion below is what keeps the two from drifting). Nothing of the request is in it:
+/// the value sent travels in the `<ArgumentValue>` of the same document.
+pub const INVALID_LEGAL_HOLD_STATUS_MESSAGE: &str = "Legal Hold must be either of 'ON' or 'OFF'";
+
+// The sentence states the published statuses, so it is only correct for that set.
+const _: () = assert!(
+    crate::ops::types::OBJECT_LOCK_LEGAL_HOLD_STATUS_VALUES.len() == 2,
+    "the legal-hold sentence spells the published pair of statuses"
+);
+
+/// The `<Message>` S3 sends with [`INVALID_ARGUMENT_CODE`] for an object write whose Object
+/// Lock MODE is outside the set that member publishes
+/// (`smithy_query(query="shape",shape="ObjectLockMode")` reports the enum
+/// `[GOVERNANCE, COMPLIANCE]`).
+///
+/// FIXED text, naming neither the value sent nor the modes a caller may ask for — the value
+/// travels in the `<ArgumentValue>` of the same document — and worded the way S3 words the
+/// other header directives of a write it does not recognise ("Unknown metadata directive.",
+/// "Unknown tagging directive."), about the retention mode under the name that API family
+/// carries internally. Recorded behaviour.
+pub const UNKNOWN_OBJECT_LOCK_MODE_MESSAGE: &str = "Unknown wormMode directive.";
+
+/// The header `CreateSession` binds the session mode it is asked for from
+/// (`smithy_query(query="operation",operation="CreateSession")` reports
+/// `SessionMode: {httpHeader: "x-amz-create-session-mode"}`), which is how its refusal names
+/// the header a caller has to change.
+pub const SESSION_MODE_HEADER: &str = "x-amz-create-session-mode";
+
 /// The code S3 answers a request whose content is not one it can carry out as given:
 /// "InvalidRequest", HTTP 400 (Amazon S3 "Error responses", list of error codes).
 ///
@@ -1637,7 +1732,18 @@ pub const INVALID_REQUEST_CODE: &str = "InvalidRequest";
 /// carry out. It belongs to the value, not to the document's shape: the document validates as
 /// a document, so what is refused is the state it asks for rather than its schema
 /// ([`MALFORMED_XML_CODE`], which is what a document that does not validate is refused with).
-pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
+pub const METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE: &str = TERSE_INVALID_REQUEST_MESSAGE;
+
+/// The TERSE `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] where the refusal states
+/// nothing but that the request, as given, is not one it can carry out.
+///
+/// FIXED text, interpolating nothing from the request, and the document carries no member of
+/// its own beside it: the whole of what such a refusal says is that the caller has to change
+/// the request. Recorded behaviour, for the two values this service answers it for — a
+/// metadata configuration naming a state it cannot be put in
+/// ([`METADATA_CONFIGURATION_INVALID_REQUEST_MESSAGE`]) and a continuation token outside the
+/// bounds the shape carrying it publishes — so neither can word it its own way.
+pub const TERSE_INVALID_REQUEST_MESSAGE: &str = "Request invalid";
 
 /// The `<Message>` S3 sends with [`INVALID_REQUEST_CODE`] for a metadata table whose
 /// encryption names the KMS algorithm and no key ARN beside it.
