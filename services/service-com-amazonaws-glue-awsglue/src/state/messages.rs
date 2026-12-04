@@ -1741,27 +1741,18 @@ pub fn source_entity_not_found(entity_name: &str) -> String {
     format!("Entity {entity_name} not found.")
 }
 
-/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name OUTSIDE
-/// the custom namespace that names none of the connector kinds the service ships
+/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name the
+/// service holds no connection type under — whichever namespace that name is in: a name in
+/// the CUSTOM namespace (one carrying the prefix a registration must name its type with,
+/// [`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) that this account holds no registration
+/// under, one nothing ever registered and one a `DeleteConnectionType` removed included, and
+/// any other name the shipped catalogue has no entry for
 /// ([`crate::state::connection_type_family`]).
 ///
-/// Recorded CONSTANT, reproduced as the service words this error class: the sentence states
-/// that the connection type asked about is not available and names NOTHING of the request,
-/// so a client sees the same wording whichever name it asked for. A name in the CUSTOM
-/// namespace is resolved in this account's registry instead and carries that registry's own
-/// absence sentence ([`CONNECTION_TYPE_DOES_NOT_EXIST`]).
-pub const CONNECTION_TYPE_NOT_AVAILABLE: &str = "The connection type is not available.";
-
-/// A read of the options of a connection TYPE (`DescribeConnectionType`) for a name in the
-/// CUSTOM namespace — one carrying the prefix a registration must name its type with
-/// ([`crate::state::CUSTOM_CONNECTION_TYPE_PREFIX`]) — that this account holds no
-/// registration under: one nothing ever registered, and one a `DeleteConnectionType`
-/// removed.
-///
-/// Recorded CONSTANT: the custom namespace is the account's own registry, so its absence is
-/// stated as the type NOT EXISTING rather than as the service not serving it, and the
-/// sentence names nothing of the request — a client sees the same wording whichever name it
-/// asked for.
+/// Recorded CONSTANT: ONE sentence for the one condition — the connection type asked about is
+/// not there — stated as the type NOT EXISTING and naming NOTHING of the request, so a client
+/// sees the same wording whichever name it asked for and however that name is spelled. Which
+/// namespace a name is in decides only WHERE it is resolved; it is not a second wording.
 pub const CONNECTION_TYPE_DOES_NOT_EXIST: &str = "The connection type does not exist.";
 
 /// `RegisterConnectionType` whose `ConnectionType` is a name it will not register a custom
@@ -1806,7 +1797,7 @@ pub fn connection_type_already_exists(connection_type: &str) -> String {
 ///
 /// RECORDED template: the one variable part is the connection type the request addressed,
 /// read off the request exactly as sent, and the sentence carries no trailing period. It is a
-/// DIFFERENT sentence from the READ's ([`CONNECTION_TYPE_NOT_AVAILABLE`]), which is the
+/// DIFFERENT sentence from the READ's ([`CONNECTION_TYPE_DOES_NOT_EXIST`]), which is the
 /// recorded wording of a different error class on that other operation, which is why the two
 /// are not one string.
 pub fn connection_type_not_found(connection_type: &str) -> String {

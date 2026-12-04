@@ -34,13 +34,10 @@ use crate::wire::{assert_echoed, call, emulator, error_code, error_message, ok, 
 /// is a REST-based connector" — `RegisterConnectionTypeRequest$ConnectionType`).
 const PREFIX: &str = "REST-";
 
-/// The wording a read of a name OUTSIDE the custom namespace that names no connector the
-/// service ships is refused with.
-const NOT_AVAILABLE: &str = "The connection type is not available.";
-
-/// The wording a read of a name IN the custom namespace (one carrying [`PREFIX`]) that this
-/// account holds no registration under is refused with: the custom namespace is the
-/// account's own registry, so its absence is stated as the type not existing.
+/// The wording a read of a name the service holds no connection type under is refused with:
+/// one sentence for the one condition, whichever namespace the name is in — a custom name
+/// (one carrying [`PREFIX`]) this account holds no registration under, and any other name the
+/// shipped catalogue has no entry for.
 const DOES_NOT_EXIST: &str = "The connection type does not exist.";
 
 /// The wording a registration under a name already registered is refused with: the fixed
@@ -610,8 +607,8 @@ async fn a_name_without_the_required_prefix_registers_nothing() {
             );
             assert_eq!(
                 error_message(&read),
-                NOT_AVAILABLE,
-                "case {case:?} ({name:?}): expected Message {NOT_AVAILABLE:?}, got {:?}",
+                DOES_NOT_EXIST,
+                "case {case:?} ({name:?}): expected Message {DOES_NOT_EXIST:?}, got {:?}",
                 error_message(&read)
             );
         }

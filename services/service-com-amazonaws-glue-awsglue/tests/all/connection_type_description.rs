@@ -39,16 +39,10 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::wire::{call, emulator, error_code, error_message, ok};
 
-/// The wording a name OUTSIDE the custom namespace that names no connector the service
-/// ships is refused with: ONE sentence, naming nothing of the request, so every such name is
-/// refused with the same words.
-const EXPECTED_REFUSAL: &str = "The connection type is not available.";
-
-/// The wording a name IN the custom namespace — one carrying the prefix a registration must
-/// name its type with (`RegisterConnectionTypeRequest$ConnectionType`: "must be prefixed with
-/// "REST-"") — that this account holds no registration under is refused with: that namespace
-/// is the account's own registry, so a type it does not hold does not exist.
-const EXPECTED_CUSTOM_REFUSAL: &str = "The connection type does not exist.";
+/// The wording a name the service holds no connection type under is refused with: ONE
+/// sentence for the one condition, naming nothing of the request, so every such name is
+/// refused with the same words whichever namespace it is in.
+const EXPECTED_REFUSAL: &str = "The connection type does not exist.";
 
 /// The keys of a response's map member, or an empty set when the member is absent — an
 /// awsJson map with nothing in it and an absent map say the same thing.
@@ -555,9 +549,9 @@ async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() 
 }
 
 /// A name that is no connection type the service serves is refused with 400
-/// `InvalidInputException` and the wording the namespace the name is in states an absence
-/// with, however it is spelled — and the refusal is NOT answered for a name the service does
-/// serve.
+/// `InvalidInputException` and the one sentence the service states that absence with, however
+/// it is spelled and whichever namespace it is in — and the refusal is NOT answered for a
+/// name the service does serve.
 ///
 /// The rows differ along the axis the refusal generalises over: an unknown name of the
 /// fixture's own shape, the lowercase and mixed-case spellings of types the service serves
@@ -569,7 +563,7 @@ async fn each_connection_type_is_described_with_the_way_it_reaches_its_source() 
 async fn a_name_that_is_no_connection_type_is_refused() {
     let router = emulator();
 
-    // (case, the name asked about, the wording its namespace states an absence with)
+    // (case, the name asked about, the wording the absence is stated with)
     let names = vec![
         (
             "unknown name".to_string(),
@@ -586,9 +580,12 @@ async fn a_name_that_is_no_connection_type_is_refused() {
         (
             "unregistered custom REST type".to_string(),
             "REST-custom-source".to_string(),
-            EXPECTED_CUSTOM_REFUSAL,
+            EXPECTED_REFUSAL,
         ),
-        ("single character".to_string(), "x".to_string(), EXPECTED_REFUSAL),
+        // A name of one character can occur inside any ordinary English sentence, so the row
+        // at the member's length floor is spelled with a character the service's own wording
+        // does not use — what the row is about is the length, not the character.
+        ("single character".to_string(), "Z".to_string(), EXPECTED_REFUSAL),
         ("at the 255 ceiling".to_string(), "T".repeat(255), EXPECTED_REFUSAL),
     ];
 
