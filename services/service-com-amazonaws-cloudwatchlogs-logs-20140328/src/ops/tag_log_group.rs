@@ -182,6 +182,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // signed for is what scopes the lookup for the resource kinds that are keyed by it.
         let region = crate::state::request_region(ctx.parts());
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so this operation
+        // holds them to the constraints the key shape declares
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]), before the reserved namespace below,
+        // which is a rule about a key the shape admits.
+        if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
+            "tags",
+            input.tags.keys().map(String::as_str),
+        ) {
+            return Err(TagLogGroupErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The key-value pairs to use for the tags" are the caller's own, and the reserved
         // namespace is not: a request naming a key in it is "a parameter specified
         // incorrectly" and assigns nothing. `TagKey`'s `@pattern` admits `:`, so the

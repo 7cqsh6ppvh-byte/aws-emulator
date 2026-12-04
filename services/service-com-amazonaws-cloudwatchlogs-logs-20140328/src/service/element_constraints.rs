@@ -324,26 +324,18 @@ fn declaring_member(path: &str) -> &str {
     path.rsplit_once('.').map_or(path, |(_outer, member)| member)
 }
 
-/// The constraints the KEYS of a map member are held to, as `(the member, the `@length`
-/// minimum, the maximum)` — one entry per map member of this model whose key shape declares
-/// any.
-///
-/// Carried here rather than read off the schema because codegen captures a map member's VALUE
-/// constraints only: the validating walk reads a KEY as the path segment of the entry it
-/// descended into and judges it by nothing
-/// (`aws_smithy_schema_server::constraints`), so a key outside its shape's bounds reaches the
-/// handler, which is where [`outside_map_key_constraints`] is applied. Source: the model —
-/// `Dimensions`, the map a metric transformation's `dimensions` targets, keys it with
-/// `DimensionsKey` (`@length` 0..255).
-const MAP_KEY_CONSTRAINTS: &[(&str, i64, i64)] = &[("dimensions", 0, 255)];
-
 /// The whole refusal message for the `keys` a request carried at the map member `path`, when
 /// one of them is outside the constraints that map's keys are held to — and `None` when every
 /// key is inside them, and for a map member whose keys this model constrains in no way.
 ///
-/// The key counterpart of [`map_value_set_requirement_at`], stated the same way a clause about
-/// a map's VALUES is: ONCE at the map member, carrying every requirement the KEY shape
-/// declares rather than the one a key happened to miss, inside
+/// WHICH constraints those are, and which keys they admit, is [`super::map_key_constraints`]'s:
+/// a map's KEY is the one constrained leaf the validating walk judges by nothing (it reads a key
+/// as the path segment of the entry it descended into), so the operation carrying the map asks
+/// that table and this words what it answers.
+///
+/// The wording is the key counterpart of [`map_value_set_requirement_at`], stated the same way
+/// a clause about a map's VALUES is: ONCE at the map member, carrying every requirement the KEY
+/// shape declares rather than the one a key happened to miss, inside
 /// `Map keys must satisfy constraint: [ … ]`. The requirement sentences and the envelope are
 /// the ones every other refusal of this service carries, so a key a handler refuses reads like
 /// a value the walk refused.
@@ -351,21 +343,23 @@ pub(crate) fn outside_map_key_constraints<'k>(
     path: &str,
     keys: impl IntoIterator<Item = &'k str>,
 ) -> Option<String> {
-    let member = declaring_member(path);
-    let &(_bounded, min_length, max_length) = MAP_KEY_CONSTRAINTS
-        .iter()
-        .find(|(bounded, _min, _max)| *bounded == member)?;
-    let outside = keys.into_iter().any(|key| {
-        let characters = i64::try_from(key.chars().count()).unwrap_or(i64::MAX);
-        characters > max_length || characters < min_length
-    });
-    if !outside {
+    let constraints = super::map_key_constraints::constraints_of(declaring_member(path))?;
+    if keys
+        .into_iter()
+        .all(|key| super::map_key_constraints::admits(constraints, key))
+    {
         return None;
     }
     let requirements = [
-        ViolationKind::MaxLength(max_length),
-        ViolationKind::MinLength(min_length),
+        Some(ViolationKind::MaxLength(constraints.max_length)),
+        Some(ViolationKind::MinLength(constraints.min_length)),
+        constraints
+            .pattern
+            .map(|pattern| ViolationKind::Pattern(pattern.to_string())),
     ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<ViolationKind>>()
     .iter()
     .map(super::requirement)
     .collect::<Option<Vec<String>>>()?;
@@ -616,12 +610,57 @@ mod tests {
                 "case {case:?}: expected {refused:?}, got {stated:?}"
             );
         }
-        // A map member this model bounds no key of keeps the clause the walk would report.
+        // A map member this model bounds no key of states nothing at all.
         let long = "k".repeat(300);
-        let stated = outside_map_key_constraints("tags", [long.as_str()]);
+        let stated = outside_map_key_constraints("deliverySourceConfiguration", [long.as_str()]);
         assert_eq!(
             stated, None,
             "case \"a map with no bounded keys\": expected nothing stated, got {stated:?}"
         );
+    }
+
+    /// The same rule over a key shape that declares an EXPRESSION as well as its bounds: the
+    /// clause states all three requirements, and the member is reached by the name it is
+    /// DECLARED under wherever the map is carried — on an input, and nested inside a structure
+    /// the request carried.
+    ///
+    /// Source: the model's `Tags` map, whose keys target `TagKey` (`@length` 1..128,
+    /// `@pattern ^([\p{L}\p{Z}\p{N}_.:/=+\-@]+)$`).
+    #[test]
+    fn a_tag_key_outside_its_shape_is_stated_with_that_shape_s_whole_set() {
+        let at_bound = "k".repeat(128);
+        let past_bound = "k".repeat(129);
+        // (case, the keys the request carried, whether the set is stated)
+        let rows: [(&str, Vec<&str>, bool); 7] = [
+            ("an ASCII key", vec!["owner"], false),
+            (
+                "keys carrying a separator, digits, punctuation and a non-ASCII letter",
+                vec!["team name", "caf\u{e9}.9_:/=+-@"],
+                false,
+            ),
+            ("a key at the maximum", vec![at_bound.as_str()], false),
+            ("a key one past the maximum", vec![past_bound.as_str()], true),
+            ("the empty key, which the minimum refuses", vec![""], true),
+            ("a key carrying a bang", vec!["owner", "team!"], true),
+            ("a key carrying a tab", vec!["team\there"], true),
+        ];
+        for path in ["tags", "destinationConfiguration.lookupTableConfiguration.tags"] {
+            let expected = format!(
+                "1 validation error detected: Value at '{path}' failed to satisfy constraint: \
+                 Map keys must satisfy constraint: [Member must have length less than or equal \
+                 to 128, Member must have length greater than or equal to 1, Member must \
+                 satisfy regular expression pattern: \
+                 ^([\\p{{L}}\\p{{Z}}\\p{{N}}_.:/=+\\-@]+)$]"
+            );
+            for (case, keys, outside) in &rows {
+                let stated = outside_map_key_constraints(path, keys.iter().copied());
+                let refused = outside.then_some(expected.as_str());
+                assert_eq!(
+                    stated.as_deref(),
+                    refused,
+                    "case {case:?} at {path}: expected {refused:?}, got {stated:?}"
+                );
+            }
+        }
     }
 }

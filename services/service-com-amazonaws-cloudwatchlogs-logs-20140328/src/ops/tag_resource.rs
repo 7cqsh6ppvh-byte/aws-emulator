@@ -198,6 +198,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(crate::state::UNTAGGABLE_RESOURCE_ARN));
         };
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so this operation
+        // holds them to the constraints the key shape declares
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]), before the reserved namespace below,
+        // which is a rule about a key the shape admits.
+        if let Some(message) = crate::service::element_constraints::outside_map_key_constraints(
+            "tags",
+            input.tags.keys().map(String::as_str),
+        ) {
+            return Err(invalid(&message));
+        }
+
         // "The list of key-value pairs to associate with the resource" are the caller's own,
         // and the reserved namespace is not: a request naming a key in it is a parameter
         // specified incorrectly and assigns nothing. `TagKey`'s `@pattern` admits `:`, so the

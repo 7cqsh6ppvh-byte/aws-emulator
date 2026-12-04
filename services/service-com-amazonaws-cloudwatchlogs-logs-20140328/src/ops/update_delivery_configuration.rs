@@ -273,6 +273,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // "This string allows re-configuring the S3 object prefix": the suffix path is held to
+        // the bound the service PUBLISHES for one, whose lower end is an EMPTY path
+        // ([`crate::state::delivery_suffix_path_refusal`]) — the same bound the create holds a
+        // layout to, so the delivery keeps the configuration it had for a path either would
+        // refuse.
+        if let Some(message) =
+            crate::state::delivery_suffix_path_refusal(input.s3_delivery_configuration.as_ref())
+        {
+            return Err(
+                UpdateDeliveryConfigurationErrorModeled::ValidationException(
+                    ValidationException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
         let Some(delivery) = store.delivery_mut(&region, &input.id) else {
             return Err(not_found());
         };

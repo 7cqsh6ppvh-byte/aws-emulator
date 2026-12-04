@@ -11,7 +11,15 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#ListAnomaliesRequest")]
+// `limit` carries `skip_validation` because the live service does not hold this listing's page
+// size to the MAXIMUM the model snapshot declares: a request asking for more anomalies than
+// that maximum is served a page of at most the maximum rather than refused.
+// `crate::state::page_size_outside_published_range` applies the published range inside the
+// handler; every other member of this shape is still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#ListAnomaliesRequest",
+    skip_validation = ["limit"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct ListAnomaliesInput {
     pub anomaly_detector_arn: Option<String>,

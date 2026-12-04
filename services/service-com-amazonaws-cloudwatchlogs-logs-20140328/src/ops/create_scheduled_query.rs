@@ -237,6 +237,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge, so the
+        // operation holds them to the key shape's own constraints
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]) — both tag maps this create carries: the
+        // scheduled query's own, and the lookup table its destination configuration would
+        // create.
+        let tag_maps = [
+            ("tags", input.tags.as_ref()),
+            (
+                "destinationConfiguration.lookupTableConfiguration.tags",
+                input
+                    .destination_configuration
+                    .as_ref()
+                    .and_then(|configuration| configuration.lookup_table_configuration.as_ref())
+                    .and_then(|table| table.tags.as_ref()),
+            ),
+        ];
+        for (member, tags) in tag_maps {
+            if let Some(message) = tags.and_then(|tags| {
+                crate::service::element_constraints::outside_map_key_constraints(
+                    member,
+                    tags.keys().map(String::as_str),
+                )
+            }) {
+                return Err(
+                    CreateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                        message: Some(message),
+                    })
+                    .into(),
+                );
+            }
+        }
+
+        // "The start time for the scheduled query in Unix epoch format. The query will not
+        // execute before this time": a start time already well behind this call names a window
+        // the schedule can never open in, so the service will not take one earlier than the
+        // span it states ([`crate::state::schedule_start_time_refusal`]) and nothing is
+        // stored — the same bound the update holds a schedule window to.
+        if let Some(message) = crate::state::schedule_start_time_refusal(
+            input.schedule_start_time,
+            crate::state::now_ms(),
+        ) {
+            return Err(
+                CreateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // "The name must be unique within your account and region": a create under a name the
         // account already holds a scheduled query under is refused as the conflict this
         // operation models ("This operation attempted to create a resource that already

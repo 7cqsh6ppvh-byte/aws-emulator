@@ -268,8 +268,11 @@ fn rows() -> Vec<Row> {
             )
         },
         Row {
-            schedule_start_time: Some(1_767_225_600_000),
-            schedule_end_time: Some(1_798_761_600_000),
+            // A window whose start the service takes: "ScheduleStartTime cannot be earlier
+            // than 5 minutes ago", so the start is the instant of the call and the end a day
+            // past it.
+            schedule_start_time: Some(now_ms()),
+            schedule_end_time: Some(now_ms() + 24 * 60 * 60 * 1_000),
             ..Row::bare(
                 "a schedule window",
                 "orders-schedule-window",
@@ -335,8 +338,8 @@ fn rows() -> Vec<Row> {
             start_time_offset: Some(86_400),
             end_time_offset: Some(60),
             destination: Some(Destination::Both),
-            schedule_start_time: Some(1_767_225_600_000),
-            schedule_end_time: Some(1_798_761_600_000),
+            schedule_start_time: Some(now_ms()),
+            schedule_end_time: Some(now_ms() + 24 * 60 * 60 * 1_000),
             state: Some(DISABLED),
             tags: Some(&[("team", "platform")]),
             ..Row::bare(

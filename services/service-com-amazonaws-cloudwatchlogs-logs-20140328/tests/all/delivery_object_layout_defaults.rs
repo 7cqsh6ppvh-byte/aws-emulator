@@ -338,11 +338,14 @@ async fn a_stated_suffix_path_displaces_the_published_default() {
     let published_layout = published_object_layout(&logs, &sender).await;
 
     // (case, the suffix path the create states): a path written in the variables the sender
-    // publishes, one written in none of them, and the longest one the member admits
-    // (`S3DeliveryConfiguration$suffixPath` is `@length(min: 1, max: 256)`).
-    let stated: [(&str, String); 3] = [
+    // publishes, one written in none of them, the EMPTY path — which is the lower end of the
+    // bound the service publishes for the member, the layout that writes delivered objects at
+    // the destination's root — and the longest one the member admits
+    // (`S3DeliveryConfiguration$suffixPath` is published `@length(min: 0, max: 256)`).
+    let stated: [(&str, String); 4] = [
         ("a path in the sender's own variables", "{accountid}/{region}/{yyyy}/".to_string()),
         ("a path with no variable at all", "flat-prefix/".to_string()),
+        ("the destination's root, stated as the empty path", String::new()),
         ("the longest path the member admits", "p".repeat(256)),
     ];
 
@@ -382,6 +385,58 @@ async fn a_stated_suffix_path_displaces_the_published_default() {
             "case {case}: {GET} reports the delivery the create reported"
         );
     }
+}
+
+/// The other end of that published bound: a suffix path PAST the maximum is refused on the
+/// member it arrived at, and no delivery is created.
+#[tokio::test]
+async fn a_suffix_path_past_the_published_maximum_is_refused() {
+    let logs = Logs::new();
+    let sender = senders()
+        .into_iter()
+        .next()
+        .expect("the table names at least one sender");
+    provision_source(&logs, &sender).await;
+    let destination_arn = provision_destination(&logs, "past-the-maximum", &DESTINATIONS[0]).await;
+
+    // (case, the suffix path the create states): one character past the maximum, and far past
+    // it.
+    for (case, suffix_path) in [
+        ("one character past the maximum", "p".repeat(257)),
+        ("ten times the maximum", "p".repeat(2_560)),
+    ] {
+        let (code, message) = logs
+            .refusal(
+                CREATE,
+                &json!({
+                    "deliverySourceName": sender.source,
+                    "deliveryDestinationArn": destination_arn,
+                    "s3DeliveryConfiguration": {"suffixPath": suffix_path},
+                }),
+            )
+            .await;
+        assert_eq!(
+            code, "ValidationException",
+            "case {case}: expected ValidationException, got {code} / {message}"
+        );
+        assert_eq!(
+            message,
+            "1 validation error detected: Value at 's3DeliveryConfiguration.suffixPath' failed \
+             to satisfy constraint: Member must have length less than or equal to 256",
+            "case {case}: the refusal names the position and the constraint, got {message:?}"
+        );
+    }
+
+    // Nothing was created: the account holds no delivery pairing that source and destination.
+    let page = logs.ok("DescribeDeliveries", &json!({})).await;
+    let deliveries = page["deliveries"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        deliveries.is_empty(),
+        "case a refused create: expected no delivery stored, got {deliveries:?}"
+    );
 }
 
 

@@ -252,6 +252,30 @@ impl AnomalyDetectorRecord {
             .collect()
     }
 
+    /// Materialise the suppression expiries the clock owes this detector: a `LIMITED`
+    /// suppression whose period has run out is no longer in force
+    /// ([`AnomalyDetectorRecord::suppression_in_force`] reads it that way), so the record it
+    /// left is dropped here instead of being kept for ever. Answers how many suppressions are
+    /// still in force afterwards.
+    ///
+    /// Owed at the instant the period ended, whatever happened to look: a reader derives the
+    /// same answer from the stored instants, so dropping the record changes nothing a later
+    /// caller sees — it only keeps the store's size the number of suppressions actually in
+    /// force ([`MAX_SUPPRESSIONS_PER_DETECTOR`]).
+    pub fn materialize_due_suppression_expiries(&mut self, now_ms: i64) -> usize {
+        self.suppressions.retain(|_, suppression| {
+            suppression
+                .suppressed_until_ms
+                .is_none_or(|until| now_ms < until)
+        });
+        self.suppressions.len()
+    }
+
+    /// Whether this detector already holds a suppression for the finding `id` names.
+    pub fn holds_suppression(&self, id: &str) -> bool {
+        self.suppressions.contains_key(id)
+    }
+
     /// Suppress the finding `id` names, or end its suppression.
     ///
     /// "If you have previously used this operation to suppress detection of a pattern or

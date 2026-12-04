@@ -291,6 +291,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so this create
+        // holds them to the constraints the key shape declares
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]).
+        if let Some(message) = input.tags.as_ref().and_then(|tags| {
+            crate::service::element_constraints::outside_map_key_constraints(
+                "tags",
+                tags.keys().map(String::as_str),
+            )
+        }) {
+            return Err(CreateDeliveryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "The ARN of the delivery destination to use for this delivery": a value that is
         // not an ARN at all names no destination, which is a request-shape problem rather
         // than a missing resource.
@@ -365,6 +383,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let object_layout = store
             .delivery_source(&region, &input.delivery_source_name)
             .and_then(crate::state::delivery_object_layout);
+
+        // "This string allows re-configuring the S3 object prefix": the suffix path is held to
+        // the bound the service PUBLISHES for one, whose lower end is an EMPTY path — the
+        // layout that writes objects at the destination's root
+        // ([`crate::state::delivery_suffix_path_refusal`]) — the same bound the configuration
+        // update holds a layout to, so a path the create refuses cannot be stored by the
+        // update.
+        if let Some(message) =
+            crate::state::delivery_suffix_path_refusal(input.s3_delivery_configuration.as_ref())
+        {
+            return Err(CreateDeliveryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
 
         // "The list of record fields to be delivered to the destination, IN ORDER": one field
         // per position in the record, so a selection naming one field twice asks for a record

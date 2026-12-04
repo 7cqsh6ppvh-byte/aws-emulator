@@ -158,6 +158,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         })?;
 
+        // "The ARN or name of the scheduled query to delete": the identifier is held to the
+        // bound the service publishes for one — the NAME's bound, whichever form carries it
+        // ([`crate::state::scheduled_query_identifier_refusal`]) — before anything is removed,
+        // exactly where the boundary walk would have refused it.
+        if let Some(message) =
+            crate::state::scheduled_query_identifier_refusal(&input.identifier)
+        {
+            return Err(DeleteScheduledQueryErrorModeled::ValidationException(
+                ValidationException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "Deletes a scheduled query and stops all future executions. This operation also
         // removes any configured actions and associated resources." The query's whole
         // configuration — its query string, its schedule, its destinations and its tags — lives

@@ -219,6 +219,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // signed for, so it is read off the request's credential scope.
         let region = crate::state::request_region(ctx.parts());
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so this put holds
+        // them to the constraints the key shape declares
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]).
+        if let Some(message) = input.tags.as_ref().and_then(|tags| {
+            crate::service::element_constraints::outside_map_key_constraints(
+                "tags",
+                tags.keys().map(String::as_str),
+            )
+        }) {
+            return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+
         // "The ARN of the Amazon Web Services resource that is generating and sending logs":
         // the source's `service` member is read off it, so a value that is not an ARN at all
         // names no resource and is refused here.

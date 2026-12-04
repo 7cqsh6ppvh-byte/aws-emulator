@@ -65,9 +65,14 @@ const GROUP: &str = "list-anomalies/watched";
 const DEFAULT_LIMIT: usize = 50;
 
 /// The published bounds of `ListAnomaliesLimit`. Source:
-/// `smithy_query(query="shape",shape="ListAnomaliesLimit")` — `@range(min 1, max 50)`.
+/// `smithy_query(query="shape",shape="ListAnomaliesLimit")` — `@range(min 1, max 50)`. The
+/// MINIMUM is a bound a request is refused for; the maximum is the largest page the listing
+/// serves, which a request asking for more is answered with.
 const SMALLEST_PAGE: i64 = 1;
 const LARGEST_PAGE: i64 = 50;
+
+/// [`LARGEST_PAGE`] as a page length, for the cases that count what came back.
+const LARGEST_PAGE_SIZE: usize = 50;
 
 /// An `anomalyId` of the length the model fixes it at (`@length(36..36)`), ordered by
 /// `index`: the enumeration's order is the `anomalyId` order, so a zero-padded index makes
@@ -432,23 +437,46 @@ async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
         );
     }
 
-    // The published bounds of `limit` are the page sizes above; one past either of them is
-    // refused for the constraint it failed, and nothing is listed.
+    // The published range of `limit` holds its MINIMUM only: a page size past the largest
+    // page the listing serves is served a page of at most that largest page, over MORE
+    // findings than that page holds, and the rest is behind the token.
     let logs = Logs::new();
-    // (case, the limit the request names, the constraint clause the refusal states)
-    let out_of_range: [(&str, i64, String); 2] = [
-        (
-            "one below the smallest page",
-            SMALLEST_PAGE - 1,
-            format!("Member must have value greater than or equal to {SMALLEST_PAGE}"),
-        ),
-        (
-            "one past the largest page",
-            LARGEST_PAGE + 1,
-            format!("Member must have value less than or equal to {LARGEST_PAGE}"),
-        ),
+    watched_group(&logs).await;
+    let arn = detector(&logs, "over-asking detector").await;
+    let reported = LARGEST_PAGE_SIZE + 1;
+    for index in 0..reported {
+        report_anomaly(&logs, &arn, &anomaly_id(index), &pattern_id(index));
+    }
+    for limit in [LARGEST_PAGE + 1, LARGEST_PAGE * 20] {
+        let case = format!("a page size of {limit}, past the largest page");
+        let (listed, token) = page(
+            &logs,
+            &json!({"anomalyDetectorArn": arn, "limit": limit}),
+        )
+        .await;
+        assert_eq!(
+            listed.len(),
+            LARGEST_PAGE_SIZE,
+            "case {case}: expected the largest page of {LARGEST_PAGE_SIZE}, got {} ({listed:?})",
+            listed.len()
+        );
+        assert!(
+            token.is_some(),
+            "case {case}: a token comes back while anomalies remain past the page, got {token:?}"
+        );
+    }
+}
+
+/// The published bound of `limit` at its minimum, kept beside the paging cases above.
+#[tokio::test]
+async fn a_page_size_below_the_minimum_is_refused_on_the_member() {
+    let logs = Logs::new();
+    // (case, the limit the request names)
+    let below: [(&str, i64); 2] = [
+        ("no items at all", 0),
+        ("a negative page", -1),
     ];
-    for (case, limit, clause) in out_of_range {
+    for (case, limit) in below {
         let (code, message) = logs.refusal(LIST, &json!({"limit": limit})).await;
         assert_eq!(
             code, INVALID_PARAMETER,
@@ -458,7 +486,7 @@ async fn a_page_carries_at_most_the_limit_and_defaults_to_fifty() {
             message,
             format!(
                 "1 validation error detected: Value at 'limit' failed to satisfy constraint: \
-                 {clause}"
+                 Member must have value greater than or equal to {SMALLEST_PAGE}"
             ),
             "case {case}: the refusal names the position and the constraint, got {message:?}"
         );

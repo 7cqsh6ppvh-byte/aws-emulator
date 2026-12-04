@@ -67,6 +67,52 @@ pub fn execution_role_arn_refusal(role_arn: &str) -> Option<String> {
     })
 }
 
+/// The member the four operations addressed by a scheduled-query identifier STATE a clause
+/// about that identifier at: the name this surface holds a scheduled query's identifier under
+/// (`crate::service`'s stated-member rule), so a refusal the handler words and one the
+/// boundary walk words name the same position.
+pub const SCHEDULED_QUERY_IDENTIFIER_MEMBER: &str = "scheduledQueryName";
+
+/// The `@length` the model declares on `ScheduledQueryName` and `ScheduledQueryIdentifier`
+/// (`smithy_query(query="shape",shape="ScheduledQueryIdentifier")`, 1..300): the characters a
+/// scheduled query's NAME may be long — "Length must be between 1 and 300 characters"
+/// (`CreateScheduledQuery$name`).
+pub const MIN_SCHEDULED_QUERY_NAME_CHARS: i64 = 1;
+/// See [`MIN_SCHEDULED_QUERY_NAME_CHARS`].
+pub const MAX_SCHEDULED_QUERY_NAME_CHARS: i64 = 300;
+
+/// The refusal message for an `identifier` outside the bound the service publishes for one, or
+/// `None` for an identifier it admits.
+///
+/// A `ScheduledQueryIdentifier` is "The ARN or name of the scheduled query", and the bound it
+/// carries is the NAME's: a query whose name sits at the maximum has an ARN longer than the
+/// maximum ([`super::scheduled_query_arn`] prefixes the name with the partition, Region and
+/// account), and the service resolves that ARN. So the bound is applied to the NAME the
+/// identifier names — the value itself in the name form, and the resource segment in the ARN
+/// form ([`super::scheduled_query_name_from_identifier`]) — which is why the member carries
+/// `skip_validation` and this check stands in for the boundary walk's.
+///
+/// Shared by every operation addressed by one, so an identifier one of them resolves is one
+/// they all resolve, and worded through the one clause-and-envelope form a refusal the walk
+/// raised carries.
+pub fn scheduled_query_identifier_refusal(identifier: &str) -> Option<String> {
+    let name = super::scheduled_query_name_from_identifier(identifier);
+    let characters = i64::try_from(name.chars().count()).unwrap_or(i64::MAX);
+    let requirement = if characters < MIN_SCHEDULED_QUERY_NAME_CHARS {
+        format!(
+            "Member must have length greater than or equal to {MIN_SCHEDULED_QUERY_NAME_CHARS}"
+        )
+    } else if characters > MAX_SCHEDULED_QUERY_NAME_CHARS {
+        format!("Member must have length less than or equal to {MAX_SCHEDULED_QUERY_NAME_CHARS}")
+    } else {
+        return None;
+    };
+    Some(super::validation_message(
+        SCHEDULED_QUERY_IDENTIFIER_MEMBER,
+        &requirement,
+    ))
+}
+
 /// The number of whitespace-separated fields a `cron(...)` schedule carries — "minutes hours
 /// day_of_month month day_of_week year" — which is the format the refusal below states and the
 /// one definition the check itself reads, so the two cannot drift apart.
@@ -92,7 +138,50 @@ const INVALID_SCHEDULE_EXPRESSION_CLAUSE: &str = "Invalid cron expression format
 /// service's violation envelope over [`INVALID_SCHEDULE_EXPRESSION_CLAUSE`], whose count is the
 /// number of violations the request carries — ONE, the schedule this check judges.
 fn invalid_schedule_expression_message() -> String {
-    format!("1 validation errors detected: {INVALID_SCHEDULE_EXPRESSION_CLAUSE}")
+    schedule_violation_message(INVALID_SCHEDULE_EXPRESSION_CLAUSE)
+}
+
+/// The envelope the scheduled-query surface states a violation of its SCHEDULE in: one
+/// violation, and the clause that states it. The one place that envelope is spelled, so the
+/// two rules about a schedule — the expression and the start time — read alike.
+fn schedule_violation_message(clause: &str) -> String {
+    format!("1 validation errors detected: {clause}")
+}
+
+/// How far in the PAST a write may set a scheduled query's `scheduleStartTime`: five minutes.
+///
+/// `scheduleStartTime` is "The start time for the scheduled query in Unix epoch format. The
+/// query will not execute before this time", so it names when the query BEGINS running, and the
+/// service will not take one that is already well behind the call — it would name a window the
+/// schedule can never open in. The span is the service's own, stated in the refusal it answers
+/// such a write with ([`early_schedule_start_time_clause`]), so the sentence and the span it
+/// states cannot disagree.
+pub const SCHEDULE_START_TIME_GRACE_MS: i64 = 5 * MILLIS_PER_MINUTE;
+
+/// The milliseconds one minute holds, which is what states the grace above in minutes, built
+/// from the one statement of the second-to-millisecond relation this crate keeps.
+const MILLIS_PER_MINUTE: i64 = 60 * super::MILLIS_PER_SECOND;
+
+/// The clause a `scheduleStartTime` further in the past than [`SCHEDULE_START_TIME_GRACE_MS`]
+/// is refused with: the member and the span, and nothing of the instant submitted.
+fn early_schedule_start_time_clause() -> String {
+    format!(
+        "ScheduleStartTime cannot be earlier than {} minutes ago",
+        SCHEDULE_START_TIME_GRACE_MS / MILLIS_PER_MINUTE
+    )
+}
+
+/// The refusal message for a `scheduleStartTime` earlier than the service takes, or `None` for
+/// one it takes — including the write that states none at all, which names no start time to
+/// judge.
+///
+/// `stated` is the instant the member carries, read in the magnitude it states it in
+/// ([`super::scheduled_query_epoch`]), and `now_ms` the instant of the call. Shared by the two
+/// writes of a scheduled query, so a window the create refuses cannot be written by the update.
+pub fn schedule_start_time_refusal(stated: Option<i64>, now_ms: i64) -> Option<String> {
+    let start_ms = super::scheduled_query_epoch::instant_ms(stated?);
+    let earliest_ms = now_ms.saturating_sub(SCHEDULE_START_TIME_GRACE_MS);
+    (start_ms < earliest_ms).then(|| schedule_violation_message(&early_schedule_start_time_clause()))
 }
 
 /// The refusal message for a `scheduleExpression` that is not a schedule at all, or `None` for

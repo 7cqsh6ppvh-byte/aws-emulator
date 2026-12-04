@@ -68,6 +68,94 @@ pub const DEFAULT_EVENTS_LIMIT: i32 = 10_000;
 /// default is up to 50 aggregated summaries").
 pub const DEFAULT_LIST_LIMIT: i32 = 50;
 
+/// The `@range` MINIMUM the model declares on the page size of the two listings whose
+/// published range is not the snapshot's (`ListAnomaliesLimit` and `ListLogGroupsRequestLimit`,
+/// each `range 1..50`): one item per page.
+pub const MIN_PUBLISHED_PAGE_SIZE: i32 = 1;
+
+/// Why the page size `limit` a listing asked for is outside the range the service PUBLISHES
+/// for it, or `None` for a page size it serves.
+///
+/// The live validator does not hold these two page sizes to the MAXIMUM the snapshot declares:
+/// a request asking for MORE items than the maximum is SERVED — with a page of at most that
+/// maximum ([`published_page_size`]) — rather than refused, which is what the recorded
+/// listings of each show, while a page size below the minimum is refused as the parameter it
+/// is. So each member carries `skip_validation` and this stands in for the boundary walk's
+/// check, which would refuse the larger value; every other page size of this service keeps the
+/// model's whole range, as its own recorded refusals state.
+///
+/// Worded through the one clause-and-envelope form a refusal the walk raised carries, so one
+/// page size reads alike whichever of the two refused the request.
+pub fn page_size_outside_published_range(member: &str, limit: Option<i32>) -> Option<String> {
+    (limit? < MIN_PUBLISHED_PAGE_SIZE).then(|| {
+        crate::service::one_violation_message(
+            member,
+            &format!(
+                "Member must have value greater than or equal to {MIN_PUBLISHED_PAGE_SIZE}"
+            ),
+        )
+    })
+}
+
+/// How many items one page of those listings carries: the number the request asked for, held
+/// to `maximum` — the largest page that listing serves, which is the `@range` maximum the
+/// model declares for its page size — and `maximum` for a request that asked for none, each
+/// listing's own documented default.
+pub fn published_page_size(limit: Option<i32>, maximum: i32) -> usize {
+    let asked = limit
+        .unwrap_or(maximum)
+        .clamp(MIN_PUBLISHED_PAGE_SIZE, maximum);
+    usize::try_from(asked).unwrap_or(0)
+}
+
+/// The `@length` MINIMUM the model declares on `DataSourceFilters`
+/// (`smithy_query(query="shape",shape="DataSourceFilters")`, 1..5): the data-source filters a
+/// listing that states the member has to name.
+pub const MIN_DATA_SOURCE_FILTERS: usize = 1;
+
+/// Why the data-source filter list a listing stated is outside the range the service PUBLISHES
+/// for it, or `None` for a list it serves — including the listing that states none at all,
+/// which names no filter to judge.
+///
+/// The live validator holds this filter to its MINIMUM and not to the maximum the snapshot
+/// declares: a listing naming MORE filters than that maximum is served, selecting on the
+/// filters it named, while one naming the member with NO filter in it states a filter that
+/// selects nothing and is refused as the parameter it is. So the member carries
+/// `skip_validation` and this stands in for the boundary walk's check. The list is still held
+/// to the ceiling THIS EMULATOR puts on the work one listing does
+/// ([`MAX_EVALUATED_DATA_SOURCE_FILTERS`]), far above the published maximum.
+///
+/// Shared by the two listings that take the filter, so a list one of them serves is one they
+/// both serve, and worded through the one clause-and-envelope form a refusal the walk raised
+/// carries.
+pub fn data_source_filters_outside_published_range(
+    member: &str,
+    filters: Option<usize>,
+) -> Option<String> {
+    let count = filters?;
+    let requirement = if count < MIN_DATA_SOURCE_FILTERS {
+        format!("Member must have length greater than or equal to {MIN_DATA_SOURCE_FILTERS}")
+    } else if count > MAX_EVALUATED_DATA_SOURCE_FILTERS {
+        format!("Member must have length less than or equal to {MAX_EVALUATED_DATA_SOURCE_FILTERS}")
+    } else {
+        return None;
+    };
+    Some(crate::service::one_violation_message(member, &requirement))
+}
+
+/// The ceiling this emulator holds a data-source filter list to, so the work ONE listing does
+/// stays bounded by something other than the request: every filter in the list is matched
+/// against every data source of every log group the scan reaches
+/// ([`log_group_matches_data_source_filters`]), so the filter count multiplies that scan.
+///
+/// It is deliberately far above the `@length` maximum the model declares
+/// ([`MIN_DATA_SOURCE_FILTERS`]'s shape is 1..5, and the live service serves past that
+/// maximum), and it is this emulator's own ceiling rather than a bound the service publishes —
+/// the same shape of ceiling this crate holds its other unexpiring per-account stores to
+/// ([`MAX_SCHEDULED_QUERIES`]). A list past it is refused with the clause a list length is
+/// refused with.
+pub const MAX_EVALUATED_DATA_SOURCE_FILTERS: usize = 50;
+
 /// How long after a log group is created the AGGREGATE summaries of
 /// `ListAggregateLogGroupSummaries` count it.
 ///
@@ -99,6 +187,29 @@ pub const AGGREGATE_SUMMARY_VISIBILITY_DELAY_MS: i64 = 3_000;
 /// service would have answered then. The instant each pass falls due is stored on the group and
 /// never slept on ([`crate::state::LogGroupRecord::materialize_due_metering`]).
 pub const LOG_GROUP_METERING_INTERVAL_MS: i64 = 60 * 60 * 1_000;
+
+/// How many suppressions one anomaly detector holds at once.
+///
+/// `UpdateAnomaly` places a suppression under the `anomalyId` or `patternId` the request names,
+/// and a `patternId` names a pattern rather than a finding the detector has already reported —
+/// so nothing but this ceiling bounds how many a caller may place. Nothing EXPIRES an
+/// `INFINITE` one either, so the store is held to this count: a suppression the clock has run
+/// out of is dropped when the next write materialises it
+/// ([`crate::state::AnomalyDetectorRecord::materialize_due_suppression_expiries`]), and a write
+/// that would place one past the ceiling is refused instead of growing the store on request.
+///
+/// The number is this emulator's own choice (the service publishes no quota for it), far above
+/// the findings a detector reports here, and it is counted on the suppressions IN FORCE.
+pub const MAX_SUPPRESSIONS_PER_DETECTOR: usize = 1_000;
+
+/// The refusal a write that would place a suppression past [`MAX_SUPPRESSIONS_PER_DETECTOR`] is
+/// answered with: the ceiling the detector holds, and nothing of the request — the same form
+/// this service states its other per-resource quotas in ([`too_many_tags_message`]).
+pub fn too_many_suppressions_message() -> String {
+    format!(
+        "an anomaly detector can hold no more than {MAX_SUPPRESSIONS_PER_DETECTOR} suppressions"
+    )
+}
 
 /// The shortest `logGroupNamePattern` the model admits: `LogGroupNameRegexPattern`
 /// carries `@length(min: 3, max: 129)`.

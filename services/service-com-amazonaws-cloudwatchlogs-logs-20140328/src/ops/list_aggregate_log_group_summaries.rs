@@ -151,6 +151,12 @@ impl From<ListAggregateLogGroupSummariesErrorModeled> for ListAggregateLogGroupS
 /// another paginated operation is refused rather than misread.
 const CURSOR_KIND: &str = "ListAggregateLogGroupSummaries";
 
+/// The position a clause about the page size is stated at: the member's own spelling.
+const LIMIT_MEMBER: &str = "limit";
+
+/// The position a clause about the data-source filter is stated at: the member's own spelling.
+const DATA_SOURCES_MEMBER: &str = "dataSources";
+
 /// The `groupBy` value that groups by data source name and type, from
 /// `ListAggregateLogGroupSummariesGroupBy`.
 const GROUP_BY_NAME_AND_TYPE: &str = "DATA_SOURCE_NAME_AND_TYPE";
@@ -378,6 +384,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::check_log_group_name_pattern(pattern).map_err(invalid)?;
         }
 
+        // `limit` carries `skip_validation` (see
+        // `types::list_aggregate_log_group_summaries_types`): the live service holds this page
+        // size to the published range rather than to the snapshot's
+        // ([`crate::state::page_size_outside_published_range`]), so a page size below the
+        // minimum is refused here — where the boundary walk would have refused it — and one
+        // past the maximum is served a page of at most that maximum.
+        if let Some(message) =
+            crate::state::page_size_outside_published_range(LIMIT_MEMBER, input.limit)
+        {
+            return Err(invalid(message));
+        }
+
+        // `dataSources` carries `skip_validation` for the same reason (see
+        // `types::list_aggregate_log_group_summaries_types`): the live service holds the filter
+        // list to its MINIMUM and not to the snapshot's maximum
+        // ([`crate::state::data_source_filters_outside_published_range`]).
+        if let Some(message) = crate::state::data_source_filters_outside_published_range(
+            DATA_SOURCES_MEMBER,
+            input.data_sources.as_ref().map(Vec::len),
+        ) {
+            return Err(invalid(message));
+        }
+
         // `groupBy` is a modelled `@required` enum, so the boundary validator has
         // already refused an absent or out-of-set value; only the two values below can
         // reach here, and the one that is not the format grouping is the name-and-type
@@ -471,11 +500,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Some(cursor) => groups.partition_point(|(key, _)| *key <= cursor.after),
             None => 0,
         };
-        // `limit` is modelled `range 1..50`, so the boundary validator has already
-        // refused a value outside it; `max(1)` only keeps the page bounds sane.
-        let limit = usize::try_from(input.limit.unwrap_or(crate::state::DEFAULT_LIST_LIMIT))
-            .unwrap_or(0)
-            .max(1);
+        // How large this page is: the number the request asked for, held to the largest page
+        // this listing serves, and that largest page for a request naming none — "If you omit
+        // this parameter, the default is up to 50 aggregated summaries"
+        // ([`crate::state::published_page_size`]).
+        let limit = crate::state::published_page_size(
+            input.limit,
+            crate::state::DEFAULT_LIST_LIMIT,
+        );
         let last = first.saturating_add(limit).min(groups.len());
         let page = &groups[first..last];
 

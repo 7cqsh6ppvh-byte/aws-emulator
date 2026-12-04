@@ -221,37 +221,60 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         // Suppression acts on a finding the DETECTOR reported — "You can find anomaly IDs by
-        // using the ListAnomalies operation" — so the id is resolved against that detector's
-        // own findings ([`crate::state::AnomalyFindings`]), and one it has not reported is a
-        // missing resource rather than a bad parameter.
-        let reported = match target {
-            SuppressionTarget::Anomaly(anomaly_id) => detector.reports_anomaly(anomaly_id),
-            SuppressionTarget::Pattern(pattern_id) => detector.reports_pattern(pattern_id),
-        };
-        if !reported {
-            // The refusal is BUILT FROM the request: it names the selector member the id
-            // came in on and the id itself, so a caller suppressing findings in a loop can
-            // attribute the refusal to one id.
-            return Err(UpdateAnomalyErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(format!(
-                        "No matching anomaly found for {}: {}",
-                        target.selector_member(),
-                        target.id()
-                    )),
-                },
-            )
-            .into());
+        // using the ListAnomalies operation" — so an `anomalyId` is resolved against that
+        // detector's own findings ([`crate::state::AnomalyFindings`]), and one it has not
+        // reported is a missing resource rather than a bad parameter.
+        //
+        // A `patternId` is resolved against nothing: "If you suppress a pattern, CloudWatch
+        // Logs won't report ANY anomalies related to that pattern", so a pattern suppression
+        // is a standing instruction about a pattern rather than a change to a finding that has
+        // already been reported, and the detector records it whether or not it has reported
+        // an anomaly of that pattern yet.
+        if let SuppressionTarget::Anomaly(anomaly_id) = target {
+            if !detector.reports_anomaly(anomaly_id) {
+                // The refusal is BUILT FROM the request: it names the selector member the id
+                // came in on and the id itself, so a caller suppressing findings in a loop can
+                // attribute the refusal to one id.
+                return Err(UpdateAnomalyErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: Some(format!(
+                            "No matching anomaly found for {}: {}",
+                            target.selector_member(),
+                            target.id()
+                        )),
+                    },
+                )
+                .into());
+            }
         }
 
         // A finding the detector did report is suppressed — or, with `suppressionType` and
         // `suppressionPeriod` both omitted, has its suppression ended — on the stored record.
+        //
+        // The suppressions the clock has run out of are dropped first: a `LIMITED` suppression
+        // whose period ended is no longer in force at that instant whatever happened to look,
+        // so the count below is the suppressions a detector really holds. Nothing expires an
+        // `INFINITE` one, so the store is held to the ceiling this emulator keeps for them —
+        // a write that would place one past it is refused rather than growing the store on
+        // request, the way every other unexpiring store of this service is bounded.
+        let now_ms = crate::state::now_ms();
+        let in_force = detector.materialize_due_suppression_expiries(now_ms);
+        let places_suppression =
+            input.suppression_type.is_some() || input.suppression_period.is_some();
+        if places_suppression
+            && in_force >= crate::state::MAX_SUPPRESSIONS_PER_DETECTOR
+            && !detector.holds_suppression(target.id())
+        {
+            return Err(invalid_parameter(
+                crate::state::too_many_suppressions_message(),
+            ));
+        }
         detector.suppress_finding(
             target.id(),
             input.suppression_type.as_deref(),
             input.suppression_period.as_ref(),
             input.baseline.unwrap_or(false),
-            crate::state::now_ms(),
+            now_ms,
         );
 
         Ok(UpdateAnomalyOutput)

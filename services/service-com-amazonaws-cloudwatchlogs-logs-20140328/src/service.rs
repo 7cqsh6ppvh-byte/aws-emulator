@@ -259,6 +259,12 @@ pub(crate) mod element_constraints;
 /// states for it, and the set the member's own handler admits at it.
 pub(crate) mod element_constraint_clauses;
 
+/// WHICH constraints a map member's KEYS are held to, and which keys they admit — the one
+/// constrained leaf the validating walk reads as a path segment rather than as a value, so the
+/// operation carrying the map applies them ([`element_constraints::outside_map_key_constraints`]
+/// words the refusal).
+pub(crate) mod map_key_constraints;
+
 /// The CLASS this service PUBLISHES for a SCALAR member whose live validator holds its value
 /// to an expression the model does not declare: the expression a clause states for it, and the
 /// values the member's own handler admits at it.

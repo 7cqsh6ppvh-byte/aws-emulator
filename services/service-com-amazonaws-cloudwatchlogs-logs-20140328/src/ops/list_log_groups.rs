@@ -155,6 +155,9 @@ const CURSOR_KIND: &str = "ListLogGroups";
 /// The member this operation's field-index filter arrives on, as a clause names the position.
 const FIELD_INDEX_NAMES_MEMBER: &str = "fieldIndexNames";
 
+/// The member this operation's data-source filter arrives on, as a clause names the position.
+const DATA_SOURCES_MEMBER: &str = "dataSources";
+
 /// The `@length` the model declares on `FieldIndexNames`
 /// (`smithy_query(query="shape",shape="FieldIndexNames")`): how many field indexes one
 /// listing may require. The member carries `skip_validation` (see
@@ -324,6 +327,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `ValidationException` at all.
         if let Some(pattern) = input.log_group_name_pattern.as_deref() {
             crate::state::check_log_group_name_pattern(pattern).map_err(invalid)?;
+        }
+
+        // `dataSources` carries `skip_validation` for the same reason (see
+        // `types::list_log_groups_types`): the live service holds the filter list to its
+        // MINIMUM and not to the snapshot's maximum
+        // ([`crate::state::data_source_filters_outside_published_range`]), the same bound the
+        // aggregate listing holds the shared filter to.
+        if let Some(message) = crate::state::data_source_filters_outside_published_range(
+            DATA_SOURCES_MEMBER,
+            input.data_sources.as_ref().map(Vec::len),
+        ) {
+            return Err(invalid(message));
         }
 
         // `fieldIndexNames` carries `skip_validation` for the same reason (see

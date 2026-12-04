@@ -312,6 +312,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // A map's KEYS are the one constrained leaf the validating walk does not judge — it
+        // reads a key as the path segment it reports an entry's value at — so this create
+        // holds them to the constraints the key shape declares
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]).
+        if let Some(message) = input.tags.as_ref().and_then(|tags| {
+            crate::service::element_constraints::outside_map_key_constraints(
+                "tags",
+                tags.keys().map(String::as_str),
+            )
+        }) {
+            return Err(invalid(message));
+        }
+
         // "You can associate as many as 50 tags with a CloudWatch Logs resource" — the
         // per-resource tag quota every resource of this service is held to, counted on what
         // this detector would end up holding. The modelled `Tags` map is `@length(max: 50)`

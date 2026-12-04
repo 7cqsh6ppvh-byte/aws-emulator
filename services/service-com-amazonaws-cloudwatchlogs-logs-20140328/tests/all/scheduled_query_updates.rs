@@ -286,8 +286,10 @@ fn rows() -> Vec<Update> {
             )
         },
         Update {
-            schedule_start_time: Some(1_767_312_000_000),
-            schedule_end_time: Some(1_798_848_000_000),
+            // The start the update states is one the service takes: "ScheduleStartTime cannot be
+            // earlier than 5 minutes ago".
+            schedule_start_time: Some(now_ms()),
+            schedule_end_time: Some(now_ms() + 24 * 60 * 60 * 1_000),
             ..Update::bare(
                 "a schedule window",
                 "CWLI",
@@ -343,8 +345,8 @@ fn rows() -> Vec<Update> {
             start_time_offset: Some(86_400),
             end_time_offset: Some(120),
             destination: Some(Destination::Both),
-            schedule_start_time: Some(1_767_312_000_000),
-            schedule_end_time: Some(1_798_848_000_000),
+            schedule_start_time: Some(now_ms()),
+            schedule_end_time: Some(now_ms() + 24 * 60 * 60 * 1_000),
             state: Some(DISABLED),
             by_arn: true,
             ..Update::bare(
@@ -382,8 +384,10 @@ fn create_request(name: &str) -> Value {
         "startTimeOffset": 3_600,
         "endTimeOffset": 60,
         "destinationConfiguration": Destination::S3.request(),
-        "scheduleStartTime": 1_767_225_600_000_i64,
-        "scheduleEndTime": 1_798_761_600_000_i64,
+        // A window whose start the service takes: "ScheduleStartTime cannot be earlier than 5
+        // minutes ago", so the start is the instant of the call and the end a day past it.
+        "scheduleStartTime": now_ms(),
+        "scheduleEndTime": now_ms() + 24 * 60 * 60 * 1_000,
         "state": DISABLED,
         "tags": {"team": "platform", "env": "test"},
     })

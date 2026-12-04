@@ -15,11 +15,20 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // `ListLogGroupsInput`: the two operations share `LogGroupNameRegexPattern`, whose
 // `@pattern` caps each `|`-separated alternative at 24 characters, and the service
 // accepts a longer one. `crate::state::check_log_group_name_pattern` applies the rest of
-// the member's constraints inside the handler; every other member of this shape is still
-// validated at the boundary.
+// the member's constraints inside the handler.
+//
+// `limit` carries it because the live service does not hold this listing's page size to the
+// MAXIMUM the snapshot declares: a request asking for more summaries than that maximum is
+// served a page of at most the maximum rather than refused
+// (`crate::state::page_size_outside_published_range`). `dataSources` carries it for the same
+// reason, on the `@length` maximum of `DataSourceFilters`: a listing naming more data-source
+// filters than that maximum is served, selecting on the filters it named. Dropping that
+// member's own constraint traits leaves each filter's own structure validated, so a filter
+// naming no data source is still refused. Every other member of this shape is still validated
+// at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#ListAggregateLogGroupSummariesRequest",
-    skip_validation = ["logGroupNamePattern"]
+    skip_validation = ["logGroupNamePattern", "limit", "dataSources"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListAggregateLogGroupSummariesInput {

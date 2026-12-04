@@ -17,11 +17,15 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // `QueryStatus` does not list it (`crate::service::PUBLISHED_ENUM_SETS`), and the set it
 // publishes is the set it accepts. `skip_validation` drops only this member's constraint
 // traits, so the handler judges it against that published set
-// (`crate::service::outside_published_enum_set`); every other member of this shape is
-// still validated at the boundary.
+// (`crate::service::outside_published_enum_set`).
+//
+// `queryLanguage` carries it because the live service does not judge this filter against the
+// enum's value set at all: a listing naming a language outside it is SERVED, and a language the
+// service does not recognise narrows nothing, so the boundary walk would refuse a request it
+// answers. Every other member of this shape is still validated at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#DescribeQueriesRequest",
-    skip_validation = ["status"]
+    skip_validation = ["status", "queryLanguage"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeQueriesInput {

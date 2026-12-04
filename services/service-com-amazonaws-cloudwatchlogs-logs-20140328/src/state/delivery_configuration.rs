@@ -150,3 +150,40 @@ pub fn repeated_record_fields_message(record_fields: &[String]) -> Option<String
     let repeated = record_fields.iter().any(|field| !seen.insert(field));
     repeated.then(|| REPEATED_RECORD_FIELDS_MESSAGE.to_string())
 }
+
+/// The member a clause about a delivery's suffix path is stated at: the path INSIDE the
+/// object layout the request carried it in, as the validating walk spells a nested member.
+const SUFFIX_PATH_MEMBER: &str = "s3DeliveryConfiguration.suffixPath";
+
+/// The `@length` MAXIMUM the model declares on `DeliverySuffixPath`
+/// (`smithy_query(query="shape",shape="DeliverySuffixPath")`): the characters a suffix path
+/// may be long.
+const MAX_DELIVERY_SUFFIX_PATH_CHARS: i64 = 256;
+
+/// Why the `suffixPath` of an object layout a delivery write states is refused, or `None` for
+/// one the service accepts.
+///
+/// The member's PUBLISHED lower bound is ZERO rather than the model snapshot's one character:
+/// `S3DeliveryConfiguration$suffixPath` "allows re-configuring the S3 object prefix", and an
+/// EMPTY prefix is the configuration that writes delivered objects at the destination's root,
+/// which the service accepts and reports back. So only the maximum bounds it, and the member
+/// carries `skip_validation` (see `crate::ops::types::S3DeliveryConfiguration`) because the
+/// boundary walk would otherwise refuse the empty one.
+///
+/// Shared by the create and the configuration update, so a path the create refuses cannot be
+/// stored by the update, and worded through the one clause-and-envelope form a refusal the
+/// boundary walk raised carries.
+pub fn delivery_suffix_path_refusal(
+    configuration: Option<&crate::ops::types::S3DeliveryConfiguration>,
+) -> Option<String> {
+    let suffix_path = configuration?.suffix_path.as_deref()?;
+    let characters = i64::try_from(suffix_path.chars().count()).unwrap_or(i64::MAX);
+    (characters > MAX_DELIVERY_SUFFIX_PATH_CHARS).then(|| {
+        crate::service::one_violation_message(
+            SUFFIX_PATH_MEMBER,
+            &format!(
+                "Member must have length less than or equal to {MAX_DELIVERY_SUFFIX_PATH_CHARS}"
+            ),
+        )
+    })
+}

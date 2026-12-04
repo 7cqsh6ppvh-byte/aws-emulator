@@ -127,10 +127,14 @@ const SUPPRESSION_STATE_SUPPRESSED: &str = "SUPPRESSED";
 /// `UNSUPPRESSED`, the other value of the model's `SuppressionState` enum.
 const SUPPRESSION_STATE_UNSUPPRESSED: &str = "UNSUPPRESSED";
 
-/// How many anomalies one page carries when the request names no `limit`: "The maximum
-/// number of items to return. If you don't specify a value, the default maximum value of 50
-/// items is used." (`ListAnomaliesInput$limit`)
-const DEFAULT_LIMIT: i32 = 50;
+/// How many anomalies one page carries at most: the `@range` maximum the model declares on
+/// `ListAnomaliesLimit` (1..50), which is also the page a request naming no `limit` gets —
+/// "The maximum number of items to return. If you don't specify a value, the default maximum
+/// value of 50 items is used." (`ListAnomaliesInput$limit`)
+const LARGEST_PAGE: i32 = 50;
+
+/// The position a clause about the page size is stated at: the member's own spelling.
+const LIMIT_MEMBER: &str = "limit";
 
 /// Where the next page resumes: the detector and the anomaly the last reported anomaly
 /// belonged to, plus the filters of the enumeration it belongs to. A continuation that
@@ -229,6 +233,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         };
 
+        // `limit` carries `skip_validation` (see `types::list_anomalies_types`): the live
+        // service holds this page size to the published range rather than to the snapshot's
+        // ([`crate::state::page_size_outside_published_range`]), so a page size below the
+        // minimum is refused here — where the boundary walk would have refused it — and one
+        // past the maximum is served a page of at most [`LARGEST_PAGE`] anomalies.
+        if let Some(message) =
+            crate::state::page_size_outside_published_range(LIMIT_MEMBER, input.limit)
+        {
+            return Err(invalid(&message));
+        }
+
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) = Cursor::decode(token) else {
@@ -300,11 +315,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }),
             None => 0,
         };
-        // `limit` is modelled `range 1..50`, so the boundary validator has already refused a
-        // value outside it; `max(1)` only keeps the page bounds sane.
-        let limit = usize::try_from(input.limit.unwrap_or(DEFAULT_LIMIT))
-            .unwrap_or(0)
-            .max(1);
+        // How large this page is: the number the request asked for, held to the largest page
+        // this listing serves, and that largest page for a request naming none
+        // ([`crate::state::published_page_size`]).
+        let limit = crate::state::published_page_size(input.limit, LARGEST_PAGE);
         let last = first.saturating_add(limit).min(matching.len());
         let page = &matching[first..last];
 

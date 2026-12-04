@@ -78,7 +78,17 @@ pub struct ImportStatistics {
     pub bytes_imported: Option<i64>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#S3DeliveryConfiguration")]
+// `suffixPath` carries `skip_validation` because the live service's lower bound for it is
+// ZERO, not the one the model snapshot declares: an EMPTY suffix path is the documented way
+// to write delivered objects at the destination's root, and the service stores and reports it.
+// The published bound is applied by the writers of this structure
+// (`crate::state::delivery_suffix_path_refusal`), so a path past its maximum is still refused
+// with the clause the boundary walk would have stated; every other member of this shape is
+// still validated at the boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#S3DeliveryConfiguration",
+    skip_validation = ["suffixPath"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct S3DeliveryConfiguration {
     pub suffix_path: Option<String>,

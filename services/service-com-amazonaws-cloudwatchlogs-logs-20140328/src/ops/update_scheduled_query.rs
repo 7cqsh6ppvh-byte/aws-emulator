@@ -238,12 +238,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let updated_at = crate::state::now_ms();
 
+        // "The ARN or name of the scheduled query to update": the identifier is held to the
+        // bound the service publishes for one — the NAME's bound, whichever form carries it
+        // ([`crate::state::scheduled_query_identifier_refusal`]) — before anything is written,
+        // exactly where the boundary walk would have refused it.
+        if let Some(message) =
+            crate::state::scheduled_query_identifier_refusal(&input.identifier)
+        {
+            return Err(
+                UpdateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // Every member the request states is held to its own constraint before anything is
         // resolved against state: `executionRoleArn` is "The ARN of the IAM role that grants
         // permissions to execute the query", so a value that is not an IAM role ARN fails the
         // expression the service publishes for that member and is refused with the
         // member-constraint sentence rather than written.
         if let Some(message) = crate::state::execution_role_arn_refusal(&input.execution_role_arn) {
+            return Err(
+                UpdateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // A map's KEYS are the one constrained leaf the validating walk does not judge, so this
+        // write holds them to the key shape's own constraints
+        // ([`crate::service::element_constraints::outside_map_key_constraints`]), the same way the create does — so a tag
+        // map the create refuses cannot be written by the update.
+        if let Some(message) = input
+            .destination_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.lookup_table_configuration.as_ref())
+            .and_then(|table| table.tags.as_ref())
+            .and_then(|tags| {
+                crate::service::element_constraints::outside_map_key_constraints(
+                    "destinationConfiguration.lookupTableConfiguration.tags",
+                    tags.keys().map(String::as_str),
+                )
+            })
+        {
+            return Err(
+                UpdateScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
+        // "The updated start time for the scheduled query": the window this write states is
+        // held to the same bound the create's is — a start time earlier than the span the
+        // service states is not taken ([`crate::state::schedule_start_time_refusal`]) — so the
+        // query keeps the window it already runs on rather than being moved behind the clock.
+        if let Some(message) =
+            crate::state::schedule_start_time_refusal(input.schedule_start_time, updated_at)
+        {
             return Err(
                 UpdateScheduledQueryErrorModeled::ValidationException(ValidationException {
                     message: Some(message),

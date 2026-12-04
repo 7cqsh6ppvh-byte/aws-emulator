@@ -11,7 +11,17 @@ use super::*;
 
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-20140328.json");
 
-#[smithy_macros::smithy(shape = "com.amazonaws.cloudwatchlogs#GetScheduledQueryRequest")]
+// `identifier` carries `skip_validation` because the `@length` the model declares on
+// `ScheduledQueryIdentifier` bounds the scheduled query's NAME, and the member takes "the ARN
+// or name" of one: the ARN BUILT from a name at that bound is longer than the bound itself, so
+// the boundary walk would refuse an ARN the service resolves.
+// `crate::state::scheduled_query_identifier_refusal` holds the identifier to the published
+// bound inside the handler; every other member of this shape is still validated at the
+// boundary.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.cloudwatchlogs#GetScheduledQueryRequest",
+    skip_validation = ["identifier"]
+)]
 #[derive(Debug, Clone, Default)]
 pub struct GetScheduledQueryInput {
     pub identifier: String,

@@ -252,20 +252,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(invalid(&message));
         }
 
-        // "Limits the returned queries to only those for the specified log group": a log
-        // group this account does not hold is a missing resource rather than an empty page,
-        // the way every other operation of this service that NAMES a log group answers.
-        if let Some(log_group_name) = input.log_group_name.as_deref() {
-            if !store.log_groups.contains_key(log_group_name) {
-                return Err(DescribeQueriesErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(crate::state::resource_not_found_message("log group")),
-                    },
-                )
-                .into());
-            }
-        }
-
+        // "Limits the returned queries to only those for the specified log group": the member
+        // is a FILTER over the queries this account holds, so it selects among them and
+        // asserts nothing about the group existing. A name this account holds no log group
+        // under therefore selects no query and is answered with the empty page every other
+        // filter that matches nothing is answered with — never with a missing-resource
+        // refusal, which this operation reserves for the resource a call ADDRESSES.
         let cursor = match input.next_token.as_deref() {
             Some(token) => {
                 let Some(cursor) = Cursor::decode(token) else {
@@ -290,8 +282,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // a page opens with and a client reading one page sees the latest activity. The store
         // keys queries by the `queryId` minted from its own monotonic counter, so the key order
         // IS the order they were created in and reversing it is that order newest first.
-        // `status` and `queryLanguage` target modelled enums, so the boundary validator has
-        // already refused a value outside either.
+        // `status` is judged against the set this service publishes for it above, and
+        // `queryLanguage` is judged against nothing: the live service admits a language
+        // outside the enum's value set at this filter (`skip_validation` on
+        // `DescribeQueriesInput`), and one it does not recognise narrows nothing.
         let matching: Vec<&crate::state::QueryRecord> = store
             .queries
             .values()
@@ -316,9 +310,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .is_none_or(|wanted| wanted == query.status)
             })
             .filter(|query| {
+                // A `queryLanguage` the service RECOGNISES narrows the enumeration to the
+                // queries that used it. One it does not — a value outside the set the model
+                // enumerates, which the live validator admits at this filter
+                // (`skip_validation` on `DescribeQueriesInput`) — is no filter it can apply,
+                // so the listing reports what it would have reported without it rather than
+                // refusing the request or reporting nothing.
                 input
                     .query_language
                     .as_deref()
+                    .filter(|wanted| {
+                        crate::ops::types::QUERY_LANGUAGE_VALUES.contains(wanted)
+                    })
                     .is_none_or(|wanted| wanted == query.query_language)
             })
             .collect();

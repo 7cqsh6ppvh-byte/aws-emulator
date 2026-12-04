@@ -236,6 +236,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
         };
 
+        // "The ARN or name of the scheduled query to retrieve history for": the identifier is
+        // held to the bound the service publishes for one — the NAME's bound, whichever form
+        // carries it ([`crate::state::scheduled_query_identifier_refusal`]) — before anything
+        // is resolved, exactly where the boundary walk would have refused it.
+        if let Some(message) =
+            crate::state::scheduled_query_identifier_refusal(&input.identifier)
+        {
+            return Err(invalid(message));
+        }
+
         // "The start time for the history query" and "The end time for the history query":
         // each states no unit of its own, so each is read as the instant its own magnitude
         // names ([`crate::state::scheduled_query_epoch`]) and the two are compared as

@@ -24,11 +24,18 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cloudwatchlogs-logs-201
 // pattern's (the `@length(min: 3, max: 129)` on the whole value, the documented
 // five-pattern ceiling, the per-alternative minimum and the character class) and
 // `crate::ops::list_log_groups` the field-index names' own, each refusing with this
-// operation's own modelled `InvalidParameterException`; every other member of this shape is
-// still validated at the boundary.
+// operation's own modelled `InvalidParameterException`.
+//
+// `dataSources` is the third: the live service does not hold this filter to the `@length`
+// maximum `DataSourceFilters` declares — a listing naming MORE data-source filters than that
+// maximum is served, selecting on the filters it named — so the boundary walk would refuse a
+// request it serves. Dropping the member's own constraint traits leaves each filter's own
+// structure validated, so a filter naming no data source is still refused.
+//
+// Every other member of this shape is still validated at the boundary.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.cloudwatchlogs#ListLogGroupsRequest",
-    skip_validation = ["logGroupNamePattern", "fieldIndexNames"]
+    skip_validation = ["logGroupNamePattern", "fieldIndexNames", "dataSources"]
 )]
 #[derive(Debug, Clone, Default)]
 pub struct ListLogGroupsInput {

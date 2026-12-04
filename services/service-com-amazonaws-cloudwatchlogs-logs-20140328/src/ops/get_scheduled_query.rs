@@ -196,6 +196,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ))
         })?;
 
+        // "The ARN or name of the scheduled query to retrieve": the identifier is held to the
+        // bound the service publishes for one — the NAME's bound, whichever form carries it
+        // ([`crate::state::scheduled_query_identifier_refusal`]) — before anything is
+        // resolved, exactly where the boundary walk would have refused it.
+        if let Some(message) =
+            crate::state::scheduled_query_identifier_refusal(&input.identifier)
+        {
+            return Err(
+                GetScheduledQueryErrorModeled::ValidationException(ValidationException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // "The ARN or name of the scheduled query to retrieve": both forms identify one query
         // this account holds. A query a caller created is in this service's own store; one
         // CloudWatch manages for a log alarm belongs to that alarm, so it is derived from it —

@@ -659,13 +659,12 @@ async fn a_started_query_reaches_complete_on_the_clock_and_is_filtered_by_what_i
         );
     }
 
-    // A log group the account does not hold is a missing resource rather than an empty page.
-    let code = logs
-        .err(DESCRIBE, &json!({"logGroupName": "/insights/no-such-group"}))
-        .await;
-    assert_eq!(
-        code, NOT_FOUND,
-        "case a filter naming a missing log group: expected {NOT_FOUND}, got {code}"
+    // A log group the account does not hold matches no query, so the FILTER selects nothing
+    // and the page is empty: this read resolves no log group.
+    let reported = described(&logs, &json!({"logGroupName": "/insights/no-such-group"})).await;
+    assert!(
+        reported.is_empty(),
+        "case a filter naming a missing log group: expected an empty page, got {reported:?}"
     );
 
     // Reporting is a read: calling it twice reports the same thing.

@@ -34,7 +34,7 @@ use service_com_amazonaws_cloudwatchlogs_logs_20140328::state::{
     log_group_arn, scheduled_query_arn, ComAmazonawsCloudwatchlogsLogs20140328State,
 };
 
-use crate::harness::{Logs, REGION};
+use crate::harness::{now_ms, Logs, REGION};
 
 /// The operation under test, the create that puts a query in the store, and the readers every
 /// removal is proved through.
@@ -196,8 +196,14 @@ impl Row {
             body.insert("timezone".to_string(), json!("Europe/London"));
             body.insert("startTimeOffset".to_string(), json!(3_600));
             body.insert("endTimeOffset".to_string(), json!(60));
-            body.insert("scheduleStartTime".to_string(), json!(1_700_000_000_000i64));
-            body.insert("scheduleEndTime".to_string(), json!(1_800_000_000_000i64));
+            // A window whose start the service takes: "ScheduleStartTime cannot be earlier
+            // than 5 minutes ago", so the start is the instant of the call and the end a day
+            // past it.
+            body.insert("scheduleStartTime".to_string(), json!(now_ms()));
+            body.insert(
+                "scheduleEndTime".to_string(),
+                json!(now_ms() + 24 * 60 * 60 * 1_000),
+            );
         }
         if self.tags {
             body.insert("tags".to_string(), json!({"team": "orders"}));

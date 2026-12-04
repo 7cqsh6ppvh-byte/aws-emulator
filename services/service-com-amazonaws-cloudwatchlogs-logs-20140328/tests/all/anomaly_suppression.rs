@@ -10,9 +10,11 @@
 //!   or neither, is refused as the bad parameter it is;
 //! * `LIMITED` suppression needs a period — "If you specify LIMITED, you must also specify a
 //!   suppressionPeriod";
-//! * the detector the request acts on, and the finding it names, are both resolved from the
-//!   store, so an ARN the account holds no detector under and an id the named detector has
-//!   not reported are refused with `ResourceNotFoundException`;
+//! * the detector the request acts on is resolved from the store, so an ARN the account
+//!   holds no detector under is refused with `ResourceNotFoundException`, and so is an
+//!   `anomalyId` the named detector has not reported — while a `patternId` is resolved
+//!   against nothing, because suppressing a pattern is a standing instruction about that
+//!   pattern rather than a change to a finding already reported;
 //! * a finding the detector DID report is suppressed on the stored record, and a later call
 //!   that names it and omits `suppressionType` and `suppressionPeriod` ends that suppression.
 //!
@@ -198,10 +200,10 @@ async fn a_request_names_exactly_one_finding() {
     );
 }
 
-/// The detector and the finding are both resolved from the store: a detector ARN the account
-/// holds none under, and an id the named detector has not reported, are missing resources.
+/// The detector and the ANOMALY are resolved from the store: a detector ARN the account holds
+/// none under, and an `anomalyId` the named detector has not reported, are missing resources.
 #[tokio::test]
-async fn a_detector_or_a_finding_the_store_does_not_hold_is_a_missing_resource() {
+async fn a_detector_or_an_anomaly_the_store_does_not_hold_is_a_missing_resource() {
     let logs = Logs::new();
     let arn = detector(&logs).await;
     let reported_anomaly = anomaly_id('a');
@@ -261,15 +263,6 @@ async fn a_detector_or_a_finding_the_store_does_not_hold_is_a_missing_resource()
             format!("No matching anomaly found for anomalyId: {}", anomaly_id('z')),
         ),
         (
-            "a patternId this detector has not reported".to_string(),
-            json!({
-                "anomalyDetectorArn": arn,
-                "patternId": pattern_id('z'),
-                "suppressionType": SUPPRESSION_TYPE_INFINITE,
-            }),
-            format!("No matching anomaly found for patternId: {}", pattern_id('z')),
-        ),
-        (
             "an anomalyId another detector reported".to_string(),
             json!({
                 "anomalyDetectorArn": arn,
@@ -277,15 +270,6 @@ async fn a_detector_or_a_finding_the_store_does_not_hold_is_a_missing_resource()
                 "suppressionType": SUPPRESSION_TYPE_INFINITE,
             }),
             format!("No matching anomaly found for anomalyId: {other_anomaly}"),
-        ),
-        (
-            "a patternId another detector reported".to_string(),
-            json!({
-                "anomalyDetectorArn": arn,
-                "patternId": other_pattern,
-                "suppressionType": SUPPRESSION_TYPE_INFINITE,
-            }),
-            format!("No matching anomaly found for patternId: {other_pattern}"),
         ),
     ];
     for (case, request, expected) in rows {
@@ -297,6 +281,29 @@ async fn a_detector_or_a_finding_the_store_does_not_hold_is_a_missing_resource()
         assert_eq!(
             message, expected,
             "case {case}: expected {expected:?}, got {message:?}"
+        );
+    }
+
+    // A `patternId` is not resolved: the pattern a request names needs no reported anomaly,
+    // so each of these is accepted and the suppression is recorded against the pattern id the
+    // request named.
+    for (case, pattern) in [
+        ("a patternId this detector has not reported", pattern_id('z')),
+        ("a patternId another detector reported", other_pattern),
+    ] {
+        logs.ok(
+            UPDATE,
+            &json!({
+                "anomalyDetectorArn": arn,
+                "patternId": pattern,
+                "suppressionType": SUPPRESSION_TYPE_INFINITE,
+            }),
+        )
+        .await;
+        let stored = stored_suppression(&logs, &arn, &pattern);
+        assert!(
+            stored.is_some(),
+            "case {case}: the suppression is recorded against the pattern, got {stored:?}"
         );
     }
 }
