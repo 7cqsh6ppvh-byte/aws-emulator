@@ -44,10 +44,10 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 /// The Region every call of this suite is signed for.
-const REGION: &str = "us-east-1";
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The account every ARN this emulator mints carries.
-const ACCOUNT: &str = "000000000000";
+pub(crate) const ACCOUNT: &str = "000000000000";
 
 /// How many times a read looks again for work the ingestion owes, and how long one look
 /// waits. Generous — a host running every suite of this workspace at once is far slower than
@@ -59,7 +59,7 @@ const SETTLE_PAUSE: Duration = Duration::from_millis(25);
 /// The emulator as it is ASSEMBLED, on one engine: the ingestion's own calls are dispatched
 /// back into this same router, so the bucket it reads and the queue it drains are the ones
 /// this suite writes to.
-fn build_router() -> MultiServiceRouter {
+pub(crate) fn build_router() -> MultiServiceRouter {
     let engine: Arc<engine::InMemoryEngine> = Arc::new(engine::InMemoryEngine::new());
     let mut router = aws_emulator_router::build_router(engine);
     router.set_request_authentication(false);
@@ -104,7 +104,12 @@ async fn aoss(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16
 }
 
 /// [`aoss`], asserting the call was accepted.
-async fn aoss_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
+pub(crate) async fn aoss_ok(
+    router: &MultiServiceRouter,
+    case: &str,
+    operation: &str,
+    body: Value,
+) -> Value {
     let (status, code, answer) = aoss(router, operation, body).await;
     assert_eq!(
         status, 200,
@@ -115,7 +120,7 @@ async fn aoss_ok(router: &MultiServiceRouter, case: &str, operation: &str, body:
 
 /// One Amazon SQS call (`awsJson1_0`, `AmazonSQS.<Operation>`): the status and the parsed
 /// answer.
-async fn sqs(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
+pub(crate) async fn sqs(router: &MultiServiceRouter, operation: &str, body: Value) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -159,7 +164,7 @@ async fn s3(
 }
 
 /// `PUT /<bucket>` — `CreateBucket`.
-async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
+pub(crate) async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
     let (status, answered) = s3(router, "PUT", &format!("/{bucket}"), "").await;
     assert_eq!(
         status, 200,
@@ -168,7 +173,7 @@ async fn given_bucket(router: &MultiServiceRouter, bucket: &str) {
 }
 
 /// `PUT /<bucket>/<key>` — `PutObject`.
-async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: &str) {
+pub(crate) async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: &str) {
     let (status, answered) = s3(router, "PUT", &format!("/{bucket}/{key}"), body).await;
     assert_eq!(
         status, 200,
@@ -177,7 +182,7 @@ async fn put_object(router: &MultiServiceRouter, bucket: &str, key: &str, body: 
 }
 
 /// The value at a dotted path of a JSON document, or `Value::Null` where there is none.
-fn at(document: &Value, path: &str) -> Value {
+pub(crate) fn at(document: &Value, path: &str) -> Value {
     let mut here = document;
     for segment in path.split('.') {
         match here.get(segment) {
@@ -189,7 +194,7 @@ fn at(document: &Value, path: &str) -> Value {
 }
 
 /// The string at a dotted path, or the empty string.
-fn text(document: &Value, path: &str) -> String {
+pub(crate) fn text(document: &Value, path: &str) -> String {
     at(document, path).as_str().unwrap_or_default().to_string()
 }
 
@@ -197,7 +202,7 @@ fn text(document: &Value, path: &str) -> String {
 /// the collection's endpoint answers nothing — AWS's "Network access for Amazon OpenSearch
 /// Serverless": "you must have at least one network policy that applies to a collection in
 /// order to access its endpoint".
-async fn admit_network_access(router: &MultiServiceRouter) {
+pub(crate) async fn admit_network_access(router: &MultiServiceRouter) {
     aoss_ok(
         router,
         "the network policy",
@@ -217,7 +222,7 @@ async fn admit_network_access(router: &MultiServiceRouter) {
 
 /// An `encryption` security policy for every collection, which a collection cannot be
 /// created without.
-async fn encrypt_collections(router: &MultiServiceRouter) {
+pub(crate) async fn encrypt_collections(router: &MultiServiceRouter) {
     aoss_ok(
         router,
         "the encryption policy",
@@ -237,7 +242,7 @@ async fn encrypt_collections(router: &MultiServiceRouter) {
 
 /// Create a collection, poll until it reports `ACTIVE`, and answer its id and the endpoint
 /// it publishes.
-async fn active_collection(router: &MultiServiceRouter, name: &str) -> (String, String) {
+pub(crate) async fn active_collection(router: &MultiServiceRouter, name: &str) -> (String, String) {
     let created = aoss_ok(
         router,
         "the collection",
@@ -269,7 +274,7 @@ async fn active_collection(router: &MultiServiceRouter, name: &str) -> (String, 
 
 /// Create the index `index` of the collection `collection`, which is where an ingestion
 /// writes its documents.
-async fn given_index(router: &MultiServiceRouter, collection: &str, index: &str) {
+pub(crate) async fn given_index(router: &MultiServiceRouter, collection: &str, index: &str) {
     aoss_ok(
         router,
         "the index",
@@ -285,7 +290,7 @@ async fn given_index(router: &MultiServiceRouter, collection: &str, index: &str)
 
 /// The document `id` of the index `index`, read at the address the collection PUBLISHES, the
 /// way an OpenSearch client reads one: `GET /<index>/_doc/<id>`, with no `x-amz-target`.
-async fn read_document(
+pub(crate) async fn read_document(
     router: &MultiServiceRouter,
     endpoint: &str,
     index: &str,
@@ -318,7 +323,7 @@ async fn read_document(
 
 /// Poll `GetIngestionJob` until the job reports a status in `terminal`, answering the detail
 /// that read reported.
-async fn await_job_status(
+pub(crate) async fn await_job_status(
     router: &MultiServiceRouter,
     collection: &str,
     id: &str,
@@ -342,7 +347,7 @@ async fn await_job_status(
 }
 
 /// The statistics a detail reports, as the three counters.
-fn counters(detail: &Value) -> (i64, i64, i64) {
+pub(crate) fn counters(detail: &Value) -> (i64, i64, i64) {
     (
         at(detail, "statistics.s3.objectsDiscovered")
             .as_i64()
@@ -807,7 +812,7 @@ async fn an_ingestion_stream_takes_in_its_initial_scan_and_then_its_notification
 
 /// Poll `GetIngestionStream` until the stream reports at least `ingested` objects ingested,
 /// answering the detail that read reported.
-async fn await_stream_ingested(
+pub(crate) async fn await_stream_ingested(
     router: &MultiServiceRouter,
     collection: &str,
     id: &str,
