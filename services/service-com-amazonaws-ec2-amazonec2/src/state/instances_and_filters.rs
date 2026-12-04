@@ -1983,18 +1983,32 @@ impl ComAmazonawsEc2Amazonec2State {
         // One attachment's association with a policy table, which
         // `AssociateTransitGatewayPolicyTable` leaves in the transient `associating` state
         // with `associated` owed: the same contract as the multicast domain associations
-        // above.
+        // above. The other direction ends the record rather than moving it: an association
+        // `DisassociateTransitGatewayPolicyTable` left `disassociating` has REACHED
+        // `disassociated` once that move falls due, and a disassociated association is one
+        // the account no longer holds — so the record goes, whether or not anybody calls
+        // again. That is what frees its attachment to be associated again and its policy
+        // table to be deleted. No bytes are given back, because an association retains no
+        // caller-chosen text and its writer charges none.
         for table in self.transit_gateway_policy_tables.values_mut() {
-            for association in table.associations.values_mut() {
+            let mut taken_down: Vec<String> = Vec::new();
+            for (attachment_id, association) in &mut table.associations {
                 if let Some(state) = association
                     .pending
                     .as_ref()
                     .and_then(|pending| pending.due_by(now))
                     .map(str::to_string)
                 {
+                    if state == TRANSIT_GATEWAY_ASSOCIATION_STATE_DISASSOCIATED {
+                        taken_down.push(attachment_id.clone());
+                        continue;
+                    }
                     association.view.state = Some(state);
                     association.pending = None;
                 }
+            }
+            for attachment_id in taken_down {
+                table.associations.remove(&attachment_id);
             }
         }
         // A policy table a `DeleteTransitGatewayPolicyTable` left `deleting` was GONE at the
