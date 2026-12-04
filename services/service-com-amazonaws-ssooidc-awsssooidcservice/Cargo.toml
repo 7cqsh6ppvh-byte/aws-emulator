@@ -42,11 +42,19 @@ service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice 
 # with `service_common::jws_signing`, so what one emulated issuer signs and what another
 # verifies cannot diverge.
 service-common = { path = "../common" }
+# The keyed MAC a registration's `clientSecret` is authenticated with, and whose algorithm
+# the protected header that secret carries names (`src/state/client_credentials.rs`): the
+# cryptography library this workspace already computes every HMAC with, rather than a
+# second implementation of the primitive.
+ring = "0.17"
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# The one integration-test target of this crate is rooted at `tests/all/main.rs`, which
+# declares every suite beside it through this crate's `dir!` macro.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
 # `time` so an integration test can await the clock-owed device-authorization

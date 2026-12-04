@@ -27,6 +27,14 @@ use service_com_amazonaws_ssoadmin_swbexternalservice as identity_center;
 mod trusted_identity;
 pub use trusted_identity::*;
 
+/// The FORM of the credential pair a registration is issued: an `_`-prefixed,
+/// Region-tagged client id and a long base64url secret carrying the protected header of
+/// the key it was authenticated under. Each kind of value this service hands out is minted
+/// in the form AWS vends for THAT kind, so the two members of a registration's credential
+/// are not one another's shape, and neither is the shape of a device code or a token.
+mod client_credentials;
+pub use client_credentials::*;
+
 /// The only `clientType` the service accepts: "The service supports only public
 /// as a client type. Anything other than public will be rejected by the
 /// service." (`RegisterClientRequest$clientType` documentation).
@@ -671,6 +679,13 @@ pub struct ComAmazonawsSsooidcAwsssooidcserviceState {
     /// Generating a key pair is CPU-bound work in milliseconds, so it happens once rather
     /// than per request, and the private half never leaves the signing seam.
     id_token_key: Option<::service_common::jws_signing::SigningKey>,
+    /// The key this service authenticates the client secrets it mints under, drawn on the
+    /// first registration that is issued one.
+    ///
+    /// One key for this service, as the recorded form of a client secret has: every secret
+    /// it mints names that key in its own protected header, so a holder of two
+    /// registrations' secrets can tell they were issued by one service.
+    client_secret_key: Option<ClientSecretKey>,
 }
 
 /// Prints the shape of the store, never a stored credential.
@@ -687,6 +702,32 @@ impl std::fmt::Debug for ComAmazonawsSsooidcAwsssooidcserviceState {
 }
 
 impl ComAmazonawsSsooidcAwsssooidcserviceState {
+    /// The credential pair a registration made in `region` is issued: a client id tagged
+    /// with that Region, and a secret this store's own key authenticates for that id.
+    ///
+    /// Minted HERE rather than in the handler because the secret is authenticated under a
+    /// key the store holds — the one key every secret of this service names — and the pair
+    /// is what the registration is then persisted with.
+    pub fn mint_client_credentials(
+        &mut self,
+        region: &str,
+        now: SystemTime,
+    ) -> ClientCredentials {
+        let client_id = mint_client_id(region);
+        let client_secret = self.client_secret_key(now).mint_secret(&client_id);
+        ClientCredentials {
+            client_id,
+            client_secret,
+        }
+    }
+
+    /// The key this store authenticates its client secrets under, drawn on the first
+    /// registration that needs one and kept for the life of the store.
+    fn client_secret_key(&mut self, now: SystemTime) -> &ClientSecretKey {
+        self.client_secret_key
+            .get_or_insert_with(|| ClientSecretKey::new(now))
+    }
+
     /// The registration the pair authenticates, or why it does not.
     pub fn authenticate_client(
         &self,
@@ -1155,15 +1196,38 @@ fn random_uuid_nibbles() -> Vec<u32> {
         .collect()
 }
 
-/// A fresh opaque value — a client secret, a device code, an access or refresh
-/// token — with 244 bits drawn from the system random source, so it can be
-/// resolved only by the caller it was handed to.
+/// A fresh opaque value — a device code, an access or refresh token — with 244 bits
+/// drawn from the system random source, so it can be resolved only by the caller it was
+/// handed to.
+///
+/// The credential pair of a REGISTRATION is not minted here: a client id and a client
+/// secret each have a form of their own, which is what [`client_credentials`] mints them
+/// in.
 pub fn mint_opaque_value() -> String {
     let mut value = String::with_capacity(64);
     for _ in 0..2 {
         value.extend(random_uuid().chars().filter(|c| *c != '-'));
     }
     value
+}
+
+/// `count` fresh random bytes, each built from two random UUID nibbles — the same system
+/// random source every opaque value above is drawn from, read a byte at a time so a value
+/// of any width can be minted from it. A draw yields 15 whole bytes, so a wider value
+/// takes as many draws as it needs.
+fn random_bytes(count: usize) -> Vec<u8> {
+    let mut bytes: Vec<u8> = Vec::with_capacity(count);
+    while bytes.len() < count {
+        let wanted = count - bytes.len();
+        bytes.extend(
+            random_uuid_nibbles()
+                .chunks(2)
+                .filter(|pair| pair.len() == 2)
+                .map(|pair| u8::try_from(pair[0] * 16 + pair[1]).unwrap_or_default())
+                .take(wanted),
+        );
+    }
+    bytes
 }
 
 /// The alphabet a user code is drawn from: upper-case letters and digits with

@@ -23542,6 +23542,7 @@ dependencies = [
 name = "service-com-amazonaws-ssooidc-awsssooidcservice"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -23555,6 +23556,7 @@ dependencies = [
  "bytes",
  "hex",
  "http",
+ "ring",
  "serde_json",
  "service-com-amazonaws-cognitoidentityprovider-awscognitoidentityproviderservice",
  "service-com-amazonaws-identitystore-awsidentitystore",

@@ -2,7 +2,9 @@
 
 //! @op RegisterClient
 //! Mints and persists a client registration: a fresh `clientId`/`clientSecret` pair the
-//! device-authorization and refresh-token grants then authenticate against.
+//! device-authorization and refresh-token grants then authenticate against. Each member is
+//! minted in the form IAM Identity Center vends for THAT credential — see
+//! `crate::state::client_credentials`.
 //!
 //! ## Shape of an operation
 //!
@@ -332,18 +334,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let client_id_issued_at = st::epoch_seconds(now);
         let client_secret_expires_at = st::epoch_seconds(now + st::CLIENT_SECRET_LIFETIME);
-        let client = st::OidcClient {
-            client_id: st::mint_opaque_value(),
-            client_secret: st::mint_opaque_value(),
-            client_name: input.client_name.clone(),
-            client_type: input.client_type.clone(),
-            scopes,
-            redirect_uris,
-            grant_types,
-            issuer_url: input.issuer_url.clone(),
-            client_id_issued_at,
-            client_secret_expires_at,
-        };
 
         // `authorizationEndpoint` is "an endpoint that the client can use to
         // request authorization" and `tokenEndpoint` one it can "use to create
@@ -360,6 +350,37 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .as_deref()
             .map(|issuer| issuer.trim_end_matches('/').to_string());
 
+        let mut store = state.lock();
+        // Reclaim the registrations whose secret has expired, then refuse rather
+        // than grow the store past its bound.
+        store.purge_expired_clients(now);
+        if !store.has_room_for_client() {
+            return Err(modeled(RegisterClientErrorModeled::SlowDownException(
+                SlowDownException {
+                    error: Some("slow_down".to_string()),
+                    error_description: Some(st::DESCRIPTION_SLOW_DOWN.to_string()),
+                },
+            )));
+        }
+
+        // The pair is minted by the STORE: the two members have forms of their
+        // own — a Region-tagged client id and a secret authenticated under this
+        // service's own client-secret key — and that key is the store's, held for
+        // the life of the process so every secret it mints names the one key.
+        let credentials = store.mint_client_credentials(&region, now);
+        let client = st::OidcClient {
+            client_id: credentials.client_id,
+            client_secret: credentials.client_secret,
+            client_name: input.client_name.clone(),
+            client_type: input.client_type.clone(),
+            scopes,
+            redirect_uris,
+            grant_types,
+            issuer_url: input.issuer_url.clone(),
+            client_id_issued_at,
+            client_secret_expires_at,
+        };
+
         let output = RegisterClientOutput {
             client_id: Some(client.client_id.clone()),
             client_secret: Some(client.client_secret.clone()),
@@ -373,18 +394,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|base| format!("{base}/token")),
         };
 
-        let mut store = state.lock();
-        // Reclaim the registrations whose secret has expired, then refuse rather
-        // than grow the store past its bound.
-        store.purge_expired_clients(now);
-        if !store.has_room_for_client() {
-            return Err(modeled(RegisterClientErrorModeled::SlowDownException(
-                SlowDownException {
-                    error: Some("slow_down".to_string()),
-                    error_description: Some(st::DESCRIPTION_SLOW_DOWN.to_string()),
-                },
-            )));
-        }
         store.insert_client(client);
         Ok(output)
     }
