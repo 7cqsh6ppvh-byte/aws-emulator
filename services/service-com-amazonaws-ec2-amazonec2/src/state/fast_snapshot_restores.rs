@@ -347,6 +347,20 @@ pub fn fast_snapshot_restore_not_enabled_error() -> (&'static str, String) {
 const FAST_SNAPSHOT_RESTORE_NOT_ENABLED_MESSAGE: &str =
     "Fast Restore is not enabled for this snapshot";
 
+/// EC2's sentence for a fast snapshot restore request that does not name its zones by exactly
+/// ONE of the two identifiers.
+///
+/// The whole text is FIXED — nothing in it comes from the request — and it states the WHOLE
+/// rule, both halves of it: "AvailabilityZone or AvailabilityZoneId must be specified in the
+/// request, but not both", the member names spelled as the model spells them and the trailing
+/// full stop included. The rule is the one both members document
+/// (`EnableFastSnapshotRestoresRequest$AvailabilityZones`), and because the sentence states it
+/// end to end it is the answer to EITHER violation: a request naming NEITHER form (which EC2
+/// classifies `MissingParameter`) and one naming BOTH (`InvalidParameterCombination`) are told
+/// the same rule, and the CODE is what tells them apart.
+pub const FAST_SNAPSHOT_RESTORE_ZONE_FORM_MESSAGE: &str =
+    "AvailabilityZone or AvailabilityZoneId must be specified in the request, but not both.";
+
 /// Which of the two identifiers of an Availability Zone a request named its zones by.
 ///
 /// "Either AvailabilityZone or AvailabilityZoneId must be specified in the request, but not
@@ -451,13 +465,11 @@ pub fn fast_snapshot_restore_request<E>(
     let (zone_form, requested_zones) = match (named.is_empty(), identified.is_empty()) {
         (false, false) => {
             return Err(invalid_parameter_combination(
-                "Either availabilityZone or availabilityZoneId may be specified, not both",
+                FAST_SNAPSHOT_RESTORE_ZONE_FORM_MESSAGE,
             ));
         }
         (true, true) => {
-            return Err(missing_parameter(
-                "Either availabilityZone or availabilityZoneId must be specified",
-            ));
+            return Err(missing_parameter(FAST_SNAPSHOT_RESTORE_ZONE_FORM_MESSAGE));
         }
         (false, true) => (FastSnapshotRestoreZoneForm::Name, named),
         (true, false) => (FastSnapshotRestoreZoneForm::Id, identified),

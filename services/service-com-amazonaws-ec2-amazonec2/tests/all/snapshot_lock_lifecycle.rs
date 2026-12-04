@@ -31,10 +31,20 @@ use smithy_server_runtime::MultiServiceRouter;
 /// The HTTP status EC2 answers a refusal about the request with.
 pub(super) const REFUSAL_STATUS: u16 = 400;
 
-/// The code EC2 answers for an action the state of the resource forbids, which is what a
-/// delete of a locked snapshot and an unlock of a compliance-mode lock past its cooling-off
-/// period both are.
+/// The code EC2 answers for an action the state of the resource forbids, which is what an
+/// unlock of a compliance-mode lock past its cooling-off period is.
 const OPERATION_NOT_PERMITTED: &str = "OperationNotPermitted";
+
+/// The code EC2 answers a delete of a snapshot a lock still holds, which is its own class
+/// rather than the generic "not permitted": a client branches on it to tell a snapshot it has
+/// to unlock first from one it may never delete.
+const SNAPSHOT_LOCKED: &str = "SnapshotLocked";
+
+/// EC2's sentence for a `LockSnapshot` that does not fix the lock's end with exactly one of the
+/// two members that can fix it. Spelled out here rather than imported from the crate under test,
+/// so a wrong constant in the implementation cannot make these rows pass.
+const LOCK_SPAN_MESSAGE: &str =
+    "You must specify either ExpirationDate or LockDuration in the request, but not both.";
 
 /// One `action` call signed for the Region the snapshot suites work in.
 pub(super) async fn op(
@@ -261,8 +271,14 @@ async fn a_lock_holds_the_snapshot_it_names_until_it_is_taken_off() {
             );
             assert_eq!(
                 error_code(&body),
-                OPERATION_NOT_PERMITTED,
-                "case {case:?}: expected {OPERATION_NOT_PERMITTED}, got {body}"
+                SNAPSHOT_LOCKED,
+                "case {case:?}: expected {SNAPSHOT_LOCKED}, got {body}"
+            );
+            assert_eq!(
+                error_message(&body),
+                format!("The snapshot '{snapshot_id}' is locked."),
+                "case {case:?}: expected the sentence EC2 refuses the delete of a locked \
+                 snapshot with, got {body}"
             );
         } else {
             assert_eq!(
@@ -389,8 +405,8 @@ async fn a_lock_request_the_service_cannot_serve_is_refused() {
                 p("LockDuration", "1"),
                 p("ExpirationDate", &future),
             ],
-            "InvalidParameterCombination",
-            String::new(),
+            "InvalidRequest",
+            LOCK_SPAN_MESSAGE.to_string(),
         ),
         (
             "a lock that names neither a duration nor an expiration date",
@@ -400,7 +416,7 @@ async fn a_lock_request_the_service_cannot_serve_is_refused() {
                 p("LockMode", LOCK_MODE_GOVERNANCE),
             ],
             "MissingParameter",
-            String::new(),
+            LOCK_SPAN_MESSAGE.to_string(),
         ),
         (
             "a cooling-off period on a governance-mode lock",
@@ -564,7 +580,7 @@ async fn a_lock_is_modified_in_place_and_goes_with_its_snapshot() {
     let (status, body) = op(&router, "DeleteSnapshot", &[p("SnapshotId", &snapshot_id)]).await;
     assert_eq!(
         (status, error_code(&body).as_str()),
-        (REFUSAL_STATUS, OPERATION_NOT_PERMITTED),
+        (REFUSAL_STATUS, SNAPSHOT_LOCKED),
         "a snapshot a compliance lock holds cannot be deleted, got {status} with body {body}"
     );
 

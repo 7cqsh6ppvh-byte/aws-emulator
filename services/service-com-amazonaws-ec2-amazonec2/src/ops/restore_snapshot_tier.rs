@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RestoreSnapshotTier
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RestoreSnapshotTier`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: restores a snapshot of the account out of the archive tier, recording that
+//! action in the one place a snapshot's storage tier comes from
+//! ([`crate::state::snapshot_tiering`]) and answering with what it recorded. This is the ONLY
+//! file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RestoreSnapshotTier::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! ## What a restore is
+//!
+//! A restore is the NEXT tiering action of one snapshot rather than a resource of its own, so it
+//! replaces the archival it undoes in that store, and every member describing it — the status
+//! word, the progress, the tier the snapshot is in, and when a temporary restore is re-archived
+//! — is DERIVED from the instants this call fixes. The move out of the archive tier is owed by
+//! the CLOCK, so a caller reading the snapshot straight after this call still sees the restore
+//! running.
 //!
 //! ## Shape of an operation
 //!
@@ -150,18 +154,169 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RestoreSnapshotTier` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RestoreSnapshotTierErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RestoreSnapshotTier"))
+        use crate::scaffolded::Scaffolded;
+        use crate::state::{
+            SNAPSHOT_STORAGE_TIER_ARCHIVE, dry_run_operation, echoed_resource_id,
+            invalid_snapshot_id_malformed, invalid_snapshot_id_not_found,
+            issued_snapshot_id_is_well_formed, missing_parameter, require_service_state,
+            snapshot_not_archived, system_time_to_date_time, visible_snapshot,
+        };
+
+        // `ctx` carries request metadata only, and this operation reads none of it: the snapshot
+        // is named by id and its tier is a fact of the snapshot rather than of the Region the
+        // call was made in. The store is reached through the engine held on `self`.
+        let _ = ctx;
+
+        // "To permanently restore an archived snapshot, specify true and OMIT the
+        // RestoreSnapshotTierRequest$TemporaryRestoreDays parameter" (`PermanentRestore`), and
+        // "to temporarily restore an archived snapshot, specify the number of days and omit the
+        // PermanentRestore parameter or set it to false" (`TemporaryRestoreDays`): a restore is
+        // permanent or temporary, so a request that asks for both says two things at once, and
+        // one that asks for neither names no restore at all. Both violations are told the WHOLE
+        // rule in one sentence naming the members as the model spells them
+        // ([`RESTORE_TYPE_MESSAGE`]) — the shape every one-of refusal of this surface takes — and
+        // the CODE is what tells them apart: a request carrying both members is a bad
+        // combination of parameters, and one carrying neither is missing a parameter.
+        let permanent = input.permanent_restore == Some(true);
+        let temporary_restore_days = input.temporary_restore_days;
+        match (permanent, temporary_restore_days) {
+            (true, Some(_)) => {
+                return Err(Scaffolded::invalid_parameter_combination(RESTORE_TYPE_MESSAGE));
+            }
+            (false, None) => {
+                return Err(missing_parameter(RESTORE_TYPE_MESSAGE));
+            }
+            _ => {}
+        }
+        // "The number of days for which to temporarily restore an archived snapshot"
+        // (`TemporaryRestoreDays`): the model declares no `@range` on the member, so the handler
+        // is the only place the period Amazon EBS publishes for a temporary restore — 1 to 180
+        // days, per "Restore an archived snapshot" in the Amazon EBS User Guide, whose restore
+        // period "can be 1-180 days" — can be held to. A period outside it is no period this
+        // service can re-archive the snapshot at the end of.
+        if let Some(days) = temporary_restore_days
+            .filter(|days| !TEMPORARY_RESTORE_DAYS_RANGE.contains(days))
+        {
+            return Err(Scaffolded::invalid_parameter_value(format!(
+                "Invalid value '{days}' for temporaryRestoreDays. \
+                 A temporary restore lasts from {minimum} to {maximum} days",
+                minimum = TEMPORARY_RESTORE_DAYS_RANGE.start(),
+                maximum = TEMPORARY_RESTORE_DAYS_RANGE.end(),
+            )));
+        }
+
+        // A value that is no snapshot id EC2 could have ISSUED is refused BEFORE the inventory
+        // is looked at — a request the service cannot read as an id at all is a different cause
+        // from one naming a snapshot nobody holds, which is the ordering every operation of this
+        // crate that resolves a snapshot id keeps, `ModifySnapshotTier` — the other half of this
+        // tiering pair — included.
+        if !issued_snapshot_id_is_well_formed(&input.snapshot_id) {
+            return Err(invalid_snapshot_id_malformed(&input.snapshot_id));
+        }
+
+        let state = require_service_state(&*self.engine)?;
+        let mut store = state.lock();
+        // ONE instant per clock for the whole call, the way the inventory's own report reads
+        // them: the monotonic one the account's records measure their due transitions against,
+        // and the wall-clock one the direct-API side compares its timeouts against.
+        let now = ::std::time::Instant::now();
+        let observed = ::std::time::SystemTime::now();
+        let account = ::engine::emulator_account_id();
+
+        // The tier is a property OF a snapshot, so the snapshot is resolved first, against the
+        // whole account-visible inventory ([`visible_snapshot`]) — a well-formed id no side of it
+        // holds a snapshot for is the not-found cause, in the crate's one wording for it.
+        let snapshot = visible_snapshot(&store, &*self.engine, &input.snapshot_id, now, observed)
+            .ok_or_else(|| invalid_snapshot_id_not_found(&input.snapshot_id))?;
+
+        // Moving a snapshot between storage tiers is the OWNER's to ask for, so a snapshot the
+        // calling account does not own — one of the public snapshots the AMI catalogue is
+        // published with — cannot be restored by it, and nothing is recorded against it. The
+        // same reading `ModifySnapshotTier` gives the same question.
+        if snapshot.owner_id.as_deref() != Some(account) {
+            return Err(Scaffolded::operation_not_permitted(format!(
+                "You do not have permission to modify the storage tier of snapshot {}",
+                echoed_resource_id(&input.snapshot_id)
+            )));
+        }
+
+        // "Restores an ARCHIVED Amazon EBS snapshot for use temporarily or permanently, or
+        // modifies the restore period or restore type for a snapshot that was previously
+        // TEMPORARILY RESTORED" (`RestoreSnapshotTier`): what this call can be served for is a
+        // snapshot that is in the archive tier, and one whose temporary restore is still in
+        // force — whose period this request then restates. Every other snapshot has nothing to
+        // restore, which is a conflict with the STATE it is in rather than something the request
+        // got wrong, and it is answered BEFORE any tier is written, so a refused call leaves the
+        // snapshot exactly as it was.
+        let restorable = store
+            .snapshot_tiering_of(&input.snapshot_id)
+            .is_some_and(|tiering| {
+                tiering.storage_tier_at(now) == SNAPSHOT_STORAGE_TIER_ARCHIVE
+                    || tiering.temporary_restore_is_in_force(now)
+            });
+        if !restorable {
+            return Err(snapshot_not_archived());
+        }
+
+        // "Checks whether you have the required permissions for the action, WITHOUT actually
+        // making the request" (`DryRun`): it sits after every parameter has been validated and
+        // the snapshot resolved, and BEFORE the first write, so a request that would have been
+        // refused is refused with that reason instead and one that would have succeeded leaves
+        // the store untouched.
+        if input.dry_run == Some(true) {
+            return Err(dry_run_operation());
+        }
+
+        // The restore itself: recorded as the ACTION, from which every member that describes it
+        // is derived — the status, the progress, the tier the snapshot is in and the instant a
+        // temporary restore is re-archived at — so this write is the one place a snapshot's tier
+        // comes from. The move out of the archive tier is owed to the CLOCK rather than to a
+        // later call, so a caller reading the snapshot straight after this call still sees the
+        // restore running. The start is the call's OWN wall-clock reading (`observed`), so the
+        // receipt and every later read of this action name one instant.
+        let restore = store.begin_snapshot_restore(
+            &input.snapshot_id,
+            observed,
+            temporary_restore_days,
+            now,
+        );
+
+        Ok(RestoreSnapshotTierOutput {
+            snapshot_id: Some(input.snapshot_id.clone()),
+            // "The date and time when the snapshot restore process started"
+            // (`RestoreSnapshotTierResult$RestoreStartTime`): the instant the record keeps, so
+            // this receipt and the `LastTieringStartTime` a tier status read reports are one
+            // instant.
+            restore_start_time: Some(system_time_to_date_time(restore.started_at)),
+            // "For temporary restores only. The number of days for which the archived snapshot
+            // is temporarily restored" (`RestoreDuration`) — so a permanent restore reports none
+            // — and "true indicates a permanent restore. false indicates a temporary restore"
+            // (`IsPermanentRestore`), which is the same fact read the other way.
+            restore_duration: temporary_restore_days,
+            is_permanent_restore: Some(permanent),
+        })
     }
 }
+
+/// The restore period a temporary restore may be asked for, in the days
+/// `RestoreSnapshotTierRequest$TemporaryRestoreDays` states it in ("the number of DAYS for which
+/// to temporarily restore an archived snapshot").
+///
+/// The model declares no `@range` on the member; the bounds are the ones Amazon EBS publishes for
+/// the feature — "Restore an archived snapshot" in the Amazon EBS User Guide gives the restore
+/// period as 1 to 180 days — so they live here, where the only reader of the member is.
+const TEMPORARY_RESTORE_DAYS_RANGE: ::std::ops::RangeInclusive<i32> = 1..=180;
+
+/// The sentence a `RestoreSnapshotTier` that does not ask for exactly ONE kind of restore is
+/// refused with.
+///
+/// Fixed text end to end — nothing in it comes from the request — stating the whole rule the two
+/// members document from their two sides, with the member names spelled as the model spells them:
+/// the shape every one-of refusal of this surface takes
+/// ([`crate::state::SNAPSHOT_LOCK_SPAN_MESSAGE`],
+/// [`crate::state::FAST_SNAPSHOT_RESTORE_ZONE_FORM_MESSAGE`]). Those two carry the code a recorded
+/// call pins for their own pair; no call of THIS pair is recorded, so the half naming both members
+/// takes EC2's own class for a combination of parameters that cannot be served together.
+const RESTORE_TYPE_MESSAGE: &str =
+    "You must specify either PermanentRestore or TemporaryRestoreDays in the request, \
+     but not both.";

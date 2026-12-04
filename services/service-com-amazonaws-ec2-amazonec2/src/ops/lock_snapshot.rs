@@ -222,18 +222,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "You must specify either this parameter or LockDuration, but not both"
         // (`ExpirationDate`, which `LockDuration` states from its own side): a lock has ONE
         // end, so a request that names two or none names no span to hold the snapshot for.
+        // Both violations are told that rule in EC2's own words for it
+        // ([`state::SNAPSHOT_LOCK_SPAN_MESSAGE`], whose text states both halves), and the CODE
+        // is what tells them apart: a request carrying BOTH members is a request EC2 cannot
+        // serve as asked (`InvalidRequest`), and one carrying NEITHER is missing a parameter.
         // The `@range` on each — 1..36500 days, 1..72 hours — is the boundary walk's, so a
         // number that reaches here is inside it.
         match (input.lock_duration, input.expiration_date) {
             (Some(_), Some(_)) => {
-                return Err(state::invalid_parameter_combination(
-                    "You may specify only one of lockDuration and expirationDate",
-                ))
+                return Err(state::invalid_request(state::SNAPSHOT_LOCK_SPAN_MESSAGE))
             }
             (None, None) => {
-                return Err(state::missing_parameter(
-                    "Either 'lockDuration' or 'expirationDate' must be specified",
-                ))
+                return Err(state::missing_parameter(state::SNAPSHOT_LOCK_SPAN_MESSAGE))
             }
             _ => {}
         }

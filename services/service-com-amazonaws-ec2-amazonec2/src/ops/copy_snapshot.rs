@@ -226,6 +226,35 @@ fn unreadable_source_snapshot_id() -> CopySnapshotError {
     crate::scaffolded::Scaffolded::invalid_parameter_value("The specified snapshotId is invalid")
 }
 
+/// EC2's sentence for a `CopySnapshot` whose `PresignedUrl` is not addressed with a protocol a
+/// presigned URL can be fetched over.
+///
+/// The whole text is FIXED — it names the member and nothing from the value, which is a
+/// `@sensitive` one (`CopySnapshotRequest$PresignedUrl` targets `CopySnapshotRequestPSU`) and so
+/// is never echoed.
+const PRESIGNED_URL_PROTOCOL_MESSAGE: &str = "The protocol in PresignedUrl should be http or https";
+
+/// The protocols a `PresignedUrl` may be addressed with: "the pre-signed URL that facilitates
+/// copying an encrypted snapshot. […] The PresignedUrl should use the snapshot source endpoint"
+/// (`CopySnapshotRequest$PresignedUrl`) — an HTTP endpoint, so the URL is one a client could
+/// really send that request to, and the sentence EC2 refuses the member with names exactly these
+/// two.
+const PRESIGNED_URL_PROTOCOLS: [&str; 2] = ["http", "https"];
+
+/// Whether `url` is addressed with one of [`PRESIGNED_URL_PROTOCOLS`].
+///
+/// The protocol is the scheme the value opens with, which RFC 3986 separates from the rest of a
+/// URL by `://` and makes case-insensitive — so a value carrying no scheme at all and one
+/// carrying a scheme that is not HTTP are both answered the same way. The model declares no
+/// `@pattern` on the member, so this is the only place the question can be asked.
+fn presigned_url_protocol_is_supported(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(protocol, _)| {
+        PRESIGNED_URL_PROTOCOLS
+            .iter()
+            .any(|supported| protocol.eq_ignore_ascii_case(supported))
+    })
+}
+
 /// The `CopySnapshot` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -298,6 +327,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 && regions_in_partition_of(&region).contains(&source_region));
         if !names_a_region {
             return Err(Scaffolded::invalid_region_name(source_region));
+        }
+
+        // "When you copy an encrypted source snapshot using the Amazon EC2 Query API, you must
+        // supply a pre-signed URL. […] The PresignedUrl should use the snapshot source endpoint,
+        // the CopySnapshot action, and include the SourceRegion, SourceSnapshotId, and
+        // DestinationRegion parameters" (`CopySnapshotRequest$PresignedUrl`): a value that is
+        // not addressed with a protocol such a request could be sent over is no presigned URL at
+        // all, so it is refused HERE — ahead of the copy, which must not be minted for a request
+        // the service could not have acted on. A request that carries no presigned URL is a
+        // request that needs none: the member is optional, and ec2Query reaches a member a client
+        // left empty as an empty value, which names no URL either.
+        if input
+            .presigned_url
+            .as_deref()
+            .filter(|url| !url.is_empty())
+            .is_some_and(|url| !presigned_url_protocol_is_supported(url))
+        {
+            return Err(Scaffolded::invalid_parameter_value(
+                PRESIGNED_URL_PROTOCOL_MESSAGE,
+            ));
         }
 
         // "To encrypt a copy of an unencrypted snapshot if encryption by default is not

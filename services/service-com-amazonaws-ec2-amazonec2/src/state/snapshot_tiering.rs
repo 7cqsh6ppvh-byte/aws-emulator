@@ -28,8 +28,11 @@
 //! ceiling ([`super::MAX_STORED_SNAPSHOTS`]) and the EBS direct APIs' bound. The record itself
 //! is three instants and two catalog words, so it retains nothing a caller chose.
 //!
-//! `ModifySnapshotTier` is the writer ([`ComAmazonawsEc2Amazonec2State::begin_snapshot_archival`]),
-//! and a snapshot that leaves the inventory takes its record with it
+//! `ModifySnapshotTier` is the writer of an ARCHIVAL
+//! ([`ComAmazonawsEc2Amazonec2State::begin_snapshot_archival`]) and `RestoreSnapshotTier` the
+//! writer of a RESTORE ([`ComAmazonawsEc2Amazonec2State::begin_snapshot_restore`]) — one action
+//! per snapshot, so the restore replaces the archival it undoes — and a snapshot that leaves the
+//! inventory takes its record with it
 //! ([`ComAmazonawsEc2Amazonec2State::forget_snapshot_tiering`], reached by every removal of a
 //! snapshot): a snapshot the account no longer holds has no tier to report, the same rule its
 //! fast snapshot restores and its create volume permissions go by.
@@ -56,6 +59,52 @@ pub const TIERING_OPERATION_ARCHIVAL_IN_PROGRESS: &str = "archival-in-progress";
 /// The `TieringOperationStatus` member an archival that has finished reports:
 /// `archival-completed` — what the clock owes every archival this store starts.
 pub const TIERING_OPERATION_ARCHIVAL_COMPLETED: &str = "archival-completed";
+
+/// The `TieringOperationStatus` member a PERMANENT restore that is still running reports:
+/// `permanent-restore-in-progress`
+/// (`smithy_query(query="shape",shape="TieringOperationStatus")`).
+pub const TIERING_OPERATION_PERMANENT_RESTORE_IN_PROGRESS: &str = "permanent-restore-in-progress";
+
+/// The `TieringOperationStatus` member a permanent restore that has finished reports:
+/// `permanent-restore-completed` — what the clock owes every permanent restore this store
+/// starts, from which the snapshot is back in the standard tier for good.
+pub const TIERING_OPERATION_PERMANENT_RESTORE_COMPLETED: &str = "permanent-restore-completed";
+
+/// The `TieringOperationStatus` member a TEMPORARY restore that is still running reports:
+/// `temporary-restore-in-progress`.
+pub const TIERING_OPERATION_TEMPORARY_RESTORE_IN_PROGRESS: &str = "temporary-restore-in-progress";
+
+/// The `TieringOperationStatus` member a temporary restore that has finished reports:
+/// `temporary-restore-completed` — from which the snapshot is in the standard tier until the
+/// restore period the request asked for runs out and it is re-archived.
+pub const TIERING_OPERATION_TEMPORARY_RESTORE_COMPLETED: &str = "temporary-restore-completed";
+
+/// How many seconds one day of a temporary restore period holds: "the number of days for which
+/// to temporarily restore an archived snapshot"
+/// (`RestoreSnapshotTierRequest$TemporaryRestoreDays`) is stated in days, and the instant the
+/// snapshot is re-archived at is that many days after the restore was asked for.
+const SECONDS_PER_RESTORE_DAY: u64 = 24 * 60 * 60;
+
+/// EC2's sentence for a restore of a snapshot that is not archived.
+///
+/// The whole text is FIXED — it names neither the snapshot nor the tier it is in: "Restores an
+/// ARCHIVED Amazon EBS snapshot" (`RestoreSnapshotTier`), so a snapshot nothing archived has
+/// nothing to restore, which is a state conflict rather than a bad parameter.
+pub const SNAPSHOT_NOT_ARCHIVED_MESSAGE: &str =
+    "Cannot restore snapshot that has not been archived";
+
+/// Refuse a restore of a snapshot that is not archived: HTTP 400 [`super::INVALID_STATE`] with
+/// [`SNAPSHOT_NOT_ARCHIVED_MESSAGE`].
+///
+/// The resource is THERE and its state is what refuses the call, which is the class
+/// [`super::INVALID_STATE`] names — a permanent caller error rather than a fault to retry.
+pub fn snapshot_not_archived<E>() -> crate::scaffolded::Scaffolded<E> {
+    crate::scaffolded::Scaffolded::service_error(
+        super::INVALID_STATE,
+        400,
+        SNAPSHOT_NOT_ARCHIVED_MESSAGE,
+    )
+}
 
 /// "The progress of the last archive or restore process, as a percentage"
 /// (`SnapshotTierStatus$LastTieringProgress`) for an action that has not transferred anything
@@ -122,6 +171,21 @@ pub struct SnapshotTieringRecord {
     pub tier_when_completed: &'static str,
     /// The tier the snapshot is in while the action is still running.
     pub tier_until_completed: &'static str,
+    /// When the last ARCHIVE process of this snapshot completed, for a record whose own action
+    /// is a RESTORE.
+    ///
+    /// "The date and time when the last archive process was completed"
+    /// (`SnapshotTierStatus$ArchivalCompleteTime`) is a fact of the archival, and a restore is
+    /// the NEXT action asked for the same snapshot — so the instant is carried onto the restore's
+    /// record rather than lost with the archival's, and an archival's own record derives it from
+    /// the move the clock owed it ([`SnapshotTieringRecord::archival_complete_time_at`]).
+    pub archived_at: Option<SystemTime>,
+    /// For a TEMPORARY restore: the move the clock owes the snapshot back into the archive tier
+    /// once the restore period the request asked for runs out — "the snapshot will be
+    /// automatically re-archived after this period"
+    /// (`RestoreSnapshotTierRequest$TemporaryRestoreDays`). `None` for an archival and for a
+    /// PERMANENT restore, neither of which runs out.
+    pub restore_expiry: Option<ClockTransition<&'static str>>,
 }
 
 impl SnapshotTieringRecord {
@@ -141,6 +205,63 @@ impl SnapshotTieringRecord {
             ),
             tier_when_completed: SNAPSHOT_STORAGE_TIER_ARCHIVE,
             tier_until_completed: SNAPSHOT_STORAGE_TIER_STANDARD,
+            archived_at: None,
+            restore_expiry: None,
+        }
+    }
+
+    /// A RESTORE started at `started_at` of a snapshot whose archival completed at
+    /// `archived_at`: the snapshot is still in the `archive` tier while the restore runs —
+    /// "`archive` indicates that the snapshot is CURRENTLY archived and that it must be restored
+    /// before it can be used" (`Snapshot$StorageTier`) — and reaches the `standard` tier when the
+    /// action does.
+    ///
+    /// `temporary_restore_days` is "the number of days for which to temporarily restore an
+    /// archived snapshot" (`RestoreSnapshotTierRequest$TemporaryRestoreDays`) for a TEMPORARY
+    /// restore, which is re-archived when that period runs out, and `None` for a PERMANENT one
+    /// ("true indicates a permanent restore", `RestoreSnapshotTierResult$IsPermanentRestore`),
+    /// which never is. Which kind it is also decides the two status words the action reports.
+    pub fn restore_started(
+        started_at: SystemTime,
+        archived_at: Option<SystemTime>,
+        temporary_restore_days: Option<i32>,
+    ) -> Self {
+        // A restore period is a POSITIVE number of days, which the only caller of this
+        // constructor holds the request's member to before reaching it: a zero or negative period
+        // would be a re-archive that is already due, so the invariant is stated here as well.
+        debug_assert!(
+            temporary_restore_days.is_none_or(|days| days > 0),
+            "a temporary restore period is a positive number of days"
+        );
+        let (in_progress, completed) = match temporary_restore_days {
+            Some(_) => (
+                TIERING_OPERATION_TEMPORARY_RESTORE_IN_PROGRESS,
+                TIERING_OPERATION_TEMPORARY_RESTORE_COMPLETED,
+            ),
+            None => (
+                TIERING_OPERATION_PERMANENT_RESTORE_IN_PROGRESS,
+                TIERING_OPERATION_PERMANENT_RESTORE_COMPLETED,
+            ),
+        };
+        Self {
+            started_at,
+            in_progress,
+            completed: ClockTransition::due_in(completed, TRANSITION_DELAY),
+            tier_when_completed: SNAPSHOT_STORAGE_TIER_STANDARD,
+            tier_until_completed: SNAPSHOT_STORAGE_TIER_ARCHIVE,
+            archived_at,
+            // The re-archive is owed from the instant the restore was ASKED FOR, so the period
+            // the caller asked for is the period it holds whoever looks and whenever: the restore
+            // itself takes one transition span, which is far inside the one day the shortest
+            // restore period is.
+            restore_expiry: temporary_restore_days.map(|days| {
+                ClockTransition::due_in(
+                    SNAPSHOT_STORAGE_TIER_ARCHIVE,
+                    ::std::time::Duration::from_secs(
+                        u64::try_from(days).unwrap_or_default() * SECONDS_PER_RESTORE_DAY,
+                    ),
+                )
+            }),
         }
     }
 
@@ -170,7 +291,16 @@ impl SnapshotTieringRecord {
     }
 
     /// The `StorageTier` the snapshot this action was asked for is in at `now`.
+    ///
+    /// A TEMPORARY restore whose period has run out leaves the snapshot in the archive tier
+    /// again: "the snapshot will be automatically re-archived after this period"
+    /// ([`Self::restore_expiry`]), which the clock owes it rather than a later call.
     pub fn storage_tier_at(&self, now: Instant) -> &'static str {
+        if let Some(expiry) = self.restore_expiry.as_ref() {
+            if now >= expiry.due_at {
+                return expiry.to;
+            }
+        }
         if self.has_completed(now) {
             self.tier_when_completed
         } else {
@@ -178,14 +308,42 @@ impl SnapshotTieringRecord {
         }
     }
 
+    /// "Only for archived snapshots that are temporarily restored. Indicates the date and time
+    /// when a temporarily restored snapshot will be automatically re-archived"
+    /// (`Snapshot$RestoreExpiryTime`) at `now`: the wall-clock instant the re-archive falls due,
+    /// and only while it still lies ahead — a snapshot that has been re-archived, one restored
+    /// permanently and one nothing restored have none.
+    pub fn restore_expiry_time_at(&self, now: Instant) -> Option<SystemTime> {
+        self.restore_expiry
+            .as_ref()
+            .filter(|expiry| now < expiry.due_at)
+            .map(|expiry| expiry.at)
+    }
+
+    /// Whether a TEMPORARY restore of this snapshot is in force at `now` — it was asked for and
+    /// its period has not run out.
+    ///
+    /// What makes a snapshot that is in the standard tier restorable all the same: "restores an
+    /// archived Amazon EBS snapshot for use temporarily or permanently, OR MODIFIES THE RESTORE
+    /// PERIOD OR RESTORE TYPE for a snapshot that was previously temporarily restored"
+    /// (`RestoreSnapshotTier`).
+    pub fn temporary_restore_is_in_force(&self, now: Instant) -> bool {
+        self.restore_expiry
+            .as_ref()
+            .is_some_and(|expiry| now < expiry.due_at)
+    }
+
     /// "The date and time when the last archive process was completed"
     /// (`SnapshotTierStatus$ArchivalCompleteTime`) at `now`: the wall-clock instant the move
     /// fell due, and only once it has — an action still running has no completion to report,
-    /// rather than one in the future. Only an ARCHIVAL has one; a restore completes into the
-    /// standard tier and reports its own expiry instead.
+    /// rather than one in the future. A RESTORE reports the archival it undid instead
+    /// ([`Self::archived_at`]): the last archive process of that snapshot still completed when it
+    /// completed, while the restore completes into the standard tier and reports its own expiry.
     pub fn archival_complete_time_at(&self, now: Instant) -> Option<SystemTime> {
-        let archived = self.completed.to == TIERING_OPERATION_ARCHIVAL_COMPLETED;
-        (archived && self.has_completed(now)).then_some(self.completed.at)
+        if self.completed.to == TIERING_OPERATION_ARCHIVAL_COMPLETED {
+            return self.has_completed(now).then_some(self.completed.at);
+        }
+        self.archived_at
     }
 }
 
@@ -204,6 +362,34 @@ impl ComAmazonawsEc2Amazonec2State {
         started_at: SystemTime,
     ) -> SnapshotTieringRecord {
         let record = SnapshotTieringRecord::archival_started(started_at);
+        self.snapshot_tiering
+            .insert(snapshot_id.to_string(), record.clone());
+        record
+    }
+
+    /// Start a RESTORE of the snapshot `snapshot_id` names at `started_at`, and answer the
+    /// record that restore is now described by.
+    ///
+    /// The one writer of a restore, the mirror of [`Self::begin_snapshot_archival`]: the caller
+    /// has already resolved the snapshot and checked that its tier admits a restore, so this
+    /// records the action and nothing else. One snapshot has ONE tiering action, so the restore
+    /// REPLACES the archival it undoes — carrying that archival's completion instant onto itself,
+    /// because the last archive process of the snapshot still completed when it completed.
+    ///
+    /// `temporary_restore_days` tells a temporary restore from a permanent one, as
+    /// [`SnapshotTieringRecord::restore_started`] reads it.
+    pub fn begin_snapshot_restore(
+        &mut self,
+        snapshot_id: &str,
+        started_at: SystemTime,
+        temporary_restore_days: Option<i32>,
+        now: Instant,
+    ) -> SnapshotTieringRecord {
+        let archived_at = self
+            .snapshot_tiering_of(snapshot_id)
+            .and_then(|tiering| tiering.archival_complete_time_at(now));
+        let record =
+            SnapshotTieringRecord::restore_started(started_at, archived_at, temporary_restore_days);
         self.snapshot_tiering
             .insert(snapshot_id.to_string(), record.clone());
         record
@@ -239,6 +425,14 @@ impl ComAmazonawsEc2Amazonec2State {
             .and_then(|snapshot_id| self.snapshot_tiering_of(snapshot_id));
         if let Some(tiering) = tiering {
             snapshot.storage_tier = Some(tiering.storage_tier_at(now).to_string());
+            // "Only for archived snapshots that are temporarily restored. Indicates the date and
+            // time when a temporarily restored snapshot will be automatically re-archived"
+            // (`Snapshot$RestoreExpiryTime`): a fact of that restore, so it is derived from the
+            // action beside the tier that action left the snapshot in rather than stored on the
+            // snapshot — one expiry wherever the snapshot is read.
+            snapshot.restore_expiry_time = tiering
+                .restore_expiry_time_at(now)
+                .map(super::system_time_to_date_time);
         }
         snapshot
     }

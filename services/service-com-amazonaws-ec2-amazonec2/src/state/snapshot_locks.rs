@@ -127,16 +127,45 @@ pub fn snapshot_lock_in_compliance_mode<E>(snapshot_id: &str) -> Scaffolded<E> {
     ))
 }
 
-/// Refuse a delete of a snapshot a lock still holds: HTTP 400 `OperationNotPermitted`.
+/// EC2's error code for a delete of a snapshot a lock still holds: `SnapshotLocked`, EC2's own
+/// code for it ("Error codes", EC2 API Reference).
 ///
-/// "A locked snapshot can't be deleted" (`LockSnapshot`) — the whole purpose of a lock, so
-/// the refusal names the snapshot the request asked to delete and states that it is locked.
+/// A lock refusing a delete is its own class rather than the generic "this action is not
+/// permitted": a client automating a lock lifecycle branches on this code to tell a snapshot it
+/// has to unlock first from one it may never delete.
+pub const SNAPSHOT_LOCKED: &str = "SnapshotLocked";
+
+/// Refuse a delete of a snapshot a lock still holds: HTTP 400 [`SNAPSHOT_LOCKED`].
+///
+/// "A locked snapshot can't be deleted" (`LockSnapshot`) — the whole purpose of a lock. EC2's
+/// sentence for this class names the snapshot the REQUEST asked to delete in single quotes and
+/// states that it is locked, the trailing full stop included: `The snapshot '<id>' is locked.`,
+/// whose one variable part is that id, held to the crate's one bound on an echoed caller value
+/// ([`super::echoed_resource_id`]).
 pub fn snapshot_lock_prevents_deletion<E>(snapshot_id: &str) -> Scaffolded<E> {
-    Scaffolded::operation_not_permitted(format!(
-        "The snapshot {} is locked and cannot be deleted.",
-        super::echoed_resource_id(snapshot_id)
-    ))
+    Scaffolded::service_error(
+        SNAPSHOT_LOCKED,
+        400,
+        format!(
+            "The snapshot '{}' is locked.",
+            super::echoed_resource_id(snapshot_id)
+        ),
+    )
 }
+
+/// EC2's sentence for a `LockSnapshot` that does not fix the lock's end with exactly ONE of the
+/// two members that can fix it.
+///
+/// The whole text is FIXED — nothing in it comes from the request — and it states the WHOLE
+/// rule, both halves of it: "You must specify either ExpirationDate or LockDuration in the
+/// request, but not both.", the member names spelled as the model spells them and the trailing
+/// full stop included. The rule is the one both members document ("you must specify either this
+/// parameter or LockDuration, but not both", `LockSnapshotRequest$ExpirationDate`), and because
+/// the sentence states it end to end it is the answer to EITHER violation: a request naming
+/// BOTH (which EC2 classifies [`super::INVALID_REQUEST`]) and one naming NEITHER
+/// ([`super::MISSING_PARAMETER`]) are told the same rule, and the CODE is what tells them apart.
+pub const SNAPSHOT_LOCK_SPAN_MESSAGE: &str =
+    "You must specify either ExpirationDate or LockDuration in the request, but not both.";
 
 /// What one `LockSnapshot` asks for, after its own documented combination rules have been
 /// read: the mode, and the instants the lock's duration and cooling-off period fix.

@@ -221,16 +221,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // One snapshot has one tiering action ([`crate::state::snapshot_tiering`]), so a
-        // snapshot an archival has already been asked for is in a state this request cannot be
-        // served in either — whether that archival is still running or has already moved the
-        // snapshot into the archive tier. The refusal names the state the action it already
-        // has is in, which is what the caller has to wait for or undo.
+        // snapshot whose action is still running and one that action has left in the ARCHIVE
+        // tier are both in a state this request cannot be served in — there is nothing to
+        // convert into a full snapshot while a transfer is under way, and an archived snapshot
+        // is already where this call would move it. The refusal names the state the action it
+        // already has is in, which is what the caller has to wait for or undo. A snapshot a
+        // RESTORE has brought back into the standard tier is archivable again, the same as one
+        // nothing ever archived: the tier a snapshot is in is the outcome of its last action,
+        // not the fact that it has had one.
         if let Some(tiering) = store.snapshot_tiering_of(&input.snapshot_id) {
-            return Err(incorrect_state(format!(
-                "Snapshot '{}' already has a tiering operation in the '{}' state.",
-                echoed_resource_id(&input.snapshot_id),
-                tiering.operation_status_at(now)
-            )));
+            let status = tiering.operation_status_at(now);
+            let settled_in_standard = tiering.has_completed(now)
+                && tiering.storage_tier_at(now) == crate::state::SNAPSHOT_STORAGE_TIER_STANDARD;
+            if !settled_in_standard {
+                return Err(incorrect_state(format!(
+                    "Snapshot '{}' already has a tiering operation in the '{}' state.",
+                    echoed_resource_id(&input.snapshot_id),
+                    status
+                )));
+            }
         }
 
         // "Checks whether you have the required permissions for the action, WITHOUT actually

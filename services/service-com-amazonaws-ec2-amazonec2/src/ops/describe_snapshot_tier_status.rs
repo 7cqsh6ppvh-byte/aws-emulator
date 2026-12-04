@@ -411,10 +411,14 @@ fn tier_status(
         archival_complete_time: tiering
             .archival_complete_time_at(now)
             .map(system_time_to_date_time),
-        // "Only for archived snapshots that are temporarily restored"
-        // (`Snapshot$RestoreExpiryTime`): the snapshot's own member, so one expiry is reported
-        // wherever the snapshot is read.
-        restore_expiry_time: snapshot.restore_expiry_time,
+        // "Only for archived snapshots that are temporarily restored. Indicates the date and
+        // time when a temporarily restored snapshot will be automatically re-archived"
+        // (`SnapshotTierStatus$RestoreExpiryTime`): a fact of the restore ACTION, derived from
+        // the one record that holds it — the same answer `DescribeSnapshots` projects onto the
+        // snapshot itself ([`crate::state::ComAmazonawsEc2Amazonec2State::snapshot_in_tier`]).
+        restore_expiry_time: tiering
+            .restore_expiry_time_at(now)
+            .map(system_time_to_date_time),
     }
 }
 
