@@ -287,7 +287,7 @@ pub fn read(
                 user_id: event.user_id.clone(),
                 entity_id: item_id,
                 received_at: event.received_at,
-                columns: event_columns(event),
+                columns: interaction_columns(InteractionRecord::of_event(event)),
             });
         }
         for interaction in &tracker.action_interactions {
@@ -295,7 +295,9 @@ pub fn read(
                 user_id: interaction.user_id.clone(),
                 entity_id: interaction.action_id.clone(),
                 received_at: interaction.received_at,
-                columns: action_interaction_columns(interaction),
+                columns: interaction_columns(InteractionRecord::of_action_interaction(
+                    interaction,
+                )),
             });
         }
     }
@@ -353,71 +355,110 @@ fn collect_records(
     }
 }
 
-/// The columns of one ingested item-interaction event.
+/// What ONE ingested interaction record contributes to its column row, whichever of the
+/// two interaction streams recorded it.
 ///
-/// `TIMESTAMP` is `Event$sentAt`, "the timestamp (in Unix time) on the client side when
-/// the event occurred" — the instant of the interaction itself, which is what an
-/// interaction row is keyed by in time rather than when this emulator received it.
-fn event_columns(event: &ingestion::StoredEvent) -> BTreeMap<String, String> {
-    let mut columns = BTreeMap::new();
-    if let Some(user_id) = &event.user_id {
-        columns.insert(USER_ID_COLUMN.to_string(), user_id.clone());
-    }
-    if let Some(item_id) = &event.item_id {
-        columns.insert(ITEM_ID_COLUMN.to_string(), item_id.clone());
-    }
-    columns.insert(
-        TIMESTAMP_COLUMN.to_string(),
-        event.sent_at.secs().to_string(),
-    );
-    columns.insert(EVENT_TYPE_COLUMN.to_string(), event.event_type.clone());
-    if let Some(event_value) = event.event_value {
-        columns.insert(EVENT_VALUE_COLUMN.to_string(), event_value.to_string());
-    }
-    if !event.impression.is_empty() {
-        columns.insert(IMPRESSION_COLUMN.to_string(), event.impression.join("|"));
-    }
-    if let Some(recommendation_id) = &event.recommendation_id {
-        columns.insert(
-            RECOMMENDATION_ID_COLUMN.to_string(),
-            recommendation_id.clone(),
-        );
-    }
-    merge_properties(&mut columns, event.properties.as_ref());
-    columns
+/// The streams differ in three inputs only — which reserved column names the entity a row
+/// is about, which member carries the instant the row is keyed by in time, and whether the
+/// record carries an event value at all — so those are the fields that differ here, and
+/// the RENDERING of a row is [`interaction_columns`], written once for both.
+struct InteractionRecord<'a> {
+    /// The user the call that recorded the row named, when it named one.
+    user_id: Option<&'a str>,
+    /// The reserved column naming the entity this row is about: [`ITEM_ID_COLUMN`] for an
+    /// item interaction, [`ACTION_ID_COLUMN`] for an action interaction.
+    entity_id_column: &'static str,
+    /// The entity id itself, absent when the record names none.
+    entity_id: Option<&'a str>,
+    /// The instant of the interaction, in Unix seconds: `Event$sentAt`, "the timestamp (in
+    /// Unix time) on the client side when the event occurred", and
+    /// `ActionInteraction$timestamp` for the same reason — the instant of the interaction
+    /// itself, which is what an interaction row is keyed by in time rather than when this
+    /// emulator received it.
+    timestamp_secs: i64,
+    /// The KIND of interaction the record reports.
+    event_type: &'a str,
+    /// `Event$eventValue` — only an item-interaction record carries one
+    /// ([`ingestion::StoredActionInteraction`] has no such member), so an action
+    /// interaction derives no [`EVENT_VALUE_COLUMN`].
+    event_value: Option<f32>,
+    /// The ids that were shown, which the row holds as the `|`-separated text a
+    /// Personalize categorical column holds.
+    impression: &'a [String],
+    /// The recommendation the interaction answered, when the record names one.
+    recommendation_id: Option<&'a str>,
+    /// The record's own `properties`, merged in after everything the row derived.
+    properties: Option<&'a ::serde_json::Value>,
 }
 
-/// The columns of one ingested action-interaction event, keyed in time by
-/// `ActionInteraction$timestamp` for the same reason [`event_columns`] uses `sentAt`.
-fn action_interaction_columns(
-    interaction: &ingestion::StoredActionInteraction,
-) -> BTreeMap<String, String> {
-    let mut columns = BTreeMap::new();
-    if let Some(user_id) = &interaction.user_id {
-        columns.insert(USER_ID_COLUMN.to_string(), user_id.clone());
+impl<'a> InteractionRecord<'a> {
+    /// One ingested item-interaction event as the inputs of a row.
+    fn of_event(event: &'a ingestion::StoredEvent) -> Self {
+        Self {
+            user_id: event.user_id.as_deref(),
+            entity_id_column: ITEM_ID_COLUMN,
+            entity_id: event.item_id.as_deref(),
+            timestamp_secs: event.sent_at.secs(),
+            event_type: &event.event_type,
+            event_value: event.event_value,
+            impression: &event.impression,
+            recommendation_id: event.recommendation_id.as_deref(),
+            properties: event.properties.as_ref(),
+        }
     }
-    columns.insert(ACTION_ID_COLUMN.to_string(), interaction.action_id.clone());
+
+    /// One ingested action-interaction event as the inputs of a row.
+    fn of_action_interaction(interaction: &'a ingestion::StoredActionInteraction) -> Self {
+        Self {
+            user_id: interaction.user_id.as_deref(),
+            entity_id_column: ACTION_ID_COLUMN,
+            entity_id: Some(interaction.action_id.as_str()),
+            timestamp_secs: interaction.timestamp.secs(),
+            event_type: &interaction.event_type,
+            event_value: None,
+            impression: &interaction.impression,
+            recommendation_id: interaction.recommendation_id.as_deref(),
+            properties: interaction.properties.as_ref(),
+        }
+    }
+}
+
+/// The columns of one ingested interaction record: the one rule BOTH interaction streams
+/// follow, so an item-interaction clause (`Interactions.<COLUMN>`) and an
+/// action-interaction clause (`Action_Interactions.<COLUMN>`) can never disagree about
+/// what a recorded row holds.
+///
+/// The row derives the reserved columns the record carries a value for — the user, the
+/// entity it is about, its instant, its kind, its value, the ids it impressed and the
+/// recommendation it answered — and the record's own `properties` are merged in
+/// AFTERWARDS, through [`merge_properties`], so a property can never shadow a derived
+/// column.
+fn interaction_columns(record: InteractionRecord<'_>) -> BTreeMap<String, String> {
+    let mut columns = BTreeMap::new();
+    if let Some(user_id) = record.user_id {
+        columns.insert(USER_ID_COLUMN.to_string(), user_id.to_string());
+    }
+    if let Some(entity_id) = record.entity_id {
+        columns.insert(record.entity_id_column.to_string(), entity_id.to_string());
+    }
     columns.insert(
         TIMESTAMP_COLUMN.to_string(),
-        interaction.timestamp.secs().to_string(),
+        record.timestamp_secs.to_string(),
     );
-    columns.insert(
-        EVENT_TYPE_COLUMN.to_string(),
-        interaction.event_type.clone(),
-    );
-    if !interaction.impression.is_empty() {
-        columns.insert(
-            IMPRESSION_COLUMN.to_string(),
-            interaction.impression.join("|"),
-        );
+    columns.insert(EVENT_TYPE_COLUMN.to_string(), record.event_type.to_string());
+    if let Some(event_value) = record.event_value {
+        columns.insert(EVENT_VALUE_COLUMN.to_string(), event_value.to_string());
     }
-    if let Some(recommendation_id) = &interaction.recommendation_id {
+    if !record.impression.is_empty() {
+        columns.insert(IMPRESSION_COLUMN.to_string(), record.impression.join("|"));
+    }
+    if let Some(recommendation_id) = record.recommendation_id {
         columns.insert(
             RECOMMENDATION_ID_COLUMN.to_string(),
-            recommendation_id.clone(),
+            recommendation_id.to_string(),
         );
     }
-    merge_properties(&mut columns, interaction.properties.as_ref());
+    merge_properties(&mut columns, record.properties);
     columns
 }
 
