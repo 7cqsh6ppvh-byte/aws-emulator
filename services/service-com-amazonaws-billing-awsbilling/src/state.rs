@@ -1776,16 +1776,12 @@ pub fn account_list_key_account(key: &str) -> Option<&str> {
 
 /// The billing period an instant falls in, as the modeled `BillingPeriod`
 /// `(year, month)`. `None` only when the clock cannot be rendered.
+///
+/// The placement itself is the `billing_month` module's own ([`month_at`]), so
+/// the month the clock is in is read exactly the way the month a request
+/// `Timestamp` falls in is.
 pub fn billing_period(at: SystemTime) -> Option<(i32, i32)> {
-    // `Format::DateTime` renders RFC 3339 in UTC, `YYYY-MM-DDThh:mm:ss[.fff]Z`,
-    // so the year is the first four characters and the month the sixth and
-    // seventh.
-    let rendered = ::aws_smithy_types::DateTime::from(at)
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .ok()?;
-    let year = rendered.get(0..4)?.parse().ok()?;
-    let month = rendered.get(5..7)?.parse().ok()?;
-    Some((year, month))
+    month_at(&::aws_smithy_types::DateTime::from(at))
 }
 
 /// The account id an ARN embeds (its fifth colon-separated segment), when it

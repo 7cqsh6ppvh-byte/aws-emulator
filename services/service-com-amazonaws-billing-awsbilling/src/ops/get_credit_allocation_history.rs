@@ -295,28 +295,20 @@ struct WindowBound {
 
 /// Where a request `Timestamp` falls on the billing calendar.
 ///
-/// AWS bills on UTC calendar months, so the instant is read off the UTC civil
-/// calendar — `Format::DateTime` renders RFC 3339 in UTC,
-/// `YYYY-MM-DDThh:mm:ss[.fff]Z`, the same rendering
-/// [`crate::state::billing_period`] reads a billing period from — never by
-/// dividing a span by a fixed month length.
+/// AWS bills on UTC calendar months, so the instant is placed on the UTC civil
+/// calendar by the one reading every month of this service is read with
+/// ([`crate::state::month_at`], which the month the clock is in
+/// — [`crate::state::billing_period`] — also comes from) — never by dividing a
+/// span by a fixed month length.
 ///
 /// `None` when the instant names no `YYYY-MM` month: one the clock cannot
 /// render, or one whose year is not four digits, which the fixed-width
 /// assumption behind [`crate::state::CreditAllocation::month_key_bounds`]
-/// requires. The caller refuses such a `Timestamp` rather than seeking a key
-/// range the store's ordering does not define.
+/// requires and which that shared reading already refuses. The caller refuses
+/// such a `Timestamp` rather than seeking a key range the store's ordering does
+/// not define.
 fn window_bound(at: &::aws_smithy_types::DateTime) -> Option<WindowBound> {
-    let rendered = at
-        .fmt(::aws_smithy_types::date_time::Format::DateTime)
-        .ok()?;
-    // A four-digit year puts the separator at index 4; anything else (a five
-    // digit or negative year) is not the modeled `BillingMonth` shape.
-    if rendered.as_bytes().get(4) != Some(&b'-') {
-        return None;
-    }
-    let year: i32 = rendered.get(0..4)?.parse().ok()?;
-    let month: i32 = rendered.get(5..7)?.parse().ok()?;
+    let (year, month) = crate::state::month_at(at)?;
     // The month's own first instant comes from the same civil-calendar
     // arithmetic every billing period of this service is read with.
     let begins = crate::state::first_instant_of(year, month)?;

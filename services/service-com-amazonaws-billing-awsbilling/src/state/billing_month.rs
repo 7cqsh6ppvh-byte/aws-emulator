@@ -6,8 +6,9 @@
 //! Every charge report of this service takes a modeled billing month
 //! (`^\d{4}-(0[1-9]|1[0-2])$`), compares it with the month the clock is in and
 //! reports the UTC period its charges accrued in, so that reading of a month —
-//! the parse, the clock's month and the comparison of the two
-//! ([`requested_month`]), and the gate each report applies to that placement:
+//! the parse, the month any instant falls in ([`month_at`], which the clock's
+//! own month and a request `Timestamp`'s are both read with) and the comparison
+//! of the two ([`requested_month`]), and the gate each report applies to that placement:
 //! the current-or-earlier gate the Business Support reads apply
 //! ([`require_current_or_past_billing_month`]) and the past-month gate of the
 //! Enterprise Support reads ([`require_past_billing_month`]) — lives here
@@ -54,6 +55,36 @@ pub fn parse_month(billing_month: &str) -> Option<(i32, i32)> {
         return None;
     }
     Some((year.parse().ok()?, month))
+}
+
+/// The year and month an instant falls in, read off the UTC civil calendar, or
+/// `None` for an instant that names no `YYYY-MM` month.
+///
+/// `Format::DateTime` renders RFC 3339 in UTC, `YYYY-MM-DDThh:mm:ss[.fff]Z`, so
+/// the year is the first [`YEAR_DIGITS`] characters and the month the two after
+/// the separator. The separator is required at that position, so only a
+/// four-digit year — the width the modeled `BillingMonth` and `Timestamp` state
+/// — is read: an instant whose year is wider, or negative, is placed nowhere
+/// rather than at a month some other reader would spell differently.
+///
+/// Every reader that places an INSTANT on the billing calendar takes its month
+/// from here — the month the clock is in ([`super::billing_period`]) and the
+/// month a request `Timestamp` falls in alike — the way every reader of a
+/// stated month takes its parts from [`parse_month`], so one rendering decides
+/// all of them and no two can drift apart on which month an instant belongs to.
+pub fn month_at(at: &::aws_smithy_types::DateTime) -> Option<(i32, i32)> {
+    let rendered = at
+        .fmt(::aws_smithy_types::date_time::Format::DateTime)
+        .ok()?;
+    if rendered.as_bytes().get(YEAR_DIGITS) != Some(&b'-') {
+        return None;
+    }
+    let year = rendered.get(0..YEAR_DIGITS)?.parse().ok()?;
+    let month = rendered
+        .get(YEAR_DIGITS + 1..YEAR_DIGITS + 1 + MONTH_DIGITS)?
+        .parse()
+        .ok()?;
+    Some((year, month))
 }
 
 /// A year and month as the modeled `YYYY-MM` billing month.
