@@ -35,6 +35,13 @@
 //!
 //! A termination already under way owes nothing further: naming the same instance again,
 //! in either form, is served and records no second activity, which is its own row below.
+//!
+//! The termination itself is a REQUEST the group makes of Amazon EC2 — "this call simply
+//! makes a termination request. The instances are not terminated immediately" — so the
+//! instance stays a member of the group, reported `Terminating`, until the termination the
+//! group asked Amazon EC2 for is over, and leaves the group when it is: every row reads the
+//! group straight after the call for the member leaving, and then looks AGAIN until the group
+//! has released it.
 
 use std::time::{Duration, Instant};
 
@@ -213,6 +220,34 @@ async fn reported_group(router: &MultiServiceRouter, name: &str) -> ReportedGrou
     ReportedGroup {
         desired_capacity,
         instances,
+    }
+}
+
+/// Look again at the group until it holds `instance_id` no more, and answer it as it last
+/// read.
+///
+/// A member the group has taken out of service is reported `Terminating` while the
+/// termination the group asked Amazon EC2 for runs, and leaves the group once that
+/// termination is over — so the release is waited for by looking AGAIN for that condition
+/// rather than by sleeping for a span.
+async fn released_group(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    instance_id: &str,
+) -> ReportedGroup {
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let reported = reported_group(router, name).await;
+        if !reported.holds(instance_id) {
+            return reported;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "case {case:?}: the group {name:?} never released {instance_id}; last read \
+             {reported:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
     }
 }
 
@@ -497,8 +532,8 @@ async fn a_termination_takes_the_named_instance_out_of_service() {
 
         let reported = reported_group(&router, &name).await;
         assert!(
-            !reported.holds(&named),
-            "case {:?}: expected {named} out of the group on the first read after the \
+            reported.is_terminating(&named) || !reported.holds(&named),
+            "case {:?}: expected {named} leaving the group after the \
              termination, got {reported:?}",
             row.case
         );
@@ -533,6 +568,23 @@ async fn a_termination_takes_the_named_instance_out_of_service() {
                 row.case
             );
         }
+        // And the named instance leaves the group once that termination is over, with the
+        // capacity the request asked for still in force and every member that stayed still
+        // held.
+        let released = released_group(&router, row.case, &name, &named).await;
+        assert_eq!(
+            released.desired_capacity, row.expected_capacity,
+            "case {:?}: expected the desired capacity {} once the member was released, got \
+             {released:?}",
+            row.case, row.expected_capacity
+        );
+        assert_eq!(
+            i32::try_from(released.active().len()).expect("a held instance count fits in an i32"),
+            row.expected_capacity,
+            "case {:?}: the group must hold its desired capacity once the member it took out \
+             of service has left, got {released:?}",
+            row.case
+        );
     }
 }
 
@@ -662,8 +714,8 @@ async fn a_list_request_answers_with_the_activities_of_the_instances_it_names() 
         );
         for instance_id in requested.iter() {
             assert!(
-                !reported.holds(instance_id),
-                "case {:?}: expected {instance_id} out of the group on the first read after \
+                reported.is_terminating(instance_id) || !reported.holds(instance_id),
+                "case {:?}: expected {instance_id} leaving the group after \
                  the termination, got {reported:?}",
                 row.case
             );
@@ -675,6 +727,17 @@ async fn a_list_request_answers_with_the_activities_of_the_instances_it_names() 
              leaving, got {reported:?}",
             row.case
         );
+        // And each of them leaves the group once its termination is over, with the
+        // capacity the request asked for still in force.
+        for instance_id in requested.iter() {
+            let released = released_group(&router, row.case, &name, instance_id).await;
+            assert_eq!(
+                released.desired_capacity, row.expected_capacity,
+                "case {:?}: expected the desired capacity {} once the members were released, \
+                 got {released:?}",
+                row.case, row.expected_capacity
+            );
+        }
     }
 }
 
@@ -1042,9 +1105,18 @@ async fn a_decrement_below_the_groups_minimum_size_is_refused() {
         );
         for instance_id in requested.iter() {
             assert!(
-                !reported.holds(instance_id),
-                "case {:?}: expected {instance_id} out of the group on the first read after \
+                reported.is_terminating(instance_id) || !reported.holds(instance_id),
+                "case {:?}: expected {instance_id} leaving the group after \
                  the termination, got {reported:?}",
+                row.case
+            );
+            // And out of the group once its termination is over, the capacity the
+            // served request left the group with still in force.
+            let released = released_group(&router, row.case, &name, instance_id).await;
+            assert_eq!(
+                released.desired_capacity, row.held,
+                "case {:?}: a termination that does not decrement leaves the capacity alone, \
+                 got {released:?}",
                 row.case
             );
         }

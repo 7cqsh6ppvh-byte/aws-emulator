@@ -477,6 +477,32 @@ pub const LIFECYCLE_TRANSITION: Duration = Duration::ZERO;
 /// the span of that move at its own name.
 pub const LAUNCH_TRANSITION: Duration = LIFECYCLE_TRANSITION;
 
+/// How long it takes a member the group has TAKEN OUT OF SERVICE to leave it.
+///
+/// Taking a member out of service is not a move this service carries out on its own: the
+/// instance is the account's own Amazon EC2 instance, and what the group did is ASK for its
+/// termination — "this call simply makes a termination request. The instances are not
+/// terminated immediately"
+/// (`smithy_query(query="doc",shape="TerminateInstanceInAutoScalingGroup")`). So the member
+/// does not leave with the call that asked for it: until this span is due the group goes on
+/// reporting it `Terminating` and the activity recording the step `InProgress`, which is what
+/// lets a caller that names the same instance again be answered with the step already under
+/// way rather than told the instance is one no group manages — and once the span is due the
+/// member is gone, which is exactly what such a caller is then told.
+///
+/// The span is CHOSEN, not an AWS-published figure (the real service takes tens of seconds to
+/// shut an instance down): it is long enough that a client acting straight after the call it
+/// made still finds the termination it asked for under way, and short enough that one waiting
+/// for the group to shrink converges inside its own deadlines. It is also far above the span
+/// Amazon EC2 takes to end an instance it is shutting down (`ec2::TRANSITION_DELAY`), so a
+/// member the group has released is never an instance Amazon EC2 is still shutting down —
+/// the same order the forced delete of a group keeps between the two ([`group_deletion`]).
+///
+/// A SEPARATE constant from the two above because it names a different move: the ones above
+/// are moves this service decides and has already made when the call that decided them
+/// answers, and this one is a request another service carries out.
+pub const MEMBER_TERMINATION: Duration = Duration::from_secs(3);
+
 /// How long a group waits before ATTEMPTING an owed launch again, once the attempt it made
 /// was one Amazon EC2 took back ([`StoredGroup::launch_retry_due`]).
 ///
@@ -1096,7 +1122,9 @@ pub struct StoredInstance {
     /// instance. Not part of what the API reports for an instance.
     pub launch_sequence: u64,
     /// When this instance's transient lifecycle state comes due, if it is in one: the instant
-    /// the call that decided the move answered ([`LIFECYCLE_TRANSITION`]), so the move is
+    /// the call that decided the move answered ([`LIFECYCLE_TRANSITION`]) — or, for a member
+    /// being taken out of service, the instant the termination the group asked Amazon EC2 for
+    /// is over ([`MEMBER_TERMINATION`]) — so the move is
     /// settled by the first pass a LATER request takes over the store
     /// ([`AutoScalingState::materialize_due`]) and by none of the request that owes it.
     ///
@@ -2391,7 +2419,10 @@ impl AutoScalingState {
             let deleting = group.is_deleting();
             for instance in &mut group.instances {
                 // A move is owed from the instant the call that decided it answers
-                // ([`LIFECYCLE_TRANSITION`]), and this pass is every handler's FIRST act on
+                // ([`LIFECYCLE_TRANSITION`]) — a member being taken out of service, from the
+                // instant the termination the group asked Amazon EC2 for is over
+                // ([`MEMBER_TERMINATION`]) — and
+                // this pass is every handler's FIRST act on
                 // the store — taken before the handler owes anything of its own — so the
                 // request that decides a move still reports, records and announces the
                 // transient state, while the request that follows it, and anything the
@@ -2576,7 +2607,7 @@ impl AutoScalingState {
 
     /// Set a group's desired capacity and move its instances to match: launch what
     /// is missing (`Pending`, in service once [`LAUNCH_TRANSITION`] is due) and
-    /// scale in what is surplus (`Terminating`, gone once [`LIFECYCLE_TRANSITION`] is due).
+    /// scale in what is surplus (`Terminating`, gone once [`MEMBER_TERMINATION`] is due).
     /// Each launch and each termination records its own scaling activity, and the group
     /// enters its cooldown.
     ///
@@ -2655,6 +2686,9 @@ impl AutoScalingState {
             group.surplus_capacity_units(desired_capacity)
         };
         let due = now + LIFECYCLE_TRANSITION;
+        // What a member this change TAKES OUT OF SERVICE leaves the group at, which is when
+        // the termination the group asked Amazon EC2 for is over ([`MEMBER_TERMINATION`]).
+        let terminate_due = now + MEMBER_TERMINATION;
         // What an instance this change brings INTO service settles at, which is the span a
         // launch the group has already made owes ([`LAUNCH_TRANSITION`]).
         let launch_due = now + LAUNCH_TRANSITION;
@@ -2718,7 +2752,7 @@ impl AutoScalingState {
         // as far as the pool has room for them ([`Self::reuse_scaled_in_instances`]); the
         // rest leave the group as every other scale-in's do.
         let reuse = self.reuse_scaled_in_instances(group_name, &terminated_ids, now);
-        self.terminate_group_instances(engine, group_name, &reuse.terminated, now, due);
+        self.terminate_group_instances(engine, group_name, &reuse.terminated, now, terminate_due);
 
         for instance_id in promoted.into_iter().chain(launched_ids) {
             // The activity of an instance the CONVERGENCE brought into service states both
@@ -2765,7 +2799,7 @@ impl AutoScalingState {
                     instance_id: &instance_id,
                     cause: &cause,
                     start_time: now,
-                    due,
+                    due: terminate_due,
                 },
             );
         }
@@ -2973,7 +3007,7 @@ impl AutoScalingState {
     /// A termination request is not a capacity change: it names the instances to
     /// terminate, so the `TerminationPolicies` and the scale-in protection that decide
     /// WHICH instances a capacity change picks do not apply to them. Each named instance
-    /// the group still holds is reported `Terminating` until [`LIFECYCLE_TRANSITION`] is
+    /// the group still holds is reported `Terminating` until [`MEMBER_TERMINATION`] is
     /// due and the same Amazon EC2 instance is terminated where it lives, and each
     /// records its own activity.
     ///
@@ -3042,7 +3076,7 @@ impl AutoScalingState {
             Self::reason_cause(now, TERMINATE_INSTANCE_REASON)
         };
 
-        let due = now + LIFECYCLE_TRANSITION;
+        let due = now + MEMBER_TERMINATION;
         self.terminate_group_instances(engine, group_name, &taken, now, due);
         // Each termination is recorded — and its event queued — through THE ONE path a
         // lifecycle step of a group's instance goes down, so a termination a caller named

@@ -36,15 +36,31 @@ const MAX_SIZE: &str = "5";
 
 /// Settle what the calls before it decided: a step this service makes is owed from the
 /// instant the call that made it answers, so the FIRST read after that call reports it
-/// finished ([`autoscaling::state::LIFECYCLE_TRANSITION`]). This reads the activities of
-/// every group the account holds and discards the answer, so what follows it reads a
+/// finished ([`autoscaling::state::LIFECYCLE_TRANSITION`]) — while a step that asked AMAZON
+/// EC2 to terminate an instance is over when that termination is
+/// ([`autoscaling::state::MEMBER_TERMINATION`]). This looks again at the activities of every
+/// group the account holds until none of them is still running, so what follows it reads a
 /// settled log however many steps were owed.
 async fn settled(router: &MultiServiceRouter) {
-    let (status, body) = activities(router, &[]).await;
-    assert_eq!(
-        status, 200,
-        "settling the activity log expected 200, got {status}: {body}"
-    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let (status, body) = activities(router, &[]).await;
+        assert_eq!(
+            status, 200,
+            "settling the activity log expected 200, got {status}: {body}"
+        );
+        if tag_values(&body, "StatusCode")
+            .iter()
+            .all(|code| code != "InProgress" && code != "PreInService")
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the activity log never settled; last read {body}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// Look again until the account no longer holds `group`.
@@ -293,10 +309,13 @@ async fn every_capacity_change_records_an_activity_per_instance() {
         );
 
         // The later change records one activity per instance it moves, in either
-        // direction, and those are the ones reported FIRST — the newest first — each of them
-        // a fact as soon as the call that asked for the change answered.
+        // direction, and those are the ones reported FIRST — the newest first. A step that
+        // brought an instance into service is a fact as soon as the call that asked for the
+        // change answered; one that asked Amazon EC2 to terminate an instance is over when
+        // that termination is, which is what the settling below waits for.
         set_capacity(&router, &name, row.then_set).await;
         let moved = usize::try_from((row.then_set - row.created).abs()).expect("a count");
+        settled(&router).await;
         let body = reported(&router, row.case, &[("AutoScalingGroupName", name.as_str())]).await;
         let after = tag_values(&body, "ActivityId");
         assert_eq!(

@@ -33,7 +33,7 @@
 use std::time::SystemTime;
 
 use super::{
-    AutoScalingState, InstanceLifecycle, InstanceLifecycleChange, StoredGroup, LIFECYCLE_TRANSITION,
+    AutoScalingState, InstanceLifecycle, InstanceLifecycleChange, StoredGroup, MEMBER_TERMINATION,
     PROCESS_LAUNCH, PROCESS_TERMINATE,
 };
 
@@ -124,7 +124,7 @@ impl AutoScalingState {
             let desired_capacity = group.desired_capacity;
             let cause = Self::reason_cause(now, ZONE_REBALANCE_REASON);
             let replacement_cause = Self::reason_cause(now, ZONE_REBALANCE_REPLACEMENT_REASON);
-            let due = now + LIFECYCLE_TRANSITION;
+            let due = now + MEMBER_TERMINATION;
             self.terminate_group_instances(engine, &group_name, &instance_ids, now, due);
             for instance_id in &instance_ids {
                 self.record_instance_lifecycle_change(

@@ -30,7 +30,8 @@ use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 use service_com_amazonaws_ec2_amazonec2::state as ec2;
 
 use crate::support::{
-    new_engine, query, router_with, seed_subnets, tag_value, tag_values, REGION,
+    described_group_until, new_engine, query, router_with, seed_subnets, tag_value, tag_values,
+    REGION,
 };
 
 /// The launch source every group here is created from: a launch TEMPLATE, because no
@@ -287,8 +288,9 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
             case.case
         );
 
-        // Scale (back) in. The surplus has left the group by the time the next read
-        // answers: the scale-in was decided by the call that asked for it.
+        // Scale (back) in. The surplus is on its way out by the time the next read answers
+        // — the scale-in asked Amazon EC2 to terminate those instances — and leaves the
+        // group once their terminations are over.
         let down = case.down.to_string();
         let (status, body) = query(
             &router,
@@ -315,28 +317,32 @@ async fn set_desired_capacity_scales_a_group_placed_only_by_subnet() {
         );
         let states = lifecycle_states(&body);
         assert_eq!(
-            states,
-            vec!["InService".to_string(); case.down],
-            "case {:?}: expected the {} surplus instances out of the group and the {} that \
-             stay in service, got {body}",
+            states
+                .iter()
+                .filter(|state| state.as_str() == "InService")
+                .count(),
+            case.down,
+            "case {:?}: expected the {} that stay in service, got {body}",
             case.case,
-            case.up - case.down,
             case.down
+        );
+        assert!(
+            states
+                .iter()
+                .all(|state| state == "InService" || state == "Terminating"),
+            "case {:?}: the {} surplus instances are the only ones leaving, got {body}",
+            case.case,
+            case.up - case.down
         );
 
-        let (_, body) = query(
+        let body = described_group_until(
             &router,
-            "DescribeAutoScalingGroups",
-            &[("AutoScalingGroupNames.member.1", name.as_str())],
+            case.case,
+            name.as_str(),
+            "released the surplus instances it took out of service",
+            |body| tag_values(body, "InstanceId").len() == case.down,
         )
         .await;
-        assert_eq!(
-            tag_values(&body, "InstanceId").len(),
-            case.down,
-            "case {:?}: only the {} remaining instances stay reported, got {body}",
-            case.case,
-            case.down
-        );
         assert_eq!(
             lifecycle_states(&body),
             vec!["InService".to_string(); case.down],

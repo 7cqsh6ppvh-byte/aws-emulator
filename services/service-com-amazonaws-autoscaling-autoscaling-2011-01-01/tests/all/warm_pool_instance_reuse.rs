@@ -136,6 +136,28 @@ async fn group_members(case: &str, router: &MultiServiceRouter, group: &str) -> 
         .collect()
 }
 
+/// Look again until the GROUP's own reader reports `wanted` members, or a generous deadline
+/// passes.
+///
+/// A member a scale-in took out of service stays one, reported `Terminating`, until the
+/// termination the group asked Amazon EC2 for is over, so a case about the members a scale-in
+/// LEAVES looks for that condition rather than waiting for a span.
+async fn group_members_settled(
+    case: &str,
+    router: &MultiServiceRouter,
+    group: &str,
+    wanted: usize,
+) -> Vec<String> {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    loop {
+        let held = group_members(case, router, group).await;
+        if held.len() == wanted || Instant::now() >= deadline {
+            return held;
+        }
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
+}
+
 /// The instances `group`'s warm pool reports, with the state each is in.
 async fn pooled(case: &str, router: &MultiServiceRouter, group: &str) -> Vec<Reported> {
     let (status, body) = query(
@@ -457,8 +479,10 @@ async fn a_scale_in_returns_its_instance_to_a_pool_that_reuses_it() {
                 "to be kept out of"
             }
         );
-        // The group itself holds none of them either way: the instance left service.
-        let members = group_members(case, &router, row.group).await;
+        // The group itself holds none of them either way: the instance left service — the
+        // one the pool did not take once the termination the group asked Amazon EC2 for is
+        // over, which is the condition this looks for.
+        let members = group_members_settled(case, &router, row.group, 0).await;
         assert!(
             members.is_empty(),
             "case {case:?}: expected the group to hold no member of its own, got {members:?}"
@@ -519,7 +543,7 @@ async fn a_pool_takes_back_only_what_it_maintains() {
         1,
         "case {case:?}: expected the pool to hold the one instance it maintains, got {pool:?}"
     );
-    let left = group_members(case, &router, group).await;
+    let left = group_members_settled(case, &router, group, 1).await;
     assert_eq!(
         left.len(),
         1,

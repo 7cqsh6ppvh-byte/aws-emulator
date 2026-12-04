@@ -60,7 +60,7 @@ use crate::ops::types::DesiredConfiguration;
 use super::{
     refresh_members::NextRefreshMember, AutoScalingState, FailedLifecycleStep, GroupLaunch,
     InstanceLifecycle, InstanceLifecycleChange, LaunchDestination, StoredGroup,
-    StoredInstanceRefresh, INSTANCE_REFRESH_REPLACEMENT, LAUNCH_TRANSITION, LIFECYCLE_TRANSITION,
+    StoredInstanceRefresh, INSTANCE_REFRESH_REPLACEMENT, LAUNCH_TRANSITION, MEMBER_TERMINATION,
     REFRESH_FAILED, REFRESH_IN_PROGRESS, REFRESH_ROLLBACK_FAILED, UNPLACED_INSTANCE_MESSAGE,
 };
 
@@ -578,7 +578,7 @@ impl AutoScalingState {
         let Some(arn) = self.groups.get(group_name).map(|group| group.arn.clone()) else {
             return;
         };
-        let due = now + LIFECYCLE_TRANSITION;
+        let due = now + MEMBER_TERMINATION;
         let replaced = [instance_id.to_string()];
         self.terminate_group_instances(engine, group_name, &replaced, now, due);
         self.record_instance_lifecycle_change(

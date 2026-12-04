@@ -864,6 +864,46 @@ pub async fn group_exists(router: &MultiServiceRouter, name: &str) -> bool {
     !tag_values(&body, "AutoScalingGroupName").is_empty()
 }
 
+/// How long a suite waits for a condition a step already under way owes before calling it a
+/// failure.
+///
+/// A BACKSTOP, not a wait: [`described_group_until`] looks AGAIN until the condition holds,
+/// so this only turns a state that never arrives into a failure instead of a hang.
+pub const CONDITION_DEADLINE: ::std::time::Duration = ::std::time::Duration::from_secs(60);
+
+/// How long one look waits before looking again.
+pub const LOOK_AGAIN_AT_THE_GROUP: ::std::time::Duration = ::std::time::Duration::from_millis(25);
+
+/// Look again at the group `name` until what `DescribeAutoScalingGroups` reports for it
+/// satisfies `settled`, and answer the body it last read.
+///
+/// THE ONE COPY of that wait for the suites here: a member the group has taken out of service
+/// leaves it when the termination the group asked Amazon EC2 for is OVER — a step no further
+/// Auto Scaling call drives — so a suite that waits for the release looks for the CONDITION
+/// rather than sleeping for a span, and reports what it last read when the condition never
+/// arrives. `wanted` names the condition in the failure, so a suite that times out says which
+/// state it was waiting for.
+pub async fn described_group_until(
+    router: &MultiServiceRouter,
+    case: &str,
+    name: &str,
+    wanted: &str,
+    settled: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = ::std::time::Instant::now() + CONDITION_DEADLINE;
+    loop {
+        let body = described_groups(router, name).await;
+        if settled(&body) {
+            return body;
+        }
+        assert!(
+            ::std::time::Instant::now() < deadline,
+            "case {case:?}: the group {name:?} never {wanted}; last read {body}"
+        );
+        ::tokio::time::sleep(LOOK_AGAIN_AT_THE_GROUP).await;
+    }
+}
+
 /// The `LaunchTemplateId` the group under `name` reports, read back through
 /// `DescribeAutoScalingGroups` — what a suite asserting which launch template a group resolved
 /// reads.

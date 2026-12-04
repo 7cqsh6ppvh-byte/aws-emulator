@@ -14,7 +14,9 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_autoscaling_autoscaling_2011_01_01 as autoscaling;
 
-use crate::support::{new_engine, query, router_with, tag_value, tag_values, REGION};
+use crate::support::{
+    described_group_until, new_engine, query, router_with, tag_value, tag_values, REGION,
+};
 
 /// The launch source every group in this suite is created from.
 ///
@@ -705,11 +707,20 @@ async fn an_update_clamps_the_capacity_into_the_new_bounds() {
                 "case {case:?}: {tag} expected {expected}, got {body}"
             );
         }
-        assert_eq!(
-            tag_values(&body, "InstanceId").len(),
-            desired.parse::<usize>().expect("a number"),
-            "case {case:?}: the instances must match the clamped capacity, got {body}"
-        );
+        // A member the clamp took out of service leaves the group once the termination it
+        // asked Amazon EC2 for is over, so the membership the clamped capacity leaves behind
+        // is looked for rather than read once.
+        described_group_until(
+            &router,
+            case,
+            name.as_str(),
+            "held the instances its clamped capacity asks for",
+            |body| {
+                tag_values(body, "InstanceId").len()
+                    == desired.parse::<usize>().expect("a number")
+            },
+        )
+        .await;
     }
 }
 
@@ -771,20 +782,37 @@ async fn scaling_in_terminates_the_surplus_instances() {
         "1",
         "the desired capacity changes at once, got {body}"
     );
+    // The surplus is on its way out: the scale-in asked Amazon EC2 to terminate those
+    // instances, so the group reports them `Terminating` beside the one that stayed until
+    // those terminations are over.
     let states = tag_values(&body, "LifecycleState");
     assert_eq!(
-        states,
-        vec!["InService".to_string()],
-        "the scale-in was decided by the call, so the first read after it reports only the \
-         instance that stayed, got {body}"
-    );
-    assert_eq!(
-        tag_values(&body, "InstanceId").len(),
+        states.iter().filter(|state| state.as_str() == "InService").count(),
         1,
-        "the surplus instances have left the group, got {body}"
+        "the instance that stayed is in service, got {body}"
+    );
+    assert!(
+        states
+            .iter()
+            .all(|state| state == "InService" || state == "Terminating"),
+        "the surplus instances are the only ones leaving, got {body}"
     );
 
-    // Read once more: the group stays as the scale-in left it, nothing drifting back in.
+    // And they leave the group once those terminations are over, after which the group stays
+    // as the scale-in left it: nothing drifting back in.
+    let body = described_group_until(
+        &router,
+        "a scale-in to one",
+        "asg-in",
+        "released the instances it took out of service",
+        |body| tag_values(body, "InstanceId").len() == 1,
+    )
+    .await;
+    assert_eq!(
+        tag_values(&body, "LifecycleState"),
+        vec!["InService".to_string()],
+        "the instance that stayed is in service, got {body}"
+    );
     let (_, body) = query(
         &router,
         "DescribeAutoScalingGroups",
@@ -1592,11 +1620,17 @@ async fn scale_in_leaves_protected_instances_running() {
             "0",
             "case {case:?}: the desired capacity is what was asked for, got {body}"
         );
-        assert_eq!(
-            tag_values(&body, "InstanceId").len(),
-            *left,
-            "case {case:?}: expected {left} instances left, got {body}"
-        );
+        // A member the scale-in took out of service leaves the group once Amazon EC2 has
+        // ended the instance; a PROTECTED member is never taken out, so the group goes on
+        // holding it however long anybody looks.
+        described_group_until(
+            &router,
+            case,
+            name.as_str(),
+            "held only the instances the scale-in left it",
+            |body| tag_values(body, "InstanceId").len() == *left,
+        )
+        .await;
     }
 }
 

@@ -15,7 +15,7 @@
 //! check runs whether or not anybody calls — so it is materialised by
 //! [`super::AutoScalingState::materialize_due`] like every other due change of this store,
 //! and the instance leaves the group through the one path a member of a group leaves it by:
-//! reported `Terminating` until [`super::LIFECYCLE_TRANSITION`] is due, with the lifecycle
+//! reported `Terminating` until [`super::MEMBER_TERMINATION`] is due, with the lifecycle
 //! event and the scaling activity every other termination records.
 //!
 //! # Noticing and replacing are two steps
@@ -40,7 +40,7 @@ use std::time::SystemTime;
 
 use super::{
     ec2_instances, AutoScalingState, HealthCheckDebt, InstanceLifecycle, InstanceLifecycleChange,
-    HEALTH_STATUS_UNHEALTHY, LIFECYCLE_TRANSITION, UNHEALTHY_INSTANCE_REPLACEMENT,
+    HEALTH_STATUS_UNHEALTHY, MEMBER_TERMINATION, UNHEALTHY_INSTANCE_REPLACEMENT,
 };
 
 /// What the activity of an instance the group lost to an Amazon EC2 state change records,
@@ -211,7 +211,7 @@ impl AutoScalingState {
         let desired_capacity = group.desired_capacity;
         let cause = Self::reason_cause(now, reason);
         let replacement_cause = Self::reason_cause(now, UNHEALTHY_REPLACEMENT_REASON);
-        let due = now + LIFECYCLE_TRANSITION;
+        let due = now + MEMBER_TERMINATION;
         self.terminate_group_instances(engine, group_name, instance_ids, now, due);
         for instance_id in instance_ids {
             self.record_instance_lifecycle_change(

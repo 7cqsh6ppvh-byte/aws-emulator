@@ -12,7 +12,11 @@
 //!    next request reads the move already made, whatever it is and whichever door started it.
 //!    No span of this emulator's own stands between the two, so a client that probes before it
 //!    sleeps — which is how a client written against the real service polls — never pays an
-//!    interval for a move this service had already made.
+//!    interval for a move this service had already made. A move the call makes a REQUEST OF
+//!    AMAZON EC2 for is the one exception the rule itself states: a termination "simply makes
+//!    a termination request. The instances are not terminated immediately", so the group
+//!    reports the member leaving and releases it when that termination is over —
+//!    a condition the rows below look for rather than a span anything sleeps for.
 //! 2. Because of rule 1 a chain of such moves converges at the pace of the client's own
 //!    calls: the two scenarios below drive one end to end, each wait answered by the first
 //!    read after the call it waits on, and assert the whole functional tail — that an
@@ -36,15 +40,35 @@ use smithy_server_runtime::MultiServiceRouter;
 
 use crate::lifecycle_hook_execution::{
     complete, create_group, ec2_state, fixture, held_actions, poll_ec2_state, poll_states,
-    put_hook, refusal_of, reported_instances, reported_states, set_capacity, ABANDON, CONTINUE,
-    EC2_RUNNING, EC2_TERMINATED, IN_SERVICE, LAUNCHING, PENDING_WAIT, TERMINATING,
-    TERMINATING_RETAINED, TERMINATING_WAIT,
+    poll_until_state_of, put_hook, refusal_of, reported_instances, reported_states, set_capacity,
+    ABANDON, CONTINUE, EC2_RUNNING, EC2_TERMINATED, IN_SERVICE, LAUNCHING, PENDING_WAIT,
+    TERMINATING, TERMINATING_RETAINED, TERMINATING_WAIT,
 };
 use crate::support::{list_members, p, query, tag_value};
 
 /// The `LifecycleState` of a member parked out of service, as the model's
 /// `com.amazonaws.autoscaling#LifecycleState` enum spells it.
 const STANDBY: &str = "Standby";
+
+/// What every `LifecycleState` of a member on its way out of a group starts with, as that
+/// same enum spells them (`Terminating`, `Terminating:Wait`, `Terminating:Proceed`).
+const LEAVING: &str = "Terminating";
+
+/// What the group must report for the instance one row of rule 1's table moved, on the FIRST
+/// read after the call that decided the move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Settled {
+    /// This `LifecycleState`: the move is one this service carries out itself, so it is made
+    /// when the call that decided it answers.
+    State(&'static str),
+    /// Nothing at all — the move took the instance out of the group, and no other service's
+    /// clock stands between the call and the release.
+    OutOfTheGroup,
+    /// A member on its way out: the move asked Amazon EC2 to TERMINATE the instance, which
+    /// "simply makes a termination request", so the group reports the member leaving until
+    /// that termination is over and releases it when it is.
+    LeavingUntilItsTerminationIsOver,
+}
 
 /// The Query error code a semantic refusal of a lifecycle-action callback carries.
 const VALIDATION_ERROR: &str = "ValidationError";
@@ -190,52 +214,71 @@ enum Decided {
 }
 
 /// RULE 1: whatever move of an instance a call decides, the FIRST read after that call
-/// reports it made.
+/// reports it made — and a move the call makes a REQUEST OF ANOTHER SERVICE for is reported
+/// under way, with the group settling it when that service's clock has.
 ///
 /// The rows differ along what the rule generalises over: the DOOR that decides the move
 /// (`CreateAutoScalingGroup`, `SetDesiredCapacity`, `TerminateInstanceInAutoScalingGroup`,
 /// `EnterStandby`, `ExitStandby`, `DetachInstances`, `CompleteLifecycleAction`), the
 /// DIRECTION it takes the instance (into service, out of service, out of the group, parked,
 /// retained) and, for the hook rows, the RESULT the callback carried. Each row issues the
-/// deciding call and then exactly ONE read: a row that needed a second read would be a row
-/// whose answer this service had withheld.
+/// deciding call and then exactly ONE read, which is the rule — and a row whose move is a
+/// TERMINATION then looks again for the release Amazon EC2's own clock owes, because "the
+/// instances are not terminated immediately"
+/// (`smithy_query(query="doc",shape="TerminateInstanceInAutoScalingGroup")`).
 #[tokio::test]
 async fn every_decided_instance_move_is_settled_for_the_first_read() {
-    let rows: &[(&str, Decided, Option<&str>)] = &[
-        ("a launch the create made", Decided::LaunchByCreate, Some(IN_SERVICE)),
+    let rows: &[(&str, Decided, Settled)] = &[
+        (
+            "a launch the create made",
+            Decided::LaunchByCreate,
+            Settled::State(IN_SERVICE),
+        ),
         (
             "a launch a capacity change made",
             Decided::LaunchByCapacityChange,
-            Some(IN_SERVICE),
+            Settled::State(IN_SERVICE),
         ),
-        ("a scale-in a capacity change chose", Decided::ScaleIn, Some(IN_SERVICE)),
+        (
+            "a scale-in a capacity change chose",
+            Decided::ScaleIn,
+            Settled::LeavingUntilItsTerminationIsOver,
+        ),
         (
             "a termination a caller named",
             Decided::TerminationByCaller,
-            None,
+            Settled::LeavingUntilItsTerminationIsOver,
         ),
-        ("a member a caller parked", Decided::Park, Some(STANDBY)),
-        ("a parked member a caller released", Decided::Release, Some(IN_SERVICE)),
-        ("a member a caller detached", Decided::Detach, None),
+        ("a member a caller parked", Decided::Park, Settled::State(STANDBY)),
+        (
+            "a parked member a caller released",
+            Decided::Release,
+            Settled::State(IN_SERVICE),
+        ),
+        (
+            "a member a caller detached",
+            Decided::Detach,
+            Settled::OutOfTheGroup,
+        ),
         (
             "a launch hold released with CONTINUE",
             Decided::LaunchHoldContinued,
-            Some(IN_SERVICE),
+            Settled::State(IN_SERVICE),
         ),
         (
             "a launch hold released with ABANDON",
             Decided::LaunchHoldAbandoned,
-            None,
+            Settled::LeavingUntilItsTerminationIsOver,
         ),
         (
             "a termination hold released with CONTINUE",
             Decided::TerminationHoldContinued,
-            None,
+            Settled::LeavingUntilItsTerminationIsOver,
         ),
         (
             "a termination hold released with ABANDON under retain",
             Decided::TerminationHoldAbandonedUnderRetain,
-            Some(TERMINATING_RETAINED),
+            Settled::State(TERMINATING_RETAINED),
         ),
     ];
 
@@ -416,21 +459,35 @@ async fn every_decided_instance_move_is_settled_for_the_first_read() {
         match (subject, expected) {
             // A row about ONE instance: the group reports it in the state the move left it
             // in, or holds it no more.
-            (Some(instance_id), Some(state)) => assert!(
+            (Some(instance_id), Settled::State(state)) => assert!(
                 reported
                     .iter()
                     .any(|(id, held)| id == &instance_id && held == state),
                 "case {case:?}: expected {instance_id} reported {state:?} on the first read \
                  after the call that decided the move, got {reported:?}"
             ),
-            (Some(instance_id), None) => assert!(
+            (Some(instance_id), Settled::OutOfTheGroup) => assert!(
                 reported.iter().all(|(id, _)| id != &instance_id),
                 "case {case:?}: expected {instance_id} out of the group on the first read \
                  after the call that decided the move, got {reported:?}"
             ),
+            // A row whose move asked Amazon EC2 to terminate the instance: the group reports
+            // the member leaving on the first read, and releases it once Amazon EC2 has
+            // ended it — a condition this looks for, since no Auto Scaling call drives that
+            // clock.
+            (Some(instance_id), Settled::LeavingUntilItsTerminationIsOver) => {
+                assert!(
+                    reported
+                        .iter()
+                        .any(|(id, held)| id == &instance_id && held.starts_with(LEAVING)),
+                    "case {case:?}: expected {instance_id} reported leaving the group on the \
+                     first read after the call that decided the move, got {reported:?}"
+                );
+                poll_until_state_of(&router, case, &group, &instance_id, None).await;
+            }
             // A row about a LAUNCH, whose instance ids the call itself answers with none of:
             // every instance the group reports is the one the launch placed.
-            (None, Some(state)) => {
+            (None, Settled::State(state)) => {
                 assert!(
                     !reported.is_empty(),
                     "case {case:?}: the launch must have placed an instance, got {reported:?}"
@@ -441,7 +498,20 @@ async fn every_decided_instance_move_is_settled_for_the_first_read() {
                      first read after the launch, got {reported:?}"
                 );
             }
-            (None, None) => unreachable!("a launch row states the state it settles in"),
+            // The SCALE-IN row, whose instance the call names none of either: the member the
+            // group chose is reported leaving beside the one that stayed, and the group holds
+            // the capacity it was set to once that termination is over.
+            (None, Settled::LeavingUntilItsTerminationIsOver) => {
+                assert!(
+                    reported.iter().any(|(_, held)| held.starts_with(LEAVING)),
+                    "case {case:?}: expected the member the scale-in chose reported leaving on \
+                     the first read after it, got {reported:?}"
+                );
+                poll_states(&router, case, &group, IN_SERVICE, 1).await;
+            }
+            (None, Settled::OutOfTheGroup) => {
+                unreachable!("a row the call names no instance of states the state it settles in")
+            }
         }
     }
 }
@@ -565,12 +635,15 @@ async fn the_hook_abandon_retention_scenario_converges_on_first_reads() {
         "case {case:?}: a retained instance moves no capacity"
     );
 
-    // The control's twin left its group on the first read after ITS completion, and Amazon
-    // EC2 shuts it down on that service's own clock.
+    // The control's twin is on its way out on the first read after ITS completion, leaves
+    // the group once that termination is over, and Amazon EC2 shuts it down on that service's
+    // own clock.
     let reported = members(&router, case, control).await;
     assert!(
-        reported.iter().all(|(id, _)| id != &control_instance),
-        "case {case:?}: expected {control_instance} out of the control group on the first read \
+        reported
+            .iter()
+            .any(|(id, state)| id == &control_instance && state.starts_with(LEAVING)),
+        "case {case:?}: expected {control_instance} leaving the control group on the first read \
          after the abandon, got {reported:?}"
     );
     assert_eq!(
@@ -581,6 +654,7 @@ async fn the_hook_abandon_retention_scenario_converges_on_first_reads() {
         1,
         "case {case:?}: the control group holds its replacement in service, got {reported:?}"
     );
+    poll_until_state_of(&router, case, control, &control_instance, None).await;
     poll_ec2_state(&router, case, &control_instance, EC2_TERMINATED).await;
 
     // Only `TerminateInstanceInAutoScalingGroup` takes the retained instance out — and the
@@ -608,10 +682,16 @@ async fn the_hook_abandon_retention_scenario_converges_on_first_reads() {
     .await;
     let reported = members(&router, case, subject).await;
     assert!(
-        reported.iter().all(|(id, _)| id != &subject_instance),
-        "case {case:?}: expected {subject_instance} out of the group on the first read after \
+        reported
+            .iter()
+            .any(|(id, state)| id == &subject_instance && state.starts_with(LEAVING)),
+        "case {case:?}: expected {subject_instance} leaving the group on the first read after \
          the completion that carried its termination through, got {reported:?}"
     );
+    // And out of the group once that termination is over, leaving exactly one instance in
+    // service.
+    poll_until_state_of(&router, case, subject, &subject_instance, None).await;
+    let reported = members(&router, case, subject).await;
     assert_eq!(
         reported
             .iter()

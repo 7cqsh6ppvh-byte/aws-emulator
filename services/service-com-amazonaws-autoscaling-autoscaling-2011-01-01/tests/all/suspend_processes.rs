@@ -33,8 +33,8 @@
 //! router.
 
 use crate::support::{
-    borrowed, new_engine, p, query, router_with, seed_subnets, tag_value, tag_values,
-    xml_unescape,
+    borrowed, described_group_until, new_engine, p, query, router_with, seed_subnets, tag_value,
+    tag_values, xml_unescape,
 };
 
 /// The launch source every group here is created from: a launch TEMPLATE, because no
@@ -442,8 +442,9 @@ struct EffectCase {
     initial: usize,
     target: usize,
     /// The instances the group then holds, and the ones the change took out of it: a move
-    /// the call decided is settled for the read that follows it, so an instance the
-    /// scale-in chose has LEFT the group by the time it is read.
+    /// the call decided is settled for the read that follows it, while an instance the
+    /// scale-in chose is reported `Terminating` until the termination it asked Amazon EC2 for
+    /// is over and leaves the group when it is.
     expected_active: usize,
     expected_taken_out: usize,
 }
@@ -578,27 +579,38 @@ async fn a_suspended_process_stops_the_half_of_a_capacity_change_it_does() {
             case.case
         );
         let states = tag_values(&body, "LifecycleState");
-        assert!(
-            states.iter().all(|state| state != "Terminating"),
-            "case {:?}: the change was decided by the call that asked for it, so nothing is \
-             reported still on its way out, got {states:?} from {body}",
-            case.case
-        );
         assert_eq!(
-            states.len(),
+            states
+                .iter()
+                .filter(|state| state.as_str() != "Terminating")
+                .count(),
             case.expected_active,
-            "case {:?}: expected {} instances in the group, got {states:?} from {body}",
+            "case {:?}: expected {} instances the change left in the group, got {states:?} \
+             from {body}",
             case.case,
             case.expected_active
         );
         assert_eq!(
-            case.initial.saturating_sub(states.len()),
+            states
+                .iter()
+                .filter(|state| state.as_str() == "Terminating")
+                .count(),
             case.expected_taken_out,
-            "case {:?}: expected {} instances taken out of the group, got {states:?} from \
-             {body}",
+            "case {:?}: expected {} instances the change took out of service, got {states:?} \
+             from {body}",
             case.case,
             case.expected_taken_out
         );
+        // And the ones it took out leave the group once their terminations are over, which is
+        // the condition this looks for rather than a span it waits.
+        described_group_until(
+            &router,
+            case.case,
+            name.as_str(),
+            "released the instances the change took out of service",
+            |body| tag_values(body, "InstanceId").len() == case.expected_active,
+        )
+        .await;
     }
 }
 

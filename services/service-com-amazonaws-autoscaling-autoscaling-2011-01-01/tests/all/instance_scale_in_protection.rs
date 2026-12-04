@@ -24,6 +24,8 @@
 //! group in, because what the stored flag MEANS is that the instance is not chosen for
 //! termination.
 
+use std::time::{Duration, Instant};
+
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::support::{borrowed, new_engine, p, query, router_with, tag_value, tag_values,
@@ -573,14 +575,40 @@ async fn a_protected_instance_is_not_chosen_by_a_scale_in() {
         protected_state.lifecycle_state, "InService",
         "a protected instance is not chosen by a scale-in, got {protected_state:?}"
     );
-    // The scale-in was decided by the call that asked for it, so the instance it chose has
-    // already left the group by the time this read answers: the group reports the protected
-    // instance and nothing else.
-    assert!(
-        actual
+    // The scale-in chose the UNPROTECTED instance, and the group asked Amazon EC2 to
+    // terminate it: it is on its way out, and leaves the group once that termination is over
+    // — so the membership the scale-in leaves behind is looked for rather than read once,
+    // and what it leaves is the protected instance and nothing else.
+    let deadline = Instant::now() + DEADLINE;
+    loop {
+        let actual = reported_instances(&router, "asg-scale-in").await;
+        if actual
             .iter()
-            .all(|instance| instance.instance_id != unprotected),
-        "the unprotected instance is the one the scale-in takes, so the group no longer \
-         reports {unprotected}, got {actual:?}"
-    );
+            .all(|instance| instance.instance_id != unprotected)
+        {
+            assert_eq!(
+                actual.len(),
+                1,
+                "the group holds only the protected instance once the one the scale-in chose \
+                 has left, got {actual:?}"
+            );
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the unprotected instance is the one the scale-in takes, so the group must stop \
+             reporting {unprotected}; last read {actual:?}"
+        );
+        tokio::time::sleep(LOOK_AGAIN).await;
+    }
 }
+
+/// How long this suite waits for the release a termination under way owes before calling it a
+/// failure.
+///
+/// A BACKSTOP, not a wait: the loop above looks AGAIN until the condition holds, so this only
+/// turns a state that never arrives into a failure instead of a hang.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long one look waits before looking again.
+const LOOK_AGAIN: Duration = Duration::from_millis(25);

@@ -1093,6 +1093,11 @@ impl AutoScalingState {
         // ([`super::LIFECYCLE_TRANSITION`]): the call that ends the wait reports the step it
         // started, and the request that follows it reads that step made.
         let due = now;
+        // Except a step that TAKES THE INSTANCE OUT: what the group asked Amazon EC2 for is
+        // the instance's termination, and the member leaves the group when that termination
+        // is over ([`super::MEMBER_TERMINATION`]), whether the wait that was holding it was a
+        // termination's own or a launch the hook abandoned.
+        let retire_due = now + super::MEMBER_TERMINATION;
         let group_arn = self
             .groups
             .get(group_name)
@@ -1115,7 +1120,13 @@ impl AutoScalingState {
             instance_id,
             happened,
             status_message.as_deref(),
-            due,
+            // A TERMINATION the wait was holding resumes here and is over when the instance
+            // is; every other step the wait held is one this call has already made.
+            if action.transition == HeldTransition::Terminating {
+                retire_due
+            } else {
+                due
+            },
         );
         if retained {
             // Nothing the clock owes moves a retained instance: it waits for a caller.
@@ -1128,7 +1139,7 @@ impl AutoScalingState {
                 false
             }
             (HeldTransition::Launching, true) => {
-                self.move_held_instance(group_name, instance_id, LIFECYCLE_TERMINATING, due);
+                self.move_held_instance(group_name, instance_id, LIFECYCLE_TERMINATING, retire_due);
                 true
             }
             (HeldTransition::Terminating, _) => {
@@ -1136,7 +1147,7 @@ impl AutoScalingState {
                     group_name,
                     instance_id,
                     LIFECYCLE_TERMINATING_PROCEED,
-                    due,
+                    retire_due,
                 );
                 true
             }
@@ -1158,7 +1169,7 @@ impl AutoScalingState {
                     instance_id,
                     cause: &abandoned_launch_cause(now, &action.hook_name),
                     start_time: now,
-                    due,
+                    due: retire_due,
                 },
             );
             // And the group is then SHORT of the capacity it is configured for: the instance
