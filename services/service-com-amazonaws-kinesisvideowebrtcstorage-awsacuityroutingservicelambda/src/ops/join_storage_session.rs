@@ -9,7 +9,9 @@
 //! `SDP_OFFER` down the channel's signaling plane to the producing device attached
 //! there ("an offer is sent once per each call"). State lives in [`crate::state`]; the
 //! channel itself is the control plane's resource, so a `channelArn` naming no
-//! signaling channel it holds is reported as `ResourceNotFoundException`.
+//! signaling channel it holds is reported as `ResourceNotFoundException`, and a channel
+//! whose media-storage configuration is not `ENABLED` has no Kinesis video stream to
+//! record into, so that join is refused `InvalidArgumentException`.
 //!
 //! ## Shape of an operation
 //!
@@ -253,9 +255,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if !crate::state::knows_channel(&*self.engine, &input.channel_arn) {
             return Err(JoinStorageSessionErrorModeled::ResourceNotFoundException(
                 ResourceNotFoundException {
-                    message: Some(format!(
-                        "No signaling channel '{}' found in account {} for region {}",
-                        arn.name, arn.account_id, arn.region
+                    message: Some(crate::state::CHANNEL_NOT_FOUND_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // This is the WebRTC STORAGE plane: the media a storage session negotiates is
+        // recorded into the Kinesis video stream the channel is mapped to by
+        // `kinesisvideo:UpdateMediaStorageConfiguration`. A channel with no mapping in
+        // `ENABLED` state — never linked, or linked and since disabled — has no stream to
+        // record into, so there is no storage session to join and the join is refused
+        // rather than answered with a success that stores nothing. Linking a stream again
+        // makes the very same join succeed, and this refusal writes nothing.
+        if crate::state::media_storage_stream(&*self.engine, &input.channel_arn).is_none() {
+            return Err(JoinStorageSessionErrorModeled::InvalidArgumentException(
+                InvalidArgumentException {
+                    message: Some(crate::state::no_media_storage_mapping_message(
+                        &input.channel_arn,
                     )),
                 },
             )

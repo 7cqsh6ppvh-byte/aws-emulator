@@ -10,8 +10,10 @@
 //!
 //! The channel itself is NOT this service's resource: it is created by the Kinesis
 //! Video control plane, which seeds the one signaling registry both joins resolve a
-//! `channelArn` against, so each case puts its channel there first
-//! ([`register_channel`]) exactly as that create does.
+//! `channelArn` against and holds the media-storage configuration that maps the channel
+//! to the stream a session records into, so each case puts both there first
+//! ([`register_channel`]) exactly as that create and its
+//! `UpdateMediaStorageConfiguration` do.
 //!
 //! One thing a producer join does is observable to a PEER rather than to the caller:
 //! the SDP offer it pushes down the channel's signaling plane. Those cases mount the
@@ -26,6 +28,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use serde_json::Value;
+use service_com_amazonaws_kinesisvideo_kinesisvideo_20170930 as kvs;
 use service_com_amazonaws_kinesisvideosignaling_awsacuitysignalingservice as signaling;
 use service_com_amazonaws_kinesisvideowebrtcstorage_awsacuityroutingservicelambda as webrtc_storage;
 use signaling::state::session::SDP_OFFER;
@@ -811,12 +814,56 @@ const LOOPBACK_HOST: &str = "127.0.0.1";
 type ClientSocket = tokio_tungstenite::WebSocketStream<TcpStream>;
 
 /// Put a channel in the signaling registry the way the Kinesis Video control plane's
-/// `CreateSignalingChannel` does, so its data plane serves the channel.
+/// `CreateSignalingChannel` does, so its data plane serves the channel — and give it the
+/// `ENABLED` media-storage configuration its `UpdateMediaStorageConfiguration` writes,
+/// which is what makes the channel one a storage session can record into.
+///
+/// Both halves are the control plane's own state, written here through each store's own
+/// shape: the rows of this suite address ARNs in Regions and accounts this emulator's
+/// `CreateSignalingChannel` does not mint, so the record is placed rather than created.
+/// The mapping's end-to-end path — the control plane's operations writing it, and a join
+/// reading it — is driven in `media_storage_mapping.rs`.
 fn register_channel(emulator: &Emulator, channel_arn: &str) {
     assert_eq!(
         signaling::state::register_channel_of(&*emulator.engine, channel_arn, MESSAGE_TTL_SECS),
         signaling::state::ChannelRegistration::Registered,
         "case {channel_arn:?}: the signaling registry must accept the created channel"
+    );
+    link_media_storage(emulator, channel_arn);
+}
+
+/// Write the channel's control-plane record with its media-storage configuration `ENABLED`
+/// and mapped to a stream of its own, as `UpdateMediaStorageConfiguration` leaves it.
+fn link_media_storage(emulator: &Emulator, channel_arn: &str) {
+    let parts = webrtc_storage::state::parse_channel_arn(channel_arn)
+        .unwrap_or_else(|| panic!("case {channel_arn:?}: the row's ARN must be a channel ARN"));
+    let stream_arn = format!(
+        "arn:{}:kinesisvideo:{}:{}:stream/{}-stream/{}",
+        parts.partition, parts.region, parts.account_id, parts.name, parts.creation_time
+    );
+    let state = emulator
+        .engine
+        .state::<kvs::state::ComAmazonawsKinesisvideoKinesisvideo20170930State>();
+    let mut store = state.lock();
+    store
+        .channel_arn_index
+        .insert(channel_arn.to_string(), parts.name.to_string());
+    let version = store.mint_version();
+    store.signaling_channels.insert(
+        parts.name.to_string(),
+        kvs::state::SignalingChannel {
+            channel_name: parts.name.to_string(),
+            channel_arn: channel_arn.to_string(),
+            channel_type: kvs::state::CHANNEL_TYPE_SINGLE_MASTER.to_string(),
+            status: kvs::state::STATUS_ACTIVE.to_string(),
+            creation_time_millis: parts.creation_time.parse().unwrap_or_default(),
+            message_ttl_seconds: MESSAGE_TTL_SECS,
+            version,
+            tags: Default::default(),
+            media_storage_status: kvs::state::MEDIA_STORAGE_ENABLED.to_string(),
+            media_storage_stream_arn: Some(stream_arn),
+            activates_at: None,
+        },
     );
 }
 

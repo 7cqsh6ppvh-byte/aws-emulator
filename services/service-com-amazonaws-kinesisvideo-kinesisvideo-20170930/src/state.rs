@@ -938,6 +938,36 @@ pub fn service_state<Eng: Send + Sync + 'static>(
         .map(::engine::InMemoryEngine::state::<ComAmazonawsKinesisvideoKinesisvideo20170930State>)
 }
 
+/// The Kinesis video stream a signaling channel's media-storage configuration points at
+/// while that configuration is `ENABLED` — the READ seam a plane that RECORDS a channel's
+/// media into its stream resolves the mapping through.
+///
+/// A channel's media-storage configuration is this control plane's own record:
+/// `UpdateMediaStorageConfiguration` writes it ("If `StorageStatus` is enabled, the data
+/// will be stored in the `StreamARN` provided") and `DescribeMediaStorageConfiguration`
+/// reports it, so a plane that ingests into the mapped stream reads it from here rather
+/// than from a second copy of its own, which would answer for a mapping this store no
+/// longer holds.
+///
+/// `None` when the channel has no `ENABLED` configuration — never linked, or linked and
+/// then disabled — when the ARN names no channel this store holds, and when this emulator
+/// carries no store for this service at all: in none of those cases is there a stream the
+/// channel's media is stored in.
+///
+/// Read with no other store held, so two stores are never locked at once.
+pub fn media_storage_stream_of<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    channel_arn: &str,
+) -> Option<String> {
+    let state = service_state(engine)?;
+    let store = state.lock();
+    let channel = store.resolve_channel(None, Some(channel_arn)).ok()?;
+    if channel.media_storage_status != MEDIA_STORAGE_ENABLED {
+        return None;
+    }
+    channel.media_storage_stream_arn.clone()
+}
+
 /// The one shared engine behind a handler's `Eng`, which is also what vends the
 /// listener a stream's data plane is published on ([`ensure_data_endpoint`]).
 fn shared_engine<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<&::engine::InMemoryEngine> {

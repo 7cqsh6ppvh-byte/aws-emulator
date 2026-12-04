@@ -12,6 +12,12 @@
 //! so its existence is a fact of the control plane that mints it; both joins resolve a
 //! `channelArn` against the ONE registry that create populates ([`knows_channel`])
 //! rather than against a set of this crate's own, which no create ever writes to.
+//!
+//! Nor is the STREAM a channel's media is recorded into held here: the mapping between
+//! the two is a channel's media-storage configuration, written by that same control
+//! plane's `UpdateMediaStorageConfiguration`, so both joins read it from there
+//! ([`media_storage_stream`]) — a join of a channel with no enabled mapping stores
+//! nothing, and is refused.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -443,6 +449,49 @@ pub fn knows_channel<Eng: Send + Sync + 'static>(engine: &Eng, channel_arn: &str
         engine,
         channel_arn,
     )
+}
+
+/// How this service words the `ResourceNotFoundException` of a join whose `channelArn`
+/// names no live signaling channel.
+///
+/// The channel is the control plane's resource, so the failure is that plane's: the ONE
+/// sentence it words a missing channel with serves both joins too, rather than a second
+/// wording of this crate's own. Entirely FIXED text — it interpolates nothing from the
+/// request or from state, so the refusal tells a caller that addressed no channel of this
+/// account nothing about what it addressed.
+pub use ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state::CHANNEL_NOT_FOUND_MESSAGE;
+
+/// The Kinesis video stream the channel's media-storage configuration maps it to, while
+/// that configuration is `ENABLED`.
+///
+/// These two operations are the WebRTC *storage* plane: a join records the negotiated media
+/// into the stream the signaling channel is mapped to by
+/// `kinesisvideo:UpdateMediaStorageConfiguration`, so the mapping is the control plane's
+/// record and is read through that store's own seam. `None` means the channel has no
+/// enabled mapping — never linked, or linked and then disabled — and there is therefore no
+/// stream a session could store its media in.
+///
+/// Read BEFORE this service's own store is locked, so the two stores are never held at
+/// once.
+pub fn media_storage_stream<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    channel_arn: &str,
+) -> Option<String> {
+    ::service_com_amazonaws_kinesisvideo_kinesisvideo_20170930::state::media_storage_stream_of(
+        engine,
+        channel_arn,
+    )
+}
+
+/// How this service words the `InvalidArgumentException` of a join on a channel with no
+/// `ENABLED` media-storage configuration.
+///
+/// Fixed text plus ONE variable part: the `channelArn` the request addressed, verbatim.
+/// Nothing else of the request or of the store appears in it — no channel name, account id,
+/// region or stream — and the value it does carry is the caller's own input.
+#[must_use]
+pub fn no_media_storage_mapping_message(channel_arn: &str) -> String {
+    format!("No mapping found for the ChannelARN: {channel_arn}")
 }
 
 /// This service's store in the shared engine: call it with a handler's `&*self.engine`.

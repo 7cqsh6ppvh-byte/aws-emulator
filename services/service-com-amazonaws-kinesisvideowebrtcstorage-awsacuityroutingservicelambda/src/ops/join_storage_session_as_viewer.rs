@@ -6,7 +6,9 @@
 //! **viewer**, registered under its `clientId`. The session is the one the channel's
 //! first join of either kind created — the two operations share [`crate::state`] —
 //! and a `channelArn` naming no signaling channel the control plane holds is reported
-//! as `ResourceNotFoundException`.
+//! as `ResourceNotFoundException`, while a channel whose media-storage configuration is
+//! not `ENABLED` has no Kinesis video stream behind it and the join is refused
+//! `InvalidArgumentException`.
 //!
 //! ## Shape of an operation
 //!
@@ -246,9 +248,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(
                 JoinStorageSessionAsViewerErrorModeled::ResourceNotFoundException(
                     ResourceNotFoundException {
-                        message: Some(format!(
-                            "No signaling channel '{}' found in account {} for region {}",
-                            arn.name, arn.account_id, arn.region
+                        message: Some(crate::state::CHANNEL_NOT_FOUND_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The viewer half of the WebRTC STORAGE plane: a session plays back the media
+        // recorded into the Kinesis video stream the channel is mapped to by
+        // `kinesisvideo:UpdateMediaStorageConfiguration`. A channel with no mapping in
+        // `ENABLED` state — never linked, or linked and since disabled — has no stream
+        // behind it, so there is no storage session to join and the join is refused rather
+        // than answered with a success that stores nothing. This refusal writes nothing.
+        if crate::state::media_storage_stream(&*self.engine, &input.channel_arn).is_none() {
+            return Err(
+                JoinStorageSessionAsViewerErrorModeled::InvalidArgumentException(
+                    InvalidArgumentException {
+                        message: Some(crate::state::no_media_storage_mapping_message(
+                            &input.channel_arn,
                         )),
                     },
                 )

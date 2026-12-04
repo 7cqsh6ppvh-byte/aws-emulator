@@ -17966,6 +17966,7 @@ dependencies = [
 name = "service-com-amazonaws-kinesisvideowebrtcstorage-awsacuityroutingservicelambda"
 version = "0.1.0"
 dependencies = [
+ "automod",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -17982,6 +17983,7 @@ dependencies = [
  "http",
  "sdp",
  "serde_json",
+ "service-com-amazonaws-kinesisvideo-kinesisvideo-20170930",
  "service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice",
  "sha2 0.10.9",
  "tokio",

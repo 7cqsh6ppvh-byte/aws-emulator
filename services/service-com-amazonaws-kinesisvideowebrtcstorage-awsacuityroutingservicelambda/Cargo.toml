@@ -29,13 +29,28 @@ sdp = "0.17"
 # offer to the master attached there through that store's own seam
 # (`state::deliver_to_master_of`) rather than keeping a second copy of the connection.
 service-com-amazonaws-kinesisvideosignaling-awsacuitysignalingservice = { workspace = true }
+# The Kinesis Video CONTROL plane, which owns a signaling channel's media-storage
+# configuration: a storage session records the negotiated media into the stream that
+# configuration maps the channel to, so both joins read the mapping from that store's own
+# seam (`state::media_storage_stream_of`) rather than from a second copy here. Only its
+# `state` seams are used.
+service-com-amazonaws-kinesisvideo-kinesisvideo-20170930 = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
 
 [dev-dependencies]
+# Declares one test module per `tests/all/<name>.rs`, so the crate's suites are the one
+# `all` target rooted at `tests/all/main.rs` and a new suite is a new file there.
+automod = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+# The Kinesis Video control plane, mounted beside this one in the test harness: a channel,
+# the stream it ingests into and the media-storage configuration mapping the two are that
+# service's resources, so a case drives the mapping through that service's own operations.
+# It is also a normal dependency of this crate (both joins read the mapping through its
+# store); this entry only states that the harness mounts it.
+service-com-amazonaws-kinesisvideo-kinesisvideo-20170930 = { workspace = true }
 # The signaling service, mounted beside this one in the test harness: the storage session's
 # offer is pushed onto the master attached to that service's WebSocket data plane, so the
 # push is driven end to end against the service that owns it. It is also a normal

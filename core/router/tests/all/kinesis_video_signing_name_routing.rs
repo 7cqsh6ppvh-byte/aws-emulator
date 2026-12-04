@@ -35,6 +35,7 @@
 //! PREFIX: matching is exact segment equality, so only Archived Media may claim it.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use smithy_server_runtime::MultiServiceRouter;
@@ -49,6 +50,8 @@ const STREAM_NAME: &str = "routing-check-stream";
 /// and the two Signaling rows address a channel that EXISTS, since every plane of this
 /// family resolves a channel ARN against the registry `CreateSignalingChannel` populates,
 /// and a row has to reach the owning service's own answer rather than its not-found one.
+/// The channel is then linked to the stream above, because a storage session records into
+/// the stream the channel's media-storage configuration maps it to.
 const CHANNEL_NAME: &str = "routing-check-channel";
 
 /// A SigV4 `Authorization` header whose credential scope names `signing_name`. The
@@ -175,6 +178,42 @@ fn error_code(response: &http::Response<Bytes>) -> Option<String> {
     })
 }
 
+/// How long a setup step keeps looking for a resource to report `ACTIVE` before failing:
+/// generous for a loaded machine, and bounded so a step that will never settle fails
+/// instead of hanging the suite.
+const SETTLE_DEADLINE: Duration = Duration::from_secs(60);
+
+/// How long a setup step waits between looks; the CONDITION is what it waits for.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// Poll a control-plane reader until the resource it reads reports `ACTIVE`, as a client
+/// waiting on an asynchronous create does: the status is read at `status_at`, the nested
+/// members of the reader's answer that carry it.
+async fn await_active(
+    router: &MultiServiceRouter,
+    path: &str,
+    body: &str,
+    status_at: &[&str],
+) {
+    let deadline = Instant::now() + SETTLE_DEADLINE;
+    let mut last = serde_json::Value::Null;
+    while Instant::now() < deadline {
+        let answered = dispatch(router, &Call::post(path, body)).await;
+        let parsed: serde_json::Value =
+            serde_json::from_slice(answered.body()).unwrap_or(serde_json::Value::Null);
+        let mut reported = &parsed;
+        for member in status_at {
+            reported = &reported[*member];
+        }
+        last = reported.clone();
+        if last == "ACTIVE" {
+            return;
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+    panic!("setup: {path} must report ACTIVE before the deadline, got {last:?}");
+}
+
 async fn dispatch(router: &MultiServiceRouter, call: &Call) -> http::Response<Bytes> {
     let request = http::Request::builder()
         .method("POST")
@@ -249,6 +288,45 @@ async fn every_kinesis_video_route_is_claimed_by_exactly_one_of_the_five_service
         .unwrap_or_else(|| {
             panic!("case \"CreateSignalingChannel\": expected a ChannelARN, got {created_body}")
         });
+
+    // The two WebRTC Storage rows join that channel's STORAGE session, which records the
+    // negotiated media into the Kinesis video stream the channel's media-storage
+    // configuration maps it to — so the channel is linked to the stream created above, as
+    // `UpdateMediaStorageConfiguration` requires: both resources ACTIVE first, then the
+    // mapping. Without it the join's own answer is its refusal rather than its success,
+    // and the rows below assert the OWNING service's success.
+    await_active(
+        &router,
+        "/describeStream",
+        &format!(r#"{{"StreamName":"{STREAM_NAME}"}}"#),
+        &["StreamInfo", "Status"],
+    )
+    .await;
+    await_active(
+        &router,
+        "/describeSignalingChannel",
+        &format!(r#"{{"ChannelARN":"{channel_arn}"}}"#),
+        &["ChannelInfo", "ChannelStatus"],
+    )
+    .await;
+    let linked = dispatch(
+        &router,
+        &Call::post(
+            "/updateMediaStorageConfiguration",
+            &format!(
+                r#"{{"ChannelARN":"{channel_arn}","MediaStorageConfiguration":{{"Status":"ENABLED","StreamARN":"{stream_arn}"}}}}"#
+            ),
+        ),
+    )
+    .await;
+    let linked_status = linked.status().as_u16();
+    assert_eq!(
+        linked_status,
+        200,
+        "case \"UpdateMediaStorageConfiguration\": expected the control plane to link the \
+         channel to its stream, got {linked_status} {}",
+        String::from_utf8_lossy(linked.body())
+    );
 
     // (case, call, expectation). The rows span all five services' modelled path spaces,
     // differing along the one thing that separates them — the first URI path segment —
@@ -405,8 +483,8 @@ async fn every_kinesis_video_route_is_claimed_by_exactly_one_of_the_five_service
         ),
         (
             // WebRTC Storage's `/joinStorageSession` is implemented and answers an empty
-            // 200 for a channel the control plane holds — an answer no peer's route
-            // produces.
+            // 200 for a channel the control plane holds and has linked to a stream — an
+            // answer no peer's route produces.
             "webrtc storage JoinStorageSession",
             Call::post(
                 "/joinStorageSession",
