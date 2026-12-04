@@ -215,7 +215,14 @@ fn running_count(service: &Value) -> Option<usize> {
 
 /// The private IPv4 address of the elastic network interface every RUNNING task of `service_name`
 /// holds, in order — what Amazon ECS registers such a task AS, read from Amazon ECS itself.
-async fn task_addresses(router: &MultiServiceRouter, service_name: &str) -> Vec<String> {
+///
+/// `pub(crate)` because a sibling suite measuring another rule of this same topology needs the
+/// very same reading — "the addresses the tasks of one service hold" — and one copy of it cannot
+/// drift from itself.
+pub(crate) async fn task_addresses(
+    router: &MultiServiceRouter,
+    service_name: &str,
+) -> Vec<String> {
     let listed = ecs_ok(
         router,
         "ListTasks",

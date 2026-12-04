@@ -37,3 +37,41 @@ Suite report, ### ecr__ecs__elbv2: '[mismatch] ecr__ecs__elbv2.elbv2-no-target-r
 6. ecs.create_service(... same, plus loadBalancers=[{'targetGroupArn': TG_WIRED, 'containerName': 'app', 'containerPort': 80}], healthCheckGracePeriodSeconds=120).
 7. Poll describe_services until runningCount == 1 for both services, then poll elbv2.describe_target_health(TargetGroupArn=TG_WIRED): on AWS one ip target appears; on the emulator it stays empty.
 8. Poll describe_target_health(TargetGroupArn=TG_UNUSED): must stay [] on both.
+
+## Resolution
+Cause 1 of 1 is DECLINED: the registration effect it reports as absent is present, and the
+evidence that it is present — over a set of inputs, not the recorded one — is now in the tree.
+
+Driving this very flow through the real operations over one shared engine
+(`core/router/tests/all/ecs_service_registers_its_task_in_every_bound_group.rs`, four rows) gives:
+every Fargate/awsvpc service reaches `runningCount` 1, and every target group its own
+`loadBalancers` bindings name reports exactly one `TargetHealthDescription` whose `Target.Id` is
+that service's task's ENI private IPv4 address and whose `Target.Port` is the bound
+`containerPort`, settled `healthy`; the group no service binds reports `[]` on every pass of the
+window the tasks come up in and on every read after; and the service created with no
+`loadBalancers` member reports `loadBalancers: []` and is a target of no group. The rows differ
+along the number of target groups ONE service binds — one, two, and the five a service may bind —
+which is the axis the recorded single-binding case is one row of. It converges in about 7 s.
+The same observable is already pinned by
+`core/router/tests/all/ecs_target_registration_over_every_path_to_the_registry.rs`,
+`core/router/tests/all/elbv2_unbound_group_stays_empty_beside_its_registered_ecs_task.rs` and
+`core/router/tests/all/ecs_targets_follow_the_services_own_bindings.rs`.
+
+The path that performs it:
+`services/service-com-amazonaws-ecs-amazonec2containerservicev20141113/src/state/load_balancer_targets.rs`
+(`load_balancer_target_registrations`, `reconcile_target_group_registrations`,
+`settle_load_balancer_targets`), settled after the clock pass by every door that moves a task
+(`ops/create_service.rs`, `ops/update_service.rs`, `ops/delete_service.rs`,
+`ops/describe_services.rs`, `ops/list_tasks.rs`, `ops/describe_tasks.rs`, `ops/stop_task.rs`) and
+between calls by the clock pump (`state/task_events.rs`).
+
+Why the replay key cannot clear, and why a later scan should not re-file this as the same defect:
+the check body ENDS with a 60 s sustained-emptiness window over the unreferenced group
+(`_wait_running_count(...,360)` -> `_wait_target_count(tg_wired,1,180)` -> a 60 s loop asserting
+`describe_target_health(tg_unused) == []`, with `time.sleep(2)` between looks), while the replay
+harness kills a check at 60.0 s. The check therefore cannot complete inside its own budget however
+fast the emulator converges, and the timeout lands in that trailing loop of the check body
+(`run#14`) rather than in the poll helpers the earlier filings of this same check named
+(`_poll_until#9`, `_poll_until#11`) — i.e. both `runningCount` waits and the positive-control
+target poll are already satisfied before the budget runs out. Budget exhaustion on this check is
+therefore not evidence of a missing registration.
