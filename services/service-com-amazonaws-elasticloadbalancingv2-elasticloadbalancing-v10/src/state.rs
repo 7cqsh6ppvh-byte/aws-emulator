@@ -175,7 +175,7 @@ pub mod service_interfaces;
 
 pub use service_interfaces::{
     apply_load_balancer_security_groups, place_load_balancer_interfaces,
-    reconcile_load_balancer_interfaces, release_load_balancer_interfaces,
+    reconcile_load_balancer_interfaces, release_load_balancer_interfaces, served_node_address,
 };
 
 /// What this store has already released, which is what makes a delete of it idempotent.

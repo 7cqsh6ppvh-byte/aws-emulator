@@ -261,12 +261,35 @@ impl ComAmazonawsEc2Amazonec2State {
         network_interface_id: &str,
         region: &str,
     ) -> Option<String> {
+        // The interface is resolved BEFORE an address is taken, so a call about one this
+        // store does not hold takes none out of the pool.
+        let _held = self.network_interfaces.get(network_interface_id)?;
+        let public_ip = self.mint_elastic_ip()?;
+        self.assign_public_ipv4_address(network_interface_id, region, &public_ip)
+    }
+
+    /// Assign the interface `network_interface_id` the public IPv4 address `public_ip` as an
+    /// Amazon-assigned one, and answer it — `None` when the store holds no such interface.
+    ///
+    /// [`Self::assign_amazon_public_ipv4`] is this with the address taken out of the store's
+    /// own pool, which is what a caller that may not choose the address gets. A caller names
+    /// the address when the resource behind the interface is one this emulator SERVES at an
+    /// address of its own: what such a resource PUBLISHES for a client to reach it at and
+    /// what its interface reports as its public address are then one value, rather than two
+    /// that cannot both be right. Everything the address is written into is the same, so a
+    /// reader cannot tell which of the two calls wrote it.
+    pub fn assign_public_ipv4_address(
+        &mut self,
+        network_interface_id: &str,
+        region: &str,
+        public_ip: &str,
+    ) -> Option<String> {
         let vpc_id = self
             .network_interfaces
             .get(network_interface_id)?
             .vpc_id
             .clone();
-        let public_ip = self.mint_elastic_ip()?;
+        let public_ip = public_ip.to_string();
         // The hostname of a public address is the VPC's to give — "only available if you've
         // enabled DNS hostnames for your VPC" — so it is read through the one place that
         // attribute is applied ([`Self::public_dns_name_in_vpc`]) rather than built from the

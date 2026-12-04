@@ -16,7 +16,14 @@
 //! * THE NODES' ADDRESSES. Each interface of a load balancer carries a private address out of
 //!   its own subnet, and an interface of a load balancer whose nodes carry PUBLIC addresses
 //!   carries an association with one as well — which is what `DescribeNetworkInterfaces`
-//!   reports as `association.publicIp`. An internal load balancer's interfaces carry no such
+//!   reports as `association.publicIp`. WHICH public address that is follows from the second
+//!   rule: "the DNS name of an Internet-facing load balancer is publicly resolvable to the
+//!   public IP addresses of the nodes" (`CreateLoadBalancerInput$Scheme`), so the address a
+//!   node announces is the address the published name resolves to — the one address this
+//!   emulator serves that load balancer at, which every one of its nodes is reached at here.
+//!   The two are therefore ONE value, not two that cannot both be right: a client resolving
+//!   the published name and a client reading a zonal entry point out of the inventory are
+//!   pointed at the same address. An internal load balancer's interfaces carry no such
 //!   association, and neither do a Gateway Load Balancer's: "You can't specify a scheme for a
 //!   Gateway Load Balancer".
 //! * THE NAME IT PUBLISHES. `LoadBalancer$DNSName` is "the public DNS name of the load
@@ -220,9 +227,6 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
             }
             attach_internet_gateway(&router, &runtime, &vpc);
 
-            // Every public address seen, so no two nodes are handed the same one.
-            let mut public_addresses: Vec<String> = Vec::new();
-
             for row in ROWS {
                 let before = service_interface_ids(&router, &runtime);
                 let mut params: Vec<(&str, &str)> =
@@ -324,14 +328,20 @@ fn a_load_balancers_nodes_carry_the_addresses_its_scheme_gives_them() {
                              {placed:?}",
                             row.case
                         );
-                        assert!(
-                            !public_addresses.contains(public),
-                            "case {:?}: every node carries its own public address, {public} \
-                             repeated on {}",
-                            row.case,
-                            placed.id
+                        // The address the published name resolves to: the node announces the
+                        // address this emulator serves the load balancer at — the address
+                        // whose port the dial above was accepted on — and not an address of
+                        // its own that nothing answers at.
+                        let resolves_to = dns_name
+                            .rsplit_once(':')
+                            .map(|(host, _port)| host.to_string())
+                            .unwrap_or_else(|| dns_name.clone());
+                        assert_eq!(
+                            *public, resolves_to,
+                            "case {:?}: expected the node {} to announce the address {dns_name} \
+                             resolves to, got {placed:?}",
+                            row.case, placed.id
                         );
-                        public_addresses.push(public.clone());
                     }
                 }
             }

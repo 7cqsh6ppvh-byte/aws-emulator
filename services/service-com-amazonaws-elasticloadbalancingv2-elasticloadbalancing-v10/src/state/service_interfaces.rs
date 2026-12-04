@@ -5,8 +5,9 @@
 //! A load balancer is reached at an ADDRESS inside the VPC it is placed in: Elastic Load
 //! Balancing puts one service-managed elastic network interface in each subnet the load
 //! balancer is attached to, takes a private address of that subnet for it — and, for a load
-//! balancer whose nodes carry public addresses, an Amazon-assigned public address beside it
-//! ([`place_in_subnets`]) — and those interfaces are ordinary describable EC2 network
+//! balancer whose nodes carry public addresses, the PUBLIC address its published name
+//! resolves to beside it ([`served_node_address`], [`place_in_subnets`]) — and those
+//! interfaces are ordinary describable EC2 network
 //! interfaces — the model itself carries the
 //! `NetworkInterfaceType` values a load balancer's interface is of
 //! (`smithy_query(query="shape",shape="NetworkInterfaceType")`: `load_balancer`,
@@ -68,6 +69,25 @@ pub fn interface_type(lb_type: &str) -> &'static str {
 #[must_use]
 pub fn interface_description(record: &LoadBalancerRecord) -> String {
     format!("ELB {}", load_balancer_dimension_value(record))
+}
+
+/// The address this emulator SERVES the load balancer `record` at — the address its
+/// published name resolves to — or `None` for a load balancer published under a name of
+/// Elastic Load Balancing's own zone, which this emulator serves nothing at.
+///
+/// `LoadBalancer$DNSName` is the address a client is handed, and a load balancer whose
+/// listeners carry traffic publishes the address of the socket this emulator serves it on
+/// ([`super::load_balancer_endpoint`]). A NODE of that load balancer is reached at the very
+/// same place — there is one address the load balancer answers at here — so the address its
+/// name resolves to and the address its node interface announces are read off that ONE
+/// value instead of being minted twice. The port the published value carries belongs to the
+/// socket and not to the node, so what a node announces is the HOST of it.
+#[must_use]
+pub fn served_node_address(record: &LoadBalancerRecord) -> Option<String> {
+    let host = ::service_common::data_plane_addressing::host_only(&record.dns_name);
+    host.parse::<::std::net::Ipv4Addr>()
+        .ok()
+        .map(|address| address.to_string())
 }
 
 /// Put one service-managed interface in each subnet `record` is attached to, and answer the
@@ -168,6 +188,14 @@ fn place_in_subnets(
         record.family(),
         record.scheme.as_deref().unwrap_or_default(),
     );
+    // And WHICH public address such a node carries: the address this emulator serves this
+    // load balancer at, which is the address its published name resolves to
+    // ([`served_node_address`]) — so a client that resolves the name and a client that reads
+    // the node's address out of the EC2 inventory are pointed at the one address the load
+    // balancer answers at. `None` for a load balancer this emulator serves at no address of
+    // its own, whose nodes then carry an address out of Amazon's own pool as any other
+    // interface of the account does.
+    let node_address = public_nodes.then(|| served_node_address(record)).flatten();
     // The groups the load balancer carries govern traffic to its network interfaces
     // (`CreateLoadBalancer$SecurityGroups`), so they are the groups of those interfaces.
     let groups: Vec<ec2_types::GroupIdentifier> = record
@@ -221,16 +249,27 @@ fn place_in_subnets(
         };
         match store.insert_network_interface(spec) {
             Some(network_interface_id) => {
-                // "The nodes of an Internet-facing load balancer have public IP addresses"
-                // (`CreateLoadBalancerInput$Scheme`), and a node IS one of these interfaces —
-                // so each interface of such a load balancer holds an Amazon-assigned public
-                // address beside its private one, taken through EC2's own one place a public
-                // IPv4 address of the account comes from. An internal load balancer's nodes
-                // "have only private IP addresses", so theirs hold none, and a Gateway Load
-                // Balancer carries no scheme at all.
+                // "The nodes of an Internet-facing load balancer have public IP addresses.
+                // The DNS name of an Internet-facing load balancer is publicly resolvable to
+                // the public IP addresses of the nodes" (`CreateLoadBalancerInput$Scheme`),
+                // and a node IS one of these interfaces — so each interface of such a load
+                // balancer holds, beside its private address, the public address that name
+                // resolves to: the address this emulator serves the load balancer at
+                // ([`served_node_address`]), written through EC2's own one place an
+                // Amazon-assigned public address of an interface comes from. An internal load
+                // balancer's nodes "have only private IP addresses", so theirs hold none, and
+                // a Gateway Load Balancer carries no scheme at all.
                 if public_nodes {
-                    let _assigned =
-                        store.assign_amazon_public_ipv4(&network_interface_id, &record.region);
+                    let _assigned = match &node_address {
+                        Some(address) => store.assign_public_ipv4_address(
+                            &network_interface_id,
+                            &record.region,
+                            address,
+                        ),
+                        None => {
+                            store.assign_amazon_public_ipv4(&network_interface_id, &record.region)
+                        }
+                    };
                 }
                 placed.push(network_interface_id);
             }
