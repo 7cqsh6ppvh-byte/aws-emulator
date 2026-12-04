@@ -3,15 +3,22 @@
 //! A resource Compute Optimizer holds no recommendation for is reported as an EMPTY RESULT,
 //! never as an absent or failed resource — driven end to end over HTTP.
 //!
-//! The rule under test, for every recommendation reader of this service at once: a request
-//! naming a resource this service holds no recommendation for is answered HTTP 200 with that
-//! resource simply absent from the result — the recommendation list carries no row for it,
-//! the `errors` list carries no entry for it (that list reports the resources an analysis
-//! REJECTED as unsupported, not the ones it has not reached), and a projected-metrics reader
-//! reports the empty list of projections rather than a 404. Compute Optimizer produces a
-//! recommendation only once it has accumulated enough metric history for a resource, so
-//! "enrolled, nothing analysed yet" is the steady state of a freshly enrolled account and is
-//! a successful empty answer, not a per-resource failure a client would alert on.
+//! The rule under test, for every recommendation reader of this service whose error channel
+//! reports the resources an analysis REJECTED: a request naming a resource this service holds
+//! no recommendation for is answered HTTP 200 with that resource simply absent from the result
+//! — the recommendation list carries no row for it, the `errors` list carries no entry for it
+//! (that list reports the resources an analysis REJECTED as unsupported, not the ones it has
+//! not reached), and a projected-metrics reader reports the empty list of projections rather
+//! than a 404. Compute Optimizer produces a recommendation only once it has accumulated enough
+//! metric history for a resource, so "enrolled, nothing analysed yet" is the steady state of a
+//! freshly enrolled account and is a successful empty answer, not a per-resource failure a
+//! client would alert on.
+//!
+//! `GetIdleRecommendations` reports a NAMED resource of this endpoint that has no idle
+//! recommendation in `errors` instead — its own error shape is modelled as the list "of
+//! resources that doesn't have idle recommendations" (`IdleRecommendationError`), the rule its
+//! own suite asserts (`idle_recommendations.rs`) — so the rows below ask it about the ARN forms
+//! that name no resource of the endpoint at all, which it reports in neither channel.
 //!
 //! The rows span what the rule generalises over: which reader answers, which resource type
 //! the identifier names, the ARN form it is written in (another Region's, another resource
@@ -124,18 +131,18 @@ fn readers() -> Vec<Reader> {
         Reader {
             operation: "GetIdleRecommendations",
             shape: Shape::Many("resourceArns", "idleRecommendations"),
+            // This endpoint analyses no resource of ANOTHER Region, and an ARN naming one
+            // names no resource it reports on, so it selects nothing and is no error of the
+            // request either. A resource of THIS Region with no idle recommendation is the
+            // reader's own `errors` entry, asserted in `idle_recommendations.rs`.
             unheld: vec![
                 (
-                    "a volume nothing analysed",
-                    arn("ec2", REGION, "volume/vol-0123456789abcdef0"),
-                ),
-                (
-                    "a WorkSpace nothing analysed",
-                    arn("workspaces", REGION, "workspace/ws-0123456789"),
-                ),
-                (
-                    "a resource of another Region",
+                    "a cache cluster of another Region",
                     arn("elasticache", "us-west-2", "cluster:co-probe-cache"),
+                ),
+                (
+                    "a WorkSpace of another Region",
+                    arn("workspaces", "eu-west-1", "workspace/ws-0123456789"),
                 ),
             ],
         },

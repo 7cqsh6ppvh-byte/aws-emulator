@@ -11,9 +11,15 @@
 //! writes nothing. Compute Optimizer's own analysis of an observed workload is what
 //! produces an idle recommendation, so no request to this API creates one and this handler
 //! never invents one: every member it reports is computed from the stored analysis
-//! ([`crate::state::IdleResourceAnalysis::to_recommendation`]), and a resource the store
-//! holds no analysis for is simply absent from the answer: the call stays a successful empty
-//! result rather than a per-resource failure of the request.
+//! ([`crate::state::IdleResourceAnalysis::to_recommendation`]).
+//!
+//! A resource the request NAMED that this endpoint reports no idle recommendation for is
+//! reported in the answer's `errors` list, which the model declares as the list "of resources
+//! that doesn't have idle recommendations" (`IdleRecommendationError`): the call still
+//! succeeds, and the named resource is answered once — as a recommendation, or as the entry
+//! that says it has none ([`crate::state::idle_resources_without_recommendation`], the one
+//! rule that decides which named resource reaches that list). A request that names no
+//! resource asks about the whole analysis, so it reports no resource as missing one.
 //!
 //! It reports for exactly ONE account: the one its `accountIds` names — the caller's own, or a
 //! member account of the organization this service records — or the caller's own when it names
@@ -134,6 +140,29 @@ pub enum GetIdleRecommendationsErrorModeled {
     ThrottlingException(ThrottlingException),
 }
 
+/// The `IdleRecommendationError$code` this emulator reports for a resource a request named
+/// that this service has no idle resource recommendation for. `IdleRecommendationError`
+/// carries a free-form `Code` string (the model constrains it to no enum), so this is this
+/// emulator's own label for the one condition the model documents that list for — a resource
+/// that does not have an idle recommendation — and its `message` states it in full.
+const ERROR_CODE_NO_IDLE_RECOMMENDATION: &str = "NoIdleRecommendation";
+
+/// One place in the answer this reader pages over: a recommendation it reports, or a resource
+/// the request named that it reports no recommendation for.
+///
+/// `maxResults` bounds the RESPONSE, so a named resource reported as an error of the request
+/// takes a place on the page as a reported recommendation does — the rule the Amazon ECS
+/// service reader applies to its own error channel — and no number of requested ARNs can grow
+/// one response past the page size or repeat an entry on every page of a walk.
+enum ReportedResource {
+    /// A recommendation of the selected sequence, reported under `idleRecommendations`. Held
+    /// behind a pointer because a recommendation is far larger than an error entry, and this
+    /// sequence holds one place per reported resource either way.
+    Recommendation(Box<IdleRecommendation>),
+    /// A named resource with no idle recommendation, reported under `errors`.
+    NoRecommendation(IdleRecommendationError),
+}
+
 /// This operation's error channel, as the generated `impl Operation` names it
 /// (`crate::ops::get_idle_recommendations::GetIdleRecommendationsError`). Wrapping the modeled enum is what
 /// lets a scaffolded operation answer 501 for one whose model declares no errors at all.
@@ -205,8 +234,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `resourceArns`: "The ARN that identifies the idle resource" — so each value is an
         // ARN, and one whose account field names another account asks about an account this
         // service cannot report on. WHICH resource an ARN of the requested account names is
-        // NOT checked here: a well-formed ARN the service holds no recommendation for
-        // selects nothing, and is not refused.
+        // NOT checked here: a well-formed ARN the service holds no recommendation for is not
+        // refused — it is answered, as the `errors` entry that says it has none.
         // The model bounds this list's length nowhere, so the service does: a request may
         // name at most the crate's ceiling
         // ([`crate::state::MAX_REQUESTED_IDENTIFIERS`]), the same bound every reader of this
@@ -256,7 +285,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // selection is membership in that set, so the order the entries arrived in, a repeated
         // entry and an entry naming another Region's resource (which can equal no ARN reported
         // here) all name the SAME selection; this one value is what the walk below is taken
-        // over and what its page tokens are minted for.
+        // over and what its page tokens are minted for. It is also the set the resources with
+        // no recommendation are read out of below, so the whole answer — recommendations and
+        // errors alike — is a function of this one selection.
         let selected_resources = crate::state::selected_arns_in(Some(&resource_arns), &region);
 
         // The ordering this request asks for: the dimension to sort the recommendations on,
@@ -352,6 +383,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // activates is reported on no recommendation. Resolved per resource through the one
         // resolution of this service, exactly as the instance, group, database and Amazon ECS
         // service readers resolve it.
+        //
+        // Only the requested account's analysis is reported. This service answers for ONE
+        // account (see [`foreign_account`]), so a recommendation recorded against another
+        // account is not part of what this caller can be told — scoping, not a selection the
+        // request can widen. A record naming no account belongs to the account whose analysis
+        // this is, the only analysis this service holds.
         let analysed: Vec<IdleRecommendation> = guard
             .visible_idle_recommendations()
             .map(|analysis| {
@@ -367,12 +404,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     last_refresh_timestamp,
                 )
             })
+            .filter(|recommendation| {
+                recommendation
+                    .account_id
+                    .as_deref()
+                    .is_none_or(|recorded| recorded == account_id)
+            })
             .collect();
 
-        // The recommendations the request selects: those of the named resources, of the
-        // account this request asks about, that satisfy every filter. A member the request
-        // omits selects nothing away — except the account, which is always the one account
-        // this service answers for.
+        // The resources the request NAMED that this endpoint has no idle recommendation for:
+        // the entries of the answer's `errors` list, which the model declares as the resources
+        // "that doesn't have idle recommendations". Which named resource reaches that list is
+        // the state module's one rule
+        // ([`crate::state::idle_resources_without_recommendation`]): it is read against the
+        // recommendations this endpoint holds for the account BEFORE any filter is applied, so
+        // a resource whose recommendation a filter selects away still has one and is no error
+        // of the request.
+        let no_recommendation: Vec<IdleRecommendationError> =
+            crate::state::idle_resources_without_recommendation(
+                selected_resources.as_ref(),
+                &analysed,
+            )
+            .into_iter()
+            .map(no_idle_recommendation)
+            .collect();
+
+        // The recommendations the request selects: those of the named resources that satisfy
+        // every filter. A member the request omits selects nothing away.
         //
         // Each recommendation is COMPUTED from the stored analysis first and selected second,
         // so a `Finding` or `ResourceType` filter selects on what this service derived for the
@@ -386,17 +444,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         .as_ref()
                         .is_some_and(|arn| selected.contains(arn))
                 })
-            })
-            // Only the requested account's analysis is reported. This service answers for
-            // ONE account (see [`foreign_account`]), so a recommendation recorded against
-            // another account is not part of what this caller can be told — scoping, not a
-            // selection the request can widen. A record naming no account belongs to the
-            // account whose analysis this is, the only analysis this service holds.
-            .filter(|recommendation| {
-                recommendation
-                    .account_id
-                    .as_deref()
-                    .is_none_or(|recorded| recorded == account_id)
             })
             .filter(|recommendation| {
                 crate::state::idle_recommendation_matches_filters(recommendation, &filters)
@@ -421,32 +468,53 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // One page of the selected sequence. A next token is handed out only when the
-        // sequence continues past this page, and it resumes exactly where this page stopped.
-        // A position the selected sequence does not reach names no boundary of THIS result
+        // What this request is answered with, in the order it is reported: the recommendations
+        // it selected, and then the resources it named that have none. A resource with no
+        // recommendation carries no savings figure for an `orderBy` dimension to sort it on,
+        // so the ordering above orders the recommendations and the rest follow them, in ARN
+        // order.
+        let answer: Vec<ReportedResource> = selected
+            .into_iter()
+            .map(|recommendation| ReportedResource::Recommendation(Box::new(recommendation)))
+            .chain(
+                no_recommendation
+                    .into_iter()
+                    .map(ReportedResource::NoRecommendation),
+            )
+            .collect();
+
+        // One page of that sequence. A next token is handed out only when the sequence
+        // continues past this page, and it resumes exactly where this page stopped.
+        // A position the sequence does not reach names no boundary of THIS result
         // set, so it is refused rather than answered with an empty final page a caller would
         // read as "no more recommendations" — the rule this service's boundary-paged readers
         // apply to a token naming a resource their selection no longer holds.
         let Some((page, next_token)) =
-            crate::state::offset_page(selected, offset, page_size, selection_fingerprint)
+            crate::state::offset_page(answer, offset, page_size, selection_fingerprint)
         else {
             return Err(invalid_parameter(
                 crate::state::INVALID_NEXT_TOKEN_MESSAGE.to_string(),
             ));
         };
 
+        // The one page, reported in the two channels the response declares: the
+        // recommendations under `idleRecommendations` and the named resources that have none
+        // under `errors`.
+        let mut idle_recommendations: Vec<IdleRecommendation> = Vec::new();
+        let mut errors: Vec<IdleRecommendationError> = Vec::new();
+        for reported in page {
+            match reported {
+                ReportedResource::Recommendation(recommendation) => {
+                    idle_recommendations.push(*recommendation);
+                }
+                ReportedResource::NoRecommendation(error) => errors.push(error),
+            }
+        }
+
         Ok(GetIdleRecommendationsOutput {
             next_token,
-            idle_recommendations: Some(page),
-            // `errors` lists the resources an idle analysis REJECTED, not the ones it has not
-            // reached: a resource this service holds no idle recommendation for is one
-            // Compute Optimizer has not analysed yet, which is the steady state of a newly
-            // enrolled account, so it is simply absent from the answer and reported as no
-            // failure of this request — otherwise an account with nothing idle could not be
-            // told apart from one whose every resource failed. This emulator observes the
-            // resources in `crate::state` and classifies none of them as unsupported, so it
-            // reports no error.
-            errors: Some(Vec::new()),
+            idle_recommendations: Some(idle_recommendations),
+            errors: Some(errors),
         })
     }
 }
@@ -476,6 +544,31 @@ fn invalid_parameter(message: String) -> GetIdleRecommendationsError {
 /// readers differ.
 fn foreign_account() -> GetIdleRecommendationsError {
     invalid_parameter(crate::state::CROSS_ACCOUNT_MESSAGE.to_string())
+}
+
+/// One `IdleRecommendationError` entry: one resource the request named that this service has
+/// no idle resource recommendation for.
+///
+/// `identifier` is the resource the entry is about, as the request named it, so a caller can
+/// match the entry to the ARN it sent. `resourceType` is "the type of resource associated with
+/// the error", read off that ARN's own `<service>` and resource-kind fields through the
+/// catalog this crate classifies every idle resource by
+/// ([`crate::state::idle_resource_type_of`]) — and left out for an ARN naming a kind of
+/// resource the `IdleRecommendationResourceType` vocabulary does not cover, which is a
+/// resource no idle recommendation could exist for.
+fn no_idle_recommendation(resource_arn: &str) -> IdleRecommendationError {
+    IdleRecommendationError {
+        identifier: Some(resource_arn.to_string()),
+        code: Some(ERROR_CODE_NO_IDLE_RECOMMENDATION.to_string()),
+        message: Some(format!(
+            "Compute Optimizer has no idle resource recommendation for {resource_arn}."
+        )),
+        resource_type: crate::state::parse_arn(resource_arn)
+            .and_then(|parsed| {
+                crate::state::idle_resource_type_of(parsed.service, parsed.resource_kind())
+            })
+            .map(str::to_string),
+    }
 }
 
 /// The account whose recommendations this request asks for: the one id `accountIds` carries,

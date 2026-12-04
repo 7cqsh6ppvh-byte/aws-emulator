@@ -13,7 +13,7 @@
 //! member computed from the stored analysis, the ARN naming the Region the request addressed,
 //! an answer only for the one account this emulator presents, selection by resource, account
 //! and filter, sorting on the requested savings dimension, paging at `maxResults`, and a
-//! requested resource with no analysis absent from the answer — over a table of inputs, never
+//! requested resource with no analysis reported in `errors` — over a table of inputs, never
 //! one recorded call.
 
 use std::sync::Arc;
@@ -52,6 +52,11 @@ const MEMBER_ACCOUNT: &str = "210987654321";
 /// missing and how an organization account gets it, naming neither member nor account.
 const CROSS_ACCOUNT_MESSAGE: &str = "Invalid permission to access another account. If this \
      is an organization account, request the management account to enable service access.";
+
+/// The `IdleRecommendationError$code` this reader reports for a resource the request named
+/// that this service has no idle resource recommendation for. `Code` is a free-form string in
+/// the model, so this is the one label the reader uses for that condition.
+const NO_IDLE_RECOMMENDATION_CODE: &str = "NoIdleRecommendation";
 
 /// The region the harness signs for, and so the regional endpoint every call below addresses
 /// unless it names another.
@@ -523,7 +528,8 @@ async fn a_reported_arn_names_the_region_the_request_addressed() {
     assert_eq!(
         body["errors"],
         json!([]),
-        "an ARN this endpoint holds no recommendation for is no error of the request, got {body}"
+        "an ARN naming another Region's resource names no resource of this endpoint, so it is \
+         reported in neither channel, got {body}"
     );
     assert_eq!(
         stored_count(&engine),
@@ -1222,25 +1228,44 @@ async fn a_page_token_resumes_only_the_endpoint_and_selection_that_minted_it() {
     }
 }
 
-/// A resource the request names that the analysis holds nothing for is simply ABSENT from the
-/// answer: the call succeeds, the recommendation list carries only the analysed resources, and
-/// `errors` stays empty — it lists resources an idle analysis rejected, not the ones it has
-/// not reached.
+/// A resource the request NAMES that this endpoint has no idle recommendation for is reported
+/// in `errors`: the call succeeds, the recommendation list carries only the analysed
+/// resources, and the named one gets one entry that identifies it, states the reason and names
+/// the type of resource its ARN names — the list the model declares as the resources "that
+/// doesn't have idle recommendations".
 ///
-/// The rows span the ARN forms of the model's own `IdleRecommendationResourceType` value set,
-/// including resource types the analysis covers no resource of, plus an ARN whose namespace
-/// names no idle-recommendable resource.
+/// The rows span the ARN forms of the model's own `IdleRecommendationResourceType` value set
+/// — every one of its twelve values, read off the `<service>:<resource-kind>` ARN fields AWS
+/// gives that resource (`crate::state::idle_resource_type_of`, the catalog this crate
+/// classifies an idle resource by), on resources this emulator analyses none of — plus an ARN
+/// whose namespace names no idle-recommendable resource at all, which is reported with no
+/// `resourceType`.
 #[tokio::test]
-async fn a_requested_resource_with_no_recommendation_is_absent_rather_than_an_error() {
+async fn a_requested_resource_with_no_recommendation_is_reported_in_errors() {
     let (router, _engine) = analysed_emulator().await;
     let analysed = seeded()[0].arn_in(REGION);
 
     // Every ARN below names the caller's own account: an ARN of another account is refused
-    // outright rather than answered with an empty result.
+    // outright rather than answered.
     let own = |service: &str, resource: &str| arn(service, REGION, own_account(), resource);
 
-    // (case, the requested ARN)
-    let rows: Vec<(&str, String)> = vec![
+    // (case, the requested ARN, the `IdleRecommendationResourceType` its ARN names)
+    let rows: Vec<(&str, String, Value)> = vec![
+        (
+            "an EC2 instance the analysis never looked at",
+            own("ec2", "instance/i-00000000000000000"),
+            json!("EC2Instance"),
+        ),
+        (
+            "an Amazon EBS volume the analysis never looked at",
+            own("ec2", "volume/vol-00000000000000000"),
+            json!("EBSVolume"),
+        ),
+        (
+            "a NAT gateway the analysis never looked at",
+            own("ec2", "natgateway/nat-00000000000000000"),
+            json!("NatGateway"),
+        ),
         (
             "an Auto Scaling group",
             own(
@@ -1248,32 +1273,58 @@ async fn a_requested_resource_with_no_recommendation_is_absent_rather_than_an_er
                 "autoScalingGroup:12345678-1234-1234-1234-123456789012:\
                  autoScalingGroupName/web-tier",
             ),
+            json!("AutoScalingGroup"),
         ),
-        ("an RDS DB instance", own("rds", "db:orders")),
+        (
+            "an Amazon ECS service",
+            own("ecs", "service/payments/checkout"),
+            json!("ECSService"),
+        ),
+        (
+            "an RDS DB instance",
+            own("rds", "db:orders"),
+            json!("RDSDBInstance"),
+        ),
         (
             "a DocumentDB cluster the analysis never looked at, which carries the rds namespace",
             own("rds", "cluster:docdb-analytics"),
+            json!("DocumentDBCluster"),
+        ),
+        (
+            "a DynamoDB table the analysis never looked at",
+            own("dynamodb", "table/orders-archive"),
+            json!("DynamoDBTable"),
         ),
         (
             "an ElastiCache cluster",
             own("elasticache", "cluster:sessions"),
-        ),
-        ("a MemoryDB cluster", own("memorydb", "cluster/leaderboard")),
-        ("a WorkSpace", own("workspaces", "workspace/ws-0123456789")),
-        ("an ECS service", own("ecs", "service/payments/checkout")),
-        (
-            "an EC2 instance the analysis never looked at",
-            own("ec2", "instance/i-00000000000000000"),
+            json!("ElastiCacheCluster"),
         ),
         (
-            // An ARN whose account field is empty names no other account, so it is not
-            // refused — it is simply a resource no idle recommendation covers.
+            "a MemoryDB cluster",
+            own("memorydb", "cluster/leaderboard"),
+            json!("MemoryDBCluster"),
+        ),
+        (
+            "a WorkSpace",
+            own("workspaces", "workspace/ws-0123456789"),
+            json!("WorkSpaces"),
+        ),
+        (
+            "a SageMaker endpoint the analysis never looked at",
+            own("sagemaker", "endpoint/fraud-scoring"),
+            json!("SageMakerEndpoint"),
+        ),
+        (
+            // Outside the `IdleRecommendationResourceType` vocabulary, so there is no type to
+            // report for it — the entry still names the resource and the reason.
             "an ARN whose namespace names no idle-recommendable resource",
-            "arn:aws:s3:::reports-bucket".to_string(),
+            own("sqs", "orders-queue"),
+            Value::Null,
         ),
     ];
 
-    for (case, requested) in rows {
+    for (case, requested, resource_type) in rows {
         let body = get_idle(
             &router,
             case,
@@ -1281,22 +1332,42 @@ async fn a_requested_resource_with_no_recommendation_is_absent_rather_than_an_er
         )
         .await;
         // The analysed resource is reported as a recommendation; the one with none is
-        // reported nowhere.
+        // reported as an error of the request.
         assert_eq!(
             reported_arns(&body),
             vec![analysed.clone()],
             "case {case:?}: expected only the analysed recommendation, got {body}"
         );
+        let errors = body["errors"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: expected a list of errors, got {body}"));
         assert_eq!(
-            body["errors"],
-            json!([]),
-            "case {case:?}: a resource with no idle recommendation is no error of the \
-             request, got {body}"
+            errors.len(),
+            1,
+            "case {case:?}: expected one error naming {requested}, got {body}"
         );
+        // `resourceType` is absent from the wire for an ARN the idle vocabulary covers no
+        // resource kind of, which reads here as the JSON null the row carries.
+        let expected = json!({
+            "identifier": requested,
+            "code": NO_IDLE_RECOMMENDATION_CODE,
+            "message": format!(
+                "Compute Optimizer has no idle resource recommendation for {requested}."
+            ),
+            "resourceType": resource_type,
+        });
+        for (member, wanted) in expected.as_object().expect("an object of members") {
+            assert_eq!(
+                &errors[0][member], wanted,
+                "case {case:?}: member {member:?}: expected {wanted}, got {}",
+                errors[0]
+            );
+        }
     }
 
-    // A resource the analysis covers puts nothing in `errors` either, whatever else the
-    // request names, and a filter that selects it away still leaves `errors` empty.
+    // A resource the analysis covers puts nothing in `errors`, whatever else the request
+    // names, and a filter that selects its recommendation away still leaves `errors` empty:
+    // the resource HAS a recommendation, so the request named nothing that is missing one.
     for (case, request) in [
         (
             "only analysed resources",
@@ -1309,14 +1380,118 @@ async fn a_requested_resource_with_no_recommendation_is_absent_rather_than_an_er
                 "filters": [{"name": "Finding", "values": ["Idle"]}],
             }),
         ),
+        ("no resource named at all", json!({})),
     ] {
         let body = get_idle(&router, case, request).await;
         assert_eq!(
             body["errors"],
             json!([]),
-            "case {case:?}: a request naming only analysed resources reports no errors, got {body}"
+            "case {case:?}: a request naming nothing without a recommendation reports no \
+             errors, got {body}"
         );
     }
+}
+
+/// EVERY NAMED RESOURCE IS ANSWERED EXACTLY ONCE, AND AN ERROR TAKES A PLACE ON THE PAGE: a
+/// walk of a request that names analysed and unanalysed resources together reports each named
+/// resource once — as a recommendation or as an `errors` entry — and no page carries more
+/// entries than `maxResults` asked for.
+///
+/// The rows differ in how many resources the request names with no recommendation and how
+/// large a page it asks for, so the page boundary falls inside the recommendations, on the
+/// first error and inside the errors in turn.
+#[tokio::test]
+async fn a_walk_answers_every_named_resource_once_within_the_page_size() {
+    let (router, engine) = analysed_emulator().await;
+    let before = stored_count(&engine);
+    let analysed = seeded_arns(REGION);
+    let own = |resource: &str| arn("ec2", REGION, own_account(), resource);
+
+    // Resources of the caller's own account this emulator analyses none of, each a
+    // well-formed ARN of a kind the idle vocabulary covers.
+    let unheld: Vec<String> = (1..=5)
+        .map(|index| own(&format!("natgateway/nat-0000000000000000{index}")))
+        .collect();
+
+    // (case, how many unanalysed resources the request names, the page size it asks for)
+    let rows: Vec<(&str, usize, usize)> = vec![
+        ("one missing resource, one entry per page", 1, 1),
+        ("every missing resource, a page of three", 5, 3),
+        ("every missing resource, a page of seven", 5, 7),
+        ("no missing resource, a page of two", 0, 2),
+        (
+            "every missing resource on one page",
+            5,
+            analysed.len() + unheld.len(),
+        ),
+    ];
+
+    for (case, missing, page_size) in rows {
+        let named: Vec<String> = analysed
+            .iter()
+            .cloned()
+            .chain(unheld.iter().take(missing).cloned())
+            .collect();
+
+        let mut answered: Vec<String> = Vec::new();
+        let mut token: Option<String> = None;
+        // One page per named resource is the most a walk of this selection can take; the
+        // bound only stops a non-advancing walk from looping forever.
+        for _ in 0..=named.len() {
+            let mut request = json!({"resourceArns": named, "maxResults": page_size});
+            if let Some(token) = &token {
+                request["nextToken"] = json!(token);
+            }
+            let body = get_idle(&router, case, request).await;
+            let recommendations = reported_arns(&body);
+            let errors = body["errors"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: expected a list of errors, got {body}"))
+                .clone();
+            assert!(
+                recommendations.len() + errors.len() <= page_size,
+                "case {case:?}: a page carries at most {page_size} entries, got {body}"
+            );
+            for error in &errors {
+                assert_eq!(
+                    error["code"], json!(NO_IDLE_RECOMMENDATION_CODE),
+                    "case {case:?}: expected the no-recommendation code, got {error}"
+                );
+                answered.push(
+                    error["identifier"]
+                        .as_str()
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: an error names the resource, got {error}")
+                        })
+                        .to_string(),
+                );
+            }
+            answered.extend(recommendations);
+            token = body["nextToken"].as_str().map(str::to_string);
+            if token.is_none() {
+                break;
+            }
+        }
+        assert!(
+            token.is_none(),
+            "case {case:?}: the walk must end within one page per named resource"
+        );
+
+        let mut wanted = named.clone();
+        wanted.sort();
+        let mut got = answered.clone();
+        got.sort();
+        assert_eq!(
+            got, wanted,
+            "case {case:?}: every named resource is answered exactly once, got {answered:?}"
+        );
+    }
+
+    assert_eq!(
+        stored_count(&engine),
+        before,
+        "reporting a resource with no recommendation must not add or drop a stored analysis"
+    );
 }
 
 /// A request outside the service's documented input rules is refused with HTTP 400 and

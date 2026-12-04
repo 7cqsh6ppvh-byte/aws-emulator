@@ -227,8 +227,14 @@ impl IdleRecommendationStore {
     }
 
     /// The analysis held for the resource `resource_arn` names, or `None` when the service
-    /// holds none — which is what puts that ARN in a response's `errors` list. The lookup is
-    /// region-free, so an ARN naming the resource at any regional endpoint finds it.
+    /// holds none. The lookup is region-free, so an ARN naming the resource at any regional
+    /// endpoint finds it.
+    ///
+    /// Which resource a reader reports as having NO idle recommendation — the `errors` list of
+    /// a `GetIdleRecommendations` answer — is therefore not this lookup but
+    /// [`idle_resources_without_recommendation`], which reads the recommendations ONE regional
+    /// endpoint reports: Compute Optimizer is regional, so a resource is reported at the
+    /// endpoint whose region its reported ARN names and nowhere else.
     pub fn get(&self, resource_arn: &str) -> Option<&IdleResourceAnalysis> {
         self.by_identity.get(&identity_of_arn(resource_arn)?)
     }
@@ -248,6 +254,39 @@ impl IdleRecommendationStore {
     pub fn is_empty(&self) -> bool {
         self.by_identity.is_empty()
     }
+}
+
+/// The resources a `GetIdleRecommendations` request NAMED that an endpoint reports no idle
+/// resource recommendation for, in ARN order: the resources the answer's `errors` list
+/// carries.
+///
+/// The ONE place this crate decides which named resource reaches that list, so the reader
+/// cannot state a rule its own code does not apply. `IdleRecommendationError` is modelled as
+/// the list "of resources that doesn't have idle recommendations", so a resource the request
+/// named and this endpoint reports no recommendation for is reported THERE rather than left
+/// out of the answer with nothing said about it.
+///
+/// `named` is the selection the request's `resourceArns` names at this regional endpoint
+/// ([`selected_arns_in`]), so a request that names no resource asks about the whole analysis
+/// and reports no resource as missing one, and an entry that names no resource of this
+/// endpoint — another Region's, another partition's, one naming no account — names no
+/// resource to report on either. `reported` is every recommendation this endpoint holds for
+/// the account the request asks about, BEFORE any filter: a resource the analysis holds a
+/// recommendation for has one whether or not a filter selects it away.
+pub fn idle_resources_without_recommendation<'a>(
+    named: Option<&'a BTreeSet<String>>,
+    reported: &[IdleRecommendation],
+) -> Vec<&'a str> {
+    let with_recommendation: BTreeSet<&str> = reported
+        .iter()
+        .filter_map(|recommendation| recommendation.resource_arn.as_deref())
+        .collect();
+    named
+        .into_iter()
+        .flatten()
+        .filter(|arn| !with_recommendation.contains(arn.as_str()))
+        .map(String::as_str)
+        .collect()
 }
 
 impl FromIterator<IdleResourceAnalysis> for IdleRecommendationStore {
