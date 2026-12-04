@@ -160,7 +160,11 @@ const FOREIGN_NAME: &str = "www.example.net";
 /// Everything is framed and read here, by the client, so what the rows assert is a real exchange;
 /// a failure resolving the host or sending the query is reported as the error the sandbox saw, so
 /// an assertion can quote it.
-const RELAY_SOURCE: &str = r#"
+///
+/// `pub(crate)` so a sibling suite that follows the SAME delegation from inside this environment
+/// — `cloudfront_alias_answered_by_the_zones_name_servers` — runs this one client rather than a
+/// second copy of it.
+pub(crate) const RELAY_SOURCE: &str = r#"
 import socket
 import struct
 
@@ -206,6 +210,11 @@ def _read_name(data, at):
 def _value(data, kind, start, length):
     if kind == 1:
         return ".".join(str(octet) for octet in data[start : start + 4])
+    if kind == 28:
+        # The sixteen octets as eight hexadecimal groups, uncompressed: the reader of this value
+        # parses it as an address, so no shortening rule has to be agreed on here.
+        groups = [data[at] * 256 + data[at + 1] for at in range(start, start + 16, 2)]
+        return ":".join("%04x" % group for group in groups)
     if kind in (2, 5, 12):
         return ".".join(_read_name(data, start)[0])
     if kind == 15:

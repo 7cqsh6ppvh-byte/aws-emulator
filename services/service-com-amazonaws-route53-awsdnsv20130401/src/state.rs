@@ -131,7 +131,7 @@ pub mod public_endpoint_address;
 /// that would collide with a zone already in the set is refused with.
 pub mod delegation_set_zone_names;
 
-pub use alias_target_planes::alias_target_served_by;
+pub use alias_target_planes::{alias_target_served_by, ServedPlanes};
 pub use alias_target_zones::{alias_target_not_found, alias_target_zone_problem};
 
 use crate::ops::types::change_cidr_collection_types::{

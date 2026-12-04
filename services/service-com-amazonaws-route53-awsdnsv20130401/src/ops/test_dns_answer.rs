@@ -111,7 +111,7 @@ use crate::state::client_location::{self, ClientLocation};
 use crate::state::zone_tree;
 use crate::state::{
     authoritative_dns::name_server_address, canonical_dns_name, dns_name_address, name_is_in_zone,
-    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State,
+    no_such_hosted_zone, normalize_zone_id, ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes,
     StoredHealthCheck, StoredZone,
 };
 
@@ -725,6 +725,7 @@ fn record_answers<'a>(
     store: &'a ComAmazonawsRoute53Awsdnsv20130401State,
     record: &'a ResourceRecordSet,
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> Vec<AnsweredValue> {
     let mut current = record;
     // At most one entry per hop, so the walk's own bookkeeping is bounded by
@@ -744,10 +745,14 @@ fn record_answers<'a>(
         // names: an address resolves to itself, so there is no record set behind
         // it to read a value from.
         if let Some(address) = dns_name_address(&alias.dns_name) {
-            return address_record_data(address, current.r#type.as_str())
-                .into_iter()
-                .map(AnsweredValue::aliased)
-                .collect();
+            return address_record_data(
+                address,
+                current.r#type.as_str(),
+                served.serves(&alias.dns_name),
+            )
+            .into_iter()
+            .map(AnsweredValue::aliased)
+            .collect();
         }
         let target_name = canonical_dns_name(&alias.dns_name);
         let target_zone_id = normalize_zone_id(&alias.hosted_zone_id);
@@ -774,26 +779,44 @@ fn record_answers<'a>(
 }
 
 /// The record data a query of type `rr_type` is answered with by an alias whose
-/// target names `address`: the address itself when the query asks for the type
-/// that address is record data OF, and nothing at all otherwise.
+/// target names `address`, where `served_here` says whether a data plane of this
+/// emulator answers at that address ([`ServedPlanes::serves`]).
 ///
 /// `RRType`'s own documentation pairs each type with the data it carries, and an
 /// address is the record data of exactly one of them — `A` for an IPv4 address,
 /// `AAAA` for an IPv6 one (which is also how `ChangeResourceRecordSets` judges a
-/// submitted value of either type). So a query of the OTHER address family, and a
-/// query for a type whose record data is not an address at all, is answered with
-/// no record data rather than with a value that is not of the type asked for: the
-/// name exists, the type does not, which is the "no answer" the enclosing
-/// response code already states.
-fn address_record_data(address: IpAddr, rr_type: &str) -> Vec<String> {
-    let answered = matches!(
-        (rr_type, address),
-        (RR_TYPE_A, IpAddr::V4(_)) | (RR_TYPE_AAAA, IpAddr::V6(_))
-    );
-    if answered {
-        return vec![address.to_string()];
+/// submitted value of either type). So the address itself is the answer to a
+/// query for the type it is record data of, whatever the target names.
+///
+/// A query for the OTHER address family is about the SAME endpoint, and
+/// `RecordDataEntry` documents the answer for an alias to an Amazon Web Services
+/// resource as "an IP address … for the … resource": so where the target is an
+/// endpoint THIS emulator answers at, the resource's one address is answered in
+/// the family asked for — an IPv4 endpoint as the IPv6 form of that address (the
+/// IPv4-mapped address of RFC 4291 §2.5.5.2, which names the same interface and
+/// the same socket), and an IPv6 one as the IPv4 address it maps, when it maps
+/// one. That is what lets an alias to a resource of this emulator be answered
+/// for `A` and for `AAAA` alike, as an alias to an Amazon Web Services resource
+/// is.
+///
+/// An address no plane of this emulator answers at is only itself: nothing here
+/// knows what else the resource behind it is reached at, so a query for the other
+/// family is answered with no record data rather than with an address nothing
+/// stands behind. So is a query for a type whose record data is not an address at
+/// all: the name exists, the type does not, which is the "no answer" the
+/// enclosing response code already states.
+fn address_record_data(address: IpAddr, rr_type: &str, served_here: bool) -> Vec<String> {
+    match (rr_type, address) {
+        (RR_TYPE_A, IpAddr::V4(_)) | (RR_TYPE_AAAA, IpAddr::V6(_)) => vec![address.to_string()],
+        (RR_TYPE_AAAA, IpAddr::V4(address)) if served_here => {
+            vec![address.to_ipv6_mapped().to_string()]
+        }
+        (RR_TYPE_A, IpAddr::V6(address)) if served_here => address
+            .to_ipv4_mapped()
+            .map(|mapped| vec![mapped.to_string()])
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
-    Vec::new()
 }
 
 /// The answer a zone gives for one name and type: the response code, and the
@@ -826,6 +849,7 @@ pub(crate) fn answered_records(
     name: &str,
     rr_type: &str,
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> (&'static str, Vec<AnsweredValue>) {
     if !name_is_in_zone(name, &zone.name) {
         return (RESPONSE_CODE_NXDOMAIN, Vec::new());
@@ -849,7 +873,10 @@ pub(crate) fn answered_records(
         // record set of the asked-for type.
         if let Some(wildcard) = zone_tree::wildcard_source_of_synthesis(zone, name, rr_type) {
             let covered = zone.records_at(&wildcard, rr_type);
-            return (RESPONSE_CODE_NOERROR, record_values(store, &covered, origin));
+            return (
+                RESPONSE_CODE_NOERROR,
+                record_values(store, &covered, origin, served),
+            );
         }
         let code = if zone.holds_record_name(name) {
             RESPONSE_CODE_NOERROR
@@ -858,7 +885,10 @@ pub(crate) fn answered_records(
         };
         return (code, Vec::new());
     }
-    (RESPONSE_CODE_NOERROR, record_values(store, &group, origin))
+    (
+        RESPONSE_CODE_NOERROR,
+        record_values(store, &group, origin, served),
+    )
 }
 
 /// The values one group of record sets answers with: the members the routing
@@ -874,10 +904,11 @@ fn record_values(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     group: &[&ResourceRecordSet],
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> Vec<AnsweredValue> {
     answering_members(store, group, origin)
         .into_iter()
-        .flat_map(|record| record_answers(store, record, origin))
+        .flat_map(|record| record_answers(store, record, origin, served))
         .take(MAX_RECORD_DATA_ENTRIES)
         .collect()
 }
@@ -891,8 +922,9 @@ pub(crate) fn answer(
     name: &str,
     rr_type: &str,
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> (&'static str, Vec<String>) {
-    let (code, answered) = answered_records(store, zone, name, rr_type, origin);
+    let (code, answered) = answered_records(store, zone, name, rr_type, origin, served);
     (
         code,
         answered.into_iter().map(|value| value.value).collect(),
@@ -1015,6 +1047,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // resolver's own address) places it in. Read off the request before any
         // zone is, since it is a property of the query and not of the zone.
         let origin = query_origin(&input);
+        // WHICH addresses the resource an alias target names is reached at, read
+        // out of the registers the service that opened that plane recorded it in
+        // ([`ServedPlanes`]). Taken before the store is, so the answer below is
+        // composed with one reading of the planes this emulator serves.
+        let served = ServedPlanes::of(&*self.engine);
 
         let store = state.lock();
         let zone = store
@@ -1036,8 +1073,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         let record_name = canonical_dns_name(&input.record_name);
-        let (response_code, record_data) =
-            answer(&store, zone, &record_name, &input.record_type, origin);
+        let (response_code, record_data) = answer(
+            &store,
+            zone,
+            &record_name,
+            &input.record_type,
+            origin,
+            &served,
+        );
 
         Ok(TestDNSAnswerOutput {
             // The name server that answered, as the server it is: one of the

@@ -52,7 +52,7 @@ use crate::ops::test_dns_answer::{answered_records, origin_of, AnsweredValue, Qu
 
 use super::{
     canonical_dns_name, dns_sort_key, dnssec_answers, name_is_in_zone, signing_key,
-    ComAmazonawsRoute53Awsdnsv20130401State, StoredZone,
+    ComAmazonawsRoute53Awsdnsv20130401State, ServedPlanes, StoredZone,
 };
 
 /// The network every name server of this emulator's hosted zones answers DNS on: this machine's
@@ -180,6 +180,12 @@ pub struct AuthoritativeZones {
     /// for an engine that vends no KMS store, which is a server that signs
     /// nothing.
     signing_keys: Option<::engine::ServiceState<kms::state::ComAmazonawsKmsTrentserviceState>>,
+    /// The registers of the data planes this emulator serves, which is where the
+    /// ADDRESSES of the resource an alias target names are read from
+    /// ([`super::alias_target_planes::ServedPlanes`]): a query for an alias to a
+    /// resource of this emulator is answered with the address that resource
+    /// answers at, in the family the question asked about.
+    served: ServedPlanes,
 }
 
 /// Written by hand rather than derived: the state handle inside carries no `Debug`, and what is
@@ -200,6 +206,7 @@ impl AuthoritativeZones {
         super::service_state(engine).map(|zones| Self {
             zones,
             signing_keys: kms::state::service_state(engine),
+            served: ServedPlanes::of(engine),
         })
     }
 }
@@ -251,7 +258,7 @@ impl AuthoritativeDns for AuthoritativeZones {
         let origin = origin_of(None, None, None);
         for question in &asked.questions {
             reply.questions.push(question.clone());
-            let answered = answered_question(&store, question, origin, edns.dnssec_ok);
+            let answered = answered_question(&store, question, origin, edns.dnssec_ok, &self.served);
             if answered.authoritative {
                 reply.set_flags(PacketFlag::AUTHORITATIVE_ANSWER);
             }
@@ -384,6 +391,7 @@ fn answered_question(
     question: &Question<'_>,
     origin: QueryOrigin,
     dnssec_ok: bool,
+    served: &ServedPlanes,
 ) -> Answered {
     let mut owner = canonical_dns_name(&question.qname.to_string());
     // A zone's DNSSEC key set is not one of its record sets: it is published from the
@@ -397,7 +405,7 @@ fn answered_question(
     // rather than a name the zone holds nothing at.
     let Some(record_type) = record_type_keyword(question.qtype) else {
         if question.qtype == QTYPE::ANY {
-            return answered_every_type(store, &owner, origin);
+            return answered_every_type(store, &owner, origin, served);
         }
         return Answered::not_implemented();
     };
@@ -412,7 +420,7 @@ fn answered_question(
                 Answered::of(records, RESPONSE_NO_ERROR, true)
             };
         };
-        let (code, values) = answered_records(store, zone, &owner, record_type, origin);
+        let (code, values) = answered_records(store, zone, &owner, record_type, origin, served);
         if !values.is_empty() {
             records.extend(wire_records(&owner, record_type, &values));
             return Answered::of(records, RESPONSE_NO_ERROR, true);
@@ -420,7 +428,7 @@ fn answered_question(
         // Nothing of the type asked about stands at the name. An ALIAS does, for every type but
         // the alias's own: it is answered, and the name it stands for is asked about next.
         let aliased = (record_type != RECORD_TYPE_CNAME)
-            .then(|| answered_records(store, zone, &owner, RECORD_TYPE_CNAME, origin))
+            .then(|| answered_records(store, zone, &owner, RECORD_TYPE_CNAME, origin, served))
             .filter(|(_code, values)| !values.is_empty());
         let Some((_code, stands_for)) = aliased else {
             let code = if code == NXDOMAIN_KEYWORD {
@@ -530,13 +538,14 @@ fn answered_every_type(
     store: &ComAmazonawsRoute53Awsdnsv20130401State,
     owner: &str,
     origin: QueryOrigin,
+    served: &ServedPlanes,
 ) -> Answered {
     let Some(zone) = authoritative_zone(store, owner) else {
         return Answered::refused();
     };
     let mut records: Vec<ResourceRecord<'static>> = Vec::new();
     for record_type in types_at(zone, owner) {
-        let (_code, values) = answered_records(store, zone, owner, &record_type, origin);
+        let (_code, values) = answered_records(store, zone, owner, &record_type, origin, served);
         records.extend(wire_records(owner, &record_type, &values));
     }
     if records.is_empty() {

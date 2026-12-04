@@ -11,6 +11,13 @@
 //! a query for the other address family is answered with no record data at all
 //! rather than with a value that is not of the type asked for.
 //!
+//! Every target below is an address NO plane of this emulator answers at, which
+//! is the whole of what the rows above turn on: such an address is only itself,
+//! so there is no second family to answer in. A target that names an endpoint
+//! this emulator DOES serve is answered in either family — that one address
+//! written in the form the queried type carries — which is the sibling suite
+//! `alias_served_plane_address_family`'s own rule.
+//!
 //! Why an alias target names an address here at all: a data plane this emulator
 //! serves is reached at the `host:port` the service that opened it published (a
 //! REST custom domain's `regionalDomainName`, a load balancer's `DNSName`), so
