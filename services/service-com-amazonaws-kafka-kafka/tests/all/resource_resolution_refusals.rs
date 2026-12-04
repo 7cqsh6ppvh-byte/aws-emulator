@@ -48,12 +48,25 @@ use crate::kafka_harness::{pct, ClusterRequest, Emulator, Reply, ACCOUNT, REGION
 /// sentence, which is why every row below asserts it EQUAL rather than contained.
 const RESOURCE_NOT_FOUND: &str = "The requested resource doesn\u{2019}t exist.";
 
+/// How the surface a row addresses states the parameter at fault: bare, the sentence
+/// alone, or behind the `Invalid parameter <member>: ` framing the replicator surface
+/// introduces every parameter at fault with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    Bare,
+    Parameter,
+}
+
 /// The WHOLE message a refusal that resolved nothing carries: the service's one fixed
-/// sentence about the resource, alone, on every resource family of this service (RECORDED) —
-/// the member at fault is reported in `invalidParameter` only. Stated here rather than read
-/// from the code under test.
-fn not_found_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// sentence about the resource, in the framing the surface it addresses states a parameter at
+/// fault with (RECORDED) — bare for the families that frame none, introduced by the member at
+/// fault on the replicator surface, which reports it in `invalidParameter` either way. Stated
+/// here rather than read from the code under test.
+fn not_found_message(framing: Framing, member: &str) -> String {
+    match framing {
+        Framing::Bare => RESOURCE_NOT_FOUND.to_string(),
+        Framing::Parameter => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+    }
 }
 
 /// The whole message the tagging operations answer a well-formed `ResourceArn` they cannot
@@ -93,7 +106,8 @@ fn ghost_replicator(name: &str) -> String {
 /// Assert `reply` is the service's one not-found refusal, naming `member` as the
 /// parameter at fault and carrying NOTHING of `reference` — the reference itself,
 /// the region or the account — in its message.
-fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
+fn assert_not_found(reply: &Reply, case: &str, member: &str, framing: Framing, reference: &str) {
+    let expected = not_found_message(framing, member);
     assert_eq!(
         (reply.status, reply.error_code()),
         (404, "NotFoundException"),
@@ -103,8 +117,9 @@ fn assert_not_found(reply: &Reply, case: &str, member: &str, reference: &str) {
     );
     assert_eq!(
         reply.error_message(),
-        not_found_message(),
-        "case {case}: expected the service's not-found sentence for {member}, got {:?}",
+        expected,
+        "case {case}: expected the service's not-found refusal for {member} ({expected:?}), \
+         got {:?}",
         reply.error_message()
     );
     for leaked in [reference, REGION, ACCOUNT] {
@@ -139,6 +154,8 @@ struct Row {
     uri: String,
     body: Option<Value>,
     member: &'static str,
+    /// How the surface it addresses introduces that member in the message.
+    framing: Framing,
     reference: String,
 }
 
@@ -159,6 +176,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
         uri: String,
         body: Option<Value>,
         member: &'static str,
+        framing: Framing,
         reference: &str,
     ) -> Row {
         Row {
@@ -167,6 +185,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             uri,
             body,
             member,
+            framing,
             reference: reference.to_string(),
         }
     }
@@ -181,6 +200,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}", pct(&cluster)),
             None,
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -189,6 +209,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/api/v2/clusters/{}", pct(&cluster)),
             None,
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -197,6 +218,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}/nodes", pct(&cluster)),
             None,
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -205,6 +227,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}/scram-secrets", pct(&cluster)),
             None,
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -213,6 +236,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}/bootstrap-brokers", pct(&cluster)),
             None,
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -221,6 +245,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}/scram-secrets", pct(&cluster)),
             Some(json!({ "secretArnList": [GOOD_SECRET] })),
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -229,6 +254,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/v1/clusters/{}/scram-secrets", pct(&cluster)),
             Some(json!({ "secretArnList": [GOOD_SECRET] })),
             "clusterArn",
+            Framing::Bare,
             &cluster,
         ),
         row(
@@ -237,6 +263,7 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             None,
             "replicatorArn",
+            Framing::Parameter,
             &replicator,
         ),
         row(
@@ -245,19 +272,21 @@ async fn an_unresolvable_resource_reference_is_one_fixed_not_found_refusal() {
             format!("/replication/v1/replicators/{}", pct(&replicator)),
             None,
             "replicatorArn",
+            Framing::Parameter,
             &replicator,
         ),
     ];
 
     for row in rows {
         let reply = emulator.call(row.method, &row.uri, row.body).await;
-        assert_not_found(&reply, row.case, row.member, &row.reference);
+        assert_not_found(&reply, row.case, row.member, row.framing, &row.reference);
     }
 }
 
 /// RULE 1, on the replicator surface: the replicator APIs word every reference
-/// they resolve nothing for the same way — the service's one fixed sentence,
-/// with `replicatorArn` in `invalidParameter` — whether
+/// they resolve nothing for the same way — the service's one fixed sentence behind
+/// this surface's `Invalid parameter replicatorArn: ` framing, with `replicatorArn`
+/// in `invalidParameter` too — whether
 /// the ARN names a replicator this region HELD and released or one it never
 /// minted. Both are the same 404 `NotFoundException`, both name `replicatorArn`
 /// in `invalidParameter`, and neither carries anything of the request.
@@ -311,9 +340,9 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
         deleted.status, deleted.body
     );
 
-    // The one fixed sentence the replicator APIs answer for every reference they
+    // The one fixed refusal the replicator APIs answer for every reference they
     // resolve nothing for, with no part of the ARN in it.
-    let released_message = not_found_message();
+    let released_message = not_found_message(Framing::Parameter, "replicatorArn");
 
     // The rows differ along which operation addresses the released replicator —
     // its reader, its delete and the replication update, which is every operation
@@ -396,6 +425,7 @@ async fn a_released_replicator_is_worded_like_one_that_never_existed() {
             &reply,
             &format!("{case} on a never-minted ARN"),
             "replicatorArn",
+            Framing::Parameter,
             &never,
         );
     }
@@ -455,7 +485,7 @@ async fn a_scram_batch_answers_the_cluster_miss_before_the_secret_list() {
                     Some(json!({ "secretArnList": secrets })),
                 )
                 .await;
-            assert_not_found(&reply, &case, "clusterArn", &ghost);
+            assert_not_found(&reply, &case, "clusterArn", Framing::Bare, &ghost);
         }
 
         // The same list against a cluster that IS there: the association reads the

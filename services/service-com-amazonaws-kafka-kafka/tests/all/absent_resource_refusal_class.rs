@@ -92,16 +92,36 @@ fn kafka_arn(region: &str, account: &str, resource_type: &str, name: &str, ident
     format!("arn:aws:kafka:{region}:{account}:{resource_type}/{name}/{identifier}")
 }
 
-/// The whole message a call that resolved nothing answers: the one fixed sentence alone, on
-/// every surface of this service — the member at fault travels in `invalidParameter`.
-fn absence_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+/// How the surface a row addresses states the parameter at fault: bare, the sentence
+/// alone (the cluster, channel, cluster-operation and VPC-connection surfaces), or
+/// behind the `Invalid parameter <member>: ` framing the replicator surface
+/// introduces every parameter at fault with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    Bare,
+    Parameter,
+}
+
+/// The whole message a call that resolved nothing answers: the one fixed sentence, in the
+/// framing the surface it addresses states a parameter at fault with. The member at fault
+/// travels in `invalidParameter` either way.
+fn absence_message(framing: Framing, member: &str) -> String {
+    match framing {
+        Framing::Bare => RESOURCE_NOT_FOUND.to_string(),
+        Framing::Parameter => format!("Invalid parameter {member}: {RESOURCE_NOT_FOUND}"),
+    }
 }
 
 /// Assert `reply` reported an absence: the fixed sentence for `member` as the WHOLE
 /// message, `member` named in `invalidParameter`, and nothing of `reference` in the text.
-fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = absence_message();
+fn assert_reported_absent(
+    reply: &Reply,
+    case: &str,
+    member: &str,
+    framing: Framing,
+    reference: &str,
+) {
+    let expected = absence_message(framing, member);
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),
@@ -300,7 +320,7 @@ async fn the_refusal_for_an_absent_cluster_follows_the_surface_the_call_acts_on(
                     target,
                 );
             } else {
-                assert_reported_absent(&reply, &case, "clusterArn", target);
+                assert_reported_absent(&reply, &case, "clusterArn", Framing::Bare, target);
             }
         }
     }
@@ -314,6 +334,8 @@ struct Reference {
     uri: String,
     body: Option<Value>,
     member: &'static str,
+    /// How the surface it addresses introduces that member in the message.
+    framing: Framing,
     reference: String,
 }
 
@@ -342,6 +364,7 @@ fn references() -> Vec<Reference> {
                     uri: format!("/replication/v1/replicators/{}", pct(&arn)),
                     body: None,
                     member: "replicatorArn",
+                    framing: Framing::Parameter,
                     reference: arn.clone(),
                 });
                 rows.push(Reference {
@@ -350,6 +373,7 @@ fn references() -> Vec<Reference> {
                     uri: format!("/replication/v1/replicators/{}", pct(&arn)),
                     body: None,
                     member: "replicatorArn",
+                    framing: Framing::Parameter,
                     reference: arn.clone(),
                 });
                 rows.push(Reference {
@@ -372,6 +396,7 @@ fn references() -> Vec<Reference> {
                         ),
                     })),
                     member: "replicatorArn",
+                    framing: Framing::Parameter,
                     reference: arn,
                 });
             }
@@ -387,6 +412,7 @@ fn references() -> Vec<Reference> {
         uri: format!("/api/v2/clusters/{}", pct(&cluster)),
         body: None,
         member: "clusterArn",
+        framing: Framing::Bare,
         reference: cluster.clone(),
     });
     rows.push(Reference {
@@ -405,6 +431,7 @@ fn references() -> Vec<Reference> {
         ),
         body: None,
         member: "clusterArn",
+        framing: Framing::Bare,
         reference: cluster.clone(),
     });
     let operation_arn = format!(
@@ -417,6 +444,7 @@ fn references() -> Vec<Reference> {
         uri: format!("/api/v2/operations/{}", pct(&operation_arn)),
         body: None,
         member: "clusterOperationArn",
+        framing: Framing::Bare,
         reference: operation_arn,
     });
     let connection = format!(
@@ -429,6 +457,7 @@ fn references() -> Vec<Reference> {
         uri: format!("/v1/vpc-connection/{}", pct(&connection)),
         body: None,
         member: "vpcConnectionArn",
+        framing: Framing::Bare,
         reference: connection,
     });
 
@@ -448,6 +477,6 @@ async fn every_family_reports_an_unresolvable_reference_in_the_one_fixed_sentenc
     );
     for row in rows {
         let reply = emulator.call(row.method, &row.uri, row.body.clone()).await;
-        assert_reported_absent(&reply, &row.case, row.member, &row.reference);
+        assert_reported_absent(&reply, &row.case, row.member, row.framing, &row.reference);
     }
 }

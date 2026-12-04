@@ -211,9 +211,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
             let Some(settled) = settled else {
                 // A reference this endpoint resolves nothing for is reported as the
-                // absence it is, in the one sentence this service answers for
-                // every resource family alike, with the member that carried the
-                // reference named in `invalidParameter`. Nothing of this
+                // absence it is, in the sentence this service answers for an
+                // absent resource, behind the member framing this surface states
+                // a parameter at fault with, and with that member named in
+                // `invalidParameter`. Nothing of this
                 // endpoint's own state is reported.
                 return Err(DescribeReplicatorErrorModeled::NotFoundException(
                     crate::state::replicator_resolves_to_nothing(),

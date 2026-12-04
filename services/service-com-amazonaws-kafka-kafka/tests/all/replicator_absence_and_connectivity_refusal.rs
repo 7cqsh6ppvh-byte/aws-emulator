@@ -8,8 +8,9 @@
 //! of this service: HTTP 404 `NotFoundException` whose `message` is the service's
 //! single fixed sentence about the resource, with the input member that carried the
 //! reference reported in `invalidParameter`, the member the model declares for that
-//! attribution, and nothing of the request's own value in the text — the REPLICATOR surface
-//! included (RECORDED), so no family introduces that sentence with a framing of its own.
+//! attribution, and nothing of the request's own value in the text — introduced, on the
+//! surfaces that state a parameter at fault that way (the REPLICATOR APIs, RECORDED), by
+//! that surface's `Invalid parameter <member>: ` framing and by nothing else.
 //!
 //! RULE 2 — a call that CONFIGURES a cluster's multi-VPC private connectivity surface is
 //! granted by the CALLER's own identity-based documents — it is not one of the actions a
@@ -76,16 +77,35 @@ fn cluster_arn(name: &str, identifier: &str) -> String {
 /// resource within the registry.
 const ISSUED_IDENTIFIER: &str = "0a1b2c3d-4e5f-4a7b-8c9d-0e1f2a3b4c5d-1";
 
-/// The whole message a refusal that resolved nothing carries: the one fixed sentence alone,
-/// on every surface of this service — the member at fault travels in `invalidParameter`.
-fn absence_message() -> String {
-    NOT_FOUND_SENTENCE.to_string()
+/// How the surface a row addresses states the parameter at fault: bare, the sentence alone
+/// (the cluster surface), or behind the `Invalid parameter <member>: ` framing the
+/// replicator surface introduces every parameter at fault with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Framing {
+    Bare,
+    Parameter,
+}
+
+/// The whole message a refusal that resolved nothing carries: the one fixed sentence, in the
+/// framing the surface it addresses states a parameter at fault with — the member at fault
+/// travels in `invalidParameter` either way.
+fn absence_message(framing: Framing, member: &str) -> String {
+    match framing {
+        Framing::Bare => NOT_FOUND_SENTENCE.to_string(),
+        Framing::Parameter => format!("Invalid parameter {member}: {NOT_FOUND_SENTENCE}"),
+    }
 }
 
 /// Assert `reply` reported an absence in the one answer rule 1 calls for, naming `member`
 /// at fault and nothing of `reference` in its text.
-fn assert_reported_absent(reply: &Reply, case: &str, member: &str, reference: &str) {
-    let expected = absence_message();
+fn assert_reported_absent(
+    reply: &Reply,
+    case: &str,
+    member: &str,
+    framing: Framing,
+    reference: &str,
+) {
+    let expected = absence_message(framing, member);
     assert_eq!(
         (reply.status, reply.error_code(), reply.error_message()),
         (NOT_FOUND_STATUS, NOT_FOUND_CODE, expected.as_str()),
@@ -118,7 +138,8 @@ fn the_service_states_the_one_sentence_this_suite_pins() {
 }
 
 /// RULE 1: every replicator operation that resolves its target by ARN answers a reference it
-/// resolves no replicator for with the service's one not-found sentence — whatever the ARN
+/// resolves no replicator for with the service's not-found sentence behind this surface's
+/// parameter framing — whatever the ARN
 /// spells, whichever Region and account it names, and whichever operation was called.
 #[tokio::test]
 async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
@@ -180,13 +201,15 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
                 &reply,
                 &format!("{reference_case}/{operation}"),
                 REPLICATOR_ARN_MEMBER,
+                Framing::Parameter,
                 reference,
             );
         }
     }
 
     // The CONTRAST that makes rule 1 one answer for every family: a cluster reference this
-    // endpoint resolves nothing for is reported in the same words, naming its own member.
+    // endpoint resolves nothing for carries the same sentence about the resource, naming its
+    // own member — bare, because the cluster surface frames no parameter in its text.
     let absent_cluster = cluster_arn("never-created", ISSUED_IDENTIFIER);
     let reply = emulator
         .call(
@@ -199,6 +222,7 @@ async fn an_absent_replicator_is_reported_in_the_services_one_sentence() {
         &reply,
         "a cluster reference/DescribeCluster",
         CLUSTER_ARN_MEMBER,
+        Framing::Bare,
         &absent_cluster,
     );
 }
@@ -278,6 +302,7 @@ async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
                 &reply,
                 &format!("{target_case}/{body_case}"),
                 CLUSTER_ARN_MEMBER,
+                Framing::Bare,
                 target,
             );
         }
@@ -393,6 +418,7 @@ async fn an_absent_cluster_is_reported_absent_by_every_mutation_of_it() {
                 &reply,
                 &format!("{target_case}/{operation}"),
                 CLUSTER_ARN_MEMBER,
+                Framing::Bare,
                 target,
             );
         }

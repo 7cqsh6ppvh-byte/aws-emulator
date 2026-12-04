@@ -4,9 +4,10 @@
 //! to end over the same router the emulator serves from (the shared `kafka_harness`).
 //!
 //! RULE: a replicator reference that resolves to nothing is HTTP 404 `NotFoundException`
-//! whose message is the service's one fixed not-found sentence — the one every other resource
-//! family of this service answers, with no member framing in front of it — with the input
-//! member that carried
+//! whose message is the service's fixed not-found sentence introduced by the
+//! `Invalid parameter <member>: ` framing this surface states a parameter at fault with —
+//! unlike the resource families whose refusals carry no such framing, which answer the bare
+//! sentence — with the input member that carried
 //! the reference in
 //! `invalidParameter`, which is where the model puts the attribution, and nothing of the
 //! request's own value in the text. How a well-formed replicator ARN
@@ -59,10 +60,11 @@ fn replicator_arn(region: &str, account: &str, name: &str, identifier: &str) -> 
     format!("arn:aws:kafka:{region}:{account}:replicator/{name}/{identifier}")
 }
 
-/// The whole message every one of these refusals carries: the service's one fixed sentence,
-/// with the member that carried the reference travelling in `invalidParameter` alone.
+/// The whole message every one of these refusals carries: the service's fixed not-found
+/// sentence behind the framing this surface names the parameter at fault with, which travels
+/// in `invalidParameter` as well.
 fn expected_message() -> String {
-    RESOURCE_NOT_FOUND.to_string()
+    format!("Invalid parameter {REPLICATOR_ARN_MEMBER}: {RESOURCE_NOT_FOUND}")
 }
 
 /// Assert `reply` is the 404 the rule calls for: that one message, the member at fault
@@ -207,8 +209,8 @@ fn rows() -> Vec<Row> {
 }
 
 /// The rule: whatever a well-formed replicator ARN spells, a reference this endpoint resolves
-/// no replicator for is the service's one fixed sentence, with the member at fault named in
-/// `invalidParameter`.
+/// no replicator for is the service's fixed not-found sentence behind this surface's parameter
+/// framing, with the member at fault named in `invalidParameter`.
 #[tokio::test]
 async fn a_replicator_reference_that_resolves_to_nothing_is_one_fixed_sentence() {
     let emulator = Emulator::new();

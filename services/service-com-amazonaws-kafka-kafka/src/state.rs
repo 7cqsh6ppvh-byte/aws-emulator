@@ -1004,11 +1004,16 @@ pub const DEFAULT_NETWORK_TYPE: &str = "IPV4";
 /// The message Amazon MSK answers a request naming a resource it does not hold.
 ///
 /// A CONSTANT of the service, not built from the request: every operation that
-/// models `NotFoundException` reports this one wording, which is what the
+/// models `NotFoundException` reports this one sentence, which is what the
 /// behavioural corpus records the real service answering (the apostrophe is
 /// U+2019, as the service writes it). The parameter at fault is named by
-/// `NotFoundException$InvalidParameter`, not by the message, so a reader that
+/// `NotFoundException$InvalidParameter`, not by the sentence, so a reader that
 /// knows which member it was still says the same thing about the resource.
+///
+/// It is the whole message on the surfaces that frame no parameter in their
+/// refusal text ([`resource_not_found`]); the REPLICATOR surface, which does
+/// ([`parameter_fault_sentence`]), states this same sentence behind that framing
+/// ([`replicator_resolves_to_nothing`]).
 pub const RESOURCE_NOT_FOUND_MESSAGE: &str = "The requested resource doesn\u{2019}t exist.";
 
 /// The message Amazon MSK answers an update whose `CurrentVersion` is not the
@@ -1060,8 +1065,8 @@ pub const CURRENT_VERSION_MEMBER: &str = "currentVersion";
 /// (`NotFoundException$InvalidParameter`, "The parameter that caused the error")
 /// rather than in the sentence. So the attribution is read the same way whichever
 /// reference missed, and a client matching the service's one not-found sentence
-/// matches it for all of them — the REPLICATOR surface included
-/// ([`replicator_resolves_to_nothing`]).
+/// matches it for all of them. The REPLICATOR surface states the SAME sentence
+/// behind its own member framing instead ([`replicator_resolves_to_nothing`]).
 ///
 /// Built here because an operation whose own model does not DECLARE the shape
 /// still answers it for a reference it cannot resolve — the service answers the
@@ -1076,20 +1081,30 @@ pub fn resource_not_found(member: &str) -> crate::ops::types::NotFoundException 
 }
 
 /// The same refusal for a REPLICATOR reference: the same CONDITION as every other
-/// resource family's, stated the same way ([`resource_not_found`]).
+/// resource family's ([`resource_not_found`]), worded the way the REPLICATOR
+/// surface words a parameter it will not act on.
 ///
-/// RECORDED behaviour: the message is the service's one fixed not-found sentence
-/// ([`RESOURCE_NOT_FOUND_MESSAGE`]) with no member framing in front of it, and the
-/// member that carried the reference travels in the modelled attribution
-/// (`NotFoundException$InvalidParameter`) alone — exactly as it does for a cluster, a
-/// configuration, a channel or a VPC connection. No part of the submitted value
-/// reaches the text.
+/// RECORDED behaviour: that surface states every such refusal behind the
+/// `Invalid parameter <member>: ` framing it owns ([`parameter_fault_sentence`],
+/// also in front of [`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), so the message is
+/// the service's one fixed not-found sentence ([`RESOURCE_NOT_FOUND_MESSAGE`])
+/// introduced by the member that carried the reference — while the families whose
+/// refusals carry no such framing (a cluster, a configuration, a channel, a VPC
+/// connection) answer the bare sentence. The member is named in the modelled
+/// attribution (`NotFoundException$InvalidParameter`) as well, and no part of the
+/// submitted value reaches the text.
 ///
 /// Kept as the replicator surface's own name for that condition so the three
 /// operations that resolve a replicator by ARN cannot word it three ways, and so
 /// the member they name is spelled once.
 pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException {
-    resource_not_found(REPLICATOR_ARN_MEMBER)
+    crate::ops::types::NotFoundException {
+        invalid_parameter: Some(REPLICATOR_ARN_MEMBER.to_string()),
+        message: Some(parameter_fault_sentence(
+            REPLICATOR_ARN_MEMBER,
+            RESOURCE_NOT_FOUND_MESSAGE,
+        )),
+    }
 }
 
 /// `sentence` behind the `Invalid parameter <member>: ` framing the REPLICATOR
@@ -1101,11 +1116,11 @@ pub fn replicator_resolves_to_nothing() -> crate::ops::types::NotFoundException 
 /// of the request's own value reaches the text.
 ///
 /// It frames every refusal that surface states about a parameter it will not act on — the
-/// stale version a replicator call quotes ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]) and
-/// the state a replicator is in. A reference that resolved to NOTHING is not one of them:
-/// that condition is the service's one fixed sentence for every family, replicator included
-/// ([`resource_not_found`], [`replicator_resolves_to_nothing`]), with the attribution in the
-/// modelled `invalidParameter` member only.
+/// stale version a replicator call quotes ([`REPLICATOR_VERSION_NOT_CURRENT_MESSAGE`]), the
+/// state a replicator is in, and a replicator reference that resolved to NOTHING
+/// ([`replicator_resolves_to_nothing`]), whose sentence is the service's fixed not-found one
+/// ([`resource_not_found`]) behind this framing. The families that carry no such framing
+/// answer that sentence bare.
 pub fn parameter_fault_sentence(member: &str, sentence: &str) -> String {
     format!("Invalid parameter {member}: {sentence}")
 }
