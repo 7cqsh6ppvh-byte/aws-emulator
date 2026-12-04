@@ -714,48 +714,46 @@ impl DbClusterRecord {
         )
     }
 
-    /// The port the cluster's database engine listens on: the port the cluster is
-    /// CONFIGURED on — what `Port` set at create or a modification moved it to, which the
-    /// record keeps ([`Self::port`]), and the engine's published default where no request
-    /// named one — unless this emulator bound a listener for the cluster's OWN engine wire,
-    /// whose port it publishes instead ([`Self::own_wire_listener_port`]).
+    /// The port the cluster's database engine listens on: the port of the address this
+    /// emulator ANSWERS the cluster's data plane at for a cluster it serves one for
+    /// ([`Self::served_plane_port`]), else the port the cluster is CONFIGURED on — what
+    /// `Port` set at create or a modification moved it to, which the record keeps
+    /// ([`Self::port`]), and the engine's published default where no request named one.
     ///
-    /// The core owns the port range a listener is bound in and takes no port from this
-    /// service (`vendor/server/src/listeners.rs`), so for an engine whose native wire this
-    /// emulator speaks the configured port is what the cluster records and the port the
-    /// listener landed on is what it publishes — an engine endpoint whose port nothing
-    /// answers on would be no endpoint at all.
+    /// `Endpoint` carries no port of its own, so `Endpoint` + `Port` is the whole address a
+    /// client dials and the two members have to name ONE address: a port nothing answers on
+    /// beside a host that does is no connection endpoint at all. The core owns the port range
+    /// a listener is bound in and takes no port from this service
+    /// (`vendor/server/src/listeners.rs`), and this emulator answers an API data plane on its
+    /// own data port, so for every plane this process serves the published port is the one
+    /// that address really answers on rather than the one the create configured — for a
+    /// native engine wire the listener the core opened for the cluster, and for a plane served
+    /// as an AWS API ([`engine_data_plane_is_an_api`]) the address that API is answered at
+    /// ([`crate::state::api_plane_endpoint`]), whose HOST the same cluster publishes through
+    /// its endpoint members ([`Self::api_plane_host`]).
     ///
-    /// A cluster whose data plane this emulator serves as an AWS API
-    /// ([`engine_data_plane_is_an_api`]) has no such listener: that plane is reached at THIS
-    /// process's address, which the cluster publishes through its endpoint HOST
-    /// ([`Self::api_plane_host`]) — the one member that names where the plane is answered. The
-    /// port this process happens to be bound to is a property of the PROCESS
-    /// and not of the cluster: it differs between two clusters and between two boots, where
-    /// `Port` is the value the create carried and every later read of the cluster reports it
-    /// unchanged.
+    /// Only a cluster whose plane this emulator answers at no address of its own publishes the
+    /// configured port: there is nothing else to name, and the cluster keeps reporting the
+    /// value its create carried.
     ///
-    /// The same holds for a cluster served the DOCUMENT wire
-    /// ([`Self::served_document_host`]), whose endpoint members carry no port of their own:
-    /// the port the cluster was created with is the one its plane is recorded as answering at
+    /// A cluster served the DOCUMENT wire ([`Self::served_document_host`]) keeps the
+    /// configured port the same way, because its plane is recorded as answering at that port
     /// beside the published host ([`crate::state::document_plane`]), so a client that composes
-    /// `Endpoint` + `Port` reaches it, and a `Port` a modify moved is published the moment it
+    /// `Endpoint` + `Port` reaches it and a `Port` a modify moved is published the moment it
     /// moves.
     pub fn published_port(&self) -> i32 {
-        self.own_wire_listener_port().unwrap_or(self.port)
+        self.served_plane_port().unwrap_or(self.port)
     }
 
-    /// The port of the listener this emulator bound for the cluster's own engine wire, or
-    /// `None` for a cluster it bound none for.
+    /// The port of the address this emulator answers this cluster's data plane at: the
+    /// listener the core opened for its own engine wire, or the data port this process answers
+    /// its graph API on for a cluster whose plane is served as an AWS API
+    /// ([`crate::state::api_plane_endpoint`] records either).
     ///
-    /// `None` for a cluster whose data plane it serves as an AWS API too: the address such a
-    /// cluster publishes is this PROCESS's own ([`crate::state::api_plane_endpoint`]), whose
-    /// port answers that API rather than the cluster's database engine, so it is no port of
-    /// the cluster's to publish.
-    fn own_wire_listener_port(&self) -> Option<i32> {
-        if engine_data_plane_is_an_api(&self.engine) {
-            return None;
-        }
+    /// `None` for a cluster this emulator answers no plane for, which publishes its configured
+    /// port ([`Self::published_port`]), and for one served the DOCUMENT wire, which records no
+    /// such endpoint and is reached at the configured port beside its published host.
+    fn served_plane_port(&self) -> Option<i32> {
         self.served_endpoint.as_ref().map(|served| served.port)
     }
 

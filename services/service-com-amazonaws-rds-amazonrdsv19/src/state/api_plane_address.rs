@@ -17,15 +17,20 @@
 //! ([`super::endpoint_domain`]) resolves to nothing here and would be no connection endpoint
 //! at all.
 //!
-//! Its `Port` is NOT that address's. `Port` is "the port that the database engine is
-//! listening on", a value the CREATE configures and a modification moves, so it is a stored
-//! property of the resource: identical on every read of it and across restarts. The port this
-//! process is bound to is a property of the PROCESS — it differs between two resources and
-//! between two boots — so publishing it as `Port` would answer a client a value it never
-//! configured and could not cache. The address this emulator answers the API at is therefore
-//! published through the HOST alone, and the resource keeps its own configured port
-//! ([`super::DbClusterRecord::published_port`]). Only the port of a listener opened for a
-//! resource's own engine WIRE replaces it, because there the port is that engine's.
+//! Its `Port` is that address's too. `Port` is "the port that the database engine is
+//! listening on", and `Endpoint` carries no port of its own, so the two members together are
+//! the ONE address a client dials — `https://<Endpoint>:<Port>` is the only address any of
+//! the graph API's operations can be reached at. A port nothing answers on, published beside
+//! a host that does, is therefore no connection endpoint at all: a client doing exactly the
+//! documented thing is sent to an address that refuses the connection. The port the CREATE
+//! configured is kept on the resource ([`super::DbClusterRecord::port`]) and is what a
+//! modification moves and what a cluster this emulator answers no plane for publishes; a
+//! cluster whose plane this emulator DOES answer publishes the port of the address it answers
+//! it at ([`super::DbClusterRecord::published_port`]) — the core owns the port its listeners
+//! and its own data port are bound on (`vendor/server/src/listeners.rs` takes no port from a
+//! service), so that is the only port such a plane can be reached on. It is the same reading
+//! a cluster served a native engine WIRE already follows, where the port published is the
+//! listener's and not the configured one.
 //!
 //! WHICH address is this emulator's own is the tree's one reading of that question
 //! (`service_common::data_plane_addressing::reached_emulator_host_and_port`), so this
@@ -65,19 +70,17 @@ pub fn reached_emulator_host(ctx: &::smithy_server_runtime::OperationContext<'_>
 }
 
 /// The address a cluster or instance running `engine` publishes, for an engine whose data
-/// plane this emulator serves as an API at its own endpoint: the HOST this request reached
-/// this emulator at, which is the host that plane is served on and the one member such a
-/// resource publishes it through — its `Port` stays the port the resource was configured on
-/// ([`super::DbClusterRecord::published_port`]).
-///
-/// The port this process was reached on is carried along for the readers that need the whole
-/// address of the plane rather than the resource's endpoint pair (a custom endpoint's single
-/// `Endpoint` string, which has no port member of its own).
+/// plane this emulator serves as an API at its own endpoint: the HOST and the PORT this
+/// request reached this emulator at, which is the whole address that plane is answered at —
+/// the pair a client composes out of the resource's endpoint and its `Port`
+/// ([`super::DbClusterRecord::published_port`]), and the single `Endpoint` string of a custom
+/// endpoint, which has no port member of its own.
 ///
 /// `None` for an engine whose data plane is a native wire (the resource's own listener is
 /// its address), and for an emulator served on no port at all that no request addressed
 /// directly — an in-process call with no socket behind it, where there is no address of this
-/// process to publish, so the resource keeps its AWS DNS-form endpoint.
+/// process to publish, so the resource keeps its AWS DNS-form endpoint and its configured
+/// port.
 #[must_use]
 pub fn api_plane_endpoint(
     engine: &str,

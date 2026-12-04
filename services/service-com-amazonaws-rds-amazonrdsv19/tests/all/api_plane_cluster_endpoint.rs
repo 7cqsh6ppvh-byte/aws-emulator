@@ -13,14 +13,17 @@
 //! announced beneath the front door would reach no handler, so either would leave the whole
 //! graph API unreachable.
 //!
-//! `DBCluster$Port` / `Endpoint$Port` — "the port that the database engine is listening on"
-//! — is NOT that address's. It is the port the create CONFIGURED (`CreateDBCluster$Port`,
-//! "the port number on which the instances in the DB cluster accept connections"), a stored
-//! property of the resource: the same on every read of it and across restarts, where the port
-//! this process is bound to differs between two clusters and between two boots. So a resource
-//! whose plane is served as an API publishes that address through its endpoint HOST and keeps
-//! its own configured port; only a resource with a LISTENER of its own publishes that
-//! listener's port, which is the port its engine really answers on.
+//! `DBCluster$Port` / `Endpoint$Port` — "the port that the database engine is listening on" —
+//! is that address's too. `Endpoint` carries no port of its own, so the two members together
+//! are the ONE address a client dials, and `https://<Endpoint>:<Port>` is the only address
+//! any operation of the graph API can be reached at: a port nothing answers on, published
+//! beside a host that does, would send a client doing exactly the documented thing to an
+//! address that refuses the connection. So a cluster whose plane this emulator answers
+//! publishes the port of the address it answers it at — this process's own data port for a
+//! plane served as an API, and the listener's port for a native engine wire — and the port the
+//! create CONFIGURED (`CreateDBCluster$Port`, "the port number on which the instances in the
+//! DB cluster accept connections") is kept on the record and published by a cluster whose
+//! plane this emulator answers at no address at all.
 //!
 //! The table spans what the rule generalises over: the address the client is talking to
 //! (loopback by number and by name, with and without a port), the port the request asks
@@ -29,7 +32,15 @@
 //! listener's port, and so does the one whose wire is the document protocol), an engine whose
 //! data plane it does not serve at all (which keeps its AWS DNS name and its engine's port),
 //! and a request addressed to this service's own AWS host on an emulator served on no port
-//! (which has no host of its own to publish).
+//! (which has no address of its own to publish).
+//!
+//! One row is addressed to an authority that names NO port (`https://127.0.0.1/`): an `https`
+//! authority without a port is dialled on the port the scheme fixes (RFC 9110 § 4.2.2), so
+//! that is the address the request reached this process at and the address the client is
+//! already talking to — which is what such a cluster is published. The rule these rows pin is
+//! therefore "the port this request was REACHED at", not "a port this process holds a socket
+//! on": an emulator fronted by a proxy is reached at the proxy's port, and that is the port a
+//! client of it must be published.
 
 use crate::db_clusters::{describe_one, the_cluster};
 use crate::db_instance_engine_endpoint::endpoint_of;
@@ -47,7 +58,7 @@ const CLUSTER_MEMBER_CLASS: &str = "db.r5.large";
 #[derive(Debug, PartialEq, Eq)]
 enum Expected {
     /// The exact host this emulator answers the cluster's data plane on, for both of its
-    /// endpoint members, beside the port the create configured the cluster's engine with.
+    /// endpoint members, beside the port of that same address.
     Address(&'static str, &'static str),
     /// A listener of the cluster's own: the two names the cluster mints from its identifier, in
     /// the zone the interface that listener is bound on is named in, with the listener's port
@@ -75,23 +86,23 @@ const ADDRESS_CASES: &[AddressCase] = &[
         engine: "neptune",
         endpoint: "https://127.0.0.1:9297/",
         extra: &[],
-        // `CreateDBClusterMessage$Port` of the Neptune model: "Default: 8182" — the port a
-        // create that names none configures.
-        expected: Expected::Address("127.0.0.1", "8182"),
+        // The graph API is answered at the address this request reached the emulator at, so
+        // that address's port is the one the cluster publishes.
+        expected: Expected::Address("127.0.0.1", "9297"),
     },
     AddressCase {
         name: "a Neptune cluster whose request asked for the Neptune engine port",
         engine: "neptune",
         endpoint: "https://127.0.0.1:44903/",
         extra: &[("Port", "8182")],
-        expected: Expected::Address("127.0.0.1", "8182"),
+        expected: Expected::Address("127.0.0.1", "44903"),
     },
     AddressCase {
         name: "a Neptune cluster reached by loopback NAME, asking for another port",
         engine: "neptune",
         endpoint: "https://localhost:41509/",
         extra: &[("Port", "9999")],
-        expected: Expected::Address("localhost", "9999"),
+        expected: Expected::Address("localhost", "41509"),
     },
     AddressCase {
         name: "a Neptune cluster reached at an endpoint that names no port",
@@ -99,7 +110,9 @@ const ADDRESS_CASES: &[AddressCase] = &[
         endpoint: "https://127.0.0.1/",
         // The floor of the range an endpoint port may fall in ("Valid Values: 1150-65535").
         extra: &[("Port", "1150")],
-        expected: Expected::Address("127.0.0.1", "1150"),
+        // An `https` authority that names no port is dialled on 443, so that is the port of
+        // the address this request reached the emulator at.
+        expected: Expected::Address("127.0.0.1", "443"),
     },
     AddressCase {
         name: "a Neptune cluster created through this service's own AWS host",
@@ -151,8 +164,8 @@ fn assert_published_address(
             );
             assert_eq!(
                 port, expected_port,
-                "case {case:?}: expected <Port> {expected_port:?} — the port the create \
-                 configured this cluster's engine with — got {port:?} in {cluster}"
+                "case {case:?}: expected <Port> {expected_port:?} — the port of the address \
+                 this emulator answers the cluster's data plane at — got {port:?} in {cluster}"
             );
             // `<Endpoint>` carries no port of its own, so `<Endpoint>:<Port>` parses as a
             // URL naming exactly the published port.
@@ -243,8 +256,8 @@ async fn a_cluster_publishes_the_address_its_data_plane_is_served_at() {
 
 /// What a member instance must publish.
 enum MemberAddress {
-    /// The host this emulator answers an API data plane on, with the port its CLUSTER
-    /// publishes: the plane is served at this process's host, and the port a member is
+    /// The address this emulator answers an API data plane at, which is the pair its CLUSTER
+    /// publishes: the plane is served at this process's address, and the port a member is
     /// reached at is the one the cluster manages.
     ApiPlane(&'static str, &'static str),
     /// A listener of the member's OWN, for an engine whose native wire this emulator serves:
@@ -268,10 +281,10 @@ async fn a_cluster_member_publishes_the_same_address_as_its_cluster() {
         (
             "a Neptune cluster member",
             "neptune",
-            // The host this emulator answers the graph API on, beside the port its CLUSTER
-            // was configured with — `Port` "doesn't apply" to such a member, so the port the
+            // The address this emulator answers the graph API at, which is the pair its
+            // CLUSTER publishes — `Port` "doesn't apply" to such a member, so the port the
             // member's own create asks for below is not its port.
-            MemberAddress::ApiPlane("127.0.0.1", "8182"),
+            MemberAddress::ApiPlane("127.0.0.1", "9297"),
         ),
         (
             "a DocumentDB cluster member",

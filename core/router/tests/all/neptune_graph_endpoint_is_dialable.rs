@@ -4,9 +4,9 @@
 //! reports the same pair the create published.
 //!
 //! The rule this suite pins is the one `neptune_cluster_endpoint_serves_the_graph_api.rs`
-//! states for the cluster envelope — `Endpoint` is the HOST this emulator serves the plane
-//! at, and `Port` is the port the create configured — carried to the two places that suite
-//! leaves open:
+//! states for the cluster envelope — `Endpoint` and `Port` together are the ONE address this
+//! emulator answers the cluster's plane at, so a client composing the pair reaches it —
+//! carried to the two places that suite leaves open:
 //!
 //! * a MEMBER instance of the cluster, whose own `Endpoint$Address` is a second address onto
 //!   the same data plane and whose `Endpoint$Port` is its CLUSTER's, the port
@@ -48,10 +48,13 @@ const MEMBER_CLASS: &str = "db.t4g.medium";
 /// publish.
 const CLIENT_ENDPOINT: &str = "https://127.0.0.1:9297/";
 
-/// The host that endpoint names, which is the host the published members must carry, beside
-/// the port the cluster's create configured — here the engine default `CreateDBCluster$Port`
-/// publishes ("Default: 8182"), since the create below names no `Port`.
-const SERVED_AT: (&str, &str) = ("127.0.0.1", "8182");
+/// The host AND the port that endpoint names, which is the pair the published members must
+/// carry: `Endpoint` carries no port of its own, so the two are one address, and it has to be
+/// the address this emulator answers the cluster's data plane at. The port the create
+/// CONFIGURES (`CreateDBCluster$Port`, "Default: 8182" — the create below names none) stays on
+/// the record and is published by a cluster whose plane this emulator answers at no address of
+/// its own.
+const SERVED_AT: (&str, &str) = ("127.0.0.1", "9297");
 
 /// The port the member's create asks for: `CreateDBInstance$Port` is "Not applicable. The
 /// port is managed by the DB cluster", so it is not the port the member is reached at.
@@ -141,8 +144,8 @@ fn a_cluster_member_publishes_the_same_dialable_address_and_reads_report_it() {
                     element(&created, "Port").as_str()
                 ),
                 (expected_host, expected_port),
-                "the cluster must publish the host this emulator answers its graph API at \
-                 beside the port its create configured, got {created}"
+                "the cluster must publish the host and the port this emulator answers its \
+                 graph API at, got {created}"
             );
 
             // A member of that cluster is a SECOND address onto the same data plane, and the

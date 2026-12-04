@@ -3,20 +3,26 @@
 //! The ADDRESS a DB cluster and its instances announce, end to end over the awsQuery wire.
 //!
 //! The rule under test: `DBCluster$Endpoint` / `Endpoint$Address` is the HOST a client
-//! connects to, so it is the host this emulator is actually reached at — a bare host with no
-//! scheme and no port of its own — because a `*.neptune.amazonaws.com` name resolves nowhere
-//! here and the Neptune data plane is addressed at the cluster's own endpoint.
-//! `DBCluster$Port` / `Endpoint$Port` is "the port that the database engine is listening on",
-//! which `CreateDBCluster$Port` CONFIGURES ("Default: 8182"), so it is the port the request
-//! asked for — or that default — on every read and whatever address the request arrived at,
-//! and a member instance reports its CLUSTER's, the port "managed by the DB cluster".
+//! connects to and `DBCluster$Port` / `Endpoint$Port` is "the port that the database engine is
+//! listening on", and the host member carries no port of its own — so the two together are
+//! the ONE address a client dials, and both halves have to be the address this emulator is
+//! actually reached at. A `*.neptune.amazonaws.com` name resolves nowhere here, and a port
+//! nothing answers on beside a host that does is no connection endpoint either: the Neptune
+//! data plane is addressed at the cluster's own endpoint and nowhere else, so a client that
+//! composes `<Endpoint>:<Port>` must land on this process. A member instance announces its
+//! CLUSTER's pair, the port "managed by the DB cluster".
 //!
 //! Only an emulator served on no port at all — an in-process call with no socket behind it —
-//! has no host of this process to announce; there the AWS-shaped DNS name is reported, which
-//! the second test below pins.
+//! has no address of this process to announce; there the AWS-shaped DNS name is reported
+//! beside the port the create CONFIGURED (`CreateDBCluster$Port`, "Default: 8182"), which the
+//! record keeps and which is then the only port there is to name. The second test below pins
+//! that.
 //!
 //! Each test states the rule over a TABLE of addresses: the loopback address a replay run
-//! publishes is one row.
+//! publishes is one row. One of them is addressed to an authority that names NO port: an
+//! `https` authority without a port is dialled on the port the scheme fixes (RFC 9110
+//! § 4.2.2), so that is the address the request reached this process at, and that is what the
+//! cluster announces.
 
 use crate::db_cluster_lifecycle::{Neptune, Reply};
 
@@ -32,12 +38,14 @@ struct AddressCase {
     /// The URL this emulator's data port is published at, or `None` for a router served on
     /// no port.
     served_base: Option<&'static str>,
-    /// The `Port` the `CreateDBCluster` request asks for, when it asks for one.
+    /// The `Port` the `CreateDBCluster` request asks for, when it asks for one. On a served
+    /// emulator the record keeps it, but it is not what the cluster announces: the announced
+    /// pair has to be an address this process answers on.
     requested_port: Option<&'static str>,
     /// The host every endpoint of the cluster and of its instances must report.
     expected_host: &'static str,
-    /// The port the cluster and its instances must report: the one the create asked for,
-    /// else the engine default `CreateDBCluster$Port` publishes.
+    /// The port the cluster and its instances must report: the port of the address this
+    /// emulator was reached at.
     expected_port: &'static str,
 }
 
@@ -50,7 +58,7 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: None,
             requested_port: None,
             expected_host: "127.0.0.1",
-            expected_port: "8182",
+            expected_port: "9297",
         },
         AddressCase {
             name: "an ephemeral data port, with the request asking for the engine port",
@@ -58,7 +66,7 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: None,
             requested_port: Some("8182"),
             expected_host: "127.0.0.1",
-            expected_port: "8182",
+            expected_port: "44903",
         },
         AddressCase {
             name: "loopback by name, with the request asking for another port",
@@ -66,7 +74,7 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: None,
             requested_port: Some("9999"),
             expected_host: "localhost",
-            expected_port: "9999",
+            expected_port: "41509",
         },
         AddressCase {
             name: "an IPv6 loopback literal, whose own colons live inside its brackets",
@@ -74,15 +82,17 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: None,
             requested_port: None,
             expected_host: "[::1]",
-            expected_port: "8182",
+            expected_port: "38001",
         },
         AddressCase {
+            // An `https` authority that names no port is dialled on 443, so that is the port
+            // of the address this request reached the emulator at.
             name: "an authority that names no port, asking for the published floor",
             host: Some("127.0.0.1"),
             served_base: None,
             requested_port: Some("1150"),
             expected_host: "127.0.0.1",
-            expected_port: "1150",
+            expected_port: "443",
         },
         AddressCase {
             name: "an in-process call on an emulator that IS served on a port",
@@ -90,7 +100,7 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: Some("https://127.0.0.1:9297"),
             requested_port: Some("8182"),
             expected_host: "127.0.0.1",
-            expected_port: "8182",
+            expected_port: "9297",
         },
         AddressCase {
             name: "a request that addressed an AWS host on an emulator served on a port",
@@ -98,7 +108,7 @@ async fn a_cluster_announces_the_address_this_emulator_is_reached_at() {
             served_base: Some("https://127.0.0.1:35117"),
             requested_port: Some("65535"),
             expected_host: "127.0.0.1",
-            expected_port: "65535",
+            expected_port: "35117",
         },
     ];
 

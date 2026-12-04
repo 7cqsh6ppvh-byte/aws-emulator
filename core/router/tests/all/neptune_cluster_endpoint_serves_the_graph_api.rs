@@ -13,10 +13,18 @@
 //! the front door would reach no handler, either way leaving the whole 43-operation graph API
 //! unreachable.
 //!
-//! `DBCluster$Port` is "the port that the database engine is listening on", which
-//! `CreateDBCluster$Port` CONFIGURES ("Default: 8182") — a stored property of the cluster,
-//! the same on every read and across restarts, and never the port this process happens to be
-//! bound to.
+//! `DBCluster$Port` is "the port that the database engine is listening on", and `Endpoint`
+//! carries no port of its own — so the two members together are ONE address, and both halves
+//! have to be the address this emulator answers that plane at: a port nothing answers on,
+//! published beside a host that does, is no connection endpoint at all. So the port such a
+//! cluster publishes is the port of the address its plane is answered at, and the port the
+//! create CONFIGURED (`CreateDBCluster$Port`, "Default: 8182") stays on the record — it is what
+//! `ModifyDBCluster` moves and what the endpoint-port range refusal reads, and it is what a
+//! cluster whose plane this emulator answers at no address of its own publishes. (The core
+//! owns the port its own data port and every listener it opens are bound on;
+//! `vendor/server/src/listeners.rs` takes no port from a service, so there is no other port
+//! such a plane could be reached on.) A row addressed to an authority that names no port is
+//! published the port `https` itself fixes, which is the port that request was dialled on.
 //!
 //! So each row below creates a cluster through the control plane, asserts the exact host and
 //! the exact port it published — those two assertions are what pin this rule — and then
@@ -83,11 +91,11 @@ struct Row {
     endpoint: &'static str,
     /// Request members beyond `DBClusterIdentifier` and `Engine`.
     extra: &'static [(&'static str, &'static str)],
-    /// The `host` this emulator is reached at and the `Port` the create configured, which is
-    /// what a cluster whose data plane this emulator serves as the graph API must publish for
-    /// BOTH of its endpoint members; `None` for one whose plane is a WIRE of its own, which
-    /// mints the two names the cluster derives from its identifier beside the port its engine
-    /// was configured with.
+    /// The `host` and the `port` of the address this emulator is reached at, which together
+    /// are what a cluster whose data plane this emulator answers as the graph API must publish
+    /// — the host for BOTH of its endpoint members, and the port beside them; `None` for one
+    /// whose plane is a WIRE of its own, which mints the two names the cluster derives from its
+    /// identifier beside the port its engine was configured with.
     served_at: Option<(&'static str, &'static str)>,
 }
 
@@ -97,23 +105,24 @@ const ROWS: &[Row] = &[
         engine: GRAPH_ENGINE,
         endpoint: "https://127.0.0.1:9297/",
         extra: &[],
-        // The host this emulator is reached at, and `CreateDBClusterMessage$Port` of the
-        // Neptune model: "Default: 8182".
-        served_at: Some(("127.0.0.1", "8182")),
+        // The host AND the port this emulator is reached at, which is where it answers the
+        // graph API. `CreateDBClusterMessage$Port` of the Neptune model ("Default: 8182")
+        // configures the cluster and stays on its record.
+        served_at: Some(("127.0.0.1", "9297")),
     },
     Row {
         case: "a Neptune cluster whose create asked for the Neptune engine port",
         engine: GRAPH_ENGINE,
         endpoint: "https://127.0.0.1:44903/",
         extra: &[("Port", "8182")],
-        served_at: Some(("127.0.0.1", "8182")),
+        served_at: Some(("127.0.0.1", "44903")),
     },
     Row {
         case: "a Neptune cluster reached by the loopback NAME, asking for another port",
         engine: GRAPH_ENGINE,
         endpoint: "https://localhost:41509/",
         extra: &[("Port", "9999")],
-        served_at: Some(("localhost", "9999")),
+        served_at: Some(("localhost", "41509")),
     },
     Row {
         case: "a Neptune cluster reached at an endpoint that names no port",
@@ -121,7 +130,10 @@ const ROWS: &[Row] = &[
         endpoint: "https://127.0.0.1/",
         // The floor of the range an endpoint port may fall in ("Valid Values: 1150-65535").
         extra: &[("Port", "1150")],
-        served_at: Some(("127.0.0.1", "1150")),
+        // An `https` authority that names no port is dialled on the port the scheme fixes
+        // (RFC 9110 § 4.2.2), so that is the address this request reached this process at and
+        // the address the client is already talking to.
+        served_at: Some(("127.0.0.1", "443")),
     },
     Row {
         case: "a DocumentDB cluster, whose data plane is a wire of its own",
@@ -270,8 +282,9 @@ fn a_neptune_clusters_published_endpoint_answers_the_graph_api() {
                 );
                 assert_eq!(
                     port, expected_port,
-                    "case {case:?}: expected <Port> {expected_port:?} — the port the create \
-                     configured this cluster's engine with — got {port:?} in {created}"
+                    "case {case:?}: expected <Port> {expected_port:?} — the port of the address \
+                     this emulator answers this cluster's graph API at — got {port:?} in \
+                     {created}"
                 );
                 let composed = format!("https://{endpoint}:{port}/")
                     .parse::<::http::Uri>()
@@ -328,7 +341,7 @@ fn the_published_endpoint_serves_the_graph_itself_not_only_its_status() {
                 engine: GRAPH_ENGINE,
                 endpoint: "https://127.0.0.1:9297/",
                 extra: &[],
-                served_at: Some(("127.0.0.1", "8182")),
+                served_at: Some(("127.0.0.1", "9297")),
             };
             let case = row.case;
             let (status, created) =

@@ -903,33 +903,43 @@ impl DbInstanceRecord {
         )
     }
 
-    /// The port the instance's database engine listens on: the port of the listener this
-    /// emulator bound for the instance's OWN engine wire where it bound one
-    /// ([`Self::own_wire_listener_port`]), else the port the instance is CONFIGURED on.
+    /// The port the instance's database engine listens on: the port of the address this
+    /// emulator ANSWERS the instance's data plane at where it answers one
+    /// ([`Self::served_plane_port`]), else the port the instance is CONFIGURED on.
     ///
-    /// The core owns the port range the listener is bound in and takes no port from this
-    /// service (`vendor/server/src/listeners.rs`), so the configured port
-    /// ([`Self::endpoint_port`], which `Port` and `DBPortNumber` set) is what the instance
-    /// records and the port the listener landed on is what it publishes — an engine endpoint
-    /// whose port nothing answers on would be no endpoint at all. For an instance with no
-    /// listener the two are the same value.
-    ///
-    /// An instance of an engine whose data plane this emulator serves as an API
-    /// An instance of an engine whose data plane this emulator serves as an API
-    /// ([`engine_data_plane_is_an_api`]) has no listener of its own: that plane is reached at
-    /// this process's address, which the instance publishes through `Endpoint$Address`
-    /// ([`Self::endpoint_address`]), while its port stays the instance's own — the same
-    /// reading its cluster follows ([`DbClusterRecord::published_port`]).
+    /// `Endpoint$Address` carries no port of its own, so the address and the port have to name
+    /// ONE address a client can dial: a port nothing answers on beside a host that does is no
+    /// endpoint at all. The core owns the port range a listener is bound in and takes no port
+    /// from this service (`vendor/server/src/listeners.rs`), and this emulator answers an API
+    /// data plane on its own data port, so the published port is the one that address really
+    /// answers on — the listener the core opened for the instance's own engine wire
+    /// ([`Self::native_wire_port`]), or the address an API plane is answered at
+    /// ([`crate::state::api_plane_endpoint`]), whose host the instance publishes through
+    /// `Endpoint$Address` ([`Self::endpoint_address`]). For an instance this emulator answers
+    /// no plane for, the configured port ([`Self::endpoint_port`], which `Port` and
+    /// `DBPortNumber` set) is the only port there is to publish.
     pub fn published_port(&self) -> i32 {
-        self.own_wire_listener_port().unwrap_or(self.endpoint_port)
+        self.served_plane_port().unwrap_or(self.endpoint_port)
     }
 
-    /// The port of the listener this emulator bound for the instance's own engine wire, or
+    /// The port of the address this emulator answers this instance's data plane at — its own
+    /// engine wire's listener, or the data port an API plane is answered on — or `None` for an
+    /// instance it answers no plane for.
+    fn served_plane_port(&self) -> Option<i32> {
+        self.served_endpoint.as_ref().map(|served| served.port)
+    }
+
+    /// The port of the listener this emulator bound for the instance's own engine WIRE, or
     /// `None` for an instance it bound none for — including one whose data plane it serves as
-    /// an AWS API, whose published address is this PROCESS's own
-    /// ([`crate::state::api_plane_endpoint`]) and whose port therefore answers that API
-    /// rather than this instance's database engine.
-    fn own_wire_listener_port(&self) -> Option<i32> {
+    /// an AWS API, which is answered at this PROCESS's address
+    /// ([`crate::state::api_plane_endpoint`]) rather than on a socket of the instance's own,
+    /// so the port of that address is no port of this instance's engine to prefer over the
+    /// one its cluster manages ([`Self::endpoint_published_port`]).
+    ///
+    /// The sibling of [`Self::served_plane_port`], which answers for either kind of plane:
+    /// this one is asked only where the question is specifically about a wire of the
+    /// instance's own.
+    fn native_wire_port(&self) -> Option<i32> {
         if engine_data_plane_is_an_api(&self.engine) {
             return None;
         }
@@ -940,21 +950,22 @@ impl DbInstanceRecord {
     ///
     /// The port of the listener opened for the instance's own engine wire where it has one,
     /// which is the port that wire answers on ([`Self::published_port`]). Otherwise the
-    /// configured port — and for a member whose cluster MANAGES its port
-    /// ([`cluster_manages_member_attributes`]) that is the CLUSTER's published port: `Port`
-    /// "doesn't apply to Aurora DB instances. The port number is managed by the cluster", so
-    /// such a member has no port of its own and a client reaches it where the cluster says
-    /// its engine listens ([`DbClusterRecord::published_port`]).
+    /// port of the CLUSTER that MANAGES its port ([`cluster_manages_member_attributes`]):
+    /// `Port` "doesn't apply to Aurora DB instances. The port number is managed by the
+    /// cluster", so such a member has no port of its own and a client reaches it where the
+    /// cluster says its engine listens ([`DbClusterRecord::published_port`]).
     ///
     /// `db_cluster` is `None` for an instance that belongs to no cluster and for a member
-    /// whose cluster this store no longer holds, both of which report the instance's own.
+    /// whose cluster this store no longer holds, both of which report the instance's own
+    /// ([`Self::published_port`]).
     pub fn endpoint_published_port(&self, db_cluster: Option<&DbClusterRecord>) -> i32 {
-        if let Some(port) = self.own_wire_listener_port() {
+        if let Some(port) = self.native_wire_port() {
             return port;
         }
-        db_cluster
-            .filter(|cluster| cluster_manages_member_attributes(&cluster.engine))
-            .map_or(self.endpoint_port, DbClusterRecord::published_port)
+        match db_cluster.filter(|cluster| cluster_manages_member_attributes(&cluster.engine)) {
+            Some(cluster) => cluster.published_port(),
+            None => self.published_port(),
+        }
     }
 
     /// When the server certificate issued at creation expires:

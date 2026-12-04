@@ -12,13 +12,18 @@
 //! process to announce.
 //!
 //! `DBCluster$Port` and `Endpoint$Port` are "the port that the database engine is listening
-//! on", and that is a value the CREATE configures: `CreateDBCluster$Port` is "the port number
-//! on which the instances in the DB cluster accept connections" with "Default: 8182", so the
-//! port announced is the one the request asked for, or that default when it asked for none.
-//! It is a stored property of the resource — the same on every read of it and across
-//! restarts — where the port this process happens to be bound to is a property of the
-//! PROCESS, differing between two clusters and between two boots, which a client could
-//! neither reconcile against the value it sent nor cache.
+//! on", and `DBCluster$Endpoint` carries no port of its own, so the two members together are
+//! the ONE address a client dials: `https://<Endpoint>:<Port>` is the only address any
+//! operation of the graph API can be reached at. A port nothing answers on, published beside
+//! a host that does, is therefore no connection endpoint at all — the client is sent to an
+//! address that refuses the connection. So the port announced is the one this emulator is
+//! REACHED at, beside the host it is reached at, whenever it has one; the port the CREATE
+//! configured (`CreateDBCluster$Port`, "the port number on which the instances in the DB
+//! cluster accept connections" with "Default: 8182") is kept on the record and is what a
+//! cluster whose plane this emulator answers at no address at all announces. The core owns
+//! the port its own data port and every listener it opens are bound on
+//! (`vendor/server/src/listeners.rs` takes no port from a service), so the address this
+//! process answers the graph API at is the only address such a cluster can publish.
 //!
 //! WHICH address is this emulator's own is the tree's one reading of that question
 //! (`service_common::data_plane_addressing::reached_emulator_host_and_port`), so this
@@ -50,9 +55,11 @@ pub fn served_address(
 /// The address a CLUSTER announces.
 ///
 /// One process serves every cluster's data plane, so on a served emulator the writer and
-/// the reader endpoint are the same host — it is the only address a client can reach. The
-/// port is the cluster's own configured one either way: the value the request named, else the
-/// engine default this control plane publishes ([`super::DEFAULT_PORT`]).
+/// the reader endpoint are the same host — it is the only address a client can reach — and
+/// the port announced beside them is that address's, because the pair is what a client dials.
+/// A cluster on an emulator this process serves at no address announces the port the request
+/// named, else the engine default this control plane publishes ([`super::DEFAULT_PORT`]),
+/// which is the only port there is to name.
 pub fn announced_cluster_address(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     identifier: &str,
@@ -60,27 +67,27 @@ pub fn announced_cluster_address(
     region: &str,
     requested_port: Option<i32>,
 ) -> ClusterAddress {
-    let port = requested_port.unwrap_or(super::DEFAULT_PORT);
     match served_address(ctx) {
-        Some((host, _)) => ClusterAddress {
+        Some((host, served_port)) => ClusterAddress {
             endpoint: host.clone(),
             reader_endpoint: host,
-            port,
+            port: served_port,
         },
         None => ClusterAddress {
             endpoint: cluster_dns_name(identifier, endpoint_token, region, "cluster-"),
             reader_endpoint: cluster_dns_name(identifier, endpoint_token, region, "cluster-ro-"),
-            port,
+            port: requested_port.unwrap_or(super::DEFAULT_PORT),
         },
     }
 }
 
 /// The address an INSTANCE of a cluster announces: the host its cluster is reached at, since
-/// one process serves both, and its CLUSTER's port.
+/// one process serves both, and its CLUSTER's announced port.
 ///
 /// Every instance of this engine belongs to a cluster, and `CreateDBInstance$Port` says of
 /// such an instance "Not applicable. The port is managed by the DB cluster", so the port a
-/// client reaches a member at is the cluster's and never one of the member's own.
+/// client reaches a member at is the one its cluster announces ([`announced_cluster_address`])
+/// and never one of the member's own.
 pub fn announced_instance_address(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     identifier: &str,
