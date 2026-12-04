@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteImageBuilder
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteImageBuilder`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: removes the [`crate::state::ImageBuilderRecord`] this service holds under
+//! the name the request addresses, and reports the builder it took away — so a later
+//! `DescribeImageBuilders` reports it no longer, and a name no builder is held under is the
+//! modelled `ResourceNotFoundException` rather than a success that removed nothing.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteImageBuilder::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "Deletes the specified image builder and releases the capacity": the capacity is released
+//! by the call itself, so the record is gone when the call answers and the answer reports the
+//! builder [`crate::state::IMAGE_BUILDER_STATE_DELETING`] — the state of a builder being
+//! taken away, which no later read of this store can report because the builder is no longer
+//! in it.
 //!
 //! ## Shape of an operation
 //!
@@ -140,18 +141,36 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteImageBuilder` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteImageBuilderErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteImageBuilder"))
+        // `ctx` carries request metadata only; this operation reads nothing from it.
+        let _ = ctx;
+        // See `create_stack.rs` for why an engine without this service's store answers
+        // "not written for that engine" rather than a fabricated success.
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(|| crate::scaffolded::Scaffolded::not_implemented("DeleteImageBuilder"))?;
+        let mut state = state.lock();
+        // Whatever the create, a start or a stop already owes this builder is due on the
+        // clock, not on this call, so the record this answers is the one a read would have
+        // reported at the same instant.
+        state.settle_image_builder_states();
+
+        let Some(mut record) = state.image_builders.remove(&input.name) else {
+            return Err(DeleteImageBuilderErrorModeled::ResourceNotFoundException(
+                ResourceNotFoundException {
+                    message: Some(crate::state::resource_not_found_message(
+                        crate::state::IMAGE_BUILDER_KIND,
+                        &input.name,
+                    )),
+                },
+            )
+            .into());
+        };
+
+        // The builder is gone from the store, so nothing is owed it any more: what this
+        // answers is the record as it stood, in the state a builder being taken away is in.
+        record.state = crate::state::IMAGE_BUILDER_STATE_DELETING.to_string();
+        record.pending_state = None;
+        Ok(DeleteImageBuilderOutput {
+            image_builder: Some(record.to_image_builder()),
+        })
     }
 }

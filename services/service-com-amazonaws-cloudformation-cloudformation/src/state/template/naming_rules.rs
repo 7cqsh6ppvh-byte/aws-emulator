@@ -36,7 +36,20 @@ pub(super) fn naming_rules(resource_type: &str) -> Option<NameRules> {
         // Amazon Data Firehose `CreateDeliveryStream.DeliveryStreamName`:
         // `@length(min: 1, max: 64)` (Firehose's own Smithy model).
         FIREHOSE_DELIVERY_STREAM => rules(64, Characters::AsGenerated),
-        // Amazon Personalize's `name` member, which every one of its creates takes and all four
+        // Amazon AppStream 2.0's `Name` member, which `CreateFleet`, `CreateStack` and
+        // `CreateImageBuilder` each take and all three of those types declare as their `Name`:
+        // `Name`, pattern `^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,100}$` (that service's own model,
+        // `smithy_query(query="operation", operation="CreateFleet")`) — so at most 101
+        // characters, every one of which a generated name is already built from: letters,
+        // digits and the hyphen are all admitted, and it starts with an alphanumeric because a
+        // stack name does.
+        crate::state::provisioner::appstream_resources::APPSTREAM_FLEET
+        | crate::state::provisioner::appstream_resources::APPSTREAM_STACK
+        | crate::state::provisioner::appstream_resources::APPSTREAM_IMAGE_BUILDER => {
+            rules(101, Characters::AsGenerated)
+        }
+        // Amazon Personalize's `name` member, which every one of its creates takes and all
+        // four
         // of the types this emulator provisions declare as their `Name`: `Name`,
         // `@length(min: 1, max: 63)` with the pattern `^[a-zA-Z0-9][a-zA-Z0-9\-_]*$` (that
         // service's own model), which a generated name is already inside — letters, digits and

@@ -95,6 +95,10 @@ use super::provisioner::neptune_relational::{
     NEPTUNE_DB_SUBNET_GROUP, NEPTUNE_GLOBAL_CLUSTER,
 };
 use super::provisioner::lake_formation_data_cells_filters::LAKEFORMATION_DATA_CELLS_FILTER;
+use super::provisioner::appstream_resources::{
+    APPSTREAM_FLEET, APPSTREAM_IMAGE_BUILDER, APPSTREAM_STACK,
+    APPSTREAM_STACK_FLEET_ASSOCIATION,
+};
 use super::provisioner::redshift_event_subscriptions::REDSHIFT_EVENT_SUBSCRIPTION;
 use super::provisioner::redshift_snapshot_copy_grants::REDSHIFT_SNAPSHOT_COPY_GRANT;
 use super::provisioner::redshift_serverless::{
@@ -333,6 +337,17 @@ pub const AWS_RESOURCE_TYPES: &[&str] = &[
     // have no entry yet — a catalogued type with no provisioner deploys as declared-only,
     // which would report a stack resource nothing created.
     APPINTEGRATIONS_DATA_INTEGRATION, // CreateDataIntegration
+    // Amazon AppStream 2.0. The four types this emulator creates in that service itself
+    // (`super::provisioner::appstream_resources`): the streaming FLEET its `CreateFleet`
+    // makes, the STACK users connect through its `CreateStack` makes, the ASSOCIATION between
+    // the two its `AssociateFleet` records, and the IMAGE BUILDER its `CreateImageBuilder`
+    // launches. The namespace's other published types have no entry yet — a catalogued type
+    // with no provisioner deploys as declared-only, which would report a stack resource
+    // nothing created.
+    APPSTREAM_FLEET,
+    APPSTREAM_IMAGE_BUILDER,
+    APPSTREAM_STACK,
+    APPSTREAM_STACK_FLEET_ASSOCIATION,
     // AWS App Mesh
     "AWS::AppMesh::GatewayRoute",
     "AWS::AppMesh::Mesh",

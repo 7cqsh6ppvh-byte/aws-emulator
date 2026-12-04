@@ -1021,6 +1021,18 @@ impl Provisioner {
                 physical_resource_id,
             ))
             .await,
+            // That service's own read of the AppStream 2.0 resource the declaration
+            // addresses: its paged `Describe…` narrowed to the name the stack published, and —
+            // for an ASSOCIATION, which it publishes no read of ONE of — the fleets it reports
+            // for the stack the declaration names. Boxed, as the arms that reach a service
+            // through another of this emulator's own are.
+            Self::AppStreamResource(resource_kind) => Box::pin(describe_appstream_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+            ))
+            .await,
             // AWS HealthLake's own reads: the data store by the `DatastoreId` it minted for
             // it, and the profile by the `ProfileId` inside the ARN the stack published.
             Self::HealthLakeFhirDatastore => {

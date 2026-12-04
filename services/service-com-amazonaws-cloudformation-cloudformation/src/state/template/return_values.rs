@@ -2299,6 +2299,13 @@ pub fn composite_identity_properties(resource_type: &str) -> &'static [&'static 
         // identifier for one, every call on it naming the tracker and the geofence collection
         // it binds — and the type declares no name of its own.
         LOCATION_TRACKER_CONSUMER => LOCATION_TRACKER_CONSUMER_IDENTITY,
+        // An `AWS::AppStream::StackFleetAssociation` is `<FleetName>|<StackName>`: the
+        // association is no resource of Amazon AppStream 2.0's own — that service mints no
+        // identifier for one, `AssociateFleet` and `DisassociateFleet` naming the fleet and the
+        // stack it binds — and the type declares no name of its own.
+        crate::state::provisioner::appstream_resources::APPSTREAM_STACK_FLEET_ASSOCIATION => {
+            crate::state::provisioner::appstream_resources::APPSTREAM_ASSOCIATION_IDENTITY
+        }
         // An `AWS::EMR::StudioSessionMapping` is `<StudioId>|<IdentityType>|<IdentityName>`,
         // the triple `CreateStudioSessionMapping`, `GetStudioSessionMapping` and
         // `DeleteStudioSessionMapping` each address one mapping by — Amazon EMR mints no

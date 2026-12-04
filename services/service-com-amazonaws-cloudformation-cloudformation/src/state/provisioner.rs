@@ -1693,6 +1693,15 @@ pub(super) enum Provisioner {
     /// four are addressed by the NAME their declaration states. Each value names which of the
     /// six the declaration is, so the one set of arms serves them all ([`gamelift_estate`]).
     GameLiftEstate(gamelift_estate::Resource),
+    /// One of the four `AWS::AppStream::*` types a template declares in the Amazon AppStream
+    /// 2.0 control plane: the streaming FLEET, the STACK users connect through, the
+    /// ASSOCIATION that wires one to the other, and the IMAGE BUILDER an image is produced on.
+    /// That service mints no identifier for any of them — every call that names a fleet, a
+    /// stack or an image builder takes its `Name` — so each is addressed by the name its
+    /// declaration states, while the association IS the pair of names `AssociateFleet`
+    /// records. Each value names which of the four the declaration is, so the one set of arms
+    /// serves them all ([`appstream_resources`]).
+    AppStreamResource(appstream_resources::Resource),
     /// `AWS::HealthLake::FHIRDatastore`: the FHIR-enabled data store AWS HealthLake's own
     /// `CreateFHIRDatastore` makes and `DeleteFHIRDatastore` removes. That service MINTS the
     /// `DatastoreId` the type's `Ref` returns, and the ARN and the FHIR endpoint built around
@@ -2589,6 +2598,12 @@ pub(super) fn provisioner_for(resource_type: &str) -> Option<Provisioner> {
             // their own arms the same way ([`gamelift_estate`]).
             .or_else(|| {
                 gamelift_estate::resource_of(resource_type).map(Provisioner::GameLiftEstate)
+            })
+            // The four Amazon AppStream 2.0 types are catalogued beside their own arms the
+            // same way ([`appstream_resources`]).
+            .or_else(|| {
+                appstream_resources::resource_of(resource_type)
+                    .map(Provisioner::AppStreamResource)
             }),
     }
 }
@@ -3628,6 +3643,16 @@ impl Provisioner {
                 physical_resource_id,
             ))
             .await,
+            // A fleet, a stack and an image builder are each removed by the name their
+            // declaration gave them — this resource's physical id — and an association by the
+            // pair of names it IS, which is why the whole record travels here.
+            Self::AppStreamResource(resource_kind) => Box::pin(delete_appstream_resource(
+                ctx,
+                region,
+                resource_kind,
+                resource,
+            ))
+            .await,
             // The delete addresses the data store by the `DatastoreId` HealthLake minted for
             // it, which is this resource's physical id, and the profile by the `ProfileId`
             // inside the ARN that is the profile resource's physical id.
@@ -4478,6 +4503,18 @@ use gamelift_resources::*;
 /// are reached through travels on the `Provisioner` variant the catalogue decides.
 pub(in crate::state) mod gamelift_estate;
 use gamelift_estate::*;
+/// The Amazon AppStream 2.0 arms: the streaming fleet, the stack, the association between
+/// them and the image builder a template declares, each created in the service that owns it so
+/// a client's own `DescribeFleets`, `DescribeStacks`, `ListAssociatedFleets` and
+/// `DescribeImageBuilders` resolve the names the stack published. Visible to the rest of this
+/// service's state because the catalogue of declarable types and the naming rules each key an
+/// entry for the types these arms provision, and because the `Resource` these arms are reached
+/// through travels on the `Provisioner` variant the catalogue decides.
+pub(in crate::state) mod appstream_resources;
+use appstream_resources::{
+    appstream_readiness, create_appstream_resource, delete_appstream_resource,
+    describe_appstream_resource,
+};
 use backup_gateway_hypervisors::*;
 use amplify_ui_builder::*;
 use amplify_apps::*;

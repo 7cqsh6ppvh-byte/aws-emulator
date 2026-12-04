@@ -59,6 +59,11 @@ pub const IMAGE_BUILDER_STATE_STOPPING: &str = "STOPPING";
 /// in, and the one state `UpdateImageBuilder` admits a write in.
 pub const IMAGE_BUILDER_STATE_STOPPED: &str = "STOPPED";
 
+/// The `ImageBuilderState` of a builder being taken away: what `DeleteImageBuilder` reports
+/// the builder it removed in, since "deletes the specified image builder and releases the
+/// capacity" leaves nothing for a later read to report.
+pub const IMAGE_BUILDER_STATE_DELETING: &str = "DELETING";
+
 /// How long a created or started image builder takes to have its instance up, and a
 /// stopped one to have it gone: the span this emulator gives a transition the clock owes,
 /// which is never zero, so a caller acting straight after the call still sees the transient

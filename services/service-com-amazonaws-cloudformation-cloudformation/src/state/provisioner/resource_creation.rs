@@ -1301,6 +1301,22 @@ impl Provisioner {
                 ))
                 .await
             }
+            // Each taggable Amazon AppStream 2.0 type publishes `Tags` as the MAP of tag key
+            // to value its own create's `Tags` member takes, so a resource a stack creates
+            // carries the tags CloudFormation gives it beside the ones its declaration asks
+            // for. An ASSOCIATION publishes no `Tags` property at all, so its call carries
+            // none. Boxed, as the arms that reach a service through another of this
+            // emulator's own are.
+            Self::AppStreamResource(resource_kind) => {
+                Box::pin(create_appstream_resource(
+                    ctx,
+                    region,
+                    resource_kind,
+                    resource,
+                    propagated,
+                ))
+                .await
+            }
             // `AWS::HealthLake::FHIRDatastore` publishes `Tags` as the `[{Key, Value}]` list
             // `CreateFHIRDatastore`'s own `Tags` member takes, and
             // `AWS::HealthLake::DataTransformationProfile` publishes it as the map
@@ -1843,6 +1859,12 @@ impl Provisioner {
                 // validation makes — so an investigation group carries the stack's own tags
                 // without the three.
                 | Self::AiOpsInvestigationGroup
+                // Amazon AppStream 2.0 refuses a tag key in the reserved namespace on every
+                // call that takes tags: its `TagKey` shape is modelled with that prefix
+                // excluded (`^(^(?!aws:)…$`), which is the one check each of its creates'
+                // `Tags` maps and its `TagResource` run — so a fleet, a stack and an image
+                // builder each carry the stack's own tags without the three.
+                | Self::AppStreamResource(_)
                 // The Amazon IVS real-time control plane refuses a tag key in the reserved
                 // namespace on every call that takes tags — the `tags` map of each of its five
                 // creates, `TagResource` and `UntagResource` alike, in the one check its own

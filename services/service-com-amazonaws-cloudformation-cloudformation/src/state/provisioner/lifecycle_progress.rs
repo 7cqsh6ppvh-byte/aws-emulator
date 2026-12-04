@@ -526,6 +526,22 @@ impl Provisioner {
             Self::SyntheticsCanary => {
                 canary_readiness(ctx, region, physical_resource_id, declared).await
             }
+            // "The initial state of the builder is PENDING. When it is ready, the state is
+            // RUNNING" — an image builder produces no image while its instance is still
+            // coming up, so that resource is held open until Amazon AppStream 2.0 reports it
+            // `RUNNING`. The other three types of that family answer ready with nothing asked
+            // of that service: a fleet is created stopped, and a stack and an association are
+            // complete the moment their call answers
+            // ([`appstream_resources::appstream_readiness`]).
+            Self::AppStreamResource(resource_kind) => {
+                Box::pin(appstream_readiness(
+                    ctx,
+                    region,
+                    resource_kind,
+                    physical_resource_id,
+                ))
+                .await
+            }
             _ => Ok(Readiness::Ready),
         }
     }
