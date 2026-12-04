@@ -4322,15 +4322,19 @@ impl ComAmazonawsComputeoptimizerComputeoptimizerserviceState {
 
     /// Why a `scope` a preference WRITE carries cannot be honoured, or `None` when it can.
     ///
-    /// An organization-level scope ([`SCOPE_ORGANIZATION`]) states a preference for every
-    /// account of an organization, which the model admits for one caller only: "You can create
-    /// recommendation preferences at the organization level (for management accounts of an
-    /// organization only), account level, and resource level"
-    /// (`PutRecommendationPreferences$scope`). A caller that manages no organization
-    /// ([`manages_an_organization`](Self::manages_an_organization)) has no organization to set a
-    /// preference for, so the write is refused — with the crate's one wording for the condition
-    /// ([`INCLUDE_MEMBER_ACCOUNTS_MESSAGE`]) — rather than stored as a record every resource of
-    /// the account would then inherit ([`account_scope_precedence`]). Every other scope level
+    /// An organization-level scope ([`SCOPE_ORGANIZATION`]) names the preference of a whole
+    /// organization, which the model admits for one caller only on each side of the write:
+    /// "You can create recommendation preferences at the organization level (for management
+    /// accounts of an organization only), account level, and resource level"
+    /// (`PutRecommendationPreferences$scope`), and "You can delete recommendation preferences
+    /// that are created at the organization level (for management accounts of an organization
+    /// only), account level, and resource level"
+    /// (`DeleteRecommendationPreferencesRequest$scope`). A caller that manages no organization
+    /// ([`manages_an_organization`](Self::manages_an_organization)) has no organization to set
+    /// or clear a preference for, so the write is refused — with the crate's one wording for
+    /// the condition ([`INCLUDE_MEMBER_ACCOUNTS_MESSAGE`]) — rather than stored as a record
+    /// every resource of the account would then inherit ([`account_scope_precedence`]), or
+    /// answered as a deletion at a level the caller cannot operate at. Every other scope level
     /// names the caller's own account or one of its resources and is always honoured.
     pub fn organization_scope_rejection(&self, scope: Option<&Scope>) -> Option<&'static str> {
         let names_the_organization =

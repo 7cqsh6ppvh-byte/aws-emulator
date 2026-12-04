@@ -6,11 +6,12 @@
 //! same `MultiServiceRouter::dispatch` the emulator's front door uses. Nothing reaches
 //! into the state struct, so what these tests prove is what a client sees.
 //!
-//! The tables at the end of this file pin WHICH CALLER may create a preference at the
-//! organization level: "for management accounts of an organization only"
-//! (`PutRecommendationPreferences$scope`), and WHICH SCOPE LEVEL a read reports for a stored
-//! record: the level its (resourceType, scope) key names, so both spellings of "no scope
-//! level" address one account-default record and report it one way.
+//! The tables at the end of this file pin WHICH CALLER may create or delete a preference at
+//! the organization level: "for management accounts of an organization only"
+//! (`PutRecommendationPreferences$scope`, `DeleteRecommendationPreferencesRequest$scope`), and
+//! WHICH SCOPE LEVEL a read reports for a stored record: the level its (resourceType, scope)
+//! key names, so both spellings of "no scope level" address one account-default record and
+//! report it one way.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
@@ -1330,11 +1331,14 @@ async fn the_preference_store_and_its_pages_are_bounded() {
     );
 }
 
-// --- which caller may create a preference at the organization level -----------------------
+// --- which caller may create or delete a preference at the organization level -------------
 //
 // "You can create recommendation preferences at the organization level (for management accounts
 // of an organization only), account level, and resource level"
-// (`PutRecommendationPreferences$scope`): a request stating an organization-level scope is
+// (`PutRecommendationPreferences$scope`), in the same words on the other side of the write
+// ("You can delete recommendation preferences that are created at the organization level (for
+// management accounts of an organization only)…", `DeleteRecommendationPreferencesRequest$scope`):
+// a request stating an organization-level scope is
 // admitted only from a caller that MANAGES an organization, and any other caller is refused with
 // the service's one sentence for the condition, storing nothing. The tables below span what that
 // rule generalises over — the resource type, which preference member the request sets, how many
@@ -1638,13 +1642,12 @@ async fn a_created_organization_level_preference_is_inherited_by_the_accounts_re
     }
 }
 
-/// The other scope levels name the caller's OWN account or one of its resources, so a caller
-/// that manages no organization still creates a preference at every one of them: the refusal is
-/// no wider than the organization level.
-#[tokio::test]
-async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organization() {
-    let instance = instance_arn("i-0ab0c0d0e0f000033");
-    let scopes: Vec<(&str, &str, Option<Value>)> = vec![
+/// Every scope level that is NOT the organization level: the two spellings of the account
+/// default (no `scope` member at all, and the account level named), and the resource level for
+/// each resource kind an ARN can name. Each row is a (case, resourceType, scope) the caller's
+/// own account or one of its resources — so no row's outcome can turn on the caller's role.
+fn non_organization_scopes() -> Vec<(&'static str, &'static str, Option<Value>)> {
+    vec![
         ("no scope at all", "Ec2Instance", None),
         (
             "the account level",
@@ -1654,7 +1657,10 @@ async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organiza
         (
             "an instance at the resource level",
             "Ec2Instance",
-            Some(json!({"name": SCOPE_RESOURCE_ARN, "value": instance})),
+            Some(json!({
+                "name": SCOPE_RESOURCE_ARN,
+                "value": instance_arn("i-0ab0c0d0e0f000033"),
+            })),
         ),
         (
             "an Auto Scaling group at the resource level",
@@ -1664,7 +1670,15 @@ async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organiza
                 "value": auto_scaling_group_arn("batch-tier"),
             })),
         ),
-    ];
+    ]
+}
+
+/// The other scope levels name the caller's OWN account or one of its resources, so a caller
+/// that manages no organization still creates a preference at every one of them: the refusal is
+/// no wider than the organization level.
+#[tokio::test]
+async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organization() {
+    let scopes = non_organization_scopes();
 
     for (case, resource_type, scope) in &scopes {
         let router = emulator();
@@ -1689,12 +1703,12 @@ async fn the_other_scope_levels_are_created_by_a_caller_that_manages_no_organiza
     }
 }
 
-/// Reading and deleting at the organization level stay SERVED to a caller that manages no
-/// organization: the rule is about creating that record, and such a caller holds none — so the
-/// read reports nothing at that scope and the delete removes nothing, while the records it does
-/// hold at its own scopes are untouched.
+/// Reading at the organization level stays SERVED to a caller that manages no organization: a
+/// read REPORTS the records the caller holds rather than operating on the organization's, and
+/// such a caller holds none at that scope — while the records it does hold at its own scopes
+/// are reported as written.
 #[tokio::test]
-async fn an_organization_level_read_and_delete_report_the_records_the_caller_holds() {
+async fn an_organization_level_read_reports_the_records_the_caller_holds() {
     let router = emulator();
     opt_in(&router).await;
 
@@ -1717,28 +1731,312 @@ async fn an_organization_level_read_and_delete_report_the_records_the_caller_hol
          record at that scope, got {read}"
     );
 
-    let (status, body) = call(
-        &router,
-        "DeleteRecommendationPreferences",
-        json!({
-            "resourceType": "Ec2Instance",
-            "scope": organization_scope(),
-            "recommendationPreferenceNames": ["LookBackPeriodPreference"],
-        }),
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case \"the organization-level delete\": expected 200, got {status}: {body}"
-    );
-
     let read = get_preferences(&router, "Ec2Instance", Some(&account_scope)).await;
     assert_eq!(
         read["recommendationPreferencesDetails"][0]["lookBackPeriod"],
         json!("DAYS_93"),
-        "case \"the account-level record\": a delete at another scope must leave it alone, got \
-         {read}"
+        "case \"the account-level record\": a read at another scope must report it as written, \
+         got {read}"
     );
+}
+
+/// One row of the organization-level DELETION tables: the record a write stores, and the
+/// `recommendationPreferenceNames` a deletion of it names.
+struct DeletionRow {
+    /// What this row is, for the assertion messages.
+    case: &'static str,
+    /// The `ResourceType` the record is written for.
+    resource_type: &'static str,
+    /// The preference members the write sets, each settable for that resource type — so the
+    /// caller's role is the only thing that can refuse the deletion.
+    preferences: Value,
+    /// The `RecommendationPreferenceName` values the deletion names.
+    names: Value,
+    /// The member still reported once a SERVED deletion has taken the named preferences off the
+    /// record, or `None` when the names cover every preference on it and the record is dropped.
+    survivor: Option<&'static str>,
+}
+
+/// One row per `RecommendationPreferenceName` the model's enum admits
+/// (`smithy_query(query="shape",shape="RecommendationPreferenceName")`:
+/// EnhancedInfrastructureMetrics | InferredWorkloadTypes | ExternalMetricsPreference |
+/// LookBackPeriodPreference | PreferredResources | UtilizationPreferences), spread over the
+/// resource types each preference is settable for — named alone, two at once, named in the
+/// reverse of the order they were written, and as a strict subset of what the record holds.
+/// `savingsEstimationMode` is absent: the enum names no preference for it, so no deletion can
+/// name it.
+fn organization_deletion_rows() -> Vec<DeletionRow> {
+    vec![
+        DeletionRow {
+            case: "the look-back period for EC2 instances",
+            resource_type: "Ec2Instance",
+            preferences: json!({"lookBackPeriod": "DAYS_93"}),
+            names: json!(["LookBackPeriodPreference"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "the look-back period for EBS volumes",
+            resource_type: "EbsVolume",
+            preferences: json!({"lookBackPeriod": "DAYS_32"}),
+            names: json!(["LookBackPeriodPreference"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "the inferred workload types switch for Lambda functions",
+            resource_type: "LambdaFunction",
+            preferences: json!({"inferredWorkloadTypes": "Inactive"}),
+            names: json!(["InferredWorkloadTypes"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "a status switch and an object, named in the reverse order of the write",
+            resource_type: "Ec2Instance",
+            preferences: json!({
+                "enhancedInfrastructureMetrics": "Active",
+                "externalMetricsPreference": {"source": "Datadog"},
+            }),
+            names: json!(["ExternalMetricsPreference", "EnhancedInfrastructureMetrics"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "a preferred-resource list for ECS services",
+            resource_type: "EcsService",
+            preferences: json!({
+                "preferredResources": [{"name": "Ec2InstanceTypes", "includeList": ["m5"]}],
+            }),
+            names: json!(["PreferredResources"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "a utilization-preference list and a look-back period together",
+            resource_type: "Ec2Instance",
+            preferences: json!({
+                "utilizationPreferences": [{
+                    "metricName": "CpuUtilization",
+                    "metricParameters": {"threshold": "P95", "headroom": "PERCENT_20"},
+                }],
+                "lookBackPeriod": "DAYS_14",
+            }),
+            names: json!(["UtilizationPreferences", "LookBackPeriodPreference"]),
+            survivor: None,
+        },
+        DeletionRow {
+            case: "one of the two preferences the record holds",
+            resource_type: "Ec2Instance",
+            preferences: json!({
+                "lookBackPeriod": "DAYS_93",
+                "enhancedInfrastructureMetrics": "Active",
+            }),
+            names: json!(["LookBackPeriodPreference"]),
+            survivor: Some("enhancedInfrastructureMetrics"),
+        },
+    ]
+}
+
+/// The `PutRecommendationPreferences` request a deletion row's record is written with, at
+/// `scope`.
+fn deletion_row_write(row: &DeletionRow, scope: Option<&Value>) -> Value {
+    let mut request = json!({"resourceType": row.resource_type});
+    for (member, value) in row
+        .preferences
+        .as_object()
+        .expect("the row's preferences are an object")
+    {
+        request[member] = value.clone();
+    }
+    if let Some(scope) = scope {
+        request["scope"] = scope.clone();
+    }
+    request
+}
+
+/// The `DeleteRecommendationPreferences` request a row sends at `scope`.
+fn deletion_row_request(row: &DeletionRow, scope: Option<&Value>) -> Value {
+    let mut request = json!({
+        "resourceType": row.resource_type,
+        "recommendationPreferenceNames": row.names.clone(),
+    });
+    if let Some(scope) = scope {
+        request["scope"] = scope.clone();
+    }
+    request
+}
+
+/// Assert that `detail` still reports every preference the row's write set on the record.
+fn assert_row_preferences_survive(case: &str, row: &DeletionRow, detail: &Value, read: &Value) {
+    for (member, written) in row
+        .preferences
+        .as_object()
+        .expect("the row's preferences are an object")
+    {
+        if member == "preferredResources" {
+            // Reported as `EffectivePreferredResource`: the stored lists plus the
+            // `effectiveIncludeList` expansion, so the stored list is what round-trips.
+            assert_eq!(
+                detail[member][0]["includeList"], written[0]["includeList"],
+                "case {case:?}: expected the stored includeList {written}, got {read}"
+            );
+            continue;
+        }
+        assert_eq!(
+            detail[member], *written,
+            "case {case:?}: expected {member} = {written} to survive, got {read}"
+        );
+    }
+}
+
+/// A caller that manages no organization cannot DELETE at the organization level either — "You
+/// can delete recommendation preferences that are created at the organization level (for
+/// management accounts of an organization only), account level, and resource level"
+/// (`DeleteRecommendationPreferencesRequest$scope`): every row is refused with the service's one
+/// sentence for the condition, and the record the caller does hold at its own account default is
+/// left holding every preference it was written with.
+#[tokio::test]
+async fn an_organization_level_delete_is_refused_to_a_caller_that_manages_no_organization() {
+    let scope = organization_scope();
+    for row in organization_deletion_rows() {
+        // A fresh emulator per row: what the read reports is this row's own write.
+        let router = emulator();
+        opt_in(&router).await;
+
+        // The same preferences at the caller's own account default — a record it may both
+        // create and delete, so a refused organization-level deletion cannot be mistaken for
+        // an empty store.
+        put_preference(&router, &deletion_row_write(&row, None)).await;
+
+        let asked = deletion_row_request(&row, Some(&scope));
+        let (status, body) = call(&router, "DeleteRecommendationPreferences", asked.clone()).await;
+        assert_eq!(
+            status, 400,
+            "case {:?}: expected {asked} to be refused with 400, got {status}: {body}",
+            row.case
+        );
+        assert!(
+            error_code(&body).contains("InvalidParameterValueException"),
+            "case {:?}: expected InvalidParameterValueException, got {body}",
+            row.case
+        );
+        assert_eq!(
+            body["message"].as_str(),
+            Some(NOT_A_MANAGEMENT_ACCOUNT_MESSAGE),
+            "case {:?}: expected the service's sentence for a caller that manages no \
+             organization, got {body}",
+            row.case
+        );
+
+        // A refused delete clears nothing: the record the caller holds still reports every
+        // preference the write set on it.
+        let read = get_preferences(&router, row.resource_type, None).await;
+        let detail = only_reported_record(row.case, &read);
+        assert_row_preferences_survive(row.case, &row, detail, &read);
+    }
+}
+
+/// The same deletions are SERVED to a management account, whatever organization it manages: the
+/// record it created at the organization level loses exactly the preferences the request names,
+/// so what the refusal above turns on is the caller's role, not the organization level itself.
+#[tokio::test]
+async fn an_organization_level_delete_is_served_to_a_management_account() {
+    let scope = organization_scope();
+    let organizations = organizations();
+    for (index, row) in organization_deletion_rows().into_iter().enumerate() {
+        // Each row under a different organization, so no row's admission depends on one shape
+        // of organization; a fresh emulator per row keeps the reads to this row's write.
+        let (organization_case, members) = &organizations[index % organizations.len()];
+        let case = format!("{} for {organization_case}", row.case);
+        let (router, engine) = emulator_with_engine();
+        record_organization(&engine, members);
+        opt_in(&router).await;
+
+        put_preference(&router, &deletion_row_write(&row, Some(&scope))).await;
+        let read = get_preferences(&router, row.resource_type, Some(&scope)).await;
+        assert_eq!(
+            reported_records(&read),
+            1,
+            "case {case:?}: expected the record just created, got {read}"
+        );
+
+        let asked = deletion_row_request(&row, Some(&scope));
+        let (status, body) = call(&router, "DeleteRecommendationPreferences", asked.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {asked} to be served with 200, got {status}: {body}"
+        );
+        assert_eq!(
+            body,
+            json!({}),
+            "case {case:?}: DeleteRecommendationPreferences has an empty output, got {body}"
+        );
+
+        let read = get_preferences(&router, row.resource_type, Some(&scope)).await;
+        let Some(survivor) = row.survivor else {
+            assert_eq!(
+                reported_records(&read),
+                0,
+                "case {case:?}: the deletion named every preference on the record, so the \
+                 record must be gone, got {read}"
+            );
+            continue;
+        };
+        let detail = only_reported_record(&case, &read);
+        assert_eq!(
+            detail[survivor],
+            row.preferences[survivor],
+            "case {case:?}: {survivor} was not named, so it must survive the deletion, got {read}"
+        );
+        // And the preference the deletion DID name is off the record.
+        for member in row
+            .preferences
+            .as_object()
+            .expect("the row's preferences are an object")
+            .keys()
+            .filter(|member| member.as_str() != survivor)
+        {
+            assert!(
+                detail[member].is_null(),
+                "case {case:?}: expected the named {member} to be gone, got {read}"
+            );
+        }
+    }
+}
+
+/// The other scope levels name the caller's OWN account or one of its resources, so a caller
+/// that manages no organization still DELETES at every one of them, and the record it addressed
+/// is gone: the refusal is no wider for the delete than it is for the create.
+#[tokio::test]
+async fn the_other_scope_levels_are_deleted_by_a_caller_that_manages_no_organization() {
+    for (case, resource_type, scope) in &non_organization_scopes() {
+        let router = emulator();
+        opt_in(&router).await;
+
+        let mut written = json!({"resourceType": resource_type, "lookBackPeriod": "DAYS_32"});
+        if let Some(scope) = scope {
+            written["scope"] = scope.clone();
+        }
+        put_preference(&router, &written).await;
+
+        let mut asked = json!({
+            "resourceType": resource_type,
+            "recommendationPreferenceNames": ["LookBackPeriodPreference"],
+        });
+        if let Some(scope) = scope {
+            asked["scope"] = scope.clone();
+        }
+        let (status, body) =
+            call(&router, "DeleteRecommendationPreferences", asked.clone()).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: expected {asked} to be served with 200, got {status}: {body}"
+        );
+
+        let read = get_preferences(&router, resource_type, scope.as_ref()).await;
+        assert_eq!(
+            reported_records(&read),
+            0,
+            "case {case:?}: the record held only the deleted preference, so it must be gone, \
+             got {read}"
+        );
+    }
 }
 
 /// The preference every row of the scope-level tables below writes so a record is stored:
