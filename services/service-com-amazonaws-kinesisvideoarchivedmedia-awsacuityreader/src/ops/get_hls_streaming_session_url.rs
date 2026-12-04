@@ -25,6 +25,14 @@
 //!   `EndTimestamp` is required for ON_DEMAND and optional for LIVE_REPLAY, and
 //!   an `EndTimestamp` must be later than the `StartTimestamp` and within 24
 //!   hours of it.
+//! * A session is minted over media the stream RETAINS, so a stated
+//!   `EndTimestamp` must fall inside the stream's retention period — the span of
+//!   its `DataRetentionInHours` that ends at the newest media the archive holds,
+//!   and nothing of the past at all for a stream retaining no media — and an end
+//!   before that period is `InvalidArgumentException` (400) naming that end in
+//!   epoch milliseconds, decided before the playlist is selected. An end AFTER
+//!   the period names media nothing has ingested yet, which is the no-fragments
+//!   `ResourceNotFoundException` (404) below.
 //! * The session is RECORDED in state with the selection it plays — its window,
 //!   its timestamp origin and its fragment cap — and the playlist it starts
 //!   from, so two calls mint two distinct sessions, and the URL reported for it
@@ -229,9 +237,10 @@ use super::types::*;
 // on the media a session plays, classified by the one reader of this plane.
 use crate::service::media_requirements::{session_media_refusal, MediaRefusal, SessionContainer};
 use crate::state::{
-    date_time_millis, service_state, session_parameters, session_url, PlaylistCap,
-    SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, StreamLookupError,
-    StreamingSession, TimestampOrigin, NO_DATA_RETENTION_MESSAGE, NO_FRAGMENTS_MESSAGE,
+    date_time_millis, epoch_millis, service_state, session_parameters, session_url, PlaylistCap,
+    SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, SessionWindow,
+    StreamLookupError, StreamingSession, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
+    NO_FRAGMENTS_MESSAGE,
 };
 use std::time::SystemTime;
 
@@ -381,8 +390,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     end_millis: range.end_timestamp.as_ref().map(date_time_millis),
                 }
             }),
-            origin,
-            now: SystemTime::now(),
         })
         .map_err(invalid)?;
 
@@ -457,6 +464,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     },
                 )
                 .into());
+            }
+
+            // How far BACK a session's range may reach is the stream's own
+            // retention period: a range whose end falls before the period starts
+            // asks only about media this stream does not retain, which is a
+            // parameter it may not be asked about rather than an empty window of
+            // the archive — so it is refused BEFORE the playlist below decides
+            // there is nothing to serve.
+            if let SessionWindow::Range { end_millis, .. } = window {
+                if let Some(message) = stream.out_of_retention_refusal(
+                    origin,
+                    end_millis,
+                    epoch_millis(SystemTime::now()),
+                ) {
+                    return Err(invalid(message));
+                }
             }
 
             // The playlist the session starts from, by the one selection rule

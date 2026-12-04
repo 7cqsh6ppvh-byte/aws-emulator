@@ -546,6 +546,58 @@ impl ResolvedStream<'_> {
         range_holds_media(self.fragments, origin, start_millis, end_millis)
     }
 
+    /// The newest instant this stream retains media at, read on the clock
+    /// `origin` selects, or `None` for a stream that retains no media at all.
+    ///
+    /// The stream HEAD on that clock: the end of the stretch of time the
+    /// archive answers for.
+    #[must_use]
+    pub fn head_millis(&self, origin: TimestampOrigin) -> Option<i64> {
+        self.fragments
+            .iter()
+            .map(|fragment| epoch_millis(origin.of(fragment)))
+            .max()
+    }
+
+    /// Where this stream's retention period STARTS, in epoch milliseconds on the
+    /// clock `origin` selects, as of `now_millis`.
+    ///
+    /// A stream retains the last `DataRetentionInHours` of the media it took, so
+    /// the period is that span ending at the stream head — the newest instant the
+    /// archive reaches ([`Self::head_millis`]). A stream that retains no media
+    /// reaches no instant of the past at all, so its period is the empty span at
+    /// the present instant: there is no earlier moment it can be asked about.
+    #[must_use]
+    pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now_millis: i64) -> i64 {
+        match self.head_millis(origin) {
+            Some(head_millis) => head_millis.saturating_sub(
+                self.data_retention_in_hours
+                    .saturating_mul(MILLIS_PER_HOUR),
+            ),
+            None => now_millis,
+        }
+    }
+
+    /// The sentence that refuses a timestamp range whose end this stream's
+    /// retention period no longer covers, or `None` when the period covers it.
+    ///
+    /// A range is asked about media the stream RETAINS: its end — the newest
+    /// instant it asks about, and therefore the whole range when it is outside —
+    /// may not fall before the start of the retention period
+    /// ([`Self::retention_period_start_millis`]). An end AFTER the period is not
+    /// refused here: it names media nothing has ingested yet, which is the
+    /// absence a read of this plane reports as `ResourceNotFoundException`.
+    #[must_use]
+    pub fn out_of_retention_refusal(
+        &self,
+        origin: TimestampOrigin,
+        end_millis: i64,
+        now_millis: i64,
+    ) -> Option<String> {
+        (end_millis < self.retention_period_start_millis(origin, now_millis))
+            .then(|| out_of_retention_end_message(end_millis))
+    }
+
     /// The manifest/playlist a streaming session over this stream serves from
     /// the archive AS IT STANDS: the fragment numbers `window` selects, at most
     /// `max_fragments` of them as `cap` spends that maximum, and where the
@@ -1029,6 +1081,31 @@ pub const ON_DEMAND_PLAYBACK_MODE: &str = "ON_DEMAND";
 /// detected", and the one whose range may be left open at its end.
 pub const LIVE_REPLAY_PLAYBACK_MODE: &str = "LIVE_REPLAY";
 
+/// The refusal a streaming-session request whose playback mode REQUIRES a
+/// fragment selector carries when it has none to select a range with.
+///
+/// The modes that carry a range are the ones the selector is required for, and
+/// the sentence names the selector and the mode and nothing else of the request:
+/// the condition is that pair alone. The selector is named by the member the
+/// model shares between the two protocols (`FragmentSelector`), not by the
+/// per-protocol spelling each input carries it under, so an HLS and an MPEG-DASH
+/// session are refused in the same words.
+#[must_use]
+pub fn missing_fragment_selector_message(playback_mode: &str) -> String {
+    format!("The FragmentSelector is required for {playback_mode} PlaybackMode.")
+}
+
+/// The refusal a streaming-session request whose playback mode carries NO
+/// timestamp range carries when its selector states one.
+///
+/// The counterpart of [`missing_fragment_selector_message`], in the same words:
+/// the condition is the member and the mode alone, and the member is the one the
+/// two protocols' range shapes share (`TimestampRange`).
+#[must_use]
+pub fn timestamp_range_not_allowed_message(playback_mode: &str) -> String {
+    format!("The TimestampRange must not be set for {playback_mode} PlaybackMode.")
+}
+
 /// The bounds one streaming-session request's fragment selector asks for, in
 /// epoch milliseconds, with each bound present only when the request carried it.
 ///
@@ -1064,13 +1141,6 @@ pub struct SessionRequest<'a> {
     pub max_fragment_results: Option<i64>,
     /// The selector's `TimestampRange`, when the selector carried one.
     pub range: Option<SelectedTimestampRange>,
-    /// Which of a fragment's two timestamps the selector reads
-    /// (`FragmentSelectorType`), defaulted by the caller: the end of a range
-    /// read by server timestamp is the one the clock bounds.
-    pub origin: TimestampOrigin,
-    /// The instant the request is decided as of, which the server-timestamp end
-    /// is compared against.
-    pub now: SystemTime,
 }
 
 /// What a streaming-session request resolves to: its parameters with the
@@ -1096,12 +1166,13 @@ pub struct SessionParameters {
 /// The one rule both streaming-session operations use, so they cannot drift on
 /// what an unstated parameter means or on which selector a mode admits: the
 /// `PlaybackMode` default, the `Expires` and maximum-fragment defaults, the
-/// `LIVE` session that must carry no `TimestampRange`, the range a non-`LIVE`
+/// `LIVE` session that must carry no `TimestampRange`, the selector a non-`LIVE`
 /// session must carry, the `StartTimestamp` every such range must carry, the
 /// `EndTimestamp` `ON_DEMAND` must carry, the end that must be later than the
-/// start and within [`MAX_RANGE_SPAN_MILLIS`] of it, the end a selector reading
-/// server timestamps may not place ahead of the clock, and the window built from
-/// those bounds. The two operations differ only
+/// start and within [`MAX_RANGE_SPAN_MILLIS`] of it, and the window built from
+/// those bounds. How far back that window may reach is the addressed stream's
+/// retention period, decided where the stream is known
+/// ([`ResolvedStream::out_of_retention_refusal`]). The two operations differ only
 /// in [`SessionRequest::selector_member`], which every refusal that names the
 /// selector is worded with, and in the per-protocol members each input
 /// additionally carries, which stay in their own handlers.
@@ -1140,16 +1211,12 @@ pub fn session_parameters(request: SessionRequest<'_>) -> Result<SessionParamete
     let live = playback_mode == LIVE_PLAYBACK_MODE;
     let window = if live {
         if request.range.is_some() {
-            return Err(format!(
-                "{member}.TimestampRange must not be set when PlaybackMode is LIVE"
-            ));
+            return Err(timestamp_range_not_allowed_message(&playback_mode));
         }
         SessionWindow::Live
     } else {
         let Some(range) = request.range else {
-            return Err(format!(
-                "{member} with a TimestampRange is required when PlaybackMode is {playback_mode}"
-            ));
+            return Err(missing_fragment_selector_message(&playback_mode));
         };
         let Some(start_millis) = range.start_millis else {
             return Err(format!(
@@ -1168,15 +1235,10 @@ pub fn session_parameters(request: SessionRequest<'_>) -> Result<SessionParamete
         // wording that range does not carry. The divergence is the model's, not
         // an inconsistency here.
         if let Some(end_millis) = range.end_millis {
-            // Every clause that paragraph states is decided by
+            // Both clauses that paragraph states are decided by
             // [`range_end_refusal`], so no session is minted over a window the
             // clip plane would refuse.
-            if let Some(refusal) = range_end_refusal(
-                request.origin,
-                start_millis,
-                end_millis,
-                epoch_millis(request.now),
-            ) {
+            if let Some(refusal) = range_end_refusal(start_millis, end_millis) {
                 return Err(refusal.to_string());
             }
         }
@@ -1471,65 +1533,55 @@ pub fn range_within_max_span(start_millis: i64, end_millis: i64) -> bool {
     end_millis.saturating_sub(start_millis) <= MAX_RANGE_SPAN_MILLIS
 }
 
-/// The refusal a range read by SERVER timestamp carries when its end lies ahead
-/// of the clock, worded with the clause it breaks: such an `EndTimestamp` "must
-/// be in the past".
-pub const SERVER_RANGE_END_IN_PAST_MESSAGE: &str =
-    "EndTimestamp must be in the past when FragmentSelectorType is SERVER_TIMESTAMP.";
+/// How many milliseconds one hour of `DataRetentionInHours` is, which is the
+/// unit a stream's retention is held in.
+pub const MILLIS_PER_HOUR: i64 = 60 * 60 * 1_000;
 
-/// Whether the end of a range, in epoch milliseconds, is one a selector reading
-/// `origin` may ask for as of `now_millis`.
+/// The refusal a timestamp range whose end falls before the start of the
+/// stream's retention period carries.
 ///
-/// Every range of this service whose end carries the 24-hour sentence carries
-/// one more clause with it — "If FragmentSelectorType for the request is
-/// SERVER_TIMESTAMP, this value must be in the past" — so an end AHEAD of the
-/// clock is requestable only by producer timestamp, which the producer stamps
-/// and the service therefore cannot bound. An end AT the clock is not ahead of
-/// it, so only a later one is refused.
+/// Fixed text around the ONE value the condition is about: the end the request
+/// asked for, in epoch milliseconds, which is the bound the period does not
+/// cover.
 #[must_use]
-pub fn range_end_requestable(origin: TimestampOrigin, end_millis: i64, now_millis: i64) -> bool {
-    match origin {
-        TimestampOrigin::Producer => true,
-        TimestampOrigin::Server => end_millis <= now_millis,
-    }
+pub fn out_of_retention_end_message(end_millis: i64) -> String {
+    format!("End timestamp {end_millis} is outside of the stream retention period.")
 }
 
 /// The sentence that refuses the inclusive range `[start_millis, end_millis]`,
-/// read on `origin` as of `now_millis`, or `None` when every clause the end of
-/// such a range carries admits it.
+/// or `None` when both clauses the end of such a range carries admit it.
 ///
 /// The ONE place the clauses stated together on `ClipTimestampRange$EndTimestamp`,
 /// `HLSTimestampRange$EndTimestamp` and `DASHTimestampRange$EndTimestamp` are
-/// decided — the end "must be later than the StartTimestamp value", "must be
-/// within 24 hours of the specified StartTimestamp", and, "if
-/// FragmentSelectorType for the request is SERVER_TIMESTAMP", "must be in the
-/// past" — so the clip plane and the two streaming-session planes cannot drift
-/// on which of them they enforce or on how each is worded. The clauses are
-/// decided in the order the documentation states them, so a range that breaks
-/// more than one carries the sentence of the first clause it breaks.
+/// decided — the end "must be later than the StartTimestamp value" and "must be
+/// within 24 hours of the specified StartTimestamp" — so the clip plane and the
+/// two streaming-session planes cannot drift on which of them they enforce or on
+/// how each is worded. The clauses are decided in the order the documentation
+/// states them, so a range that breaks more than one carries the sentence of the
+/// first clause it breaks.
+///
+/// The neighbouring sentence — "If FragmentSelectorType for the request is
+/// SERVER_TIMESTAMP, this value must be in the past" — is NOT one of them: a
+/// range whose end lies ahead of the clock names media nothing has ingested yet,
+/// which these operations answer with the absence of fragments rather than with
+/// an argument error.
 ///
 /// WHERE an admitted range lies relative to the archive is not decided here: a
 /// range these clauses admit that holds no fragment is the absence each
-/// operation reports as `ResourceNotFoundException`, whether it lies before the
-/// archive, after the stream head or in a gap. The ranges that do NOT carry this
-/// paragraph keep their own documented bounds instead — `ListFragments`'s
+/// operation reports as `ResourceNotFoundException`, whether it lies after the
+/// stream head or in a gap. How far BACK a range may reach is the stream's own
+/// retention period ([`ResolvedStream::out_of_retention_refusal`]), which needs
+/// the stream these two bounds alone do not name. The ranges that do NOT carry
+/// this paragraph keep their own documented bounds instead — `ListFragments`'s
 /// `TimestampRange`, whose end is documented as nothing more than the end of the
 /// range, and `GetImages`, whose window its own handler bounds.
 #[must_use]
-pub fn range_end_refusal(
-    origin: TimestampOrigin,
-    start_millis: i64,
-    end_millis: i64,
-    now_millis: i64,
-) -> Option<&'static str> {
+pub fn range_end_refusal(start_millis: i64, end_millis: i64) -> Option<&'static str> {
     if end_millis <= start_millis {
         return Some(TIMESTAMP_RANGE_ORDER_MESSAGE);
     }
     if !range_within_max_span(start_millis, end_millis) {
         return Some(TIMESTAMP_RANGE_SPAN_MESSAGE);
-    }
-    if !range_end_requestable(origin, end_millis, now_millis) {
-        return Some(SERVER_RANGE_END_IN_PAST_MESSAGE);
     }
     None
 }

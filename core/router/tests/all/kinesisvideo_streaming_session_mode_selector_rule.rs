@@ -504,7 +504,7 @@ async fn both_streaming_session_operations_answer_by_one_mode_and_selector_rule(
             max_fragments: None,
             expires: None,
             expected: Expected::Refused {
-                message: "{member}.TimestampRange must not be set when PlaybackMode is LIVE",
+                message: "The TimestampRange must not be set for LIVE PlaybackMode.",
             },
         },
         Row {
@@ -515,8 +515,7 @@ async fn both_streaming_session_operations_answer_by_one_mode_and_selector_rule(
             max_fragments: None,
             expires: None,
             expected: Expected::Refused {
-                message: "{member} with a TimestampRange is required when PlaybackMode is \
-                          ON_DEMAND",
+                message: "The FragmentSelector is required for ON_DEMAND PlaybackMode.",
             },
         },
         Row {
@@ -527,8 +526,7 @@ async fn both_streaming_session_operations_answer_by_one_mode_and_selector_rule(
             max_fragments: None,
             expires: None,
             expected: Expected::Refused {
-                message: "{member} with a TimestampRange is required when PlaybackMode is \
-                          LIVE_REPLAY",
+                message: "The FragmentSelector is required for LIVE_REPLAY PlaybackMode.",
             },
         },
         Row {
@@ -539,8 +537,7 @@ async fn both_streaming_session_operations_answer_by_one_mode_and_selector_rule(
             max_fragments: None,
             expires: None,
             expected: Expected::Refused {
-                message: "{member} with a TimestampRange is required when PlaybackMode is \
-                          ON_DEMAND",
+                message: "The FragmentSelector is required for ON_DEMAND PlaybackMode.",
             },
         },
         Row {

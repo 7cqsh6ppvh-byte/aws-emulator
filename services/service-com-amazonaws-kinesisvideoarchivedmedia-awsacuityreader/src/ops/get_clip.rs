@@ -160,7 +160,6 @@ use crate::state::{
     service_state, ArchivedStream, StoredFragment, StreamLookupError, TimestampOrigin,
     NO_DATA_RETENTION_MESSAGE,
 };
-use std::time::SystemTime;
 
 /// The content type `GetClip` reports.
 ///
@@ -364,9 +363,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // the selector reads server timestamps — is decided by the one check
             // every range of this service carrying them is decided by, so a
             // window the streaming-session planes refuse is not clipped either.
-            if let Some(refusal) =
-                range_end_refusal(origin, start_millis, end_millis, epoch_millis(SystemTime::now()))
-            {
+            if let Some(refusal) = range_end_refusal(start_millis, end_millis) {
                 return Err(invalid(refusal.to_string()));
             }
 

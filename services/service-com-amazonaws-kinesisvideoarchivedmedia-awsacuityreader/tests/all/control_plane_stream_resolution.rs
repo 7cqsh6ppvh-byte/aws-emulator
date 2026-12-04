@@ -296,6 +296,23 @@ fn retention_gated_operations() -> Vec<(&'static str, serde_json::Value)> {
     ]
 }
 
+/// What a retention-gated read answers for a stream that RETAINS data but whose
+/// archive holds nothing in the window [`window`] asks for, per operation.
+///
+/// Both are refusals for what the stream cannot serve rather than for the stream
+/// being absent, and they differ because the two planes bound a range
+/// differently: a streaming session may only be minted over a range the stream's
+/// retention period covers, and a stream retaining no media covers no instant of
+/// the past at all, so the session request is an argument refusal; the clip's
+/// range carries only the clauses on its own two bounds, so an empty window is
+/// the absence of fragments.
+fn empty_archive_refusal(path: &str) -> (u16, &'static str) {
+    match path {
+        "/getHLSStreamingSessionURL" => (400, "InvalidArgumentException"),
+        _ => (404, "ResourceNotFoundException"),
+    }
+}
+
 /// Every archived-media read, with a body that succeeds for a retaining stream
 /// holding the seeded archive once the stream-naming member is added.
 fn every_read() -> Vec<(&'static str, serde_json::Value)> {
@@ -363,22 +380,18 @@ async fn the_retention_gate_reads_the_registered_streams_retention() {
                         message(&body)
                     );
                 } else {
-                    // Past the gate: a retaining stream with an empty archive
-                    // is refused for having no fragments to serve, not for
-                    // being absent.
+                    // Past the gate: a retaining stream with an empty archive is
+                    // refused for what it cannot serve, not for being absent.
+                    let (expected_status, expected_code) = empty_archive_refusal(path);
                     assert_eq!(
-                        status, 404,
-                        "case {case}: expected HTTP 404, got {status} with {body:?}"
+                        status, expected_status,
+                        "case {case}: expected HTTP {expected_status}, got {status} with {body:?}"
                     );
                     assert_eq!(
-                        code, "ResourceNotFoundException",
-                        "case {case}: expected ResourceNotFoundException, got {code:?}"
+                        code, expected_code,
+                        "case {case}: expected {expected_code}, got {code:?}"
                     );
                     let reported = message(&body);
-                    assert!(
-                        reported.starts_with("No fragments found in the stream"),
-                        "case {case}: expected a no-fragments refusal, got {reported:?}"
-                    );
                     assert_ne!(
                         reported, STREAM_NOT_FOUND_MESSAGE,
                         "case {case}: a registered stream must not be reported absent"
@@ -469,7 +482,7 @@ async fn a_moved_retention_is_observed_by_the_next_read() {
             let (expected_status, expected_code) = if gated {
                 (400, "NoDataRetentionException")
             } else {
-                (404, "ResourceNotFoundException")
+                empty_archive_refusal(path)
             };
             assert_eq!(
                 status, expected_status,

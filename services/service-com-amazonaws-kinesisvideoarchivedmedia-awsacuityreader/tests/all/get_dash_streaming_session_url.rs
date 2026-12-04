@@ -1460,6 +1460,10 @@ enum SpanOutcome {
     /// The span is admitted and the addressed archive simply holds no fragment in
     /// it: `ResourceNotFoundException` (404), not a refusal on the arguments.
     NoFragments,
+    /// The span is admitted and the range reaches back past the start of the
+    /// stream's retention period: `InvalidArgumentException` (400) naming the end
+    /// the period does not cover, and nothing minted.
+    OutsideRetention,
     /// HTTP 400 `InvalidArgumentException` with exactly this sentence, and nothing
     /// minted.
     Refused(&'static str),
@@ -1485,6 +1489,10 @@ struct SpanRow {
 /// wider range is `InvalidArgumentException` (400) with one fixed sentence, with
 /// no session minted; an `EndTimestamp` the request leaves unstated states no span
 /// to bound.
+///
+/// The bound is on the span ALONE: a range the span clause admits that reaches
+/// back past the start of the stream's retention period is then refused for that
+/// instead, which is the other refusal a row may expect here.
 ///
 /// The rows differ along what the rule generalises over: the playback mode that
 /// carries a range, the timestamp field selected on, the width (the narrowest, each
@@ -1601,15 +1609,26 @@ async fn the_documented_end_timestamp_span_bounds_every_dash_session_range() {
             expect: SpanOutcome::Refused(RANGE_TOO_WIDE),
         },
         SpanRow {
+            // A range of exactly the published width that the retention period
+            // DOES cover, holding no fragment: the archive answers it.
+            case: "exactly the published bound, starting after the stream head",
+            playback_mode: "ON_DEMAND",
+            selector_type: "PRODUCER_TIMESTAMP",
+            start_secs: 2 * MAX_RANGE_SPAN_SECS,
+            end_secs: Some(3 * MAX_RANGE_SPAN_SECS),
+            expect: SpanOutcome::NoFragments,
+        },
+        SpanRow {
             // Where the range sits decides nothing about its span: a range of
-            // exactly the published width months before the archive is answered
-            // by the archive, which holds nothing in it.
+            // exactly the published width a hundred days before the archive is
+            // inside the bound this row is about, and is then refused for
+            // reaching back past the stream's retention period.
             case: "exactly the published bound, a hundred days before the archive",
             playback_mode: "ON_DEMAND",
             selector_type: "PRODUCER_TIMESTAMP",
             start_secs: -100 * MAX_RANGE_SPAN_SECS,
             end_secs: Some(-100 * MAX_RANGE_SPAN_SECS + MAX_RANGE_SPAN_SECS),
-            expect: SpanOutcome::NoFragments,
+            expect: SpanOutcome::OutsideRetention,
         },
         SpanRow {
             case: "one second past the published bound, a hundred days before the archive",
@@ -1730,6 +1749,29 @@ async fn the_documented_end_timestamp_span_bounds_every_dash_session_range() {
                     ("ResourceNotFoundException", NO_FRAGMENTS),
                     "case {case}: expected (\"ResourceNotFoundException\", {NO_FRAGMENTS:?}), \
                      got ({code:?}, {message:?})"
+                );
+            }
+            SpanOutcome::OutsideRetention => {
+                assert_eq!(
+                    response.status().as_u16(),
+                    400,
+                    "case {case}: expected HTTP 400, got {} with body {:?}",
+                    response.status(),
+                    String::from_utf8_lossy(response.body())
+                );
+                // The sentence names the END the retention period does not
+                // cover, in epoch milliseconds.
+                let expected = format!(
+                    "End timestamp {} is outside of the stream retention period.",
+                    (T0_SECS + row.end_secs.expect("a stated end")) * 1_000
+                );
+                let code = error_code(&response);
+                let message = error_message(&response);
+                assert_eq!(
+                    (code.as_str(), message.as_str()),
+                    ("InvalidArgumentException", expected.as_str()),
+                    "case {case}: expected (\"InvalidArgumentException\", {expected:?}), got \
+                     ({code:?}, {message:?})"
                 );
             }
             SpanOutcome::Refused(expected) => {

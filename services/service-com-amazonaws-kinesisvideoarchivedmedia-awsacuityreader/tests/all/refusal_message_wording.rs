@@ -16,14 +16,14 @@
 //! 3. a `StreamName` or `StreamARN` that resolves to no readable stream is
 //!    refused with one fixed sentence that names neither the stream nor the
 //!    member that addressed it;
-//! 4. a timestamp range whose end the model documents as having to be "in the
-//!    past" when the request selects fragments by SERVER timestamp is refused
-//!    with one fixed sentence, in every operation whose range carries that
-//!    clause, while the same end selected by producer timestamp is not;
-//! 5. the clauses that paragraph states on such an end are decided in the order
-//!    it states them, so a range breaking more than one carries the sentence of
-//!    the first clause it breaks — and a range they ADMIT is answered from the
-//!    archive alone, wherever it lies relative to it.
+//! 4. a timestamp range whose end lies ahead of the instant the request is
+//!    decided at is NOT refused — the documented "must be in the past" sentence
+//!    bounds no argument — so such a window is answered from the archive, which
+//!    holds nothing there;
+//! 5. the clauses that paragraph does state on such an end are decided in the
+//!    order it states them, so a range breaking more than one carries the
+//!    sentence of the first clause it breaks — and a range they ADMIT is
+//!    answered from the archive alone, wherever it lies relative to it.
 //!
 //! The harness is `archived_media_read_path`'s: the real `MultiServiceRouter`
 //! with this one service registered, so every request walks routing, restJson1
@@ -380,16 +380,11 @@ async fn the_not_found_sentence_carries_nothing_of_the_request() {
     }
 }
 
-/// The sentence a range read by SERVER timestamps whose end lies ahead of the
-/// clock is refused with.
-///
-/// Worded with the clause the three ranges that carry it state —
-/// `smithy_query(query="doc",shape="HLSTimestampRange",member="EndTimestamp")`,
-/// and the same sentence on `DASHTimestampRange$EndTimestamp` and
-/// `ClipTimestampRange$EndTimestamp`: "If FragmentSelectorType for the request
-/// is SERVER_TIMESTAMP, this value must be in the past."
-const SERVER_END_AHEAD_OF_THE_CLOCK: &str =
-    "EndTimestamp must be in the past when FragmentSelectorType is SERVER_TIMESTAMP.";
+/// How the refusal for a window the archive holds nothing in OPENS, in every
+/// operation that reports it: each names the read it was asked for in the rest
+/// of the sentence (a streaming session's, a clip's), so only the part they
+/// share is pinned here.
+const NO_FRAGMENTS_IN_THE_STREAM: &str = "No fragments found in the stream";
 
 /// How wide, in seconds, a range whose end carries that clause may be: the
 /// neighbouring clause in the same paragraph bounds it to 24 hours, so a row
@@ -441,9 +436,6 @@ const CLOCK_BOUNDED_RANGES: &[ClockBoundedRange] = &[
 /// What a row expects of the operation it is driven through.
 #[derive(Debug, Clone, Copy)]
 enum EndExpectation {
-    /// The clause refuses the range: HTTP 400 `InvalidArgumentException` with
-    /// [`SERVER_END_AHEAD_OF_THE_CLOCK`].
-    Refused,
     /// The clause admits the range, and the addressed archive holds no fragment
     /// in it: HTTP 404 `ResourceNotFoundException`.
     NoFragments,
@@ -481,20 +473,20 @@ fn now_secs() -> i64 {
     i64::try_from(since_epoch.as_secs()).expect("an epoch second this archive can hold")
 }
 
-/// RULE: a timestamp range whose `EndTimestamp` is documented as having to be
-/// "in the past" when `FragmentSelectorType` is `SERVER_TIMESTAMP` admits an end
-/// at or before the instant the request is decided at and refuses a later one —
-/// `InvalidArgumentException` (400) with one fixed sentence carrying nothing of
-/// the request — in every operation whose range carries that clause; a range
-/// read by producer timestamp, which the service does not stamp, is not bounded
-/// by the clock at all.
+/// RULE: an `EndTimestamp` ahead of the instant the request is decided at is not
+/// a bad argument in any operation whose range carries the documented "must be in
+/// the past" sentence: it names media nothing has ingested yet, so the answer is
+/// the absence of fragments (`ResourceNotFoundException`, 404) — the same answer
+/// such a window gets when the selector reads producer timestamps, which the
+/// service does not stamp at all — and a window the archive DOES hold media in is
+/// served whichever timestamp the selector reads.
 ///
 /// The rows differ along what the rule generalises over: which timestamp the
 /// selector reads, how far ahead of or behind the clock the end lies (a day, an
 /// hour, seconds, exactly at it, and well in the past), and the operation and
 /// playback mode the range is asked for in.
 #[tokio::test]
-async fn a_server_timestamp_range_ending_ahead_of_the_clock_is_refused_wherever_it_is_bounded() {
+async fn a_range_ending_ahead_of_the_clock_is_answered_from_the_archive_wherever_it_is_bounded() {
     let harness = seeded();
     let now = now_secs();
     // (case, FragmentSelectorType, StartTimestamp, EndTimestamp, expectation)
@@ -504,25 +496,23 @@ async fn a_server_timestamp_range_ending_ahead_of_the_clock_is_refused_wherever_
             "SERVER_TIMESTAMP",
             now,
             now + MAX_RANGE_SPAN_SECS,
-            EndExpectation::Refused,
+            EndExpectation::NoFragments,
         ),
         (
             "an hour ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now - 3600,
             now + 3600,
-            EndExpectation::Refused,
+            EndExpectation::NoFragments,
         ),
         (
             "ten seconds ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now - 3600,
             now + 10,
-            EndExpectation::Refused,
+            EndExpectation::NoFragments,
         ),
         (
-            // The clause bounds an end AHEAD of the clock, so an end at it is
-            // admitted and the archive decides the answer.
             "at the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now - 3600,
@@ -569,32 +559,6 @@ async fn a_server_timestamp_range_ending_ahead_of_the_clock_is_refused_wherever_
             let response = harness.post(operation.path, &body).await;
             let status = response.status().as_u16();
             match expect {
-                EndExpectation::Refused => {
-                    assert_eq!(
-                        status,
-                        400,
-                        "case {case}: expected HTTP 400, got {status} with body {:?}",
-                        String::from_utf8_lossy(response.body())
-                    );
-                    let (code, message) = reported(&response);
-                    assert_eq!(
-                        code, "InvalidArgumentException",
-                        "case {case}: expected InvalidArgumentException, got {code:?}"
-                    );
-                    assert_eq!(
-                        message, SERVER_END_AHEAD_OF_THE_CLOCK,
-                        "case {case}: expected {SERVER_END_AHEAD_OF_THE_CLOCK:?}, got {message:?}"
-                    );
-                    // The sentence is fixed: nothing the request carried can be
-                    // read back out of it.
-                    for carried in [STREAM.to_string(), start.to_string(), end.to_string()] {
-                        assert!(
-                            !message.contains(&carried),
-                            "case {case}: the refusal must carry nothing of the request, but \
-                             {message:?} contains {carried:?}"
-                        );
-                    }
-                }
                 EndExpectation::NoFragments => {
                     assert_eq!(
                         status,
@@ -607,10 +571,9 @@ async fn a_server_timestamp_range_ending_ahead_of_the_clock_is_refused_wherever_
                         code, "ResourceNotFoundException",
                         "case {case}: expected ResourceNotFoundException, got {code:?}"
                     );
-                    assert_ne!(
-                        message, SERVER_END_AHEAD_OF_THE_CLOCK,
-                        "case {case}: the clause admits this range, so its refusal must not be \
-                         reported, got {message:?}"
+                    assert!(
+                        message.starts_with(NO_FRAGMENTS_IN_THE_STREAM),
+                        "case {case}: expected a no-fragments refusal, got {message:?}"
                     );
                 }
                 EndExpectation::Served => {
@@ -668,16 +631,15 @@ fn addressed_by(body: &serde_json::Value, member: &str, value: &str) -> serde_js
 }
 
 /// RULE: the clauses the model states together on the end of a clip or
-/// streaming-session timestamp range — later than the `StartTimestamp`, within
-/// 24 hours of it, and, when `FragmentSelectorType` is `SERVER_TIMESTAMP`, in
-/// the past — are each decided for every operation whose range carries them, in
-/// the order the documentation states them, so a range that breaks more than one
-/// is refused with the sentence of the first clause it breaks
-/// (`InvalidArgumentException`, 400, carrying nothing of the request); and a
-/// range those clauses ADMIT is answered from the archive alone — a window the
-/// archive holds no fragment in is `ResourceNotFoundException` (404) wherever it
-/// lies, before the archive, after the stream head or ahead of the producer
-/// clock, never a bad-argument refusal.
+/// streaming-session timestamp range — later than the `StartTimestamp` and
+/// within 24 hours of it — are each decided for every operation whose range
+/// carries them, in the order the documentation states them, so a range that
+/// breaks more than one is refused with the sentence of the first clause it
+/// breaks (`InvalidArgumentException`, 400, carrying nothing of the request);
+/// and a range those clauses ADMIT is answered from the archive alone — a window
+/// the archive holds no fragment in is `ResourceNotFoundException` (404) wherever
+/// it lies, before the archive, after the stream head or ahead of the clock on
+/// either timestamp, never a bad-argument refusal.
 ///
 /// The rows differ along what the rule generalises over: which clause the range
 /// breaks and how many at once, which timestamp the selector reads, where each
@@ -693,24 +655,24 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
     // (case, FragmentSelectorType, StartTimestamp, EndTimestamp, answer)
     let rows: &[(&str, &str, i64, i64, RangeAnswer)] = &[
         (
-            // The window the clause bounds: a server-stamped end ahead of the
-            // clock, whatever its start.
+            // No clause bounds an end by the clock: a window wholly ahead of it
+            // names media nothing has ingested yet, so the archive answers.
             "a window wholly ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now + HOUR_SECS,
             now + 2 * HOUR_SECS,
-            RangeAnswer::Refused(SERVER_END_AHEAD_OF_THE_CLOCK),
+            RangeAnswer::NoFragments,
         ),
         (
             "a window reaching from behind the clock to ahead of it, on server timestamps",
             "SERVER_TIMESTAMP",
             now - HOUR_SECS,
             now + HOUR_SECS,
-            RangeAnswer::Refused(SERVER_END_AHEAD_OF_THE_CLOCK),
+            RangeAnswer::NoFragments,
         ),
         (
-            // Breaks the ORDER clause and the clock clause at once: the
-            // documentation states the order first, so that is the sentence.
+            // Breaks the ORDER clause while sitting ahead of the clock, which
+            // bounds nothing: the order clause decides it.
             "an end before its start, both ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now + 2 * HOUR_SECS,
@@ -725,8 +687,8 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::Refused(END_NOT_AFTER_THE_START),
         ),
         (
-            // Breaks the SPAN clause and the clock clause at once: the span
-            // clause is stated first.
+            // Breaks the SPAN clause while ending ahead of the clock, which
+            // bounds nothing: the span clause decides it.
             "a window wider than a day ending ahead of the clock, on server timestamps",
             "SERVER_TIMESTAMP",
             now - MAX_RANGE_SPAN_SECS - HOUR_SECS,
@@ -788,9 +750,8 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
             RangeAnswer::NoFragments,
         ),
         (
-            // The clock clause names the server-stamped selector only, so a
-            // producer-stamped window ahead of the clock is admitted and the
-            // archive answers it: 404, because nothing is stamped there.
+            // No clause names the clock, so a window ahead of it is admitted and
+            // the archive answers it: 404, because nothing is stamped there.
             "a window wholly ahead of the clock, on producer timestamps",
             "PRODUCER_TIMESTAMP",
             now + HOUR_SECS,
@@ -855,11 +816,7 @@ async fn the_clauses_on_a_range_end_decide_in_order_and_the_archive_decides_the_
                             code, "ResourceNotFoundException",
                             "case {case}: expected ResourceNotFoundException, got {code:?}"
                         );
-                        for refusal in [
-                            SERVER_END_AHEAD_OF_THE_CLOCK,
-                            END_NOT_AFTER_THE_START,
-                            WIDER_THAN_THE_DOCUMENTED_WINDOW,
-                        ] {
+                        for refusal in [END_NOT_AFTER_THE_START, WIDER_THAN_THE_DOCUMENTED_WINDOW] {
                             assert_ne!(
                                 message, refusal,
                                 "case {case}: every clause admits this range, so no clause's \
