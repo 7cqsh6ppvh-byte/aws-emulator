@@ -205,6 +205,18 @@ impl Provisioner {
             // — so a changed declaration is applied to the key the stack created rather
             // than replacing it ([`update_kms_key`]).
             Self::KmsKey => update_kms_key(ctx, region, resource, declared).await.map(Some),
+            // "Updates a specified pipeline with edits or changes to its structure":
+            // `UpdatePipeline` takes the WHOLE declaration under the pipeline's own name, so
+            // a changed structure is applied to the pipeline the stack created rather than
+            // replacing it — and the VERSION that call answers with, which CodePipeline
+            // increments on every structure update, is what this resource then publishes
+            // ([`update_pipeline`]). Its name is a member of no other call, so a declaration
+            // that renames it replaces the resource instead
+            // ([`super::super::template::name_is_create_only`]); its tags travel separately
+            // ([`Self::retag`]).
+            Self::CodePipelinePipeline => update_pipeline(ctx, region, resource, declared)
+                .await
+                .map(Some),
             // `UpdateAlias` "associates an existing KMS alias with a different KMS key", so
             // a declaration that re-points an alias is applied to the alias the stack
             // created rather than replacing it ([`update_kms_alias`]).
@@ -1291,6 +1303,13 @@ impl Provisioner {
             // A key's tags are KMS's own `TagResource`/`UntagResource`, which is why
             // [`update_kms_key`] does not carry them either.
             Self::KmsKey => retag_kms_key(ctx, region, resource, declared, propagated).await,
+            // A pipeline's tags are CodePipeline's own `TagResource`/`UntagResource`:
+            // `CreatePipeline`'s `tags` list applies to the pipeline that call creates, and
+            // `UpdatePipeline` carries no tag member at all, so this is where the set a
+            // pipeline is to end up carrying is reconciled ([`retag_pipeline`]).
+            Self::CodePipelinePipeline => {
+                retag_pipeline(ctx, region, resource, declared, propagated).await
+            }
             // A package group's tags are CodeArtifact's own `TagResource`/`UntagResource`:
             // `CreatePackageGroup`'s `tags` list applies to the group that call creates, and
             // `UpdatePackageGroup` carries no tag member at all, so this is where the set a
