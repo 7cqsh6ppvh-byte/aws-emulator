@@ -3,7 +3,9 @@
 //! @op CreateClusterSnapshot
 //! Persists a snapshot of the referenced cluster, copying the cluster's own
 //! `subnetIds`, `vpcSecurityGroupIds`, `adminUserName`, `kmsKeyId` and creation time
-//! onto it. An unknown `clusterArn` is `ResourceNotFoundException` (HTTP 404).
+//! onto it. An unknown `clusterArn` is `ResourceNotFoundException` (HTTP 404), and a
+//! cluster that is not in its settled available status is the access conflict
+//! `ConflictException` (HTTP 409) — a snapshot is taken of a running cluster.
 //!
 //! ## Shape of an operation
 //!
@@ -181,12 +183,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Everything the snapshot copies is taken here, in one lookup.
-        let Some(cluster) = guard.clusters.get(&input.cluster_arn) else {
+        let Some(cluster) = guard.clusters.get_mut(&input.cluster_arn) else {
             return Err(CreateClusterSnapshotErrorModeled::ResourceNotFoundException(
                 state::not_found(state::ResourceKind::Cluster, &input.cluster_arn),
             )
             .into());
         };
+        // This call ACTS on the cluster, so it first completes the transition the clock
+        // already made due on it — owed at this instant whether or not anybody called —
+        // and then judges the cluster by the status it is owed rather than the one the
+        // call that started the transition left it in.
+        cluster.settle_unless_in_flight();
+        // A snapshot is taken of a running cluster: a cluster the service is still
+        // building or changing, or one that is stopping or stopped, is not available for
+        // the operation, so the request is refused with the access conflict this
+        // operation models (HTTP 409) and no snapshot is minted.
+        state::ensure_modifiable(cluster)
+            .map_err(CreateClusterSnapshotErrorModeled::ConflictException)?;
         let cluster_arn = cluster.cluster_arn.clone();
         let cluster_creation_time = cluster.create_time.clone();
         let admin_user_name = cluster.admin_user_name.clone();

@@ -1157,21 +1157,24 @@ pub fn name_conflict(kind: ResourceKind, existing_arn: &str) -> ConflictExceptio
 /// client, a waiter or a runbook recognise it.
 pub const CLUSTER_IN_USE: &str = "Can't perform operation on cluster as it's in use";
 
-/// Refuse a modification of a cluster whose status does not admit one.
+/// Refuse an operation on a cluster whose status does not admit one, for every call that
+/// ACTS on the cluster and models `ConflictException` — a modification of it
+/// (`UpdateCluster`) and a snapshot taken of it (`CreateClusterSnapshot`).
 ///
-/// An elastic cluster carries out one change at a time. A change the service is still
-/// applying leaves the cluster in a transient status — [`STATUS_CREATING`],
-/// [`STATUS_UPDATING`], [`STATUS_DELETING`] and the rest of the modelled `Status`
-/// values that are not [`STATUS_ACTIVE`] — until the clock settles it, and only a
-/// settled cluster takes the next one: a second modification arriving while one is
-/// still in flight is the access conflict `ConflictException` (HTTP 409) reports, not
-/// a second write. That is what makes the outcome of two overlapping modifications
-/// decided rather than a race: exactly one is accepted.
+/// An elastic cluster carries out one change at a time and serves such a call only from
+/// its settled available status. A change the service is still applying leaves the cluster
+/// in a transient status — [`STATUS_CREATING`], [`STATUS_UPDATING`], [`STATUS_DELETING`]
+/// and the rest of the modelled `Status` values that are not [`STATUS_ACTIVE`] — until the
+/// clock settles it, and the settled statuses that are not the available one
+/// ([`STATUS_STOPPED`]) name a cluster that is not running at all: a call arriving in any
+/// of them is the access conflict `ConflictException` (HTTP 409) reports, not a write.
+/// That is what makes the outcome of two overlapping calls decided rather than a race:
+/// exactly one is accepted.
 ///
 /// Call [`ClusterRecord::settle_unless_in_flight`] first, so a cluster whose change is no
 /// longer in flight is judged by the status it is owed and not by the one it was left in.
-/// The refusal is worded by [`CLUSTER_IN_USE`], so every state-refused modification of
-/// every cluster states it identically.
+/// The refusal is worded by [`CLUSTER_IN_USE`], so every state-refused call on every
+/// cluster states it identically.
 pub fn ensure_modifiable(record: &ClusterRecord) -> Result<(), ConflictException> {
     if record.is_settled_available() {
         return Ok(());
