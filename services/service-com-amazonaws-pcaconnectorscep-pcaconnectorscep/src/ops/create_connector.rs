@@ -513,13 +513,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// Amazon Web Services Private CA holds no certificate authority under the ARN the request
 /// named — HTTP 404 `ResourceNotFoundException`, which this operation models, worded the way
 /// this service words an unresolvable REFERENCE ([`crate::state::reference_not_found`]):
-/// the supplied ARN as `ResourceId`, the REQUEST MEMBER that carried it opening the sentence
-/// — `CertificateAuthorityArn` here, the parameter of THIS call that names nothing — and the
-/// resource KIND that ARN names as `ResourceType`, that member's own doc admitting the two
-/// kinds this service owns and nothing else.
+/// the supplied ARN as `ResourceId`, and the REQUEST MEMBER that carried it —
+/// `CertificateAuthorityArn` here, the parameter of THIS call that names nothing — both
+/// opening the sentence and carried as `ResourceType`, so a client that parses the `Message`
+/// and one that branches on the field are told the same thing.
 fn certificate_authority_not_found(certificate_authority_arn: &str) -> CreateConnectorError {
     CreateConnectorErrorModeled::ResourceNotFoundException(crate::state::reference_not_found(
-        crate::state::MEMBER_CERTIFICATE_AUTHORITY_ARN,
+        crate::state::InputMember::CertificateAuthorityArn,
         certificate_authority_arn,
     ))
     .into()

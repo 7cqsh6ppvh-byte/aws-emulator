@@ -70,32 +70,30 @@ pub const TYPE_GENERAL_PURPOSE: &str = "GENERAL_PURPOSE";
 pub const TYPE_INTUNE: &str = "INTUNE";
 
 /// The resource KIND vocabulary this service's errors speak: the two kinds of resource it
-/// owns, as `ResourceType`'s own doc states its whole domain ("can be either `Connector` or
-/// `Challenge`"). Those two words are the ONLY values any error of this service puts in that
-/// member, whichever operation answers it: a read reports the kind of the resource it was
-/// asked about and a create the kind of the reference it could not resolve (see
-/// [`resource_not_found`] and [`reference_not_found`]); so do a conflict over a connector and
-/// a quota counted in connectors.
+/// owns, as `ResourceType`'s own doc spells them ("can be either `Connector` or
+/// `Challenge`"). A call ADDRESSED AT a resource reports the kind it was asked about
+/// ([`resource_not_found`]); so do a conflict over a connector and a quota counted in
+/// connectors.
 ///
-/// Spelled from [`ResourceKind`], the type that holds that domain, so the words a response
+/// Spelled from [`ResourceKind`], the type that holds that vocabulary, so the words a response
 /// carries and the values the builders accept have ONE source.
 pub const RESOURCE_TYPE_CONNECTOR: &str = ResourceKind::Connector.as_str();
 /// The other resource kind, for the same errors.
 pub const RESOURCE_TYPE_CHALLENGE: &str = ResourceKind::Challenge.as_str();
 
-/// A resource KIND of this service: the whole domain of the `ResourceType` member of its
-/// errors, as that member's own doc states it ("can be either `Connector` or `Challenge`").
+/// A resource KIND of this service: one of the two kinds it owns, as the `ResourceType` member
+/// of its errors spells them ("can be either `Connector` or `Challenge`").
 ///
-/// The domain is a type rather than a `&str` parameter because that member is where a value
-/// outside it would be observable: every builder that fills `ResourceType` takes one of these
-/// ([`resource_not_found`], [`reference_not_found`]), so no caller can put a string the model
-/// does not admit — the name of the input member a reference arrived in included — into that
-/// member. What a refusal's SENTENCE names is a separate question, answered by the builder
-/// the call reaches.
+/// A kind is a type rather than a `&str` parameter because it is a closed vocabulary that
+/// reaches the wire: a builder handed one of these cannot be handed a word this service does
+/// not speak, and the `RESOURCE_TYPE_*` constants above are this type read as a string rather
+/// than a second spelling of it. What a 404's `ResourceType` carries is the word the refusal is
+/// ABOUT ([`NotFoundSubject`]), which is a kind for a call addressed at a resource and the
+/// request member a create could not resolve for one handed a reference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResourceKind {
-    /// A connector: the resource this service's connector ARNs name, and the kind an ARN that
-    /// merely REFERENCES the resource a connector is built around is reported as.
+    /// A connector: the resource this service's connector ARNs name, and the subject of every
+    /// call addressed at one.
     Connector,
     /// A challenge: the resource a challenge ARN, its connector's ARN plus the challenge
     /// segment, names.
@@ -103,7 +101,8 @@ pub enum ResourceKind {
 }
 
 impl ResourceKind {
-    /// The word this kind is spelled with on the wire — the value `ResourceType` carries.
+    /// The word this kind is spelled with on the wire — what `ResourceType` carries wherever an
+    /// error of this service is about a resource kind.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Connector => "Connector",
@@ -118,14 +117,52 @@ impl ::std::fmt::Display for ResourceKind {
     }
 }
 
+/// The name of a request MEMBER of this service, as the model spells it: a word of the API's
+/// own vocabulary rather than of the resource-kind one ([`ResourceKind`]).
+///
+/// It is what the 404 a create answers an unresolvable REFERENCE with is about
+/// ([`reference_not_found`]): the parameter of the caller's own request that named nothing.
+/// A type for the same reason a kind is one — the words a refusal can name are closed, so a
+/// builder cannot be handed an arbitrary string — and the `MEMBER_*` constants below are this
+/// type read as a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMember {
+    /// `CreateConnector`'s private CA reference (smithy_query: operation CreateConnector).
+    CertificateAuthorityArn,
+    /// `CreateChallenge`'s connector reference (smithy_query: operation CreateChallenge).
+    ConnectorArn,
+    /// The member every operation addressed at a challenge carries its identifier in. No create
+    /// of this service resolves a challenge REFERENCE, so this one names no refusal's subject:
+    /// a call that carries it is addressed AT the challenge, and reports its kind
+    /// ([`resource_not_found`]).
+    ChallengeArn,
+}
+
+impl InputMember {
+    /// The member's name as the model spells it — the word a refusal reports.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CertificateAuthorityArn => "CertificateAuthorityArn",
+            Self::ConnectorArn => "ConnectorArn",
+            Self::ChallengeArn => "ChallengeArn",
+        }
+    }
+}
+
+impl ::std::fmt::Display for InputMember {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
 /// The request member `CreateConnector` carries the private CA REFERENCE in, and so the word
 /// that create's unresolvable-reference refusal reports ([`reference_not_found`]).
-pub const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = "CertificateAuthorityArn";
+pub const MEMBER_CERTIFICATE_AUTHORITY_ARN: &str = InputMember::CertificateAuthorityArn.as_str();
 /// The request member `CreateChallenge` carries its connector REFERENCE in, likewise
 /// (smithy_query: operation CreateChallenge).
-pub const MEMBER_CONNECTOR_ARN: &str = "ConnectorArn";
+pub const MEMBER_CONNECTOR_ARN: &str = InputMember::ConnectorArn.as_str();
 /// The request member every operation addressed at a challenge carries its identifier in.
-pub const MEMBER_CHALLENGE_ARN: &str = "ChallengeArn";
+pub const MEMBER_CHALLENGE_ARN: &str = InputMember::ChallengeArn.as_str();
 
 /// `ValidationExceptionReason` for a call that names a connector whose status does not
 /// allow it (smithy_query: shape ValidationExceptionReason).
@@ -904,19 +941,53 @@ pub fn private_ca_failure_reason(
     None
 }
 
-/// Which of this service's two resource kinds an ARN names, as the `ResourceType` member of
-/// its errors spells it ("either `Connector` or `Challenge`").
+/// Which of this service's two resource kinds an ARN names, in the vocabulary [`ResourceKind`]
+/// holds ("either `Connector` or `Challenge`").
 ///
 /// Decided by the ARN's own shape: a challenge ARN is its connector's ARN plus the challenge
 /// segment ([`connector_arn_of_challenge`]), so anything without that segment names a
-/// connector — a connector's own ARN, and equally an ARN that merely REFERENCES the resource
-/// a connector is built around, which belongs to the connector kind for want of any other
-/// word in the member's two-word domain.
+/// connector. Read where a refusal's sentence has to name the kind of the resource an ARN
+/// addresses ([`tags_cannot_be_changed_message`]); the kind an ERROR discriminates on is the
+/// one its builder was handed ([`resource_not_found`]), not one inferred here.
 pub fn resource_type_of(resource_arn: &str) -> ResourceKind {
     if connector_arn_of_challenge(resource_arn).is_some() {
         ResourceKind::Challenge
     } else {
         ResourceKind::Connector
+    }
+}
+
+/// What a `ResourceNotFoundException` of this service is ABOUT, from the CALLER's standpoint:
+/// the one word its `Message` opens with and its `ResourceType` carries ([`not_found`]).
+///
+/// The two variants are the two standpoints a call can reach a missing resource from, and this
+/// type is the only way into that member, so a word belonging to neither of this service's
+/// vocabularies is unrepresentable rather than merely unwritten.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotFoundSubject {
+    /// A call ADDRESSED AT one of this service's resources — every read, which names its
+    /// subject in its own path or query: the KIND it was asked about, the subject of the call
+    /// being the only resource in question.
+    Resource(ResourceKind),
+    /// A create that could not resolve a reference one of its OTHER members carried: that
+    /// member, so a caller handing a create several references is told which parameter of its
+    /// own request named nothing.
+    Reference(InputMember),
+}
+
+impl NotFoundSubject {
+    /// The word this subject is spelled with on the wire.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Resource(kind) => kind.as_str(),
+            Self::Reference(member) => member.as_str(),
+        }
+    }
+}
+
+impl ::std::fmt::Display for NotFoundSubject {
+    fn fmt(&self, formatter: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -927,31 +998,22 @@ pub fn resource_type_of(resource_arn: &str) -> ResourceKind {
 /// ResourceNotFoundException), and the `Message` is not free text: it is the word the refusal
 /// NAMES, the fixed words `" was not found: "`, the `ResourceId`, and a terminating `.`.
 ///
-/// The word the sentence names and the word `ResourceType` carries answer two different
-/// questions, so this builder takes both:
+/// The word the sentence opens with and the word `ResourceType` carries are the SAME word —
+/// what the call could not resolve, from the caller's standpoint ([`NotFoundSubject`]) — so a
+/// client that parses the `Message` and one that branches on the field are told the same thing.
+/// WHICH word that is follows from the standpoint alone: the resource KIND for a call addressed
+/// AT a resource ([`resource_not_found`]), the request MEMBER that carried the reference for a
+/// create that could not resolve one ([`reference_not_found`]).
 ///
-/// * `names` is what the CALLER could not resolve, from the caller's standpoint — the subject
-///   of a call addressed AT a resource, and the request MEMBER that carried the reference for
-///   a call that could not resolve a resource one of its other members references
-///   ([`reference_not_found`]), so a caller handing a create several references is told which
-///   parameter of its own request named nothing;
-/// * `resource_kind` is what the error DISCRIMINATES on, and that member's own doc states its
-///   whole domain as this service's two resource kinds ([`ResourceKind`]) — a request member's
-///   name is not a value it holds, so every operation reports a kind there, as read off the
-///   ARN that resolved to nothing ([`resource_type_of`]).
-///
-/// The `ResourceId` is that ARN and the sentence's other half either way, so the two facts a
-/// caller needs to fix the request are readable out of the fields and out of the sentence
-/// alike.
-fn not_found(
-    names: &str,
-    resource_kind: ResourceKind,
-    resource_id: &str,
-) -> ResourceNotFoundException {
+/// The `ResourceId` is the ARN that resolved to nothing and the sentence's other half either
+/// way, so the two facts a caller needs to fix the request are readable out of the fields and
+/// out of the sentence alike.
+fn not_found(subject: NotFoundSubject, resource_id: &str) -> ResourceNotFoundException {
+    let word = subject.as_str();
     ResourceNotFoundException {
-        message: format!("{names} was not found: {resource_id}."),
+        message: format!("{word} was not found: {resource_id}."),
         resource_id: resource_id.to_string(),
-        resource_type: resource_kind.as_str().to_string(),
+        resource_type: word.to_string(),
     }
 }
 
@@ -963,32 +1025,26 @@ pub fn resource_not_found(
     resource_kind: ResourceKind,
     resource_id: &str,
 ) -> ResourceNotFoundException {
-    not_found(resource_kind.as_str(), resource_kind, resource_id)
+    not_found(NotFoundSubject::Resource(resource_kind), resource_id)
 }
 
 /// The `ResourceNotFoundException` a CREATE of this service answers a REFERENCE it cannot
 /// resolve with: the ARN the request supplied as `ResourceId`, and the request member that
-/// carried it ([`MEMBER_CERTIFICATE_AUTHORITY_ARN`], [`MEMBER_CONNECTOR_ARN`]) both as the
-/// word its `Message` opens with and as its `ResourceType`.
+/// carried it ([`InputMember`]) both as the word its `Message` opens with and as its
+/// `ResourceType`.
 ///
 /// The one place this service words that case, for every operation that creates a resource
 /// from a reference to another — `CreateConnector`'s `CertificateAuthorityArn` and
 /// `CreateChallenge`'s `ConnectorArn` — so two creates cannot report one failed resolution two
 /// ways. Such a call is not addressed AT the resource that was missing: the resource it is
-/// about is the one it would have created, and what resolves to nothing is one of its inputs.
-///
-/// RECORDED behaviour for `ResourceType`: this case reports the request MEMBER, not a resource
-/// kind. The member's own documentation states its domain as this service's two resource kinds
-/// ("either `Connector` or `Challenge`"), which is what a call ADDRESSED at a resource reports
-/// ([`resource_not_found`]); for a reference one of a create's OTHER members carried, the
-/// recorded refusal names that member instead, so a caller handing a create several references
-/// can branch on which parameter of its own request named nothing.
-pub fn reference_not_found(member: &str, resource_arn: &str) -> ResourceNotFoundException {
-    ResourceNotFoundException {
-        message: format!("{member} was not found: {resource_arn}."),
-        resource_id: resource_arn.to_string(),
-        resource_type: member.to_string(),
-    }
+/// about is the one it would have created, and what resolves to nothing is one of its inputs,
+/// so the member is what the refusal is about ([`NotFoundSubject::Reference`]) and a caller
+/// handing a create several references can branch on which parameter of its own request named
+/// nothing. That is the RECORDED behaviour of these creates, and it is the same word in the
+/// sentence and in the field, as it is for a call addressed at a resource
+/// ([`resource_not_found`]).
+pub fn reference_not_found(member: InputMember, resource_arn: &str) -> ResourceNotFoundException {
+    not_found(NotFoundSubject::Reference(member), resource_arn)
 }
 
 /// The opening of every sentence this service refuses a PRECONDITION with: a request whose

@@ -371,12 +371,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `ConnectorArn`, so that is the word the `Message` opens with. The call is not addressed AT
 /// that connector: the resource it is about is the challenge it would have minted, and what
 /// resolved to nothing is one of its inputs. `ResourceType`, the value a client branches on,
-/// reports the resource KIND the ARN names, that member's domain holding this service's two
-/// kinds and nothing else. A READ handed the SAME ARN is addressed at the connector, so its
-/// sentence names that kind too ([`crate::state::resource_not_found`]).
+/// carries that same word, so the sentence and the field say one thing. A READ handed the SAME
+/// ARN is addressed at the connector, so both its sentence and its field name that resource's
+/// KIND instead ([`crate::state::resource_not_found`]).
 fn not_found(connector_arn: &str) -> CreateChallengeError {
     CreateChallengeErrorModeled::ResourceNotFoundException(crate::state::reference_not_found(
-        crate::state::MEMBER_CONNECTOR_ARN,
+        crate::state::InputMember::ConnectorArn,
         connector_arn,
     ))
     .into()

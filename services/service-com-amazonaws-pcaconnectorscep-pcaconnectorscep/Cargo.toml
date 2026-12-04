@@ -57,6 +57,9 @@ service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
 service-com-amazonaws-sts-awssecuritytokenservicev20110615 = { workspace = true }
 
 [dev-dependencies]
+# `automod::dir!` is what `tests/all/main.rs` declares this crate's suites with: one module
+# per `tests/all/<name>.rs`, so a new suite is a new file and nothing else.
+automod = { workspace = true }
 # IAM client the provisioning-authorization suite drives IAM's own front door with
 # (`PutUserPolicy`, `SimulatePrincipalPolicy`), over the router's own in-process callback.
 aws-sdk-iam = { version = "1", default-features = false, features = ["rt-tokio", "behavior-version-latest"] }
