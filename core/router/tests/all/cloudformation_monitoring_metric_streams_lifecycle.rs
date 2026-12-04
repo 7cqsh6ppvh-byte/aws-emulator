@@ -438,6 +438,11 @@ async fn drain(router: &MultiServiceRouter, case: &str, bucket: &str) -> BTreeSe
 /// Empty `bucket` and keep emptying it until it STAYS empty for a whole silence window, and
 /// answer every key that was removed.
 ///
+/// `pub(crate)` because the teardown of a metric-stream estate is one piece of work, whichever
+/// suite drives it: `crate::cloudformation_metric_stream_estate_lifecycle` empties the same kind
+/// of destination before destroying the stack that declared it, and one definition of the
+/// emptying is what keeps the two from drifting apart.
+///
 /// What a teardown depends on is that the delivery into the destination is FINITE once every
 /// stream feeding it is stopped: the records those streams had already handed to the delivery
 /// stream are written at its next flush — "buffer incoming data for the specified period of
@@ -445,7 +450,11 @@ async fn drain(router: &MultiServiceRouter, case: &str, bucket: &str) -> BTreeSe
 /// (`BufferingHints$IntervalInSeconds`) — and no further ones are made, so the loop reaches a
 /// destination that is empty and stays empty. A destination something keeps writing into never
 /// does, and the deadline is what fails the row rather than hanging it.
-async fn quiesce(router: &MultiServiceRouter, case: &str, bucket: &str) -> BTreeSet<String> {
+pub(crate) async fn quiesce(
+    router: &MultiServiceRouter,
+    case: &str,
+    bucket: &str,
+) -> BTreeSet<String> {
     let deadline = Instant::now() + CONDITION_DEADLINE;
     let mut emptied: BTreeSet<String> = BTreeSet::new();
     loop {

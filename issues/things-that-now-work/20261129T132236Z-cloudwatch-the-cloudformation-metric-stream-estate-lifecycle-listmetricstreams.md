@@ -49,3 +49,35 @@ Actual: the check is cut off with none of these evaluated.
 3. Poll DescribeStacks(StackName=<stack>) every 10 s for a terminal StackStatus. Observed: no terminal state is observed before the replay budget ends; expected CREATE_COMPLETE within seconds against an emulator.
 4. Then GetMetricStream on each stream name and compare ExcludeFilters/IncludeFilters/FirehoseArn/State; StopMetricStreams both names and re-read State; DeleteStack and confirm DescribeStackResources answers ValidationError 'Stack with id <stack> does not exist' and GetMetricStream answers ResourceNotFoundException with an empty message.
 5. Re-replay cloudwatch.mstrx-e2e-find-metric-streams-excluding-namespace-lifecycle to confirm the fix.
+
+## Resolution
+
+Cause 1 of 1 — DECLINED: no emulator divergence, and the issue's hypothesis (the stack never
+reaching a terminal state) is disproved. The estate the check deploys — ONE `CreateStack` with four
+template parameters and `CAPABILITY_IAM`, an `AWS::S3::Bucket` beside its `AWS::S3::BucketPolicy`,
+IAM roles the template does not name, an `AWS::KinesisFirehose::DeliveryStream` declaring the
+deprecated `S3DestinationConfiguration` spelling with GZIP and a 1 MB / 60 s buffer, and two
+`AWS::CloudWatch::MetricStream` resources carrying `StatisticsConfigurations` and
+`IncludeLinkedAccountsMetrics` — reaches `CREATE_COMPLETE` in a few seconds, and every call of the
+recorded lifecycle after it answers from state: both `GetMetricStream` reads (the declared filter
+half reported in template order, the other half absent, `FirehoseArn` the stack's delivery stream,
+`State` `running`), the paginated `ListMetricStreams` walk with and without `MaxResults`,
+`StopMetricStreams` moving both to `stopped`, emptying the destination, `DeleteStack`, and the
+post-destroy `ResourceNotFoundException` and `ValidationError "Stack with id <name> does not exist"`.
+That whole walk is now pinned over a table of estate shapes by
+`core/router/tests/all/cloudformation_metric_stream_estate_lifecycle.rs`, beside the change-set
+deployment of `core/router/tests/all/cloudformation_monitoring_metric_streams_lifecycle.rs` and the
+delivery of `core/router/tests/all/cloudformation_metric_stream_estate_is_drainable.rs`.
+
+What consumes the check's budget is the check's own teardown wait, not a call: its `_drain` loop
+sleeps 2 s a pass until the emptied destination has STAYED empty for `_QUIET_S` = 90 s, which is
+longer than the harness's whole 60 s per-check cap — and that wait exists because the records a
+stopped stream has already handed to the delivery stream are written at its next flush, up to the
+`BufferingHints$IntervalInSeconds` the check's own template asks for (60 s). A documented wait keeps
+the value the request gives it, so the destination holds its records for that interval to the second
+(`services/service-com-amazonaws-firehose-firehose-20150804/src/state/delivery.rs`,
+`delivery_window`) rather than being shortened to whatever a reader happens to be waiting for. With
+deploy and solve costing ~12 s of the cap at the check's own 10 s `DescribeStacks` poll granularity,
+the drain is entered with less than 50 s left and its 90 s window cannot fit. Same
+budget-exhaustion shape as 20261116T122519Z-codebuild-ecr-ecs-elbv2-logs-both-container-ci.md and
+20261120T073735Z-lambda-rds-secretsmanager-the-iam-auth-rds-proxy.md.
