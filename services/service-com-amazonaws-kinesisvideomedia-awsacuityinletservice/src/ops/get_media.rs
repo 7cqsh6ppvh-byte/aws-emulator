@@ -390,6 +390,66 @@ fn wire_timestamp_millis(value: &::aws_smithy_types::DateTime) -> Option<i64> {
     })
 }
 
+/// One fragment's SERVER stamp — the instant this service received it — in epoch
+/// milliseconds. The stamp every selector that reads receive order resolves its cursor
+/// from, and the one every emitted chunk's `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is
+/// measured in.
+fn server_millis_of(fragment: &crate::state::Fragment) -> i64 {
+    crate::state::epoch_millis(fragment.server_timestamp)
+}
+
+/// One fragment's PRODUCER stamp — the instant the producer says it was captured — in
+/// epoch milliseconds. The order [`crate::state::MediaStream::fragments`] is held in.
+fn producer_millis_of(fragment: &crate::state::Fragment) -> i64 {
+    crate::state::epoch_millis(fragment.producer_timestamp)
+}
+
+/// The greatest stamp any held fragment carries of the one `stamp` reads, or `0` for a log
+/// that holds nothing.
+fn newest_stamp(
+    fragments: &[crate::state::Fragment],
+    stamp: impl Fn(&crate::state::Fragment) -> i64,
+) -> i64 {
+    fragments.iter().map(stamp).max().unwrap_or_default()
+}
+
+/// Where a session starts when the chunk it has to start with is named by one of a
+/// fragment's two timestamps: the LOWEST index of the fragments that read has to deliver.
+///
+/// The chunks that CONTAIN the instant `wanted` are the ones carrying the newest stamp that
+/// is not after it, and the session delivers them and everything stamped later, so a run of
+/// fragments sharing one instant is delivered whole rather than reduced to its newest
+/// member. An instant older than every fragment carries no such stamp and lands on the
+/// earliest chunk.
+///
+/// A session is a CONTIGUOUS run of the log to its end, and the log is held in one order
+/// only — by the instant the producer captured each fragment at
+/// ([`crate::state::MediaStream::fragments`]) — so for the OTHER stamp index order and
+/// stamp order need not agree: the first fragment CARRYING the resolved stamp can sit
+/// behind one stamped later, and starting there would leave that later-stamped fragment
+/// undelivered by every read, and make a read of a later instant deliver more than a read
+/// of an earlier one. Where the log IS ordered by the stamp being read, the two are the
+/// same index.
+fn cursor_from_stamp(
+    fragments: &[crate::state::Fragment],
+    stamp: impl Fn(&crate::state::Fragment) -> i64,
+    wanted: i64,
+) -> usize {
+    fragments
+        .iter()
+        .filter_map(|fragment| {
+            let at = stamp(fragment);
+            (at <= wanted).then_some(at)
+        })
+        .max()
+        .and_then(|covering| {
+            fragments
+                .iter()
+                .position(|fragment| stamp(fragment) >= covering)
+        })
+        .unwrap_or(0)
+}
+
 // ---------------------------------------------------------------------------
 // Chunk framing: the Matroska `Tags` element Kinesis Video Streams adds to each
 // chunk it returns.
@@ -787,12 +847,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 return Err(invalid_endpoint());
             }
             let fragments = stream.fragments;
+            // "The latest chunk on the stream" is the one the service received most
+            // recently, so it is the GREATEST server stamp the log carries and not the
+            // stamp of its last element: the log is held in capture order
+            // ([`crate::state::MediaStream::fragments`]), so the fragment received last
+            // can sit at any index. It is what NOW names and what every emitted chunk's
+            // `AWS_KINESISVIDEO_MILLIS_BEHIND_NOW` is measured from, so one reading of
+            // that sentence serves both.
+            let newest_server_millis = newest_stamp(fragments, server_millis_of);
             let start = match selector_type {
                 // "EARLIEST - Start with earliest available chunk on the stream."
                 "EARLIEST" => SessionStart::At(0),
-                // "NOW - Start with the latest chunk on the stream." An empty stream
-                // has no chunk at all, so the cursor sits at its end.
-                "NOW" => SessionStart::At(fragments.len().saturating_sub(1)),
+                // "NOW - Start with the latest chunk on the stream": the chunk the service
+                // received most recently, which is the one carrying the greatest server
+                // stamp the log holds — resolved like any other cursor named by a stamp,
+                // so the session starts at the lowest index of the fragments that carry
+                // it and the chunk it starts with reports no milliseconds behind now. An
+                // empty log carries no chunk at all, and its cursor sits at its end.
+                "NOW" => SessionStart::At(cursor_from_stamp(
+                    fragments,
+                    server_millis_of,
+                    newest_server_millis,
+                )),
                 // "FRAGMENT_NUMBER - Start with the chunk AFTER a specific fragment."
                 "FRAGMENT_NUMBER" => {
                     let after = selector.after_fragment_number.as_deref().unwrap_or_default();
@@ -820,49 +896,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     }
                 }
                 // "PRODUCER_TIMESTAMP or SERVER_TIMESTAMP - Start with the chunk
-                // CONTAINING a fragment with the specified timestamp": the chunks that
-                // contain the requested instant are the ones carrying the newest stamp
-                // that is not after it, and the session delivers them and everything
-                // stamped later, so a run of fragments sharing one instant is delivered
-                // whole rather than reduced to its newest member. A timestamp older than
-                // every fragment carries no such stamp and lands on the earliest chunk.
-                //
-                // A session is a CONTIGUOUS run of the log to its end, so the cursor is
-                // the LOWEST index of the fragments the read has to deliver — every
-                // fragment stamped at or after the instant the cursor was resolved from.
-                // The log is held in one order only, by the instant the producer captured
-                // each fragment at ([`crate::state::MediaStream::fragments`]), so for the
-                // OTHER stamp index order and stamp order need not agree: the first
-                // fragment CARRYING the resolved stamp can sit behind one stamped later,
-                // and starting there would leave that later-stamped fragment undelivered
-                // by every read, and make a read of a later instant deliver more than a
-                // read of an earlier one. Where the log IS ordered by the stamp the
-                // selector reads, the two are the same index.
+                // CONTAINING a fragment with the specified timestamp": the cursor is the
+                // one this crate resolves from a stamp, over whichever of the two stamps
+                // the selector names ([`cursor_from_stamp`] states that rule).
                 "PRODUCER_TIMESTAMP" | "SERVER_TIMESTAMP" => {
                     let wanted = start_timestamp_millis.unwrap_or_default();
-                    let producer = selector_type == "PRODUCER_TIMESTAMP";
-                    let stamped = |fragment: &crate::state::Fragment| {
-                        crate::state::epoch_millis(if producer {
-                            fragment.producer_timestamp
+                    let stamp: fn(&crate::state::Fragment) -> i64 =
+                        if selector_type == "PRODUCER_TIMESTAMP" {
+                            producer_millis_of
                         } else {
-                            fragment.server_timestamp
-                        })
-                    };
-                    SessionStart::At(
-                        fragments
-                            .iter()
-                            .filter_map(|fragment| {
-                                let at = stamped(fragment);
-                                (at <= wanted).then_some(at)
-                            })
-                            .max()
-                            .and_then(|covering| {
-                                fragments
-                                    .iter()
-                                    .position(|fragment| stamped(fragment) >= covering)
-                            })
-                            .unwrap_or(0),
-                    )
+                            server_millis_of
+                        };
+                    SessionStart::At(cursor_from_stamp(fragments, stamp, wanted))
                 }
                 // "CONTINUATION_TOKEN - Read using the specified continuation token":
                 // the cursor is whatever this service recorded when it minted the
@@ -916,16 +961,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     chunks += 1;
                 }
             }
-            // "The latest chunk on the stream" is the one the service received most
-            // recently, so it is the GREATEST server stamp the log carries and not the
-            // stamp of its last element: the log is held in capture order
-            // ([`crate::state::MediaStream::fragments`]), so the fragment received last
-            // can sit at any index.
-            let newest_server_millis = fragments
-                .iter()
-                .map(|fragment| crate::state::epoch_millis(fragment.server_timestamp))
-                .max()
-                .unwrap_or_default();
             ResolvedSession {
                 stream_name: stream.name.clone(),
                 stream_arn: stream.arn.clone(),
