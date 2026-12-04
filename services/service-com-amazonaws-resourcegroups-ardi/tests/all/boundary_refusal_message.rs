@@ -21,7 +21,8 @@
 //!   each naming the member path as the API spells it and the requirement the value failed
 //!   — where a `@pattern` requirement quotes the expression the SERVICE validates against,
 //!   without the whole-value anchors the model writes it with, and states no submitted
-//!   value, while every other class quotes the value the request carried.
+//!   value, an ABSENT member states no value either (there is none at that path), and
+//!   every other class quotes the value the request carried.
 //!
 //! A boundary refusal is the one error class whose body the framework renders from a
 //! synthetic shape of its own, so this is where that body is judged to be this service's.
@@ -115,9 +116,10 @@ fn maximum_clause(value: &str, member: &str, bound: &str) -> String {
     )
 }
 
-/// The clause an absent required member is stated in.
+/// The clause an absent required member is stated in: the member, the requirement, and no
+/// value at all — there is no value at that path to quote.
 fn absent_clause(member: &str) -> String {
-    format!("Value null at '{member}' failed to satisfy constraint: Member must not be null")
+    format!("Value at '{member}' failed to satisfy constraint: Member must not be null")
 }
 
 /// One row of the table: a request that breaks one modelled constraint, and the whole
@@ -160,6 +162,37 @@ fn rows() -> Vec<Row> {
         body: json!({ "Group": " " }),
         message: one_error(&pattern_clause("group", GROUP_STRING_V2)),
     });
+    // An ABSENT required member, over four members of four operations: the clause states
+    // no value whichever member is missing, so the rendering is a property of the
+    // constraint class and not of one member.
+    for (case, path, body, member) in [
+        ("CreateGroup with no Name", "/groups", json!({}), "name"),
+        (
+            "ListGroupingStatuses with no Group",
+            "/list-grouping-statuses",
+            json!({}),
+            "group",
+        ),
+        (
+            "GroupResources with no ResourceArns",
+            "/group-resources",
+            json!({ "Group": "some-group" }),
+            "resourceArns",
+        ),
+        (
+            "StartTagSyncTask with no RoleArn",
+            "/start-tag-sync-task",
+            json!({ "Group": "some-group" }),
+            "roleArn",
+        ),
+    ] {
+        rows.push(Row {
+            case: case.to_string(),
+            path,
+            body,
+            message: one_error(&absent_clause(member)),
+        });
+    }
     rows.push(Row {
         case: "ListGroupingStatuses with a NextToken outside its pattern".to_string(),
         path: "/list-grouping-statuses",
@@ -268,6 +301,31 @@ async fn a_refusal_over_several_violations_counts_and_joins_its_clauses() {
         assert!(
             stated.contains(&clause),
             "expected the clause {clause:?} among the stated ones, got {stated:?}",
+        );
+    }
+}
+
+/// A refusal over an ABSENT member states the clause with no value token at all, whichever
+/// member is missing: the table above pins the whole message, and this pins the token's
+/// absence over every one of those rows, since `null` is what the framework writes in a
+/// value's place and AWS writes nothing there.
+#[tokio::test]
+async fn no_absent_member_refusal_carries_a_value_token() {
+    let emulator = Emulator::new();
+    for Row {
+        case, path, body, ..
+    } in rows()
+        .into_iter()
+        .filter(|row| row.message.contains("Member must not be null"))
+    {
+        let (_, answered, _) = emulator.call_reporting_error_type(path, &body).await;
+        let stated = answered
+            .get("Message")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case:?}: expected a Message, got {answered}"));
+        assert!(
+            !stated.contains("Value null"),
+            "case {case:?}: an absent member states no value token at all, got {stated:?}",
         );
     }
 }

@@ -430,8 +430,11 @@ pub const TAGS_MEMBER: &str = "Tags";
 pub const TAG_KEYS_MEMBER: &str = "Keys";
 
 /// `Ok(())` when `key` names a tag a caller may change on a group, else the
-/// message the refusal reports — prefixed with `member`, the request member the
-/// key arrived in, so a caller reading the message alone knows what to fix.
+/// message the refusal reports — for a rule about the key's SHAPE, prefixed with
+/// `member`, the request member the key arrived in, so a caller reading the message
+/// alone knows what to fix; the reserved-namespace refusal states the one fixed
+/// sentence AWS words it with ([`reserved_tag_key_message`]), which names the
+/// prefix rather than the member.
 ///
 /// The ONE place this service decides whether a string names a tag key a caller
 /// controls, so every path that writes tags and the one that removes them judge a
@@ -456,12 +459,19 @@ pub fn check_tag_key(member: &str, key: &str) -> Result<(), String> {
         ));
     }
     if is_reserved_tag_key(key) {
-        return Err(format!(
-            "{member} is not valid: the {RESERVED_TAG_KEY_PREFIX} prefix is reserved, so the tag \
-             key {key} is not one a caller can change",
-        ));
+        return Err(reserved_tag_key_message());
     }
     Ok(())
+}
+
+/// The message this service answers for a tag key inside the reserved
+/// [`RESERVED_TAG_KEY_PREFIX`] namespace.
+///
+/// One FIXED sentence, naming the reserved prefix and nothing the caller sent: the
+/// rule is about the prefix rather than about any one key, and the offending key is
+/// already in the request, so echoing it back says nothing the request does not say.
+pub fn reserved_tag_key_message() -> String {
+    format!("Tag keys must not start with '{RESERVED_TAG_KEY_PREFIX}'")
 }
 
 /// `Ok(())` when every key in `keys` is one a caller may remove from a group, else
@@ -1837,13 +1847,17 @@ pub fn is_qualifiable_group_name(name: &str) -> bool {
 /// is `ACTIVE` and carries no error message.
 pub const TAG_SYNC_TASK_ACTIVE: &str = "ACTIVE";
 
-/// The message this service answers when a task ARN addresses no stored
-/// tag-sync task.
+/// The message this service answers when `task_arn` addresses no stored tag-sync
+/// task.
 ///
-/// The service's own FIXED wording, which names nothing the caller sent — the
-/// ARN is already in the request — so every operation that addresses one task
-/// answers the same sentence.
-pub const TAG_SYNC_TASK_NOT_FOUND_MESSAGE: &str = "The specified tag-sync task does not exist";
+/// Fixed text followed by the task ARN the request supplied, exactly as supplied:
+/// the identifier is what says WHICH task was missing, which is the one thing a
+/// caller holding several ARNs cannot work out from the sentence alone. The same
+/// sentence serves every operation that addresses one task by its ARN, so a reader
+/// and a cancellation report a missing task the same way.
+pub fn tag_sync_task_not_found_message(task_arn: &str) -> String {
+    format!("Cannot find task: {task_arn}")
+}
 
 /// The ARN of the tag-sync task `task_id` on the application group
 /// `application_group_arn`, in the one form every operation of this service

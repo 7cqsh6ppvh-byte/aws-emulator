@@ -38,10 +38,13 @@ const OTHER_REGION: &str = "ap-south-1";
 /// region, so a delete can be shown to take ONLY the addressed group's tasks.
 const BYSTANDER: &str = "bystander-group";
 
-/// The fixed sentence this service answers when a task ARN addresses no stored
-/// tag-sync task, which is the message a reader of a deleted group's task gets —
-/// the same one an ARN nothing was ever minted for gets.
-const TASK_NOT_FOUND_MESSAGE: &str = "The specified tag-sync task does not exist";
+/// The sentence this service answers when a task ARN addresses no stored tag-sync
+/// task: fixed text followed by the ARN the request supplied. It is the message a
+/// reader of a deleted group's task gets — the same one an ARN nothing was ever
+/// minted for gets.
+fn task_not_found_message(task_arn: &str) -> String {
+    format!("Cannot find task: {task_arn}")
+}
 
 /// How a task under test syncs: the two alternatives `StartTagSyncTask` models
 /// (`TagKey` with `TagValue`, or `ResourceQuery`).
@@ -241,8 +244,8 @@ async fn assert_task_is_gone(emulator: &Emulator, case: &str, region: &str, task
     );
     assert_eq!(
         answered["Message"].as_str(),
-        Some(TASK_NOT_FOUND_MESSAGE),
-        "case {case:?}: expected the fixed not-found message for {task_arn}, got {answered}",
+        Some(task_not_found_message(task_arn).as_str()),
+        "case {case:?}: expected the not-found message naming {task_arn}, got {answered}",
     );
 }
 

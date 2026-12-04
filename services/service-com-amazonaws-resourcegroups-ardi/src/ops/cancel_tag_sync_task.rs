@@ -9,10 +9,11 @@
 //!
 //! A task is addressed by the ARN it was minted with (that map's own key) and belongs to the
 //! region of the group it syncs, so it is cancellable only through that region's endpoint.
-//! This operation models NO not-found error, where its siblings `GetTagSyncTask` and
-//! `StartTagSyncTask` both model `NotFoundException`, so cancelling a task this service does
-//! not hold is a success that changes nothing — which is also what makes a repeated
-//! cancellation idempotent.
+//! Cancelling names one task to stop, so an ARN addressing no task this service holds —
+//! never minted, already cancelled, or a task of another region — is `NotFoundException`
+//! (404) rather than a success reporting a stop that never happened. The shape is widened
+//! onto this operation's error enum (see `extra_errors` below): the service models it, the
+//! operation's own `errors` list does not name it.
 //!
 //! ## Shape of an operation
 //!
@@ -72,6 +73,8 @@
 //!   the request. Try again later.
 //! * `MethodNotAllowedException` (HTTP 405) — The request uses an HTTP method that isn't
 //!   allowed for the specified resource.
+//! * `NotFoundException` (HTTP 404) — widened in through `extra_errors` (see below): One or
+//!   more of the specified resources don't exist.
 //! * `TooManyRequestsException` (HTTP 429) — You've exceeded throttling limits by making too
 //!   many requests in a period of time.
 //! * `UnauthorizedException` (HTTP 401) — The request was rejected because it doesn't have
@@ -115,13 +118,21 @@ impl ::aws_smithy_schema::serde::SerializableStruct for CancelTagSyncTaskOutput 
 // here — hence the `CancelTagSyncTaskError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.resourcegroups#CancelTagSyncTask")]
+// `NotFoundException` is widened in through `extra_errors`: a task ARN is a reference to a
+// resource this service may not hold, and this model declares the shape for exactly that
+// case (`com.amazonaws.resourcegroups#NotFoundException`, HTTP 404, "One or more of the
+// specified resources don't exist.") — it is simply not listed on this operation.
+#[smithy_macros::operation_error(
+    "com.amazonaws.resourcegroups#CancelTagSyncTask",
+    extra_errors = ["NotFoundException"]
+)]
 #[derive(Debug)]
 pub enum CancelTagSyncTaskErrorModeled {
     BadRequestException(BadRequestException),
     ForbiddenException(ForbiddenException),
     InternalServerErrorException(InternalServerErrorException),
     MethodNotAllowedException(MethodNotAllowedException),
+    NotFoundException(NotFoundException),
     TooManyRequestsException(TooManyRequestsException),
     UnauthorizedException(UnauthorizedException),
 }
@@ -211,15 +222,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything below is owned, so the store lock is released before the record
         // is formatted: the critical section covers the state change only.
         drop(store);
-        // A task this service does not hold is one there is nothing left to stop,
-        // which this operation models no error for; the outcome is recorded either
-        // way.
-        let outcome = if cancelled.is_some() {
-            "cancelled"
-        } else {
-            "no-stored-task"
+        // There is no task to stop, so there is nothing to report as stopped: the
+        // request named a resource this service does not hold, and the refusal names
+        // which one.
+        let Some(cancelled) = cancelled else {
+            tracing::info!(
+                target: crate::state::AUDIT_TARGET,
+                operation = Self::NAME,
+                caller = ?crate::state::request_caller(ctx.parts()),
+                region = ?region,
+                outcome = "no-stored-task",
+                "tag-sync task cancellation",
+            );
+            return Err(CancelTagSyncTaskErrorModeled::NotFoundException(
+                NotFoundException {
+                    message: Some(crate::state::tag_sync_task_not_found_message(
+                        &input.task_arn,
+                    )),
+                },
+            )
+            .into());
         };
-        let group = cancelled.map(|task| task.group_name);
+        let outcome = "cancelled";
+        let group = Some(cancelled.group_name);
         // The access record for a state-changing operation: who, where, what, and the
         // outcome. Metadata only — no tag values, no query body, no role — and
         // request-derived values are `Debug`-escaped so none can split a record.

@@ -2020,6 +2020,39 @@ pub fn aws_validation_refusal_over_collections_quoting(
     )
 }
 
+/// [`aws_validation_refusal_over_collections_quoting`], with the clauses that state NO VALUE
+/// decided from the VIOLATION rather than from its member path — the entry point for a
+/// service whose recordings show the map grouping AND a value half withheld for a whole
+/// constraint CLASS.
+///
+/// The two choices are the ones [`aws_validation_refusal_over_collections_quoting`] and
+/// [`aws_validation_refusal_withholding_violations`] take one each, composed over the one
+/// [`grouped_refusal`] body: a constraint one of a MAP's VALUES broke is stated at the map
+/// member through `map_value_clause` (asked by the violation's path, `None` keeping the
+/// framework's per-entry clause), and every OTHER clause drops its value half where
+/// `withholds_value` answers `true` for the violation as it will be STATED — which no set of
+/// member paths can express, since the same member states its value for one requirement and
+/// withholds it for another. A grouped clause is never asked the second question, so the two
+/// rules compose rather than overlap, and everything neither covers — the envelope, the
+/// member paths, the `@pattern` rendering and every other requirement — is that same body's
+/// and the framework's.
+pub fn aws_validation_refusal_over_collections_withholding_violations(
+    refusal: &Refusal,
+    quote_pattern: impl Fn(&str) -> String,
+    withholds_value: impl Fn(&Violation) -> bool,
+    map_value_clause: impl Fn(&str) -> Option<String>,
+) -> Option<Refused> {
+    grouped_refusal(
+        refusal,
+        &[],
+        &quote_pattern,
+        &|_| None,
+        &withholds_value,
+        &|_| None,
+        &map_value_clause,
+    )
+}
+
 /// [`aws_validation_refusal_over_elements`], with the members whose value the refusal
 /// WITHHOLDS chosen by the caller — the one entry point that takes BOTH halves a service
 /// decides here: the grouping over a collection's elements, and the value half of every
@@ -2043,7 +2076,7 @@ pub fn aws_validation_refusal_over_elements_withholding(
         input_schemas,
         &quote_pattern,
         &|_| None,
-        &withholds_value,
+        &|violation: &Violation| withholds_value(&violation.path),
         &|_| None,
         &|_| None,
     )
@@ -2075,7 +2108,7 @@ pub fn aws_validation_refusal_over_elements_quoting_withholding(
         input_schemas,
         &quote_pattern,
         &quoted_collection,
-        &withholds_value,
+        &|violation: &Violation| withholds_value(&violation.path),
         &|_| None,
         &|_| None,
     )
@@ -2106,7 +2139,7 @@ pub fn aws_validation_refusal_over_elements_stating_withholding(
         &[],
         &quote_pattern,
         &|_| None,
-        &withholds_value,
+        &|violation: &Violation| withholds_value(&violation.path),
         &element_set,
         &|_| None,
     )
@@ -2140,7 +2173,7 @@ pub fn aws_validation_refusal_over_elements_stating_quoting_withholding(
         &[],
         &quote_pattern,
         &quoted_collection,
-        &withholds_value,
+        &|violation: &Violation| withholds_value(&violation.path),
         &element_set,
         &|_| None,
     )
@@ -2248,7 +2281,7 @@ fn grouped_refusal(
     input_schemas: &[&'static Schema],
     quote_pattern: &dyn Fn(&str) -> String,
     quoted_collection: &dyn Fn(&str) -> Option<String>,
-    withholds_value: &dyn Fn(&str) -> bool,
+    withholds_value: &dyn Fn(&Violation) -> bool,
     element_set: &dyn Fn(&str) -> Option<String>,
     map_value_clause: &dyn Fn(&str) -> Option<String>,
 ) -> Option<Refused> {
@@ -2287,7 +2320,7 @@ fn grouped_refusal(
             // [`aws_validation_refusal_over_collections_quoting`]).
             .or_else(|| map_value_clause(&violation.path))
             .or_else(|| {
-                withholds_value(&violation.path)
+                withholds_value(violation)
                     .then(|| valueless_clause(violation))
                     .flatten()
             })

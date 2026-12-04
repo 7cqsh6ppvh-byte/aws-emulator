@@ -215,7 +215,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .ok_or_else(|| {
                 GetTagSyncTaskError::from(GetTagSyncTaskErrorModeled::NotFoundException(
                     NotFoundException {
-                        message: Some(crate::state::TAG_SYNC_TASK_NOT_FOUND_MESSAGE.to_string()),
+                        message: Some(crate::state::tag_sync_task_not_found_message(
+                            &input.task_arn,
+                        )),
                     },
                 ))
             })?;

@@ -15,9 +15,10 @@
 //! * cancelling selects the ONE task the ARN addresses: every other stored task, the
 //!   group the cancelled task synced into, and that group's own tasks are untouched, and
 //!   the group can host a new task afterwards;
-//! * the operation models no not-found error, so cancelling a task this service does not
-//!   hold — an already-cancelled one, an ARN nothing was minted for, or a task of another
-//!   region — is a success that changes nothing.
+//! * cancelling names one task to STOP, so an ARN addressing no task this service holds —
+//!   an already-cancelled one, an ARN nothing was minted for, an ARN of another account,
+//!   or a task of another region — is `NotFoundException` (404) whose message names the
+//!   ARN the request supplied, and the store is left alone.
 
 use serde_json::{json, Value};
 
@@ -155,6 +156,23 @@ fn assert_empty_success(label: &str, status: u16, body: &Value) {
     );
 }
 
+/// A cancellation refused because the ARN addresses no held task: 404
+/// `NotFoundException`, whose message is the fixed text followed by the ARN as supplied.
+fn assert_task_not_found(label: &str, task_arn: &str, status: u16, body: &Value) {
+    assert_eq!(
+        (status, error_code(body)),
+        (404, "NotFoundException"),
+        "case {label:?}: expected CancelTagSyncTask on {task_arn} to answer 404 \
+         NotFoundException, got {status} {body}",
+    );
+    let expected = format!("Cannot find task: {task_arn}");
+    assert_eq!(
+        body["Message"].as_str(),
+        Some(expected.as_str()),
+        "case {label:?}: expected the message {expected:?}, got {body}",
+    );
+}
+
 /// Every row's query type is one the model declares, and the table covers both ways a
 /// task can sync, so it spans the domain rather than one point of it.
 #[test]
@@ -177,9 +195,9 @@ fn the_table_spans_both_sync_methods_and_every_declared_query_type() {
     }
 }
 
-/// A cancelled task is no longer held: the read that answered it answers 404 after, the
-/// cancellation is idempotent, and the group, its other tasks and its ability to host a
-/// new task are untouched.
+/// A cancelled task is no longer held: the read that answered it answers 404 after, a
+/// repeated cancellation is refused as not found, and the group, its other tasks and its
+/// ability to host a new task are untouched.
 #[tokio::test]
 async fn a_cancelled_task_is_no_longer_held_and_nothing_else_changes() {
     let emulator = Emulator::new();
@@ -237,10 +255,10 @@ async fn a_cancelled_task_is_no_longer_held_and_nothing_else_changes() {
             group.0,
             group.1,
         );
-        // Cancelling again is a success that changes nothing: the operation models no
-        // not-found error, and the task is still gone afterwards.
+        // Cancelling again addresses a task this service no longer holds, so it is
+        // refused as not found; the task is still gone afterwards.
         let (again_status, again_body) = cancel(&emulator, case.region, &cancelled_arn).await;
-        assert_empty_success(label, again_status, &again_body);
+        assert_task_not_found(label, &cancelled_arn, again_status, &again_body);
         let still_absent = read(&emulator, case.region, &cancelled_arn).await;
         assert_eq!(
             (still_absent.0, error_code(&still_absent.1)),
@@ -289,11 +307,12 @@ fn unminted_task_arn(region: &str, group: &str, seed: char) -> String {
     )
 }
 
-/// Cancelling a task this service does not hold is a success that changes nothing: an
-/// ARN nothing was minted for, an ARN of a group that does not exist, and a stored task
-/// addressed through ANOTHER region's endpoint all answer 200 and leave the store alone.
+/// Cancelling a task this service does not hold is `NotFoundException` (404) naming the
+/// ARN the request supplied: an ARN nothing was minted for, an ARN of another account, and
+/// a stored task addressed through ANOTHER region's endpoint are all refused, and the
+/// store is left alone.
 #[tokio::test]
-async fn cancelling_a_task_this_service_does_not_hold_changes_nothing() {
+async fn cancelling_a_task_this_service_does_not_hold_is_not_found() {
     let emulator = Emulator::new();
     emulator.ok("/groups", &json!({ "Name": "cancel-absent" })).await;
     let stored_arn = start_task(
@@ -341,7 +360,7 @@ async fn cancelling_a_task_this_service_does_not_hold_changes_nothing() {
     ];
     for (label, region, task_arn) in absent {
         let (status, body) = cancel(&emulator, region, &task_arn).await;
-        assert_empty_success(label, status, &body);
+        assert_task_not_found(label, &task_arn, status, &body);
         // The task the store DOES hold is untouched by any of them.
         let kept = read(&emulator, "us-east-1", &stored_arn).await;
         assert_eq!(
