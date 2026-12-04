@@ -201,6 +201,20 @@ parquet = { version = "60.2", default-features = false, features = ["flate2-rust
 csv = "1"
 form_urlencoded = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+# `encoding_rs` is the REPERTOIRE of a MySQL column's character set
+# (`src/state/data_plane/mysql_charsets.rs`): `latin1` "is the same as the Windows cp1252
+# character set", so whether a character can be held in such a column is decided by that
+# encoding's own encoder rather than by a hand-written mapping. Already in this workspace's
+# lock file. Only the encodings themselves are needed, so no feature of it is turned on.
+encoding_rs = { version = "0.8", default-features = false }
+# The SIGNATURE an IAM authentication token carries is recomputed with the SDK's own signer
+# (`src/state/data_plane/iam_auth_token.rs`): a token is a SigV4-presigned `connect` request,
+# and what binds its DB user, endpoint and window together is that signature, so the endpoint
+# verifies it rather than implementing the signature a second time. `aws-credential-types` is
+# the signing identity that signer takes. Both are this workspace's own versions, the ones
+# `services/common`'s in-process signer is built on.
+aws-sigv4 = { workspace = true }
+aws-credential-types = { workspace = true }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }

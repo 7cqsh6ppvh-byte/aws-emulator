@@ -343,6 +343,15 @@ fn ordering_of(left: &str, right: &str) -> Option<Ordering> {
     Some(left.cmp(right))
 }
 
+/// [`elements_of`] for the modules beside this one, so the ONE reading of the text form
+/// PostgreSQL writes an array in is shared by every form that carries one — the quantified
+/// comparison here, and the JSON path a client writes as a text array
+/// ([`super::jsonb`]).
+#[must_use]
+pub fn array_elements(written: &str) -> Vec<Option<String>> {
+    elements_of(written)
+}
+
 /// The elements of the array `written` carries, in the text form PostgreSQL writes an array
 /// in — `None` for an element that is SQL NULL.
 ///

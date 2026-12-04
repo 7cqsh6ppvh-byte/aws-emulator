@@ -407,6 +407,11 @@ pub fn create_extension(
             format!("extension \"{name}\" already exists"),
         ));
     }
+    // The instance's own GUARDRAIL: an extension its `rds.allowed_extensions` does not list is
+    // one this managed engine does not install at all, whatever control file it ships.
+    if !extension_is_allowed(facts, &name) {
+        return Err(extension_is_not_supported(&name));
+    }
     let Some(entry) = extension(&name) else {
         return Err(EngineError::new(
             EngineErrorKind::FeatureNotSupported,
@@ -426,6 +431,11 @@ pub fn create_extension(
             )
             .with_sqlstate("42704"));
         }
+        // A requirement is installed by this statement, so it is held to the same guardrail:
+        // `CASCADE` installs no extension the parameter keeps out.
+        if !extension_is_allowed(facts, required.name) {
+            return Err(extension_is_not_supported(required.name));
+        }
         answer = answer.with_notice(WireNotice::notice(
             "00000",
             format!("installing required extension \"{}\"", required.name),
@@ -441,6 +451,56 @@ pub fn create_extension(
         record_catalog_change(facts, "extension-installed", install.name);
     }
     Ok(answer)
+}
+
+/// The DB parameter that says WHICH extensions a managed PostgreSQL engine installs:
+/// `rds.allowed_extensions`, "a comma-separated list of extension names that are allowed to be
+/// installed", whose default `*` allows every extension the instance ships (Amazon RDS User
+/// Guide, "Restricting installation of PostgreSQL extensions").
+const ALLOWED_EXTENSIONS_PARAMETER: &str = "rds.allowed_extensions";
+
+/// The value that allows every extension, which is the parameter's own default.
+const EVERY_EXTENSION: &str = "*";
+
+/// Whether the instance's effective [`ALLOWED_EXTENSIONS_PARAMETER`] admits installing the
+/// extension `name`.
+///
+/// The list is read off the parameters the engine is RUNNING with, so a parameter group a
+/// caller modifies under a live session decides what the next statement of that session may
+/// install. A resource whose parameters carry no such value, and one that carries the default
+/// `*`, allow every extension — which is what an unrestricted instance does; every other value
+/// is the list, whose entries are read however the caller spelled them, as PostgreSQL resolves
+/// an extension name without regard to the spelling of the list.
+fn extension_is_allowed(facts: &SessionFacts, name: &str) -> bool {
+    let Some(parameter) = facts
+        .runtime
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name.eq_ignore_ascii_case(ALLOWED_EXTENSIONS_PARAMETER))
+    else {
+        return true;
+    };
+    let listed = parameter.running.trim();
+    if listed.is_empty() || listed == EVERY_EXTENSION {
+        return true;
+    }
+    listed
+        .split(',')
+        .any(|allowed| allowed.trim().eq_ignore_ascii_case(name))
+}
+
+/// What a managed engine answers an extension its parameter does not list: the PRIVILEGE
+/// condition, SQLSTATE `42501` (`insufficient_privilege`) and
+/// `permission denied to create extension "<name>"` naming the extension the statement asked
+/// for — the engine's own refusal of a `CREATE EXTENSION` the installation this server runs
+/// does not allow, which is the refusal a managed instance answers for an extension its
+/// parameter keeps out.
+fn extension_is_not_supported(name: &str) -> EngineError {
+    EngineError::new(
+        EngineErrorKind::InsufficientPrivilege,
+        format!("permission denied to create extension \"{name}\""),
+    )
+    .with_sqlstate("42501")
 }
 
 /// The extensions `entry` requires that are not installed yet, deepest first.

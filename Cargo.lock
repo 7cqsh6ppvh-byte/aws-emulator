@@ -21153,6 +21153,7 @@ name = "service-com-amazonaws-rds-amazonrdsv19"
 version = "0.1.0"
 dependencies = [
  "automod",
+ "aws-credential-types",
  "aws-emulator-build-support",
  "aws-emulator-emulator-telemetry",
  "aws-emulator-engine",
@@ -21168,6 +21169,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-sdk-secretsmanager",
  "aws-sdk-sns",
+ "aws-sigv4",
  "aws-smithy-runtime-api",
  "aws-smithy-schema 0.2.1",
  "aws-smithy-types",
@@ -21177,6 +21179,7 @@ dependencies = [
  "chrono",
  "csv",
  "data-encoding",
+ "encoding_rs",
  "form_urlencoded",
  "getrandom 0.3.4",
  "hex",

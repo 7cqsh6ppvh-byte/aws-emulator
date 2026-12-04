@@ -324,6 +324,41 @@ impl ConnectAuthorizer {
             })
     }
 
+    /// Whether this account ACCOUNTS FOR the credential `access_key_id` at all, as of `now`:
+    /// `Some(true)` for a credential one of the stores holds — a live session the token service
+    /// minted, or an access key IAM holds for one of its users — `Some(false)` for one neither
+    /// holds while they DO hold credentials, and `None` where the question cannot be answered:
+    /// no store to ask, or an account that has issued no credential at all.
+    ///
+    /// Read where a token's SIGNATURE cannot be recomputed ([`super::iam_auth_token`] can only
+    /// recompute the one made with the credential this process publishes): a token signed with a
+    /// credential this account never issued is a string a caller holding nothing composed, while
+    /// one signed with a credential it DID issue is a token whose holder has a credential of this
+    /// account. `None` is the same deliberate non-refusal as the rest of this module: an account
+    /// that has issued no credential cannot say whose a credential is, so nothing is refused on
+    /// evidence this emulator does not have.
+    #[must_use]
+    pub fn accounts_for(&self, access_key_id: &str, now: SystemTime) -> Option<bool> {
+        if self.identity_arn(access_key_id, now).is_some() {
+            return Some(true);
+        }
+        self.has_issued_a_credential().then_some(false)
+    }
+
+    /// Whether either store holds a credential of this account at all — which is what makes
+    /// "no store holds this one" an answer rather than an absence of evidence.
+    fn has_issued_a_credential(&self) -> bool {
+        let keys = self
+            .iam
+            .as_ref()
+            .is_some_and(|iam| !iam.lock().access_keys.is_empty());
+        let sessions = self
+            .sts
+            .as_ref()
+            .is_some_and(|sts| !sts.lock().sessions.is_empty());
+        keys || sessions
+    }
+
     /// The ARN of the identity whose identity-based policies are in force on a credential: for
     /// a session, the role it was minted for (or the user behind it); for a long-term key, the
     /// IAM user that owns it.

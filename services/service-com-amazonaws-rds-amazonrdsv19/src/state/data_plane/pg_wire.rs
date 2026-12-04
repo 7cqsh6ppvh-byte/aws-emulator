@@ -333,6 +333,7 @@ async fn serve_session(
         ),
         state_since: super::engine_time::now_epoch_seconds(),
         state: super::pg_sessions::STATE_IDLE.to_string(),
+        thread_state: String::new(),
         query: String::new(),
         query_start: None,
     });
@@ -382,6 +383,11 @@ async fn serve_session(
         std::collections::BTreeMap::new();
     let mut failed_in_transaction = false;
     loop {
+        // How long this session may stay as it is before the server ends it: a session that
+        // is between statements INSIDE a transaction is bounded by
+        // `idle_in_transaction_session_timeout`, and nothing bounds one that has no
+        // transaction open ([`idle_in_transaction_limit`]).
+        let idle_limit = idle_in_transaction_limit(&database_handle, &session_facts);
         let message = tokio::select! {
             // The engine's run ended under this session: a reboot or a stop severs it,
             // which PostgreSQL reports exactly this way before closing the socket.
@@ -390,6 +396,20 @@ async fn serve_session(
                     &mut conn,
                     "57P01",
                     "terminating connection due to administrator command",
+                )
+                .await;
+                return Ok(());
+            }
+            // The session has been idle inside its transaction for longer than that
+            // parameter allows: "the server will terminate the session", which is exactly
+            // what PostgreSQL says before closing the socket. The transaction it had open is
+            // rolled back by the session's own teardown, as it is on every other path that
+            // ends a session without a commit.
+            () = idle_in_transaction_due(idle_limit) => {
+                let _ = fatal(
+                    &mut conn,
+                    "25P03",
+                    "terminating connection due to idle-in-transaction timeout",
                 )
                 .await;
                 return Ok(());
@@ -1080,6 +1100,37 @@ async fn serve_copy_in(
     }
 }
 
+/// How long the session may stay between statements before the server ENDS it, or `None` where
+/// nothing bounds it.
+///
+/// PostgreSQL bounds only a session that has a TRANSACTION open:
+/// `idle_in_transaction_session_timeout` — "terminate any session that has been idle (that is,
+/// waiting for a client query) within an open transaction for longer than the specified amount
+/// of time … a value of zero (the default) disables the timeout". The value is the session's own
+/// where it set one and the instance's otherwise, read with the unit such a value may carry
+/// ([`SessionFacts::milliseconds`]), and it is read AFRESH before each wait, so a session that
+/// has just opened a transaction — or just set the parameter — is bounded from then on.
+fn idle_in_transaction_limit(
+    database: &Arc<InstanceDatabase>,
+    facts: &SessionFacts,
+) -> Option<std::time::Duration> {
+    if !database.in_transaction(facts.connection_id) {
+        return None;
+    }
+    facts
+        .milliseconds("idle_in_transaction_session_timeout")
+        .map(std::time::Duration::from_millis)
+}
+
+/// Wait until `limit` has passed, or forever where the session is under no such limit — which
+/// is what makes that branch of the command loop fire only for a session that has one.
+async fn idle_in_transaction_due(limit: Option<std::time::Duration>) {
+    match limit {
+        Some(limit) => tokio::time::sleep(limit).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Run one statement on a blocking task — the engine's work is CPU-bound and must not run
 /// on the async worker — and keep any setting it changed on the session.
 ///
@@ -1135,7 +1186,12 @@ async fn run_statement(
         }
     }
     .map_err(|error| EngineError::new(EngineErrorKind::Internal, error.to_string()));
-    context.sessions.idle(facts.connection_id);
+    // The statement is through: the session is between statements, which is a state of its own
+    // where it has a TRANSACTION open — the state `idle_in_transaction_session_timeout` bounds.
+    match database.in_transaction(facts.connection_id) {
+        true => context.sessions.idle_in_transaction(facts.connection_id),
+        false => context.sessions.idle(facts.connection_id),
+    }
     let answer = match answer? {
         Ok(answer) => answer,
         Err(refusal) => {
@@ -1533,6 +1589,8 @@ fn sqlstate(kind: EngineErrorKind) -> &'static str {
         // transaction's writes cannot be ordered.
         EngineErrorKind::SerializationFailure => "40001",
         EngineErrorKind::DataError => "22000",
+        // `invalid_text_representation`: the text is no value of the type it is read as.
+        EngineErrorKind::InvalidTextRepresentation => "22P02",
         EngineErrorKind::Cancelled => "57014",
         // `program_limit_exceeded`: the statement asked for more than this endpoint
         // serves.

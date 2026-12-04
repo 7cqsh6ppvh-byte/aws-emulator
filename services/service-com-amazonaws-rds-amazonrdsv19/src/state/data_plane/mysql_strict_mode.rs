@@ -15,12 +15,17 @@
 //! * `ER_DATA_TOO_LONG` (1406, `22001`), `Data too long for column '<name>' at row <n>`, for a
 //!   string longer than the column's declared length;
 //! * `ER_WARN_DATA_OUT_OF_RANGE` (1264, `22003`), `Out of range value for column '<name>' at
-//!   row <n>`, for a number outside the declared type's range.
+//!   row <n>`, for a number outside the declared type's range;
+//! * `ER_TRUNCATED_WRONG_VALUE_FOR_FIELD` (1366, `HY000`), `Incorrect string value: '<bytes>'
+//!   for column '<name>' at row <n>`, for text carrying a character the column's own CHARACTER
+//!   SET has not got ([`super::mysql_charsets`]).
 //!
 //! WITHOUT strict mode the same statement runs, with the value the column does admit — the
-//! string cut to the declared length, the number held to the end of the range — and the server
-//! says what it did in the session's diagnostics area ([`super::mysql_diagnostics`]):
-//! `ER_WARN_DATA_TRUNCATED` (1265) for the string, the same 1264 for the number. That is the
+//! string cut to the declared length, the number held to the end of the range, the text with
+//! every character the set cannot hold replaced by `?` — and the server says what it did in the
+//! session's diagnostics area ([`super::mysql_diagnostics`]):
+//! `ER_WARN_DATA_TRUNCATED` (1265) for the string, the same 1264 for the number and the same
+//! 1366 for the text. That is the
 //! value the column HOLDS from then on, which is what a client reads back.
 //!
 //! The columns come from the table's own declaration as the engine stored it
@@ -88,9 +93,16 @@ pub fn fitted(
     if declared.is_empty() {
         return Ok(None);
     }
+    // The CHARACTER SET each column of that table holds its text in, which is the other thing
+    // a column admits a value by ([`super::mysql_charsets`]).
+    let charsets = super::mysql_server::column_character_sets(database, facts, &written);
     let mut warnings: Vec<(u16, String)> = Vec::new();
     written_values(&mut statement, &declared, |column, row, value| {
-        let Some(does_not_fit) = does_not_fit(value, column) else {
+        let charset = charsets
+            .iter()
+            .find(|(named, _)| named.eq_ignore_ascii_case(&column.name))
+            .map(|(_, charset)| charset.as_str());
+        let Some(does_not_fit) = does_not_fit(value, column, charset) else {
             return Ok(());
         };
         if strict {
@@ -275,6 +287,10 @@ enum DoesNotFit {
     TooLong(String),
     /// Outside the declared type's range: the column holds the nearer end of that range.
     OutOfRange(i128),
+    /// Carrying a character the column's own CHARACTER SET has not got: the bytes of the first
+    /// such character, as the refusal names them, and the value the column holds where the
+    /// statement is not refused — the text with every character the set cannot hold replaced.
+    OutsideTheCharacterSet { bytes: String, held: String },
 }
 
 impl DoesNotFit {
@@ -295,6 +311,14 @@ impl DoesNotFit {
                 self.sentence(column, row),
             )
             .with_mysql_error(1264, "22003"),
+            // `ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`, which is also the number the condition
+            // carries as a warning: the same condition, reported as what it stopped or as what
+            // it changed.
+            Self::OutsideTheCharacterSet { .. } => EngineError::new(
+                EngineErrorKind::DataError,
+                self.sentence(column, row),
+            )
+            .with_mysql_error(1366, "HY000"),
         }
     }
 
@@ -305,6 +329,7 @@ impl DoesNotFit {
         match self {
             Self::TooLong(_) => 1265,
             Self::OutOfRange(_) => 1264,
+            Self::OutsideTheCharacterSet { .. } => 1366,
         }
     }
 
@@ -319,6 +344,12 @@ impl DoesNotFit {
                 "Out of range value for column '{}' at row {row}",
                 column.name
             ),
+            // The bytes of the character the column's character set has not got, which is what
+            // a MySQL server names in this condition.
+            Self::OutsideTheCharacterSet { bytes, .. } => format!(
+                "Incorrect string value: '{bytes}' for column '{}' at row {row}",
+                column.name
+            ),
         }
     }
 
@@ -326,7 +357,7 @@ impl DoesNotFit {
     /// a server not in strict mode stores.
     fn fit(&self, value: &mut Expr) {
         match self {
-            Self::TooLong(held) => {
+            Self::TooLong(held) | Self::OutsideTheCharacterSet { held, .. } => {
                 if let Expr::Value(written) = value {
                     written.value = SqlValue::SingleQuotedString(held.clone());
                 }
@@ -351,7 +382,16 @@ impl DoesNotFit {
 }
 
 /// How the value written for `column` does not fit it, or `None` where the column admits it.
-fn does_not_fit(value: &Expr, column: &DeclaredColumn) -> Option<DoesNotFit> {
+///
+/// `charset` is the character set that column holds its text in, where this server knows it:
+/// text carrying a character outside it is not a value the column can hold at all, which is
+/// decided BEFORE the declared length, because that is the conversion a MySQL server does to
+/// the value first.
+fn does_not_fit(
+    value: &Expr,
+    column: &DeclaredColumn,
+    charset: Option<&str>,
+) -> Option<DoesNotFit> {
     // The column the engine generates keys for is declared to it as its own rowid type, so
     // its declaration no longer carries the width the client wrote: the engine's own bound on
     // a key is what holds for it.
@@ -359,6 +399,16 @@ fn does_not_fit(value: &Expr, column: &DeclaredColumn) -> Option<DoesNotFit> {
         return None;
     }
     let written = written_value(value)?;
+    if let Some(charset) = charset {
+        if let Some((_, character)) =
+            super::mysql_charsets::first_character_outside(charset, &written)
+        {
+            return Some(DoesNotFit::OutsideTheCharacterSet {
+                bytes: super::mysql_charsets::escaped_bytes(character),
+                held: super::mysql_charsets::held_in(charset, &written),
+            });
+        }
+    }
     match admits(&column.declared_type)? {
         Admits::Characters(length) => (written.chars().count() > length).then(|| {
             DoesNotFit::TooLong(written.chars().take(length).collect())
@@ -582,7 +632,7 @@ mod tests {
         ];
         for (case, declared_type, written, row, expected) in rows {
             let column = column("label", declared_type);
-            let refusal = does_not_fit(&value(written), &column)
+            let refusal = does_not_fit(&value(written), &column, None)
                 .map(|condition| condition.refusal(&column, *row));
             let actual = refusal.as_ref().map(|refusal| {
                 (
@@ -674,7 +724,7 @@ mod tests {
         for (case, declared_type, written, expected) in rows {
             let column = column("label", declared_type);
             let mut value = value(written);
-            let condition = does_not_fit(&value, &column);
+            let condition = does_not_fit(&value, &column, None);
             let actual = condition.as_ref().map(|condition| {
                 condition.fit(&mut value);
                 (
@@ -691,6 +741,100 @@ mod tests {
                 "case {case:?}: expected {expected:?}, got {actual:?}"
             );
         }
+    }
+
+    /// One row of the character-set refusal table: the case, the column's character set, the
+    /// value written, the row of the statement it was written in, and the refusal it takes.
+    type CharacterSetRow = (
+        &'static str,
+        &'static str,
+        &'static str,
+        usize,
+        Option<(u16, &'static str)>,
+    );
+
+    /// RULE: text carrying a character the column's own character set has not got is refused
+    /// under 1366, naming the bytes of that character — and without strict mode the column
+    /// holds the text up to it.
+    ///
+    /// The rows span what the rule generalises over: which set the column holds its text in,
+    /// where the offending character sits in the value, and the row of the statement it was
+    /// written in.
+    #[test]
+    fn text_outside_the_columns_character_set_is_refused_as_mysql_words_it() {
+        let column = DeclaredColumn {
+            name: "body".to_string(),
+            declared_type: "text".to_string(),
+            primary_key: false,
+            position: 0,
+        };
+        let rows: &[CharacterSetRow] = &[
+            // (case, the column's character set, the value written, the row, the refusal)
+            ("a four-byte character in a utf8mb4 column", "utf8mb4", "'😀'", 1, None),
+            (
+                "a four-byte character in a utf8mb3 column",
+                "utf8mb3",
+                "'😀'",
+                1,
+                Some((
+                    1366,
+                    "Incorrect string value: '\\xF0\\x9F\\x98\\x80' for column 'body' at row 1",
+                )),
+            ),
+            (
+                "the same column under utf8's old spelling, in a later row",
+                "utf8",
+                "'hi 😀'",
+                2,
+                Some((
+                    1366,
+                    "Incorrect string value: '\\xF0\\x9F\\x98\\x80' for column 'body' at row 2",
+                )),
+            ),
+            (
+                "a Latin-1 letter in an ascii column",
+                "ascii",
+                "'Grüße'",
+                1,
+                Some((
+                    1366,
+                    "Incorrect string value: '\\xC3\\xBC' for column 'body' at row 1",
+                )),
+            ),
+            ("a Latin-1 letter in a latin1 column", "latin1", "'Grüße'", 1, None),
+            ("plain text in an ascii column", "ascii", "'plain'", 1, None),
+        ];
+        for (case, charset, written, row, expected) in rows {
+            let value = one_written_value(written);
+            let refusal = does_not_fit(&value, &column, Some(charset))
+                .map(|condition| condition.refusal(&column, *row));
+            let actual = refusal.as_ref().map(|refusal| {
+                (
+                    refusal.mysql_error.unwrap_or_default().0,
+                    refusal.message.as_str(),
+                )
+            });
+            assert_eq!(
+                actual, *expected,
+                "case {case:?}: expected {expected:?}, got {actual:?}"
+            );
+        }
+        // Without strict mode the same write runs, with the text the column CAN hold.
+        let mut value = one_written_value("'hi 😀 there'");
+        let condition = does_not_fit(&value, &column, Some("utf8mb3"))
+            .expect("the value carries a character the set has not got");
+        condition.fit(&mut value);
+        assert_eq!(
+            value.to_string(),
+            "'hi ? there'",
+            "expected the text with the character the set cannot hold replaced, got {value}"
+        );
+        assert_eq!(
+            condition.warning(),
+            1366,
+            "expected the condition's own warning number, got {}",
+            condition.warning()
+        );
     }
 
     /// RULE: whether the statement is held to the column's type at all is what the session's

@@ -191,6 +191,10 @@ pub enum EngineErrorKind {
     SerializationFailure,
     /// A value is not one its column accepts.
     DataError,
+    /// A value's TEXT is no value of the type it is being read as: PostgreSQL's
+    /// `invalid_text_representation` (`22P02`), the condition a malformed literal of a type
+    /// takes.
+    InvalidTextRepresentation,
     /// The statement ran past [`STATEMENT_DEADLINE`].
     Cancelled,
     /// The statement asked for more than this emulator's endpoint serves: a result set
@@ -1175,6 +1179,14 @@ impl InstanceDatabase {
         self.transactions.is_open(session)
     }
 
+    /// WHEN the session `session` opened the transaction it has open, as epoch seconds, or
+    /// `None` for a session that has none — what the engine's own transaction catalog reports
+    /// as the instant a transaction started ([`super::mysql_server`]).
+    #[must_use]
+    pub fn transaction_opened_at(&self, session: u32) -> Option<f64> {
+        self.transactions.opened_at(session)
+    }
+
     /// Open a transaction for `session`, answering whether it had none open already.
     pub fn begin_transaction(&self, session: u32) -> bool {
         self.transactions.open(session)
@@ -1959,7 +1971,7 @@ fn open_confined_database(
     super::engine_time::register_time_functions(&conn, view)?;
     super::mysql_insert_id::register_insert_id_function(&conn, view)?;
     super::pg_numeric::register_numeric_functions(&conn)?;
-    super::pg_expressions::register_expression_functions(&conn)?;
+    super::pg_expressions::register_expression_functions(&conn, view)?;
     super::exact_columns::register_exact_storage_function(&conn)?;
     Ok(conn)
 }
@@ -2801,6 +2813,7 @@ fn named_class(message: &str) -> Option<EngineErrorKind> {
         STATEMENT_TIMEOUT_CANCELLATION => Some(EngineErrorKind::Cancelled),
         NUMERIC_FIELD_OVERFLOW => Some(EngineErrorKind::NumericValueOutOfRange),
         DIVISION_BY_ZERO => Some(EngineErrorKind::DivisionByZero),
+        INVALID_JSON_TEXT => Some(EngineErrorKind::InvalidTextRepresentation),
         _ => None,
     }
 }
@@ -2812,6 +2825,12 @@ pub const NUMERIC_FIELD_OVERFLOW: &str = "numeric field overflow";
 
 /// The same, for a divisor of zero.
 pub const DIVISION_BY_ZERO: &str = "division by zero";
+
+/// What PostgreSQL tells a client whose text is no value of a JSON type: the sentence the JSON
+/// functions refuse with ([`super::pg_expressions::jsonb`]), which is what the class above is
+/// read off. PostgreSQL carries what is wrong with the text in the refusal's DETAIL rather than
+/// in the sentence, which is why the sentence names no part of the value.
+pub const INVALID_JSON_TEXT: &str = "invalid input syntax for type json";
 
 /// What one engine failure code means, in terms both wires can render.
 fn failure_kind(failure: &rusqlite::ffi::Error) -> EngineErrorKind {

@@ -99,6 +99,9 @@ pub mod iam_auth_token;
 pub mod lock_plan;
 pub mod log_export;
 pub mod mysql_accounts;
+/// What a MySQL column's CHARACTER SET can hold, which is what a write of text outside it is
+/// refused for.
+pub mod mysql_charsets;
 pub mod mysql_columns;
 pub mod mysql_diagnostics;
 pub mod mysql_insert_id;

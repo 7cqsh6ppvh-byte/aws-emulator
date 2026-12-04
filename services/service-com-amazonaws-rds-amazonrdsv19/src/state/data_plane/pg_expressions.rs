@@ -17,7 +17,13 @@
 //! * [`quantified`] — the quantified comparison, over the elements of the array its right
 //!   side names;
 //! * [`interval`] — the `interval` type: the value a literal denotes, its text form, the
-//!   instant that shifting another instant by it gives, and the span between two instants.
+//!   instant that shifting another instant by it gives, and the span between two instants;
+//! * [`extract`] — `EXTRACT(<field> FROM <source>)`, one field of a timestamp or of an
+//!   interval;
+//! * [`timestamptz`] — a value cast to `timestamp with time zone`: the instant its text names,
+//!   rendered in the zone the session reads the clock in;
+//! * [`jsonb`] — the JSON reads whose answer the engine words differently: a read as text, and
+//!   the path operators.
 //!
 //! The rewriting runs over the statement's PARSE ([`postgres_expressions`]), reading the
 //! statement as the CLIENT wrote it — before the session's own values are substituted and
@@ -29,23 +35,37 @@
 //! statement the parser does not read, or one carrying none of these forms, is handed to the
 //! engine exactly as it was and the engine's own refusal is what the client is told.
 
+use std::sync::{Arc, Mutex};
+
 use sqlparser::ast::Expr;
 use sqlparser::dialect::GenericDialect;
 
-use super::sql_engine::EngineError;
+use super::sql_engine::{EngineError, ServerView};
 
+/// `EXTRACT(<field> FROM <source>)`: one field of a timestamp or of an interval.
+pub mod extract;
 /// The `interval` type: the value a PostgreSQL interval literal denotes, and the arithmetic
 /// over it.
 pub mod interval;
+/// The JSON operators the embedded engine words differently: a read AS TEXT and the path
+/// forms.
+pub mod jsonb;
 /// A comparison QUANTIFIED over an array: `<value> <operator> ANY | SOME | ALL (<array>)`.
 pub mod quantified;
+/// A value cast to `timestamp with time zone`: the instant its text names, in the session's
+/// own zone.
+pub mod timestamptz;
 
 /// Whether `function` is one of the engine functions this module's rewriting puts in a
 /// statement's place, which is what admits it on the engine's connection
 /// ([`super::sql_engine`]'s authorizer).
 #[must_use]
 pub fn is_engine_function(function: &str) -> bool {
-    quantified::is_quantified_function(function) || interval::is_interval_function(function)
+    quantified::is_quantified_function(function)
+        || interval::is_interval_function(function)
+        || extract::is_extract_function(function)
+        || timestamptz::is_timestamptz_function(function)
+        || jsonb::is_jsonb_function(function)
 }
 
 /// The type the wire reports for a column one of those functions produced; `None` for a name
@@ -60,13 +80,29 @@ pub fn function_result_type(function: &str) -> Option<&'static str> {
     if interval::is_interval_function(function) {
         return interval::function_result_type(function);
     }
-    None
+    if let Some(named) = extract::function_result_type(function) {
+        return Some(named);
+    }
+    if let Some(named) = jsonb::function_result_type(function) {
+        return Some(named);
+    }
+    timestamptz::function_result_type(function)
 }
 
 /// Register every function this module's rewriting names on `conn`.
-pub fn register_expression_functions(conn: &::rusqlite::Connection) -> Result<(), EngineError> {
+///
+/// `view` is what the functions whose answer depends on the SESSION read it from — the zone a
+/// value cast to `timestamptz` is rendered in ([`timestamptz`]) — which is the same view every
+/// other server function of this endpoint answers from.
+pub fn register_expression_functions(
+    conn: &::rusqlite::Connection,
+    view: &Arc<Mutex<ServerView>>,
+) -> Result<(), EngineError> {
     quantified::register_quantified_functions(conn)?;
-    interval::register_interval_functions(conn)
+    interval::register_interval_functions(conn)?;
+    extract::register_extract_function(conn)?;
+    jsonb::register_jsonb_functions(conn)?;
+    timestamptz::register_timestamptz_function(conn, view)
 }
 
 /// The statement with its PostgreSQL expression forms written as the calls this server
@@ -119,9 +155,12 @@ pub fn postgres_expressions(wire: super::EngineWire, sql: &str) -> Option<String
 /// the parse and never by the text.
 fn carries_one_of_the_forms(sql: &str) -> bool {
     let upper = sql.to_ascii_uppercase();
-    ["ANY", "SOME", "ALL", "INTERVAL", "TIMESTAMP", "DATE", "NOW"]
-        .iter()
-        .any(|word| upper.contains(word))
+    [
+        "ANY", "SOME", "ALL", "INTERVAL", "TIMESTAMP", "DATE", "NOW", "EXTRACT", "JSON", "->",
+        "#>", "@>", "<@",
+    ]
+    .iter()
+    .any(|word| upper.contains(word))
 }
 
 /// The most BYTES of statement this pass reads. Past it the statement is handed to the engine
@@ -164,7 +203,12 @@ impl Budget {
 /// other, so each node is decided on its own; the visitor above reaches every node of the
 /// statement, and `budget` is what the pass has left to spend.
 fn rewrite(expr: &mut Expr, budget: &mut Budget) {
-    let Some(written) = quantified::rewritten(expr).or_else(|| interval::rewritten(expr)) else {
+    let written = quantified::rewritten(expr)
+        .or_else(|| interval::rewritten(expr))
+        .or_else(|| extract::rewritten(expr))
+        .or_else(|| timestamptz::rewritten(expr))
+        .or_else(|| jsonb::rewritten(expr));
+    let Some(written) = written else {
         return;
     };
     if budget.spend() {

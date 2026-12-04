@@ -34,17 +34,19 @@ const RDS_DATABASE: &str = "mysql";
 ///
 /// A statement that names one has that catalog rebuilt from state before it runs
 /// ([`refresh_catalogs`]); a statement that names none pays nothing.
-pub const CATALOGS: [&str; 3] = ["SCHEMATA", "PROCESSLIST", "COLUMNS"];
+pub const CATALOGS: [&str; 4] = ["SCHEMATA", "PROCESSLIST", "COLUMNS", "INNODB_TRX"];
 
 /// The catalog tables' definitions, with the columns MySQL publishes for each.
 ///
 /// Source: the MySQL Reference Manual's "The INFORMATION_SCHEMA SCHEMATA Table"
 /// (`CATALOG_NAME`, `SCHEMA_NAME`, `DEFAULT_CHARACTER_SET_NAME`, `DEFAULT_COLLATION_NAME`,
-/// `SQL_PATH`) and "The INFORMATION_SCHEMA PROCESSLIST Table" (`ID`, `USER`, `HOST`, `DB`,
-/// `COMMAND`, `TIME`, `STATE`, `INFO`), reduced to the columns this server has state behind.
+/// `SQL_PATH`), "The INFORMATION_SCHEMA PROCESSLIST Table" (`ID`, `USER`, `HOST`, `DB`,
+/// `COMMAND`, `TIME`, `STATE`, `INFO`) and "The INFORMATION_SCHEMA INNODB_TRX Table"
+/// (`trx_id`, `trx_state`, `trx_started`, `trx_mysql_thread_id`, `trx_query`,
+/// `trx_isolation_level`), reduced to the columns this server has state behind.
 /// A column it has no state for is left out of the view rather than filled with a value
 /// nothing stands behind.
-const CATALOG_SCHEMA: [&str; 3] = [
+const CATALOG_SCHEMA: [&str; 4] = [
     "CREATE TABLE IF NOT EXISTS SCHEMATA (\
        CATALOG_NAME text, SCHEMA_NAME text PRIMARY KEY, \
        DEFAULT_CHARACTER_SET_NAME text, DEFAULT_COLLATION_NAME text, SQL_PATH text)",
@@ -55,6 +57,9 @@ const CATALOG_SCHEMA: [&str; 3] = [
        TABLE_SCHEMA text, TABLE_NAME text, COLUMN_NAME text, ORDINAL_POSITION integer, \
        IS_NULLABLE text, DATA_TYPE text, COLUMN_TYPE text, CHARACTER_SET_NAME text, \
        COLLATION_NAME text, PRIMARY KEY (TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME))",
+    "CREATE TABLE IF NOT EXISTS INNODB_TRX (\
+       trx_id text PRIMARY KEY, trx_state text, trx_started text, \
+       trx_mysql_thread_id integer, trx_query text, trx_isolation_level text)",
 ];
 
 /// `SCHEMATA.CATALOG_NAME` — MySQL has one catalog and always reports it as `def`.
@@ -65,11 +70,6 @@ const CATALOG_NAME: &str = "def";
 /// next statement is `Sleep`.
 const COMMAND_QUERY: &str = "Query";
 const COMMAND_SLEEP: &str = "Sleep";
-
-/// `PROCESSLIST.STATE` for a session that is running a statement — "an action, event, or
-/// state that indicates what the thread is doing". A thread that is not executing anything
-/// is in no such state, which MySQL reports as the empty one.
-const STATE_EXECUTING: &str = "executing";
 
 /// The system catalogs a statement names, in the order [`CATALOGS`] lists them. A statement
 /// of a session on the other wire names none.
@@ -120,6 +120,7 @@ pub fn refresh_catalogs(
             "SCHEMATA" => refresh_schemata(database, facts)?,
             "PROCESSLIST" => refresh_processlist(database, facts)?,
             "COLUMNS" => refresh_columns(database, facts)?,
+            "INNODB_TRX" => refresh_transactions(database, facts)?,
             _ => {}
         }
     }
@@ -253,10 +254,13 @@ fn declared_charsets(tokens: &[Token]) -> Vec<(String, String, Option<String>, O
     if !matches!(significant.get(at), Some(Token::LParen)) {
         return Vec::new();
     }
-    let mut declared = Vec::new();
+    let mut columns: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     let mut depth = 0usize;
     let mut clause: Vec<&&Token> = Vec::new();
-    let close = |clause: &[&&Token], declared: &mut Vec<(String, String, Option<String>, Option<String>)>| {
+    // Where the column list ENDS, which is where the table's own options begin.
+    let mut after = significant.len();
+    let close = |clause: &[&&Token],
+                 columns: &mut Vec<(String, Option<String>, Option<String>)>| {
         let first = clause.first().copied();
         let Some(column) = word(first) else {
             return;
@@ -283,11 +287,9 @@ fn declared_charsets(tokens: &[Token]) -> Vec<(String, String, Option<String>, O
                 _ => {}
             }
         }
-        if charset.is_some() || collation.is_some() {
-            declared.push((table.clone(), column, charset, collation));
-        }
+        columns.push((column, charset, collation));
     };
-    for token in significant.iter().skip(at) {
+    for (position, token) in significant.iter().enumerate().skip(at) {
         match token {
             Token::LParen => {
                 depth += 1;
@@ -298,12 +300,13 @@ fn declared_charsets(tokens: &[Token]) -> Vec<(String, String, Option<String>, O
             Token::RParen => {
                 depth -= 1;
                 if depth == 0 {
-                    close(&clause, &mut declared);
+                    close(&clause, &mut columns);
+                    after = position + 1;
                     break;
                 }
             }
             Token::Comma if depth == 1 => {
-                close(&clause, &mut declared);
+                close(&clause, &mut columns);
                 clause.clear();
                 continue;
             }
@@ -311,7 +314,33 @@ fn declared_charsets(tokens: &[Token]) -> Vec<(String, String, Option<String>, O
         }
         clause.push(token);
     }
-    declared
+    // The TABLE's own default, written after the column list (`DEFAULT CHARSET=latin1`): "if
+    // the character set … is not specified … the database character set … is used", and a
+    // column of the table that named none holds its text in the table's.
+    let trailing: Vec<&&Token> = significant.iter().skip(after).collect();
+    let mut table_charset = None;
+    let mut table_collation = None;
+    for (position, token) in trailing.iter().enumerate() {
+        match keyword(Some(*token)).as_deref() {
+            Some("CHARACTER")
+                if keyword(trailing.get(position + 1).copied()).as_deref() == Some("SET") =>
+            {
+                table_charset = named_value(&trailing, position + 2);
+            }
+            Some("CHARSET") => table_charset = named_value(&trailing, position + 1),
+            Some("COLLATE") => table_collation = named_value(&trailing, position + 1),
+            _ => {}
+        }
+    }
+    columns
+        .into_iter()
+        .filter_map(|(column, charset, collation)| {
+            let charset = charset.or_else(|| table_charset.clone());
+            let collation = collation.or_else(|| table_collation.clone());
+            (charset.is_some() || collation.is_some())
+                .then(|| (table.clone(), column, charset, collation))
+        })
+        .collect()
 }
 
 /// The name a `CHARACTER SET`, `CHARSET` or `COLLATE` clause carries at `at`, past the `=` it
@@ -387,12 +416,73 @@ fn refresh_processlist(
         "DELETE FROM PROCESSLIST",
         &[],
     )?;
+    let rows = process_rows(facts, true);
+    insert_rows(database, facts, "PROCESSLIST", 8, &rows)
+}
+
+/// `SHOW [FULL] PROCESSLIST` — "shows which threads are running" — answered from the same
+/// reading of the endpoint's own session registry as the catalog table is
+/// ([`process_rows`]), under the column names that statement reports.
+///
+/// Source: the Reference Manual's "SHOW PROCESSLIST Statement", whose columns are `Id`, `User`,
+/// `Host`, `db`, `Command`, `Time`, `State` and `Info` — and whose `Info` carries "only the
+/// first 100 characters of each statement" unless `FULL` is given, which is what `full` says.
+#[must_use]
+pub fn process_list(facts: &SessionFacts, full: bool) -> ResultSet {
+    const COLUMNS: [(&str, &str); 8] = [
+        ("Id", "bigint"),
+        ("User", "text"),
+        ("Host", "text"),
+        ("db", "text"),
+        ("Command", "text"),
+        ("Time", "bigint"),
+        ("State", "text"),
+        ("Info", "text"),
+    ];
+    let rows = process_rows(facts, full)
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|value| match value {
+                    Some(value) => Cell::Text(value),
+                    None => Cell::Null,
+                })
+                .collect()
+        })
+        .collect();
+    ResultSet::of_rows(
+        COLUMNS
+            .into_iter()
+            .map(|(name, declared)| ColumnInfo {
+                name: name.to_string(),
+                declared_type: Some(declared.to_string()),
+            })
+            .collect(),
+        rows,
+    )
+}
+
+/// The sessions this endpoint is serving right now, one row per session in the order the
+/// registry holds them, with the columns the process list reports in the order it reports
+/// them.
+///
+/// `full` says whether the statement that READ the list carries the whole of each session's
+/// statement or only its first characters, which is the one difference `SHOW FULL PROCESSLIST`
+/// makes; the catalog table carries the whole of it.
+fn process_rows(facts: &SessionFacts, full: bool) -> Vec<Vec<Option<String>>> {
+    /// How many characters of a statement the list carries where it is not read in full.
+    const INFO_CHARACTERS: usize = 100;
+
     let now = super::engine_time::now_epoch_seconds();
-    let rows: Vec<Vec<Option<String>>> = facts
+    facts
         .live_sessions()
         .into_iter()
         .map(|session| {
             let running = session.state == super::pg_sessions::STATE_ACTIVE;
+            let statement = match full {
+                true => session.query,
+                false => session.query.chars().take(INFO_CHARACTERS).collect(),
+            };
             vec![
                 Some(session.pid.to_string()),
                 Some(session.user),
@@ -404,12 +494,15 @@ fn refresh_processlist(
                 // "The time in seconds that the thread has been in its current state",
                 // which the registry records the start of.
                 Some(seconds_in_state(now, session.state_since).to_string()),
-                Some(if running { STATE_EXECUTING } else { "" }.to_string()),
-                (running && !session.query.is_empty()).then_some(session.query),
+                // "An action, event, or state that indicates what the thread is doing", as the
+                // session's own thread recorded it ([`super::pg_sessions`]): a thread that is
+                // in no such state is in the empty one, which is what a server reports for a
+                // connection between statements.
+                Some(session.thread_state),
+                (running && !statement.is_empty()).then_some(statement),
             ]
         })
-        .collect();
-    insert_rows(database, facts, "PROCESSLIST", 8, &rows)
+        .collect()
 }
 
 /// How long a session has been in the state it is in, in whole seconds: what
@@ -417,6 +510,57 @@ fn refresh_processlist(
 /// session reports the state as having just been entered.
 fn seconds_in_state(now: f64, since: f64) -> i64 {
     ::aws_smithy_types::DateTime::from_secs_f64((now - since).max(0.0)).secs()
+}
+
+/// `trx_state` for a transaction that is running, and for one waiting for a row another
+/// transaction holds: "the transaction execution state … `RUNNING`, `LOCK WAIT`, …".
+const TRX_RUNNING: &str = "RUNNING";
+const TRX_LOCK_WAIT: &str = "LOCK WAIT";
+
+/// Replace `INNODB_TRX` with the transactions the sessions of this endpoint have OPEN right
+/// now, which is what the engine holds for them.
+///
+/// Source: the Reference Manual's "The INFORMATION_SCHEMA INNODB_TRX Table" — one row per
+/// transaction "currently executing inside InnoDB", with `trx_state` the transaction's
+/// execution state, `trx_started` the instant it began, `trx_mysql_thread_id` "the MySQL
+/// thread ID" of the session that opened it and `trx_query` the statement that session is
+/// running.
+///
+/// A READ of the engine's own transaction table and of this endpoint's session registry: a
+/// session with no transaction open has no row here, which is how a client tells which
+/// connection is holding one.
+fn refresh_transactions(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+) -> Result<(), EngineError> {
+    database.execute_in(
+        facts.connection_id,
+        CATALOG_DATABASE,
+        "DELETE FROM INNODB_TRX",
+        &[],
+    )?;
+    let rows: Vec<Vec<Option<String>>> = facts
+        .live_sessions()
+        .into_iter()
+        .filter_map(|session| {
+            let opened_at = database.transaction_opened_at(session.pid)?;
+            let waiting = database.locks().is_waiting(session.pid);
+            Some(vec![
+                // The engine identifies a transaction by a number of its own; this one is the
+                // session that opened it, which is the one identity both this table and the
+                // process list carry for it.
+                Some(session.pid.to_string()),
+                Some(if waiting { TRX_LOCK_WAIT } else { TRX_RUNNING }.to_string()),
+                Some(super::pg_server::timestamptz_text(opened_at)),
+                Some(session.pid.to_string()),
+                (session.state == super::pg_sessions::STATE_ACTIVE
+                    && !session.query.is_empty())
+                    .then_some(session.query),
+                Some(facts.isolation_level().to_ascii_uppercase()),
+            ])
+        })
+        .collect();
+    insert_rows(database, facts, "INNODB_TRX", 6, &rows)
 }
 
 /// How many of the session's own tables the column catalog is rebuilt from: a bound on what
@@ -520,6 +664,31 @@ fn collation_of(charset: &Option<String>, server: &Option<String>) -> Option<Str
         .find(|(known, _)| charset.eq_ignore_ascii_case(known))
         .map(|(_, collation)| (*collation).to_string())
         .or_else(|| server.clone())
+}
+
+/// The CHARACTER SET each column of `table` was DECLARED with, as `(column, character set)`.
+///
+/// A column's character set is "the one its definition names, else the table's, else the
+/// database's, else the server's" ("Character Set and Collation Assignment"), and the first two
+/// are what the declaration recorded ([`record_column_charsets`]). Those are the ones a write
+/// is held to ([`super::mysql_charsets`], read by [`super::mysql_strict_mode`]): a column whose
+/// declaration named no set at all is left out of this list and holds whatever the client wrote,
+/// because what such a column's set is follows the server's own configuration rather than
+/// anything the table states.
+///
+/// Empty where this instance recorded nothing, which is every table whose declaration named no
+/// character set anywhere.
+#[must_use]
+pub fn column_character_sets(
+    database: &InstanceDatabase,
+    facts: &SessionFacts,
+    table: &str,
+) -> Vec<(String, String)> {
+    recorded_charsets(database, facts)
+        .into_iter()
+        .filter(|(named_table, ..)| named_table.eq_ignore_ascii_case(table))
+        .filter_map(|(_, column, charset, _)| Some((column, charset?)))
+        .collect()
 }
 
 /// The character set and collation each column of this database was DECLARED with, as
@@ -676,8 +845,97 @@ pub fn server_statement(
     match words.first().map(String::as_str).unwrap_or_default() {
         "CALL" => call_statement(database, facts, tokens),
         "KILL" => kill_statement(facts, tokens).map(Some),
+        // `SELECT SLEEP(<duration>)`: the thread itself waits, so it is the SERVER's to serve
+        // rather than the engine's ([`sleep_statement`]).
+        "SELECT" => sleep_statement(facts, tokens).transpose(),
         _ => Ok(None),
     }
+}
+
+/// How long a `SLEEP()` call may hold its own session's thread: a BOUND of this endpoint,
+/// chosen — MySQL's own `SLEEP` has none, and "the duration may have a fractional part".
+///
+/// Nothing shared is held while it waits (the engine's lock is not taken, because the wait is
+/// not engine work), so what this bounds is one session's own task; a session whose client has
+/// gone, or that another session has ended, stops waiting as soon as either happens.
+const MAX_SLEEP: ::std::time::Duration = ::std::time::Duration::from_secs(300);
+
+/// How often the wait looks again at whether it is to carry on: the slice the engine's own
+/// sleeping function waits in, so a wait that is to end ends promptly rather than at its due
+/// instant.
+const SLEEP_SLICE: ::std::time::Duration = ::std::time::Duration::from_millis(20);
+
+/// `SELECT SLEEP(<duration>)` — "sleeps (pauses) for the number of seconds given by duration,
+/// then returns 0" — served by the session's own thread.
+///
+/// `None` for every other `SELECT`, which is the engine's to run. Only the statement whose
+/// whole value is the call is served here: a `SLEEP()` inside a larger query is part of a query
+/// the engine plans, and this adds nothing to it.
+///
+/// The wait is the session's and nothing else's: it takes no lock of the instance's engine, so
+/// every other session of the endpoint keeps being served while it waits — which is what makes
+/// a sleeping session OBSERVABLE to another one ([`refresh_processlist`], where the thread's
+/// state is reported). It ends early when another session has ended this one (`KILL`), as a
+/// server that kills a connection does not wait for its statement to finish.
+fn sleep_statement(
+    facts: &SessionFacts,
+    tokens: &[Token],
+) -> Option<Result<StatementAnswer, EngineError>> {
+    let [Token::Word(select), Token::Word(call), Token::LParen, argument, Token::RParen] = tokens
+    else {
+        return None;
+    };
+    if !select.value.eq_ignore_ascii_case("SELECT")
+        || call.quote_style.is_some()
+        || !call.value.eq_ignore_ascii_case("SLEEP")
+    {
+        return None;
+    }
+    let seconds = match argument {
+        Token::Number(written, _) => written.parse::<f64>().ok()?,
+        _ => return None,
+    };
+    Some(Ok(slept(facts, seconds, &format!("SLEEP({seconds})"))))
+}
+
+/// Wait `seconds` for this session, reporting the thread's state while it does, and answer what
+/// MySQL's own `SLEEP()` answers: 0 for a wait that elapsed, and 1 for one that was interrupted
+/// ("returns 1 if `SLEEP()` was interrupted").
+fn slept(facts: &SessionFacts, seconds: f64, column_name: &str) -> StatementAnswer {
+    let waiting = ::std::time::Duration::from_secs_f64(seconds.clamp(0.0, MAX_SLEEP.as_secs_f64()));
+    let until = ::std::time::Instant::now() + waiting;
+    facts
+        .sessions
+        .in_thread_state(facts.connection_id, super::pg_sessions::THREAD_USER_SLEEP);
+    let mut interrupted = false;
+    loop {
+        let now = ::std::time::Instant::now();
+        if now >= until {
+            break;
+        }
+        // Another session has ENDED this one: the wait is over, and the wire closes the
+        // connection without answering it ([`super::mysql_wire`]).
+        if facts.sessions.is_killed(facts.connection_id) {
+            interrupted = true;
+            break;
+        }
+        ::std::thread::sleep(SLEEP_SLICE.min(until.saturating_duration_since(now)));
+    }
+    facts
+        .sessions
+        .in_thread_state(facts.connection_id, super::pg_sessions::THREAD_EXECUTING);
+    StatementAnswer::new(
+        "SELECT",
+        ResultSet::of_rows(
+            // The column is the call itself, as a MySQL server labels a computed column, and
+            // its value is the whole number the function answers with.
+            vec![ColumnInfo {
+                name: column_name.to_string(),
+                declared_type: Some("bigint".to_string()),
+            }],
+            vec![vec![Cell::Integer(i64::from(interrupted))]],
+        ),
+    )
 }
 
 /// `CALL [mysql.]<procedure>[(<arguments>)]`: the procedure the statement names, served from

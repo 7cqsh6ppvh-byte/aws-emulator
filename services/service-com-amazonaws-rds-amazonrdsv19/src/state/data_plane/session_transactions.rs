@@ -185,6 +185,9 @@ struct Transaction {
     overflowed: bool,
     /// Which commit this transaction's snapshot was taken after: the commits it cannot see.
     began_after: u64,
+    /// WHEN it was opened, as epoch seconds: what the engine's own transaction catalog reports
+    /// as the instant the transaction started ([`super::mysql_server`]).
+    opened_at: f64,
 }
 
 /// What a transaction that has ended held: the rows it changed, the databases it has its own
@@ -246,10 +249,21 @@ impl OpenTransactions {
             session,
             Transaction {
                 began_after,
+                opened_at: super::engine_time::now_epoch_seconds(),
                 ..Transaction::default()
             },
         );
         true
+    }
+
+    /// WHEN `session` opened the transaction it has open, as epoch seconds, or `None` for a
+    /// session that has none.
+    #[must_use]
+    pub fn opened_at(&self, session: u32) -> Option<f64> {
+        self.state()
+            .open
+            .get(&session)
+            .map(|transaction| transaction.opened_at)
     }
 
     /// Whether `session` has a transaction open.

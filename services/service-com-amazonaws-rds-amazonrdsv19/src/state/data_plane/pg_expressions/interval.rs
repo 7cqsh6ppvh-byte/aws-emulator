@@ -603,6 +603,11 @@ fn is_instant_valued(expr: &Expr) -> bool {
             if named.eq_ignore_ascii_case(SHIFT_FUNCTION) {
                 return true;
             }
+            // ... and the reading of a cast to `timestamptz` this pass puts in such a cast's
+            // place ([`super::timestamptz`]), whose value is the instant that cast named.
+            if super::timestamptz::is_timestamptz_function(&named) {
+                return true;
+            }
             matches!(
                 super::super::engine_time::function_result_type(&named),
                 Some("timestamptz" | "timestamp" | "date")
@@ -841,6 +846,29 @@ fn read_instant(written: &str) -> Option<(::chrono::NaiveDateTime, String)> {
     // A DATE on its own is midnight of that day, which is what PostgreSQL reads one as.
     let day = ::chrono::NaiveDate::parse_from_str(local, "%Y-%m-%d").ok()?;
     Some((day.and_time(::chrono::NaiveTime::MIN), offset.to_string()))
+}
+
+/// [`read_instant`] for the modules beside this one: the calendar value `written` names and the
+/// UTC offset its text carried, so the one reading of a timestamp's text in this server is
+/// shared by every form that reads one ([`super::extract`], [`super::timestamptz`]).
+#[must_use]
+pub(super) fn instant_fields(written: &str) -> Option<(::chrono::NaiveDateTime, String)> {
+    read_instant(written)
+}
+
+/// The three fields of the span `written` denotes — `(months, days, microseconds)` — or `None`
+/// for text that is no interval, for the modules beside this one; see [`Span::read`].
+#[must_use]
+pub(super) fn span_fields(written: &str) -> Option<(i64, i64, i64)> {
+    let span = Span::read(written)?;
+    Some((span.months, span.days, span.micros))
+}
+
+/// [`instant_text`] for the modules beside this one, so a timestamp this server renders is
+/// written in one form wherever it is rendered.
+#[must_use]
+pub(super) fn instant_text_of(at: &::chrono::NaiveDateTime) -> String {
+    instant_text(at)
 }
 
 /// The local part of a timestamp's text and the UTC offset after it (`+00`, `-03:30`, `Z`, or
@@ -1254,21 +1282,22 @@ mod tests {
                 "an interval added to an instant",
                 "SELECT '2024-01-31 00:00:00+00'::timestamptz + interval '1 month'",
                 Some(
-                    "SELECT pg_interval_shift('2024-01-31 00:00:00+00'::TIMESTAMPTZ, '1 mon', 1)",
+                    "SELECT pg_interval_shift(pg_timestamptz('2024-01-31 00:00:00+00'), \
+                     '1 mon', 1)",
                 ),
             ),
             (
                 "an instant taken from an instant, which is the span between them",
                 "SELECT '2024-01-02 06:00:00+00'::timestamptz - '2024-01-01'::timestamptz",
                 Some(
-                    "SELECT pg_instant_difference('2024-01-02 06:00:00+00'::TIMESTAMPTZ, \
-                     '2024-01-01'::TIMESTAMPTZ)",
+                    "SELECT pg_instant_difference(pg_timestamptz('2024-01-02 06:00:00+00'), \
+                     pg_timestamptz('2024-01-01'))",
                 ),
             ),
             (
                 "an instant taken from the reading of a clock function",
                 "SELECT now() - '2024-01-01'::timestamptz",
-                Some("SELECT pg_instant_difference(now(), '2024-01-01'::TIMESTAMPTZ)"),
+                Some("SELECT pg_instant_difference(now(), pg_timestamptz('2024-01-01'))"),
             ),
             (
                 "an interval subtracted from an instant",

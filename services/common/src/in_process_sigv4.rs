@@ -27,6 +27,9 @@
 //! `service-com-amazonaws-serverlessapplicationrepository-serverlessapplicationrepository`.
 //! They are to be MIGRATED onto this module rather than copied again; nothing new writes the
 //! recipe out — call this module.
+//!
+//! [`presigned_query_signature`] is the same recipe for a caller that has to VERIFY a
+//! presigned request's own signature rather than send one.
 
 use ::aws_sigv4::http_request::{
     sign, PayloadChecksumKind, SignableBody, SignableRequest, SigningSettings,
@@ -85,6 +88,86 @@ pub async fn sign_callback_request(
         credentials.secret_access_key(),
     )
     .await
+}
+
+/// The SigV4 signature a PRESIGNED request carries in its own query, computed with the same
+/// signer — for a caller that has to VERIFY one rather than send it.
+///
+/// A presigned request carries the signature as a query parameter rather than in a header, and
+/// what a verifier needs is the signature VALUE for the request as it stands, at the instant it
+/// was signed, so it can be compared with the one presented. That is the same recipe as the
+/// signature above with two settings changed — the signature's location and the validity it
+/// states — so it lives here beside it rather than being written out a second time by whoever
+/// needs it (today the authentication token an IAM-authenticated database login presents, which
+/// is a presigned `connect` request).
+///
+/// `headers` are the headers the request is signed over, as `(name, value)`; `url` carries the
+/// request's own query, to which the signer adds the fields it computes
+/// (`X-Amz-Algorithm`, `X-Amz-Credential`, `X-Amz-Date`, `X-Amz-Expires`, `X-Amz-SignedHeaders`).
+/// The body is EMPTY, which is what a presigned `GET` is signed over.
+///
+/// `None` where the request cannot be signed at all (a URL the signer does not read, a validity
+/// it does not take). The secret is used for the computation and nowhere else — it is never
+/// returned, logged or stored.
+pub fn presigned_query_signature(
+    request: &PresignedRequest<'_>,
+    access_key_id: &str,
+    secret_access_key: &str,
+) -> Option<String> {
+    use ::aws_sigv4::http_request::{SignatureLocation, SigningSettings};
+
+    let identity: ::aws_smithy_runtime_api::client::identity::Identity =
+        ::aws_credential_types::Credentials::builder()
+            .provider_name(PROVIDER_NAME)
+            .access_key_id(access_key_id)
+            .secret_access_key(secret_access_key)
+            .build()
+            .into();
+    let mut settings = SigningSettings::default();
+    settings.signature_location = SignatureLocation::QueryParams;
+    settings.expires_in = Some(request.expires_in);
+    settings.payload_checksum_kind = PayloadChecksumKind::NoHeader;
+    settings.excluded_headers = None;
+    let params = ::aws_sigv4::sign::v4::SigningParams::builder()
+        .identity(&identity)
+        .region(request.region)
+        .name(request.signing_name)
+        .settings(settings)
+        .time(request.signed_at)
+        .build()
+        .ok()?;
+    let signable = SignableRequest::new(
+        request.method,
+        request.url,
+        request
+            .headers
+            .iter()
+            .map(|(name, value)| (*name, *value)),
+        SignableBody::Bytes(&[]),
+    )
+    .ok()?;
+    let (_instructions, signature) = sign(signable, &params.into()).ok()?.into_parts();
+    Some(signature)
+}
+
+/// The request [`presigned_query_signature`] computes a signature over: what the presigned
+/// request itself states.
+#[derive(Debug, Clone)]
+pub struct PresignedRequest<'a> {
+    /// The HTTP method the request was presigned for.
+    pub method: &'a str,
+    /// Its whole URL, carrying the request's own query parameters.
+    pub url: &'a str,
+    /// The headers it is signed over, as `(name, value)` — `host` for a presigned request.
+    pub headers: &'a [(&'a str, &'a str)],
+    /// The service the request was signed for, as its credential scope names it.
+    pub signing_name: &'a str,
+    /// The Region of that scope.
+    pub region: &'a str,
+    /// The instant it was signed at, which the scope's date and `X-Amz-Date` carry.
+    pub signed_at: ::std::time::SystemTime,
+    /// The validity it states, which `X-Amz-Expires` carries.
+    pub expires_in: ::std::time::Duration,
 }
 
 /// The same signature, made with a credential the CALLER holds rather than with the

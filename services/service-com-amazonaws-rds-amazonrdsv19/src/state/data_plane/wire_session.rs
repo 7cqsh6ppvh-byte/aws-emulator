@@ -419,6 +419,9 @@ impl SessionContext {
                 .proxy_client_auth
                 .clone()
                 .map(|auth| (auth, self.connect_authorizer.clone())),
+            // ... and the stores that say which credentials this account has issued, which is
+            // what a token whose signature cannot be recomputed is read against.
+            credentials: self.connect_authorizer.clone(),
         }
     }
 }
@@ -1340,6 +1343,9 @@ pub struct IamLogin {
         super::proxy_client_auth::ProxyClientAuth,
         super::proxy_client_auth::ConnectAuthorizer,
     )>,
+    /// The stores that say WHICH CREDENTIALS this account has issued, read where a token's
+    /// signature cannot be recomputed ([`IamLogin::signature_or_credential_holds`]).
+    credentials: super::proxy_client_auth::ConnectAuthorizer,
 }
 
 /// Prints the decision's inputs; the engine handle has no formatted form of its own.
@@ -1462,6 +1468,11 @@ impl IamLogin {
         let Some(access_key_id) = super::iam_auth_token::signing_access_key_id(token) else {
             return false;
         };
+        // The token's SIGNATURE, or — where this emulator cannot recompute it — that the
+        // credential it names is one this account issued at all.
+        if !self.signature_or_credential_holds(token, &access_key_id, now) {
+            return false;
+        }
         if !authorizer.allows(
             &access_key_id,
             super::proxy_client_auth::CONNECT_ACTION,
@@ -1513,12 +1524,11 @@ impl IamLogin {
             region: &facts.region,
             user,
         };
+        let now = ::std::time::SystemTime::now();
         // The token's own claims come FIRST: reading them touches nothing, so a login
         // presenting anything other than a token for this endpoint, this user and this
         // moment is refused without the engine being asked anything at all.
-        if let Err(refusal) =
-            super::iam_auth_token::admits(token, &target, ::std::time::SystemTime::now())
-        {
+        if let Err(refusal) = super::iam_auth_token::admits(token, &target, now) {
             // The credential itself is never logged: what a reader needs is the resource
             // and which claim of the token did not hold.
             ::tracing::debug!(
@@ -1529,8 +1539,55 @@ impl IamLogin {
             );
             return false;
         }
+        // ... and the token's SIGNATURE, or the credential it names, which is what binds those
+        // claims to a holder ([`Self::signature_or_credential_holds`]).
+        let Some(access_key_id) = super::iam_auth_token::signing_access_key_id(token) else {
+            return false;
+        };
+        if !self.signature_or_credential_holds(token, &access_key_id, now) {
+            ::tracing::debug!(
+                db_instance_identifier = %facts.identifier,
+                "an engine session presented an authentication token signed with a credential \
+                 this account has not issued"
+            );
+            return false;
+        }
         // Only then the engine, and only as a READ.
         self.engine_admits(user)
+    }
+
+    /// Whether the token's SIGNATURE binds the claims the decision above rested on — or, where
+    /// this emulator cannot recompute that signature, whether the credential the token names is
+    /// one THIS ACCOUNT has issued.
+    ///
+    /// The signature can be recomputed for exactly one credential: the key pair this process
+    /// publishes, which is the credential its own callers sign with
+    /// ([`super::iam_auth_token::signature_binds`]). A token signed with any other credential
+    /// cannot be checked that way — the secret belongs to the client, and no store this service
+    /// can read holds another principal's secret — so what is asked of such a token is weaker
+    /// but not nothing: the credential its scope names must be one of this account's own (a live
+    /// session the token service minted, or an access key IAM holds), which a caller holding no
+    /// credential of this account cannot compose
+    /// ([`super::proxy_client_auth::ConnectAuthorizer::accounts_for`]). Where the account has
+    /// issued no credential at all, nothing is refused on evidence this emulator does not have,
+    /// which is the same non-refusal every other reading here takes.
+    fn signature_or_credential_holds(
+        &self,
+        token: &str,
+        access_key_id: &str,
+        now: ::std::time::SystemTime,
+    ) -> bool {
+        use super::iam_auth_token::SignatureCheck;
+
+        match super::iam_auth_token::signature_binds(token) {
+            SignatureCheck::Verified => true,
+            // Already refused by the claim reading above; kept so this decision is complete on
+            // its own.
+            SignatureCheck::DoesNotMatch => false,
+            SignatureCheck::Unverifiable => {
+                self.credentials.accounts_for(access_key_id, now) != Some(false)
+            }
+        }
     }
 
     /// The ENGINE's own half: whether this database user is one enabled for token
@@ -1695,6 +1752,44 @@ impl SessionFacts {
             return Some(value.to_string());
         }
         server_setting(self, &lowered)
+    }
+
+    /// The DURATION the time-valued setting `name` carries for this session, in
+    /// MILLISECONDS, or `None` for a session that has no value for it and for one whose value
+    /// turns the parameter off.
+    ///
+    /// PostgreSQL's time-valued parameters take a unit: "values … can be given with a unit …
+    /// `ms` (milliseconds), `s` (seconds), `min` (minutes), `h` (hours), `d` (days)", and a
+    /// value written with none is in the parameter's own unit, which for these is
+    /// milliseconds. `0` "disables the timeout", which is no duration at all.
+    #[must_use]
+    pub fn milliseconds(&self, name: &str) -> Option<u64> {
+        /// The units a value may carry, with the milliseconds one of each is.
+        const UNITS: [(&str, u64); 5] = [
+            ("ms", 1),
+            ("s", 1_000),
+            ("min", 60_000),
+            ("h", 3_600_000),
+            ("d", 86_400_000),
+        ];
+
+        let value = self.setting(name)?;
+        let value = value.trim().trim_matches('\'').trim();
+        let digits = value
+            .trim_end_matches(|character: char| character.is_ascii_alphabetic())
+            .trim();
+        let unit = value.get(digits.len()..).unwrap_or_default().trim();
+        let count: u64 = digits.parse().ok()?;
+        let per_unit = match unit.is_empty() {
+            true => 1,
+            false => {
+                UNITS
+                    .iter()
+                    .find(|(known, _)| unit.eq_ignore_ascii_case(known))
+                    .map(|(_, per_unit)| *per_unit)?
+            }
+        };
+        count.checked_mul(per_unit).filter(|value| *value > 0)
     }
 
     /// The TIME ZONE this session reads the clock in: what it `SET` for itself, else the zone
@@ -2467,6 +2562,12 @@ pub(super) fn run_statement_at(
     // goes in through the engine function that does ([`super::exact_columns`]).
     let prepared =
         super::exact_columns::held_exactly(database, facts, &target, &prepared).unwrap_or(prepared);
+    // ... and the documents it writes into a column declared `jsonb`, held in the form that
+    // type stores ([`super::pg_expressions::jsonb`]): what such a column holds is the
+    // normalised document, which is what a client reads back.
+    let prepared =
+        super::pg_expressions::jsonb::normalised_writes(database, facts, &target, &prepared)
+            .unwrap_or(prepared);
     // The rows this statement locks, taken BEFORE it runs: a row another transaction holds
     // is not this statement's to read for update or to write, and the locking clause the
     // statement carried is served here rather than handed to an engine with no grammar for
@@ -2854,11 +2955,9 @@ pub fn server_view(facts: &SessionFacts) -> super::sql_engine::ServerView {
         server_port: facts.server_port,
         // `statement_timeout`: "the time in milliseconds after which a statement is
         // aborted; 0 disables the timeout" — the session's own value where it set one, else
-        // the instance's.
-        statement_timeout_ms: facts
-            .setting("statement_timeout")
-            .and_then(|value| value.trim().parse().ok())
-            .unwrap_or(0),
+        // the instance's, read with the unit such a value may carry
+        // ([`SessionFacts::milliseconds`]).
+        statement_timeout_ms: facts.milliseconds("statement_timeout").unwrap_or(0),
         wire: Some(facts.wire),
         snapshot_per_statement: facts.snapshot_per_statement(),
         deadline: None,
@@ -3264,7 +3363,7 @@ fn mysql_show(
     let subject = words.get(1).map(String::as_str).unwrap_or_default();
     let qualified = words.get(2).map(String::as_str).unwrap_or_default();
     let subject = match (subject, qualified) {
-        ("GLOBAL" | "SESSION", next) => next,
+        ("GLOBAL" | "SESSION" | "FULL", next) => next,
         (subject, _) => subject,
     };
     let pattern = string_literal(tokens);
@@ -3306,6 +3405,17 @@ fn mysql_show(
         "WARNINGS" | "ERRORS" => Ok(StatementAnswer::new(
             "SHOW",
             super::mysql_diagnostics::show(&facts.diagnostics, subject == "ERRORS"),
+        )),
+        // `SHOW [FULL] PROCESSLIST` — "shows which threads are running" — which is the
+        // sessions this endpoint is serving right now, as its own registry holds them
+        // ([`super::mysql_server::process_list`]). The same rows the catalog table of the
+        // same name carries, under the column names the statement reports.
+        "PROCESSLIST" => Ok(StatementAnswer::new(
+            "SHOW",
+            super::mysql_server::process_list(
+                facts,
+                words.iter().any(|word| word == "FULL"),
+            ),
         )),
         // `SHOW TABLES`, `SHOW COLUMNS`, `SHOW CREATE TABLE` and the rest read the
         // schema, which is the ENGINE's to report; the engine has no `SHOW`, so the

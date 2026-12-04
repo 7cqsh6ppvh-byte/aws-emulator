@@ -323,6 +323,7 @@ async fn serve_session(
         ),
         state_since: super::engine_time::now_epoch_seconds(),
         state: super::pg_sessions::STATE_IDLE.to_string(),
+        thread_state: String::new(),
         query: String::new(),
         query_start: None,
     });
@@ -417,6 +418,13 @@ async fn serve_session(
                     deprecate_eof,
                 )
                 .await?;
+                // Another session ENDED this one while that statement was running: the
+                // statement was not answered ([`serve_query`]), and the connection is CLOSED
+                // here — which is what the killed client reads as the server going away in
+                // the middle of its statement.
+                if context.sessions.is_killed(session_facts.connection_id) {
+                    return Ok(());
+                }
             }
             // COM_PING.
             0x0e => {
@@ -605,6 +613,12 @@ async fn serve_query(
         Ok(answer) => answer,
         Err(error) => {
             context.sessions.idle(facts.connection_id);
+            // Another session ENDED this one while its statement was running (`KILL`): a server
+            // that kills a connection closes it without answering, which is what the killed
+            // client reports as the server going away in the middle of its statement.
+            if context.sessions.is_killed(facts.connection_id) {
+                return Ok(());
+            }
             // A refused statement is a line of the engine's ERROR LOG, which a resource with
             // that log exported streams to CloudWatch Logs ([`super::log_export`]), after the
             // lines the statement produced before it failed.
@@ -616,6 +630,11 @@ async fn serve_query(
     };
     // The statement is through, so the thread is between statements again.
     context.sessions.idle(facts.connection_id);
+    // ... and a session another one ended while it ran is closed rather than answered, for the
+    // same reason.
+    if context.sessions.is_killed(facts.connection_id) {
+        return Ok(());
+    }
     // And so is every message the statement itself produced, at the severities that log.
     if !answer.log_lines.is_empty() {
         super::log_export::export(context, facts, &answer.log_lines).await;
@@ -979,6 +998,9 @@ pub fn statement_error(kind: EngineErrorKind) -> (u16, &'static str) {
         // not serialize under, which is the same SQLSTATE class a client branches on.
         EngineErrorKind::SerializationFailure => (1213, "40001"),
         EngineErrorKind::DataError => (1366, "HY000"),
+        // `ER_INVALID_JSON_TEXT`: the text is no value of the type it is read as, which on this
+        // family is a document that does not parse.
+        EngineErrorKind::InvalidTextRepresentation => (3140, "22032"),
         EngineErrorKind::Cancelled => (1317, "70100"),
         // `ER_UNKNOWN_ERROR`: the statement asked for more than this endpoint serves,
         // which is not one of the server's own numbered conditions.

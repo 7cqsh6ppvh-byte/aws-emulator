@@ -64,8 +64,8 @@ const CATALOG_SCHEMA: [&str; 9] = [
     "CREATE TABLE IF NOT EXISTS pg_stat_activity (\
        pid integer PRIMARY KEY, datid integer, datname text, usesysid integer, \
        usename text, application_name text, client_addr text, backend_start text, \
-       xact_start text, query_start text, wait_event_type text, wait_event text, \
-       state text, query text, backend_type text)",
+       xact_start text, query_start text, state_change text, wait_event_type text, \
+       wait_event text, state text, query text, backend_type text)",
     // `pg_user` is PostgreSQL's view of the roles that can LOG IN, which is why its
     // `passwd` column is the fixed `********` the view substitutes rather than anything
     // derived from a password.
@@ -1089,6 +1089,10 @@ fn refresh_activity(
                 Some(session.backend_start),
                 None,
                 session.query_start,
+                // `state_change` — "time when the `state` was last changed" — which the
+                // registry records the instant of, as the same instant MySQL's own process
+                // list counts its `TIME` from ([`super::pg_sessions::LiveSession`]).
+                Some(timestamptz_text(session.state_since)),
                 waiting.then(|| ROW_LOCK_WAIT_EVENT_TYPE.to_string()),
                 waiting.then(|| ROW_LOCK_WAIT_EVENT.to_string()),
                 Some(session.state),
@@ -1097,7 +1101,7 @@ fn refresh_activity(
             ]
         })
         .collect();
-    insert_rows(database, facts, "pg_stat_activity", 15, &rows)
+    insert_rows(database, facts, "pg_stat_activity", 16, &rows)
 }
 
 /// Insert `rows` into `table` in ONE statement, with every value bound rather than written
