@@ -429,6 +429,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         PathDoesNotExistException { message },
                     )
                 }
+                // A location naming a folder of the comparison names no file, so
+                // it is refused like every other location that names none: the
+                // path this operation needs is a file's.
+                crate::state::CommentAnchorProblem::PathIsAFolder => {
+                    PostCommentForComparedCommitErrorModeled::PathRequiredException(
+                        PathRequiredException { message },
+                    )
+                }
             }
         })?;
 

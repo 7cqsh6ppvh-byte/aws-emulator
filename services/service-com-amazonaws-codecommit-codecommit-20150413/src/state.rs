@@ -2384,6 +2384,11 @@ pub enum CommentAnchorProblem {
     FileAbsentFromVersion { version: String },
     /// `PathDoesNotExistException`, naming the path the comparison was searched for.
     PathDoesNotExist { file_path: String },
+    /// The path names a FOLDER of the comparison rather than a file in it, so it
+    /// addresses no file to comment on: `PathRequiredException`, worded as every
+    /// comment location that names no file is
+    /// ([`COMMENT_PATH_REQUIRED_MESSAGE`]).
+    PathIsAFolder,
 }
 
 impl CommentAnchorProblem {
@@ -2408,6 +2413,10 @@ impl CommentAnchorProblem {
                 "The following file was not found or does not exist: {file_path}. Make sure that \
                  the file name is correct and that you provided the full path to the file."
             ),
+            // A folder is not a place a comment can go, and what the refusal asks
+            // for is a file: the same fixed text every location that names no file
+            // is refused with, naming nothing from the request.
+            Self::PathIsAFolder => COMMENT_PATH_REQUIRED_MESSAGE.to_string(),
         }
     }
 }
@@ -2462,8 +2471,22 @@ pub fn comment_anchor(
         after_entry.as_ref()
     };
     if commented.is_none() {
+        // A path that is a FOLDER of either side's tree names a directory rather
+        // than a file, and a comment sits on a file: the location addresses no
+        // place a comment can go, which is the same refusal as a location that
+        // names no file at all, rather than a path the comparison does not know.
+        let holds_a_folder = |commit_id: &str| {
+            repository
+                .commits
+                .get(commit_id)
+                .is_some_and(|commit| holds_folder(&commit.files, file_path))
+        };
+        let folder_in_comparison = holds_a_folder(after_commit_id)
+            || before_commit_id.is_some_and(holds_a_folder);
         return Err(if before_entry.is_some() || after_entry.is_some() {
             CommentAnchorProblem::FileAbsentFromVersion { version }
+        } else if folder_in_comparison {
+            CommentAnchorProblem::PathIsAFolder
         } else {
             CommentAnchorProblem::PathDoesNotExist {
                 file_path: file_path.to_string(),
@@ -4758,6 +4781,18 @@ pub fn subtree(files: &BTreeMap<String, FileEntry>, folder: &str) -> BTreeMap<St
                 .map(|relative| (relative.to_string(), entry.clone()))
         })
         .collect()
+}
+
+/// Does this tree snapshot hold `folder` as a FOLDER? A git tree holds no empty
+/// subtree, so a folder exists in a snapshot exactly when some entry lives under
+/// it; the root (named by no segment at all) is the tree itself and so is held by
+/// every snapshot.
+pub fn holds_folder(files: &BTreeMap<String, FileEntry>, folder: &str) -> bool {
+    if folder.is_empty() {
+        return true;
+    }
+    let prefix = format!("{folder}/");
+    files.keys().any(|path| path.starts_with(&prefix))
 }
 
 /// Every folder a path lives under, from its immediate parent outwards:
