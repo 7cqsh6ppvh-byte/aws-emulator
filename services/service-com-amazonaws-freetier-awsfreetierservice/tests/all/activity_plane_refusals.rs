@@ -40,7 +40,9 @@ use service_com_amazonaws_freetier_awsfreetierservice::state::{
 };
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::free_tier::{call, error_code, harness, ok, text, ACTIVITIES_PAGE_SIZE_CEILING};
+use crate::free_tier::{
+    call, error_code, harness, ok, page_token, text, ACTIVITIES_PAGE_SIZE_CEILING,
+};
 
 /// The maximum the model declares for `MaxResults`, the shape both listings ask
 /// their page size through (`smithy_query(query="shape",shape="MaxResults")`:
@@ -462,11 +464,6 @@ async fn an_enum_value_set_is_stated_in_the_order_the_service_states_it() {
 async fn each_listing_states_its_own_unissued_token_sentence() {
     let router = harness().0;
 
-    /// A token of `kind` carrying `offset`, in the encoding the service issues.
-    fn token(kind: &str, offset: &str) -> String {
-        ::hex::encode(format!("ftv1:{kind}:{offset}"))
-    }
-
     // (the operation, the listing kind its own tokens name, the sentence it
     // states) — the sentences come from the service's own constants.
     let listings: [(&str, &str, String); 2] = [
@@ -492,9 +489,9 @@ async fn each_listing_states_its_own_unissued_token_sentence() {
         for (case, probe) in [
             ("not a token at all", "not-a-real-pagination-token".to_string()),
             ("hex of something else", ::hex::encode("ftv0:activities:1")),
-            ("a token of the other listing", token(other, "1")),
-            ("an offset no page stops at", token(kind, "0")),
-            ("an offset past the end", token(kind, "999")),
+            ("a token of the other listing", page_token(other, "1")),
+            ("an offset no page stops at", page_token(kind, "0")),
+            ("an offset past the end", page_token(kind, "999")),
         ] {
             let case = format!("{operation} {case}");
             let actual = refusal_message(

@@ -26,7 +26,9 @@ use serde_json::{json, Value};
 use service_com_amazonaws_freetier_awsfreetierservice::ops::types::ACTIVITY_STATUS_VALUES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::free_tier::{call, error_code, harness, ok, refused, text, ACTIVITIES_PAGE_SIZE_CEILING};
+use crate::free_tier::{
+    call, error_code, harness, ok, page_token, refused, text, ACTIVITIES_PAGE_SIZE_CEILING,
+};
 
 /// The largest page `ListAccountActivities` serves
 /// ([`ACTIVITIES_PAGE_SIZE_CEILING`]), which both paginated operations accept,
@@ -39,13 +41,6 @@ const PAGINATED: [(&str, &str, &str); 2] = [
     ("ListAccountActivities", "activities", "activities"),
     ("GetFreeTierUsage", "freeTierUsages", "freeTierUsages"),
 ];
-
-/// A token of `kind` carrying `offset`, in the encoding the service itself
-/// issues (pinned against a real issued token by
-/// [`the_probe_tokens_are_in_the_encoding_the_service_issues`]).
-fn token(kind: &str, offset: &str) -> String {
-    ::hex::encode(format!("ftv1:{kind}:{offset}"))
-}
 
 /// Every row one paginated operation reports when asked for the whole
 /// collection at once.
@@ -77,9 +72,10 @@ fn narrowing_filter(operation: &str) -> Value {
     }
 }
 
-/// The probe tokens below are built by hand, so pin that the hand-built form is
-/// the form the service issues: the token a one-row page of each listing hands
-/// out is exactly the token for offset 1 of that listing.
+/// The probe tokens below are built by the test tree's own statement of the
+/// wire form ([`page_token`]), so pin that the hand-built form is the form the
+/// service issues: the token a one-row page of each listing hands out is
+/// exactly the token for offset 1 of that listing.
 #[tokio::test]
 async fn the_probe_tokens_are_in_the_encoding_the_service_issues() {
     let router = harness().0;
@@ -89,10 +85,60 @@ async fn the_probe_tokens_are_in_the_encoding_the_service_issues() {
         let issued = text(&page, "nextToken");
         assert_eq!(
             issued,
-            token(kind, "1"),
+            page_token(kind, "1"),
             "case {operation}: the token a one-row page issues must be the probe encoding for \
              offset 1, got {issued}"
         );
+    }
+}
+
+/// The probe form is the form EVERY page issues, not just the first: walking a
+/// listing one row at a time, the token each page hands out is the probe
+/// encoding for the offset that page stopped at.
+///
+/// Driven through both paginated operations — one from each suite that used to
+/// restate the form by hand — so the single statement every suite now spells
+/// its probes through is pinned against the service's own bytes at every cursor
+/// a listing can hand out, and not only at the one the pin above reads.
+#[tokio::test]
+async fn the_shared_probe_form_is_the_form_every_page_issues() {
+    let router = harness().0;
+
+    for (operation, items_member, kind) in PAGINATED {
+        let total = whole_collection(&router, operation, items_member).await.len();
+        assert!(
+            total >= 2,
+            "case {operation}: the account must hold at least two rows for a page to stop in the \
+             middle, got {total}"
+        );
+
+        // One row per page, so the listing stops at — and issues a token for —
+        // every offset it can hand out.
+        let mut carried: Option<String> = None;
+        for offset in 1..=total {
+            let mut body = json!({"maxResults": 1});
+            if let Some(token) = carried.as_deref() {
+                body["nextToken"] = json!(token);
+            }
+            let page = ok(&router, operation, &body).await;
+            let issued = page["nextToken"].as_str().map(str::to_string);
+
+            if offset == total {
+                assert_eq!(
+                    issued, None,
+                    "case {operation} offset {offset}: the last page of the listing carries no \
+                     token, got {issued:?}"
+                );
+            } else {
+                assert_eq!(
+                    issued.as_deref(),
+                    Some(page_token(kind, &offset.to_string()).as_str()),
+                    "case {operation} offset {offset}: the token the page issues must be the \
+                     probe encoding for that offset, got {issued:?}"
+                );
+            }
+            carried = issued;
+        }
     }
 }
 
@@ -104,7 +150,7 @@ async fn the_probe_tokens_are_in_the_encoding_the_service_issues() {
 /// any number of them, a leading sign, surrounding space) and the hex layer's
 /// (digit case, which `hex::encode` always renders lower-case).
 fn non_canonical_spellings(kind: &str, offset: usize) -> Vec<(String, String)> {
-    let canonical = token(kind, &offset.to_string());
+    let canonical = page_token(kind, &offset.to_string());
     // Only the FIRST letter raised, so the row differs from both the canonical
     // token and the wholly upper-case one whatever the hex digits happen to be.
     let first_letter = canonical
@@ -119,14 +165,26 @@ fn non_canonical_spellings(kind: &str, offset: usize) -> Vec<(String, String)> {
     );
 
     let spellings = vec![
-        ("one leading zero".to_string(), token(kind, &format!("0{offset}"))),
+        (
+            "one leading zero".to_string(),
+            page_token(kind, &format!("0{offset}")),
+        ),
         (
             "six leading zeros".to_string(),
-            token(kind, &format!("000000{offset}")),
+            page_token(kind, &format!("000000{offset}")),
         ),
-        ("a leading plus".to_string(), token(kind, &format!("+{offset}"))),
-        ("a leading space".to_string(), token(kind, &format!(" {offset}"))),
-        ("a trailing space".to_string(), token(kind, &format!("{offset} "))),
+        (
+            "a leading plus".to_string(),
+            page_token(kind, &format!("+{offset}")),
+        ),
+        (
+            "a leading space".to_string(),
+            page_token(kind, &format!(" {offset}")),
+        ),
+        (
+            "a trailing space".to_string(),
+            page_token(kind, &format!("{offset} ")),
+        ),
         ("upper-case hex digits".to_string(), canonical.to_uppercase()),
         ("mixed-case hex digits".to_string(), mixed_case),
     ];
@@ -172,7 +230,7 @@ async fn a_non_canonical_spelling_of_an_issuable_cursor_is_refused() {
         for offset in 1..total {
             let canonical = json!({
                 "maxResults": MAX_RESULTS_CEILING,
-                "nextToken": token(kind, &offset.to_string()),
+                "nextToken": page_token(kind, &offset.to_string()),
             });
             let (status, payload) = call(&router, operation, &canonical).await;
             assert_eq!(
@@ -244,7 +302,7 @@ async fn an_offset_no_page_could_have_issued_is_refused() {
         unissued.dedup();
 
         for offset in unissued {
-            let probe = token(kind, &offset);
+            let probe = page_token(kind, &offset);
             let body = json!({"nextToken": probe});
             refused(&router, operation, &body, 400, "ValidationException").await;
 
@@ -273,7 +331,7 @@ async fn every_issuable_offset_still_resumes_the_listing() {
             let payload = ok(
                 &router,
                 operation,
-                &json!({"maxResults": MAX_RESULTS_CEILING, "nextToken": token(kind, &offset.to_string())}),
+                &json!({"maxResults": MAX_RESULTS_CEILING, "nextToken": page_token(kind, &offset.to_string())}),
             )
             .await;
             let reported = payload[items_member]
@@ -306,7 +364,7 @@ async fn the_bound_is_the_stored_collection_not_the_filtered_view() {
         for offset in 1..total {
             let mut body = filter.clone();
             body["maxResults"] = json!(MAX_RESULTS_CEILING);
-            body["nextToken"] = json!(token(kind, &offset.to_string()));
+            body["nextToken"] = json!(page_token(kind, &offset.to_string()));
 
             let (status, payload) = call(&router, operation, &body).await;
             assert_eq!(
@@ -324,7 +382,7 @@ async fn the_bound_is_the_stored_collection_not_the_filtered_view() {
         // The offset past the end stays refused whatever the filter selects.
         let mut body = filter;
         body["maxResults"] = json!(MAX_RESULTS_CEILING);
-        body["nextToken"] = json!(token(kind, &total.to_string()));
+        body["nextToken"] = json!(page_token(kind, &total.to_string()));
         refused(&router, operation, &body, 400, "ValidationException").await;
     }
 }

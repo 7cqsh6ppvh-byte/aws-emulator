@@ -147,6 +147,29 @@ pub(crate) fn text(payload: &Value, member: &str) -> String {
         .to_string()
 }
 
+/// A token of `kind` carrying `offset` spelled VERBATIM, in the encoding this
+/// service's paginated listings issue.
+///
+/// The test tree's ONE statement of that wire form — its version marker, its
+/// separators and the kind it names — so every suite that spells a probe token
+/// reads the form from here instead of restating it. It is written
+/// INDEPENDENTLY of the service's own issuer on purpose, which is what lets it
+/// pin that issuer: the suites
+/// `the_probe_tokens_are_in_the_encoding_the_service_issues` and
+/// `the_shared_probe_form_is_the_form_every_page_issues` (both in
+/// `unissued_page_token_offset.rs`) assert that what this helper builds is
+/// exactly what a real page of each listing handed out, so a change to the
+/// issuer's form fails there loudly rather than silently hollowing out every
+/// suite that spells a token.
+///
+/// `offset` is text rather than a number so one helper also covers the
+/// deliberately non-canonical spellings a suite probes with — a leading zero,
+/// any number of them, a leading sign, surrounding space, no digits at all, or
+/// a numeral too large to be an offset — none of which the issuer can render.
+pub(crate) fn page_token(kind: &str, offset: &str) -> String {
+    ::hex::encode(format!("ftv1:{kind}:{offset}"))
+}
+
 /// Walk every page of a paginated operation at `page_size`, returning the items
 /// in the order they were reported.
 ///
@@ -632,8 +655,8 @@ async fn an_unissued_activity_token_is_refused() {
     for token in [
         "not-a-token".to_string(),
         ::hex::encode("garbage"),
-        ::hex::encode("ftv1:activities:not-a-number"),
-        ::hex::encode("ftv1:freeTierUsages:1"),
+        page_token("activities", "not-a-number"),
+        page_token("freeTierUsages", "1"),
         foreign,
     ] {
         refused(
@@ -1318,8 +1341,8 @@ async fn an_unissued_usage_token_is_refused() {
 
     for token in [
         "not-a-token".to_string(),
-        ::hex::encode("ftv1:freeTierUsages:"),
-        ::hex::encode("ftv1:activities:1"),
+        page_token("freeTierUsages", ""),
+        page_token("activities", "1"),
         foreign,
     ] {
         refused(
