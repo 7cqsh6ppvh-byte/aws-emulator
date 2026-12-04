@@ -2818,8 +2818,9 @@ impl ComAmazonawsBackupgatewayBackuponpremisesV20210101State {
     /// ([`Self::is_minted_resource_arn`]) and one of the region this listing reports
     /// ([`arn_is_in_region`]). Everything else is `None` —
     /// not hex, not UTF-8, not an ARN of this service, an ARN naming another resource
-    /// type, an ARN of another region's listing, and an ARN of the right shape that this
-    /// store never minted — and the caller answers `None` with the modelled
+    /// type, an ARN of another region's listing, an ARN of the right shape that this
+    /// store never minted, and a re-spelling of an issued token the mint could not have
+    /// written ([`decode_page_token`]) — and the caller answers `None` with the modelled
     /// `ValidationException`, never by silently restarting the listing from the top: a
     /// client that mangled a token must learn that, not receive page one again. Shape
     /// alone cannot decide this, because an ARN of the right form sorting below every
@@ -3247,8 +3248,8 @@ fn page_token_payload(arn: &str, filters: &[Option<&str>]) -> String {
 }
 
 /// The ARN a `NextToken` SPELLS, for a listing of `resource_type` narrowed by `filters`:
-/// the hex-decoded boundary, once the payload is the one [`encode_page_token`] mints for
-/// those very filters and the boundary is an ARN of this service naming that resource
+/// the hex-decoded boundary, once the token is EXACTLY what [`encode_page_token`] renders
+/// for those very filters and the boundary is an ARN of this service naming that resource
 /// type.
 ///
 /// `None` for not hex, not UTF-8, not an ARN of this service, an ARN naming another
@@ -3256,6 +3257,15 @@ fn page_token_payload(arn: &str, filters: &[Option<&str>]) -> String {
 /// does not resume another, whether the other lists a different resource type, whose page
 /// boundary is a key of a different map, or the same resource type under a different
 /// filter, whose matching records may lie entirely on the far side of that boundary.
+///
+/// `None` too for a hex SPELLING the mint never emits: the token is compared against the
+/// rendering [`encode_page_token`] mints for the payload read out of it, not merely
+/// against that payload, because hex decoding takes the upper-case digits `hex::encode`
+/// never writes — so an upper- or mixed-case copy of an issued token is a string this
+/// store cannot have handed out, exactly as an upper-case spelling of a minted id is not
+/// an id it minted ([`minted_resource_sequence`]). Comparing the token against the mint's
+/// own rendering settles both questions at once, every token this service issues being
+/// that rendering already.
 ///
 /// SHAPE ONLY, which is why this is private: whether this store ever ISSUED the token is
 /// a question about the store, which only
@@ -3269,7 +3279,7 @@ fn decode_page_token(
 ) -> Option<String> {
     let decoded = String::from_utf8(hex::decode(token).ok()?).ok()?;
     let boundary = decoded.split(PAGE_TOKEN_FIELD_SEPARATOR).next()?;
-    (decoded == page_token_payload(boundary, filters) && is_resource_arn(boundary, resource_type))
+    (token == encode_page_token(boundary, filters) && is_resource_arn(boundary, resource_type))
         .then(|| boundary.to_string())
 }
 
