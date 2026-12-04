@@ -14,13 +14,13 @@
 //! question asked of the registry that serves them.
 //!
 //! The rows differ along what the rule generalises over: WHICH release of the mirrored
-//! catalogue the reference names (three repositories, and three releases of one of them), HOW
+//! catalogue the reference names (four repositories, and three releases of one of them), HOW
 //! the reference spells the registry that serves it (no host at all, the mirrored namespace
-//! written out, the registry's two hosts, the gallery alias that mirrors it), whether the
-//! reference names a TAG at all (a reference that names none asks for the moving release a
+//! written out, the registry's two hosts, the gallery alias that mirrors it), whether this
+//! emulator holds that repository's own entry or only the catalogue's listing of it, whether
+//! the reference names a TAG at all (a reference that names none asks for the moving release a
 //! container runtime completes it with), and whether a registry this emulator holds answers
-//! for the reference at all (a repository the mirrored catalogue publishes whose releases are
-//! not held here, a registry this emulator holds no store for, a gallery alias it was not
+//! for the reference at all (a registry it holds no store for, a gallery alias it was not
 //! assigned).
 //!
 //! What is asserted of a digest is its FORM and its identity — `sha256:` and the 64 hexadecimal
@@ -121,12 +121,19 @@ fn rows() -> Vec<Row> {
             release: Some("httpd:2.4"),
         },
         Row {
-            // `maven` is a repository the mirrored catalogue publishes and this emulator holds
-            // no image of, so nothing here knows which manifest its releases resolve to.
-            case: "a repository the catalogue publishes whose releases are not held",
+            // `maven` is a repository the mirrored catalogue LISTS and this emulator holds no
+            // entry of: the mirror publishes that repository's releases, so the fetch is
+            // served and the manifest it resolves is that release's own.
+            case: "a release of a repository the catalogue lists whose entry is not held",
             family: "digestunheldrelease",
             image: "maven:3",
-            release: None,
+            release: Some("maven:3"),
+        },
+        Row {
+            case: "the same release through the gallery alias that mirrors it",
+            family: "digestunheldalias",
+            image: "public.ecr.aws/docker/library/maven:3",
+            release: Some("maven:3"),
         },
         Row {
             case: "a repository of another registry altogether",
@@ -309,8 +316,8 @@ async fn a_container_reports_the_digest_of_the_manifest_the_gallery_publishes_fo
     }
     assert_eq!(
         by_release.len(),
-        5,
-        "case {:?}: expected the five releases the rows name to be reported, got {by_release:?}",
+        6,
+        "case {:?}: expected the six releases the rows name to be reported, got {by_release:?}",
         "distinct releases"
     );
 }

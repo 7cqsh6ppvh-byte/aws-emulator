@@ -11,10 +11,10 @@
 //! holds answers for everything in the namespace it holds — a reference into the mirrored
 //! official-images namespace naming a repository that namespace publishes none of resolves to
 //! no image at all, exactly as a tag a held repository publishes no release under does, and
-//! the task never starts.** A repository that namespace DOES publish whose releases this
-//! emulator holds none of is a repository that exists and nothing here knows the releases of,
-//! so it is left undecided and the task runs, as a reference into another namespace, another
-//! gallery alias or another registry altogether is.
+//! the task never starts.** A repository that namespace DOES publish whose own entry this
+//! emulator holds none of is a repository the mirror serves the releases of, so the fetch is
+//! served and the task runs — as it does for a reference into another namespace, another
+//! gallery alias or another registry altogether, which is nobody's here to decide at all.
 //!
 //! `Task$stopCode` is "the stop code indicating why a task was stopped" and the `TaskStopCode`
 //! member for a task that failed before its containers started is `TaskFailedToStart`
@@ -29,8 +29,8 @@
 //! The rows of the first test differ along what the rule generalises over: HOW the reference
 //! spells the registry (no host at all, the namespace written out, the registry's two hosts,
 //! the gallery alias that mirrors it), WHICH repository it names (one the namespace publishes
-//! no repository under, one it publishes whose releases are held, one it publishes whose
-//! releases are not held, one under somebody else's namespace) and WHAT the registry then
+//! no repository under, one it publishes whose entry is held, one it publishes whose entry is
+//! not held, one under somebody else's namespace) and WHAT the registry then
 //! answers (the image, no such release, no such repository, nothing at all).
 //!
 //! The second test is the same rule under the DEPLOYMENT CIRCUIT BREAKER: a service rolled
@@ -150,10 +150,10 @@ fn rows() -> Vec<Row> {
             answer: Answer::Runs,
         },
         Row {
-            // `maven` and `redis` are repositories that namespace publishes and this emulator
-            // holds no image of, so what they publish is not known here and nothing is
-            // decided about the reference.
-            case: "a repository the namespace publishes whose releases are not held",
+            // `maven` and `redis` are repositories that namespace's published catalogue LISTS
+            // and this emulator holds no entry of, so the registry serves the reference — the
+            // mirror publishes those repositories' releases — and the container runs.
+            case: "a repository the namespace publishes whose own entry is not held",
             family: "pullunheldrelease",
             image: "maven:3",
             answer: Answer::Runs,

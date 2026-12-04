@@ -27,7 +27,8 @@
 //! made as (granted the router's calls, granted the two creations but not the put, withheld
 //! them, and withheld then granted). Both of the first two roles carry the AWS-managed policy
 //! AWS publishes for a Fargate Pod execution role, so what differs between them is only the
-//! grant for the router's own calls.
+//! grant for the router's own calls. The granted role's leg then carries one more shape: the
+//! pod deleted and created again under the name it had, whose own output is delivered too.
 //!
 //! Three crates have to agree for it to hold — Amazon EKS serves the Kubernetes API, places
 //! the pod on its profile's capacity and runs its containers, CloudWatch Logs holds the
@@ -914,6 +915,67 @@ fn a_fargate_pods_output_is_delivered_as_the_profiles_pod_execution_role() {
                 granted_later.len(),
                 1,
                 "the pod whose role was withheld delivered nothing, got {granted_later:?}"
+            );
+
+            // THE SAME NAME, A SECOND TIME: a pod deleted and created again is another pod of
+            // the cluster — the Fargate capacity its predecessor held is released and capacity
+            // of its own is provisioned for it — so what ITS containers wrote is delivered as
+            // the same Pod execution role, into a stream of its own. This is the shape a
+            // client restoring a workload takes: delete the pod, create it again under the
+            // name it had, and read the destination.
+            let deleted = k8s(
+                &runtime,
+                &withheld_endpoint,
+                "the pod created again",
+                "DELETE",
+                &format!("/api/v1/namespaces/{NAMESPACE}/pods/granted-later-pod"),
+                None,
+            );
+            assert_eq!(
+                deleted.status, 200,
+                "the delivering pod must be deleted, got {deleted:?}"
+            );
+            pod_that_wrote(
+                &runtime,
+                &withheld_endpoint,
+                "the pod created again",
+                "granted-later-pod",
+                &[("app", "created-again-marker")],
+                false,
+            );
+            let created_again = streams_until(&router, &runtime, withheld_group, 2);
+            assert_eq!(
+                created_again.len(),
+                2,
+                "the pod created again delivers into a stream of its own, got \
+                 {created_again:?}"
+            );
+            // What each of the group's streams holds, so the assertion below names the lines it
+            // read rather than the stream names it read them from.
+            let held_again: Vec<Vec<String>> = created_again
+                .iter()
+                .map(|stream| events_until(&router, &runtime, withheld_group, stream, 2))
+                .collect();
+            let delivered_again = held_again
+                .iter()
+                .find(|held| {
+                    held.iter()
+                        .any(|line| line == "created-again-marker-first")
+                })
+                .cloned()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the pod created again delivers what it wrote, got {held_again:?} across \
+                         {created_again:?}"
+                    )
+                });
+            assert_eq!(
+                delivered_again,
+                vec![
+                    "created-again-marker-first".to_string(),
+                    "created-again-marker-second".to_string(),
+                ],
+                "the delivery carries what the pod created again wrote, got {held_again:?}"
             );
 
             // RULE, every call separately: a role granted the two CREATIONS but not the PUT

@@ -12,7 +12,8 @@
 //! and `BackOff` for one it would not. Two registries are this emulator's to answer for, so
 //! the public gallery decides a reference into it exactly as the private Amazon ECR registry
 //! decides one into itself: the repositories that gallery's own registry holds, and the
-//! repositories the gallery AWS serves publishes ITSELF whose releases this emulator holds.
+//! repositories the gallery AWS serves publishes ITSELF — whose catalogue is a published fact,
+//! so a repository it lists is served and a name it does not list names no repository at all.
 //! A public registry serves an ANONYMOUS pull, so no grant on the node's IAM role is in
 //! question for it; and a reference no registry here holds is nobody's to answer, so no pull
 //! is made and no pull event is recorded for it.**
@@ -27,8 +28,9 @@
 //! published for the repository; the repositories that gallery publishes itself, at the host
 //! AWS publishes the gallery at; and an alias no registry here answers for), and WHAT that
 //! registry holds for the reference (the release, a tag it publishes no release under, a
-//! repository it does not hold at all). The node group's role carries no Amazon ECR grant in
-//! any row, which is what shows a gallery pull is not held to one.
+//! repository its catalogue lists whose own entry is not held here, a repository it does not
+//! hold at all). The node group's role carries no Amazon ECR grant in any row, which is what
+//! shows a gallery pull is not held to one.
 
 use std::sync::Arc;
 
@@ -88,7 +90,8 @@ const MIRROR_NAMESPACE: &str = "library";
 /// is not the moving `latest` channel — the pair the served rows pull.
 ///
 /// SOURCE: the gallery listing of those repositories, which the Amazon ECR Public crate holds
-/// as the releases this emulator has of them (`published_images::PUBLISHED_REPOSITORIES`).
+/// the entries of (`published_images::PUBLISHED_REPOSITORIES`), so each of these tags is one
+/// its own repository's held release list publishes.
 const MIRRORED_RELEASES: &[(&str, &str)] = &[("busybox", "latest"), ("httpd", "2.4-alpine")];
 
 /// A repository name the Docker Official Images catalogue does not list, so the mirror
@@ -543,12 +546,12 @@ fn a_pods_image_is_pulled_from_the_public_gallery_this_emulator_serves() {
                     expected: Pull::Refused,
                 },
                 Row {
-                    case: "a release of a repository the mirrored namespace publishes and this \
-                           emulator holds no image of"
+                    case: "a release of a repository the mirrored catalogue lists whose own \
+                           entry this emulator does not hold"
                         .to_string(),
-                    pod: "gallery-unheld-mirror".to_string(),
+                    pod: "gallery-catalogued-mirror".to_string(),
                     image: mirrored("postgres", "latest"),
-                    expected: Pull::Undecided,
+                    expected: Pull::Served(None),
                 },
                 Row {
                     case: "a repository the Docker Official Images catalogue does not list"
