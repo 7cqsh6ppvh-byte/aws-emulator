@@ -957,6 +957,10 @@ pub mod query_boolean_values;
 /// empty.
 pub mod query_collection_element_names;
 pub mod query_error_envelope;
+/// WHERE a Query response declares the service's XML namespace: on the response element,
+/// once — where the framework's XML writer repeats the declaration on the first STRUCTURE
+/// element it opens, an attribute AWS never sends.
+pub mod query_response_namespace;
 /// The ONE reading of the wire form every AWS Query API request arrives in, and of the
 /// claim a service makes on one that names no service at all — an unsigned call, a
 /// Signature Version 2 one, or a client pointed at this emulator's own address.

@@ -46,6 +46,12 @@
 //! API version the request's awsQuery envelope names, which of the two models therefore
 //! serves it, and what happens to an envelope naming a version neither declares.
 //!
+//! The protocol seam is taken for one reason too, and it is a fact of the WIRE rather than of
+//! this service: a Query answer declares the service's XML namespace once, on the response
+//! element, where the framework's XML writer declares it a second time on the first STRUCTURE
+//! element it opens itself. [`response_namespace`] carries that rule, over the reading every
+//! Query front door can share (`service_common::query_response_namespace`).
+//!
 //! Both halves of that endpoint also answer their errors in the whole `awsQuery` envelope:
 //! `<ErrorResponse>` carries a `<RequestId>` beside its `<Error>`, which no model declares
 //! and the framework's error renderers do not write, so this service's definition and its
@@ -62,6 +68,9 @@ pub mod instance_connection;
 /// The SOCKET a load balancer of an UNSERVED emulator is dialled at — the transport under
 /// [`data_plane`] for an emulator that is served on no endpoint of its own.
 pub mod listener_socket;
+/// WHERE a response of this front door declares this service's XML namespace: on the
+/// response element, once, as AWS declares it.
+pub mod response_namespace;
 /// The session stickiness a listener's policies give a client: the `AWSELB` cookie.
 pub mod stickiness;
 
@@ -94,6 +103,13 @@ pub struct EmulatedService<Eng: Send + Sync + 'static> {
     /// The envelope wrapper a request this model serves is served through. Held in a
     /// field for the same reason.
     envelope: RequestIdEnvelopeOperation,
+    /// The wire protocol this front door serves: the framework's `awsQuery` answering with
+    /// this service's XML namespace declared where AWS declares it
+    /// ([`response_namespace`]). Held in a field, built once, because
+    /// `override_protocol` hands back a reference borrowed from `&self`.
+    protocol: ::service_common::query_response_namespace::QueryOneNamespaceDeclaration<
+        ::aws_smithy_schema_server::QueryServerProtocol,
+    >,
     /// The SAME shared engine the generated entry threads into every operation.
     ///
     /// Held here because a LOAD BALANCER's own traffic ([`data_plane`]) is claimed by
@@ -119,6 +135,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
             elbv2: V2FrontDoor::new(Arc::clone(&engine)),
             unsupported_api_version: UnsupportedApiVersionOperation,
             envelope: RequestIdEnvelopeOperation,
+            protocol: response_namespace::protocol(),
             data_plane: data_plane::DataPlane::new(Arc::clone(&engine)),
             engine,
         }
@@ -239,6 +256,16 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // nothing can resolve.
             ServingModel::Unresolvable => Some(&self.unsupported_api_version),
         }
+    }
+
+    fn override_protocol(&self) -> Option<&dyn smithy_server_runtime::ServerHttpProtocol> {
+        // The one thing this front door answers differently from the framework's own
+        // `awsQuery` codec: WHERE the response declares this service's XML namespace. The
+        // framework's XML writer declares it a second time on the first STRUCTURE element it
+        // opens — the first element of a list of structures — which AWS never sends. Routing,
+        // every reading of a request, the response envelope and the error envelope are the
+        // framework's unchanged. See [`response_namespace`].
+        Some(&self.protocol)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
