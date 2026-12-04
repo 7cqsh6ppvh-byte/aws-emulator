@@ -3525,6 +3525,10 @@ pub struct SubmittedOriginEndpointMembers {
     pub low_latency_hls_manifests: bool,
     pub mss_manifests: bool,
     pub startover_window_seconds: bool,
+    /// Whether any manifest of the request pins itself to a multiview combination
+    /// (`FilterConfiguration.Multiview`), as [`pins_multiview_combination`] reads it off
+    /// the submitted manifest set.
+    pub multiview_filter_configuration: bool,
 }
 
 /// An origin-endpoint setting the service only lets the endpoints of particular parent
@@ -3576,7 +3580,12 @@ const FORCE_ENDPOINT_ERROR_CONFIGURATION_LABEL: &str = "ForceEndpointErrorConfig
 /// `MULTIVIEW_INPUT_TYPE_WITH_LL_HLS_MANIFEST`, `MULTIVIEW_INPUT_TYPE_WITH_MSS_MANIFEST`
 /// and `MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED` for the four an endpoint of a channel that
 /// composites its tiles from other channels may not carry — so those four are allowed
-/// under [`INPUT_TYPES_EXCEPT_MULTIVIEW`].
+/// under [`INPUT_TYPES_EXCEPT_MULTIVIEW`]. One row runs the other way: a manifest pinned
+/// to a multiview combination (`FilterConfiguration.Multiview`) is "valid only on an origin
+/// endpoint whose channel has an `InputType` of `MULTIVIEW`" in the member's own doc, which
+/// is the restriction `MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED` names; what such a
+/// combination may pin TO is then resolved against that channel's own offer, beside the
+/// rest of the block ([`multiview_filter_violation`]).
 ///
 /// The rows are walked in this order, so the ISM container type — a required member, and
 /// what the endpoint IS — is reported before the MSS manifests only an ISM container
@@ -3623,6 +3632,13 @@ const ORIGIN_ENDPOINT_INPUT_TYPE_RULES: &[OriginEndpointInputTypeRule] = &[
         exception_type: "MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED",
         label: "StartoverWindowSeconds",
         present: |submitted| submitted.startover_window_seconds,
+    },
+    OriginEndpointInputTypeRule {
+        member: "filterConfiguration.multiview",
+        allowed: &[INPUT_TYPE_MULTIVIEW],
+        exception_type: "MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED",
+        label: "a pinned multiview combination",
+        present: |submitted| submitted.multiview_filter_configuration,
     },
 ];
 
@@ -4522,3 +4538,8 @@ mod data_plane_addressing;
 pub use data_plane_addressing::*;
 mod refusals;
 pub use refusals::*;
+/// How a manifest's `FilterConfiguration` is judged against the parents it names — the
+/// channel's multiview offer and the endpoint's own startover window. Re-exported here so
+/// every caller keeps reaching these rules at `crate::state::…`.
+mod manifest_filters;
+pub use manifest_filters::*;

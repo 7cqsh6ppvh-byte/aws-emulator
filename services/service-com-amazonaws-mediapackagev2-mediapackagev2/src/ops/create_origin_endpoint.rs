@@ -38,8 +38,14 @@
 //! failover settings, and the ISM container, low-latency HLS and MSS manifests and
 //! startover window a multiview channel's endpoint may not carry — is refused through
 //! [`crate::state::origin_endpoint_input_type_violation`], with the discriminator the
-//! model names for that combination. The operation is also `@idempotent` and binds
-//! `ClientToken` with `@idempotencyToken`: an unchanged repeat under the same token
+//! model names for that combination — the pinned multiview combination a manifest's
+//! `FilterConfiguration` carries included, which only a multiview channel's endpoint may
+//! have. A pin such a channel DOES carry is then resolved against that channel's own offer
+//! (its available layouts and sources, and the tile count of the layout) through
+//! [`crate::state::multiview_filter_violation`], and the same block's egress time delay
+//! against the startover window this create materialises
+//! ([`crate::state::filter_time_delay_violation`]). The operation is also `@idempotent` and
+//! binds `ClientToken` with `@idempotencyToken`: an unchanged repeat under the same token
 //! replays the endpoint it created, and a changed one is a `ConflictException` /
 //! `IDEMPOTENT_PARAMETER_MISMATCH`.
 //!
@@ -425,6 +431,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // window — so a submitted one is refused here rather than stored on a channel that
         // may not carry it, and nothing is written before the refusal.
         let input_type = channel.input_type.clone();
+        // Every `FilterConfiguration` the submitted manifest set carries, in family and
+        // list order: the pinned multiview combination inside one is restricted by the
+        // parent input type like the endpoint's other settings, and the rest of the block
+        // is judged against the parents below.
+        let submitted_filters = crate::state::submitted_filter_configurations(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+            input.dash_manifests.as_deref(),
+            input.mss_manifests.as_deref(),
+        );
         if let Some(rejection) = crate::state::origin_endpoint_input_type_violation(
             crate::state::SubmittedOriginEndpointMembers {
                 stream_name_output_mode: input.stream_name_output_mode.is_some(),
@@ -441,8 +457,42 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_some_and(|manifests| !manifests.is_empty()),
                 startover_window_seconds: input.startover_window_seconds.is_some(),
+                multiview_filter_configuration: crate::state::pins_multiview_combination(
+                    &submitted_filters,
+                ),
             },
             &input_type,
+        ) {
+            return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // A pinned multiview combination names the parent channel's OWN offer — one of its
+        // available layouts, and as many of its available sources as that layout composites
+        // tiles — so it is resolved against the channel's multiview configuration before
+        // the endpoint is minted, rather than stored as a pin the service could never
+        // serve. A channel that carries no such configuration is not a multiview channel,
+        // so the restriction above has already refused a request that pins anything.
+        if let Some(multiview) = channel.multiview_configuration.as_ref() {
+            if let Some(rejection) =
+                crate::state::multiview_filter_violation(multiview, &submitted_filters)
+            {
+                return Err(
+                    CreateOriginEndpointErrorModeled::ValidationException(rejection).into(),
+                );
+            }
+        }
+        // And the delay the same block applies to every manifest egress request, against
+        // the startover window THIS create materialises for the endpoint: a delay that is
+        // not inside the window would hold egress behind the oldest content the endpoint
+        // keeps. Server-applied, so an endpoint created without a startover window still
+        // has one — where its parent channel's input type carries the member at all — and
+        // that is the window the delay is judged against and the one stored below.
+        let startover_window_seconds = crate::state::materialized_startover_window_seconds(
+            input.startover_window_seconds,
+            &input_type,
+        );
+        if let Some(rejection) = crate::state::filter_time_delay_violation(
+            startover_window_seconds,
+            &submitted_filters,
         ) {
             return Err(CreateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
@@ -579,12 +629,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let created_at = crate::state::now();
         let arn = crate::state::origin_endpoint_arn(&region, &group_name, &channel.name, &name);
-        // Server-applied too: an endpoint created without a startover window still has
-        // one, where its parent channel's input type carries the member at all.
-        let startover_window_seconds = crate::state::materialized_startover_window_seconds(
-            input.startover_window_seconds,
-            &input_type,
-        );
         // `Segment` is required in the response: the service applies its own segmentation
         // settings to whatever the request left out and reports the result, so the
         // materialized configuration is what is stored — including the output-timestamp

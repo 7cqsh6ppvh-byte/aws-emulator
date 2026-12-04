@@ -21,7 +21,17 @@
 //! manifest (`MULTIVIEW_INPUT_TYPE_WITH_LL_HLS_MANIFEST`), no MSS manifest
 //! (`MULTIVIEW_INPUT_TYPE_WITH_MSS_MANIFEST`) and no startover window
 //! (`MULTIVIEW_STARTOVER_WINDOW_NOT_ALLOWED`). `StreamNameOutputMode`, the sixth setting
-//! restricted this way, is covered by `endpoint_member_input_type_restriction`.
+//! restricted this way, is covered by `endpoint_member_input_type_restriction`. One setting
+//! runs the other way: a manifest pinned to a multiview combination
+//! (`FilterConfiguration.Multiview`) is carried by the endpoints of a MULTIVIEW channel
+//! ALONE (`MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED`).
+//!
+//! The second half of this suite is what such a pin may then name, and the member beside it
+//! in the same block: the parent channel's own `AvailableLayouts`
+//! (`MULTIVIEW_FILTER_LAYOUT_NOT_AVAILABLE`) and `AvailableSources`
+//! (`MULTIVIEW_FILTER_SOURCE_NOT_AVAILABLE`), as many sources as the layout composites
+//! tiles (`MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH`), and a `TimeDelaySeconds` smaller than
+//! the endpoint's startover window (`INVALID_TIME_DELAY_SECONDS`).
 //!
 //! The rows span the model's whole `InputType` enum (HLS | CMAF | MULTIVIEW) plus the
 //! absent case its doc defaults to HLS, and vary the endpoint's container type, the
@@ -40,8 +50,9 @@
 //! `tests/all/segment_output_timestamp_mode.rs`.
 
 use serde_json::{json, Value};
+use service_com_amazonaws_mediapackagev2_mediapackagev2::ops::types::MULTIVIEW_LAYOUT_TYPE_VALUES;
 use service_com_amazonaws_mediapackagev2_mediapackagev2::state::{
-    origin_endpoint_input_type_violation, SubmittedOriginEndpointMembers,
+    multiview_layout_tiles, origin_endpoint_input_type_violation, SubmittedOriginEndpointMembers,
 };
 
 use crate::channel_lifecycle::{at, error_type, minimal_endpoint, Emulator};
@@ -80,6 +91,13 @@ struct Case {
 /// The failover settings a row submits, from the model's `EndpointErrorCondition` enum.
 fn force_endpoint_error() -> Value {
     json!({"EndpointErrorConditions": ["STALE_MANIFEST", "MISSING_DRM_KEY"]})
+}
+
+/// A manifest's `FilterConfiguration` carrying nothing but a pinned multiview combination
+/// — the `Layout` and the `Sources`, in tile order, that `MultiviewFilterConfiguration`
+/// declares as its two required members.
+fn pin(layout: &str, sources: &[&str]) -> Value {
+    json!({"Multiview": {"Layout": layout, "Sources": sources}})
 }
 
 fn cases() -> Vec<Case> {
@@ -242,6 +260,89 @@ fn cases() -> Vec<Case> {
                 })
             },
             expected: Expected::Stored(&[("StartoverWindowSeconds", || Value::Null)]),
+        },
+        Case {
+            label: "a pinned multiview combination under a channel naming no input type",
+            input_type: None,
+            body: || {
+                json!({
+                    "ContainerType": "TS",
+                    "HlsManifests": [{
+                        "ManifestName": "index",
+                        "FilterConfiguration": pin("LAYOUT_2EH", &SOURCES),
+                    }],
+                })
+            },
+            expected: Expected::Refused(
+                "MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED",
+                "filterConfiguration.multiview",
+            ),
+        },
+        Case {
+            label: "a pinned combination on a low-latency HLS manifest under an HLS-input \
+                    channel",
+            input_type: Some("HLS"),
+            body: || {
+                json!({
+                    "ContainerType": "CMAF",
+                    "LowLatencyHlsManifests": [{
+                        "ManifestName": "low-latency",
+                        "FilterConfiguration": pin("LAYOUT_2EH", &SOURCES),
+                    }],
+                })
+            },
+            expected: Expected::Refused(
+                "MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED",
+                "filterConfiguration.multiview",
+            ),
+        },
+        Case {
+            label: "a pinned combination on a DASH manifest under a CMAF-input channel",
+            input_type: Some("CMAF"),
+            body: || {
+                json!({
+                    "ContainerType": "CMAF",
+                    "DashManifests": [{
+                        "ManifestName": "dash",
+                        "FilterConfiguration": pin("LAYOUT_3EL", &SOURCES),
+                    }],
+                })
+            },
+            expected: Expected::Refused(
+                "MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED",
+                "filterConfiguration.multiview",
+            ),
+        },
+        Case {
+            label: "a pinned combination on an MSS manifest under an HLS-input channel",
+            input_type: Some("HLS"),
+            body: || {
+                json!({
+                    "ContainerType": "ISM",
+                    "MssManifests": [{
+                        "ManifestName": "smooth",
+                        "FilterConfiguration": pin("LAYOUT_2EH", &SOURCES),
+                    }],
+                })
+            },
+            expected: Expected::Refused(
+                "MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED",
+                "filterConfiguration.multiview",
+            ),
+        },
+        Case {
+            label: "a pinned combination the multiview channel offers",
+            input_type: Some("MULTIVIEW"),
+            body: || {
+                json!({
+                    "ContainerType": "CMAF",
+                    "HlsManifests": [{
+                        "ManifestName": "index",
+                        "FilterConfiguration": pin("LAYOUT_2EH", &SOURCES),
+                    }],
+                })
+            },
+            expected: Expected::Stored(&[]),
         },
     ]
 }
@@ -499,6 +600,491 @@ fn a_multiview_channels_endpoint_carries_no_mss_manifest() {
                 "case {label:?}: expected no refusal, got {violation:?}"
             ),
         }
+    }
+}
+
+// =============================================================================
+// What a pinned multiview combination may NAME, and the delay beside it in the same
+// `FilterConfiguration`
+// =============================================================================
+
+/// The CMAF channels the multiview parent of the rows below OFFERS as tiles: a pin may
+/// name these and no others (`MultiviewConfiguration$AvailableSources`).
+const OFFERED_SOURCES: [&str; 3] = ["offered-one", "offered-two", "offered-three"];
+
+/// A CMAF channel of the SAME group that the multiview parent does not offer as a tile, so
+/// a pin naming it is refused against the channel's offer rather than against the group's
+/// channels.
+const UNOFFERED_SOURCE: &str = "unoffered-four";
+
+/// The layouts the multiview parent offers, from the model's `MultiviewLayoutType` enum: a
+/// two-tile and a three-tile one, so a row can break the tile count in both directions.
+const OFFERED_LAYOUTS: [&str; 2] = ["LAYOUT_2EH", "LAYOUT_3EL"];
+
+/// A layout the model's enum declares and the multiview parent does NOT offer.
+const UNOFFERED_LAYOUT: &str = "LAYOUT_4PL";
+
+/// The ceiling `FilterConfiguration$TimeDelaySeconds` and
+/// `CreateOriginEndpointRequest$StartoverWindowSeconds` share (`@range 0..1209600` on both,
+/// from the model).
+const MAX_SECONDS: i64 = 1_209_600;
+
+/// The startover window the service applies to an endpoint whose create names none
+/// (`state::DEFAULT_STARTOVER_WINDOW_SECONDS`) — the window a delay is judged against then.
+const DEFAULT_WINDOW: i64 = 900;
+
+/// The pointer of the first HLS manifest's filter block, which is where these rows put
+/// theirs and where every projection of the endpoint reports it.
+const HLS_FILTER: &str = "/HlsManifests/0/FilterConfiguration";
+
+/// A channel group holding a multiview channel that offers [`OFFERED_SOURCES`] and
+/// [`OFFERED_LAYOUTS`], with every tile channel — the offered ones and
+/// [`UNOFFERED_SOURCE`] — seeded as a CMAF channel of the same group first, so a pin naming
+/// an unoffered one names a channel that EXISTS.
+async fn multiview_parent(emulator: &Emulator, case: &str, group: &str, channel: &str) {
+    let (status, answer) = emulator.create_group(group, json!({})).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateChannelGroup expected 200, got {status} {answer}"
+    );
+    for source in OFFERED_SOURCES.iter().copied().chain([UNOFFERED_SOURCE]) {
+        let (status, answer) = emulator
+            .create_channel(group, source, json!({"InputType": "CMAF"}))
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: seeding source {source} expected 200, got {status} {answer}"
+        );
+    }
+    let (status, answer) = emulator
+        .create_channel(
+            group,
+            channel,
+            json!({
+                "InputType": "MULTIVIEW",
+                "MultiviewConfiguration": multiview(&OFFERED_SOURCES, &OFFERED_LAYOUTS),
+            }),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: CreateChannel expected 200, got {status} {answer}"
+    );
+}
+
+/// A `CreateOriginEndpoint` / `UpdateOriginEndpoint` body publishing one HLS manifest that
+/// carries `filter`.
+fn endpoint_with_filter(filter: Value) -> Value {
+    json!({
+        "ContainerType": "CMAF",
+        "HlsManifests": [{"ManifestName": "index", "FilterConfiguration": filter}],
+    })
+}
+
+/// One pin row: the label, the block it submits, and the refusal it earns (`None` for a
+/// combination the parent channel offers) as the `ValidationExceptionType` and the member
+/// path it has to name.
+struct PinRow {
+    label: &'static str,
+    pinned: Value,
+    refused: Option<(&'static str, &'static str)>,
+}
+
+/// The pins the rows below submit.
+fn pin_rows() -> Vec<PinRow> {
+    [
+        (
+            "a two-tile combination the channel offers",
+            pin(OFFERED_LAYOUTS[0], &OFFERED_SOURCES[..2]),
+            None,
+        ),
+        (
+            "a three-tile combination the channel offers",
+            pin(OFFERED_LAYOUTS[1], &OFFERED_SOURCES),
+            None,
+        ),
+        (
+            "a two-tile combination of the channel's two LAST sources",
+            pin(OFFERED_LAYOUTS[0], &OFFERED_SOURCES[1..]),
+            None,
+        ),
+        (
+            "a layout the channel does not offer",
+            pin(UNOFFERED_LAYOUT, &OFFERED_SOURCES),
+            Some((
+                "MULTIVIEW_FILTER_LAYOUT_NOT_AVAILABLE",
+                "hlsManifests.1.member.filterConfiguration.multiview.layout",
+            )),
+        ),
+        (
+            "a source channel the channel does not offer",
+            pin(
+                OFFERED_LAYOUTS[0],
+                &[OFFERED_SOURCES[0], UNOFFERED_SOURCE],
+            ),
+            Some((
+                "MULTIVIEW_FILTER_SOURCE_NOT_AVAILABLE",
+                "hlsManifests.1.member.filterConfiguration.multiview.sources.2.member",
+            )),
+        ),
+        (
+            "a source channel of no group at all",
+            pin(OFFERED_LAYOUTS[0], &[OFFERED_SOURCES[0], "nosuchchannel"]),
+            Some((
+                "MULTIVIEW_FILTER_SOURCE_NOT_AVAILABLE",
+                "hlsManifests.1.member.filterConfiguration.multiview.sources.2.member",
+            )),
+        ),
+        (
+            "fewer sources than the layout composites tiles",
+            pin(OFFERED_LAYOUTS[1], &OFFERED_SOURCES[..2]),
+            Some((
+                "MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH",
+                "hlsManifests.1.member.filterConfiguration.multiview.sources",
+            )),
+        ),
+        (
+            "more sources than the layout composites tiles",
+            pin(OFFERED_LAYOUTS[0], &OFFERED_SOURCES),
+            Some((
+                "MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH",
+                "hlsManifests.1.member.filterConfiguration.multiview.sources",
+            )),
+        ),
+    ]
+    .into_iter()
+    .map(|(label, pinned, refused)| PinRow {
+        label,
+        pinned,
+        refused,
+    })
+    .collect()
+}
+
+/// RULE — a pinned multiview combination names the parent channel's OWN offer: one of its
+/// available layouts, its available sources, and as many of them as that layout composites
+/// tiles. A combination the channel offers is stored and reported back unchanged by the
+/// create and by every later read; any other is refused with the discriminator the model
+/// names for it, at the member path the pin sits at, and nothing is minted.
+#[tokio::test]
+async fn a_pinned_multiview_combination_resolves_against_the_parent_channels_offer() {
+    let emulator = Emulator::new();
+
+    for (index, row) in pin_rows().into_iter().enumerate() {
+        let label = row.label;
+        let group = format!("pin-group-{index}");
+        let channel = format!("pin-channel-{index}");
+        let endpoint = format!("pin-endpoint-{index}");
+        multiview_parent(&emulator, label, &group, &channel).await;
+
+        let (status, created) = emulator
+            .create_endpoint(
+                &group,
+                &channel,
+                &endpoint,
+                endpoint_with_filter(row.pinned.clone()),
+            )
+            .await;
+
+        if let Some((expected_type, member)) = row.refused {
+            assert_refused(label, status, &created, expected_type, member);
+            let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: a refused create must mint nothing, got {status} {read}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+        );
+        let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetOriginEndpoint expected 200, got {status} {read}"
+        );
+        for (projection, body) in [("the create", &created), ("the read", &read)] {
+            let actual = at(body, HLS_FILTER);
+            assert_eq!(
+                actual, row.pinned,
+                "case {label:?}: {projection} must report the pin as {}, got {actual}",
+                row.pinned
+            );
+        }
+    }
+}
+
+/// One time-delay row: the startover window the create asks for (`None` names none, so the
+/// service applies its own), whether the parent channel carries a window at all, the delay
+/// a manifest's filter block carries, and whether the create is refused.
+struct DelayCase {
+    label: &'static str,
+    /// `true` for the one parent whose endpoints carry no startover window at all: a
+    /// channel that composites its tiles from other channels.
+    multiview_parent: bool,
+    window: Option<i64>,
+    delay: i64,
+    refused: bool,
+}
+
+fn delay_cases() -> Vec<DelayCase> {
+    vec![
+        DelayCase {
+            label: "a delay just inside the service's own window",
+            multiview_parent: false,
+            window: None,
+            delay: DEFAULT_WINDOW - 1,
+            refused: false,
+        },
+        DelayCase {
+            label: "a delay equal to the service's own window",
+            multiview_parent: false,
+            window: None,
+            delay: DEFAULT_WINDOW,
+            refused: true,
+        },
+        DelayCase {
+            label: "the largest delay the member admits, against the service's own window",
+            multiview_parent: false,
+            window: None,
+            delay: MAX_SECONDS,
+            refused: true,
+        },
+        DelayCase {
+            label: "a delay just inside a named window",
+            multiview_parent: false,
+            window: Some(300),
+            delay: 299,
+            refused: false,
+        },
+        DelayCase {
+            label: "a delay equal to a named window",
+            multiview_parent: false,
+            window: Some(300),
+            delay: 300,
+            refused: true,
+        },
+        DelayCase {
+            label: "no delay at all under a named window",
+            multiview_parent: false,
+            window: Some(300),
+            delay: 0,
+            refused: false,
+        },
+        DelayCase {
+            label: "the largest delay the member admits, just inside the largest window",
+            multiview_parent: false,
+            window: Some(MAX_SECONDS),
+            delay: MAX_SECONDS - 1,
+            refused: false,
+        },
+        DelayCase {
+            label: "the smallest window the member admits leaves room for no delay",
+            multiview_parent: false,
+            window: Some(0),
+            delay: 0,
+            refused: true,
+        },
+        DelayCase {
+            label: "a delay on an endpoint whose parent carries no startover window",
+            multiview_parent: true,
+            window: None,
+            delay: MAX_SECONDS,
+            refused: false,
+        },
+    ]
+}
+
+/// RULE — a manifest's egress time delay has to be smaller than the startover window the
+/// same write materialises for the endpoint, whether the request named that window or the
+/// service applied its own; on an endpoint whose parent channel carries no window at all
+/// there is nothing for the delay to be inside, so none is refused.
+#[tokio::test]
+async fn a_manifests_time_delay_stays_inside_the_endpoints_startover_window() {
+    let emulator = Emulator::new();
+
+    for (index, case) in delay_cases().into_iter().enumerate() {
+        let label = case.label;
+        let group = format!("delay-group-{index}");
+        let channel = format!("delay-channel-{index}");
+        let endpoint = format!("delay-endpoint-{index}");
+        match case.multiview_parent {
+            true => multiview_parent(&emulator, label, &group, &channel).await,
+            false => {
+                parent_chain(
+                    &emulator,
+                    label,
+                    &group,
+                    &channel,
+                    channel_body(Some("CMAF")),
+                )
+                .await
+            }
+        }
+
+        let mut body = endpoint_with_filter(json!({"TimeDelaySeconds": case.delay}));
+        if let Some(window) = case.window {
+            body["StartoverWindowSeconds"] = json!(window);
+        }
+        let (status, created) = emulator
+            .create_endpoint(&group, &channel, &endpoint, body)
+            .await;
+
+        if case.refused {
+            assert_refused(
+                label,
+                status,
+                &created,
+                "INVALID_TIME_DELAY_SECONDS",
+                "hlsManifests.1.member.filterConfiguration.timeDelaySeconds",
+            );
+            let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+            assert_eq!(
+                status, 404,
+                "case {label:?}: a refused create must mint nothing, got {status} {read}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 200,
+            "case {label:?}: CreateOriginEndpoint expected 200, got {status} {created}"
+        );
+        let (status, read) = emulator.get_endpoint(&group, &channel, &endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: GetOriginEndpoint expected 200, got {status} {read}"
+        );
+        assert_eq!(
+            at(&read, "/HlsManifests/0/FilterConfiguration/TimeDelaySeconds"),
+            json!(case.delay),
+            "case {label:?}: the stored manifest must report the delay it was created \
+             with, got {read}"
+        );
+    }
+}
+
+/// RULE, through the update — `UpdateOriginEndpoint` writes the whole manifest set, so it
+/// reads the same filter rules: a replacement block the endpoint's parents could not serve
+/// is refused and the endpoint keeps the pin and the entity tag the create left it with,
+/// while a combination the channel does offer replaces the stored one.
+#[tokio::test]
+async fn an_update_reads_the_same_filter_configuration_rules() {
+    let emulator = Emulator::new();
+    let group = "filter-update-group";
+    let channel = "filter-update-channel";
+    let endpoint = "filter-update-endpoint";
+    multiview_parent(&emulator, "the update's parents", group, channel).await;
+    let (status, created) = emulator
+        .create_endpoint(
+            group,
+            channel,
+            endpoint,
+            endpoint_with_filter(pin(OFFERED_LAYOUTS[0], &OFFERED_SOURCES[..2])),
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "CreateOriginEndpoint expected 200, got {status} {created}"
+    );
+
+    for row in pin_rows() {
+        let label = row.label;
+        let Some((expected_type, member)) = row.refused else {
+            continue;
+        };
+        let (status, answer) = emulator
+            .update_endpoint(
+                group,
+                channel,
+                endpoint,
+                endpoint_with_filter(row.pinned),
+                &[],
+            )
+            .await;
+        assert_refused(label, status, &answer, expected_type, member);
+        let (status, read) = emulator.get_endpoint(group, channel, endpoint).await;
+        assert_eq!(
+            status, 200,
+            "case {label:?}: the endpoint must still be readable, got {status} {read}"
+        );
+        assert_eq!(
+            read["ETag"], created["ETag"],
+            "case {label:?}: a refused update must not rotate the entity tag, got {read}"
+        );
+        assert_eq!(
+            at(&read, HLS_FILTER),
+            at(&created, HLS_FILTER),
+            "case {label:?}: a refused update must leave the stored pin as it was, got {read}"
+        );
+    }
+
+    // An update whose delay the endpoint's window cannot serve reads the same rule: a
+    // multiview channel's endpoint carries no window, so the delay is judged under a
+    // channel that does — this one's sibling case is the create table above.
+    let replacement = pin(OFFERED_LAYOUTS[1], &OFFERED_SOURCES);
+    let (status, updated) = emulator
+        .update_endpoint(
+            group,
+            channel,
+            endpoint,
+            endpoint_with_filter(replacement.clone()),
+            &[],
+        )
+        .await;
+    assert_eq!(
+        status, 200,
+        "UpdateOriginEndpoint expected 200, got {status} {updated}"
+    );
+    let (status, read) = emulator.get_endpoint(group, channel, endpoint).await;
+    assert_eq!(
+        status, 200,
+        "GetOriginEndpoint expected 200, got {status} {read}"
+    );
+    assert_eq!(
+        at(&read, HLS_FILTER),
+        replacement,
+        "the accepted update must store the combination it pinned, got {read}"
+    );
+}
+
+/// RULE, over the WHOLE catalog of layouts — every value of the model's
+/// `MultiviewLayoutType` enum, whose own doc states each one's tile count
+/// (`smithy_query(query="shape", shape="MultiviewLayoutType")`), plus a value the enum does
+/// not declare, which constrains nothing because the request boundary refuses it first.
+///
+/// The coverage half is asserted against the model's own value list
+/// (`types::MULTIVIEW_LAYOUT_TYPE_VALUES`, generated from that enum) rather than against the
+/// rows below, so a layout the model grows later fails HERE instead of being stored with any
+/// number of sources.
+#[test]
+fn every_layout_the_model_declares_has_a_tile_count() {
+    for layout in MULTIVIEW_LAYOUT_TYPE_VALUES {
+        let actual = multiview_layout_tiles(layout);
+        assert!(
+            actual.is_some(),
+            "case {layout:?}: every layout the model declares must have a tile count, got \
+             {actual:?}"
+        );
+    }
+
+    // (the layout, the number of tiles its doc describes)
+    let rows: [(&str, Option<usize>); 7] = [
+        ("LAYOUT_2EH", Some(2)),
+        ("LAYOUT_2PL", Some(2)),
+        ("LAYOUT_3EL", Some(3)),
+        ("LAYOUT_3PL", Some(3)),
+        ("LAYOUT_4E", Some(4)),
+        ("LAYOUT_4PL", Some(4)),
+        ("LAYOUT_9E", None),
+    ];
+
+    for (layout, tiles) in rows {
+        let actual = multiview_layout_tiles(layout);
+        assert_eq!(
+            actual, tiles,
+            "case {layout:?}: expected {tiles:?} tiles, got {actual:?}"
+        );
     }
 }
 

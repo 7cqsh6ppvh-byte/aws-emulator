@@ -48,6 +48,16 @@
 //!   container, low-latency HLS and MSS manifests and startover window a multiview
 //!   channel's endpoint may not carry — off the same table the create reads
 //!   ([`crate::state::origin_endpoint_input_type_violation`]);
+//! * a manifest's `FilterConfiguration` the endpoint's parents could not serve — a pinned
+//!   multiview combination on an endpoint of a channel that composites nothing
+//!   (`MULTIVIEW_FILTER_CONFIGURATION_NOT_ALLOWED`, off that same table), one naming a
+//!   layout, a source or a number of sources the parent channel does not offer
+//!   (`MULTIVIEW_FILTER_LAYOUT_NOT_AVAILABLE`, `MULTIVIEW_FILTER_SOURCE_NOT_AVAILABLE`,
+//!   `MULTIVIEW_FILTER_SOURCE_COUNT_MISMATCH`), and an egress time delay that is not
+//!   smaller than the startover window this update materialises
+//!   (`INVALID_TIME_DELAY_SECONDS`) — off the rules the create reads
+//!   ([`crate::state::multiview_filter_violation`],
+//!   [`crate::state::filter_time_delay_violation`]);
 //! * a manifest set that would stop publishing a manifest one of the endpoint's own
 //!   harvest jobs is still harvesting — a 409 `ConflictException` / `RESOURCE_IN_USE`
 //!   ([`crate::state::harvested_manifest_in_use`]), because the stored job's
@@ -483,6 +493,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // carried at all, and it is immutable, so it is the same one the create read.
         let input_type = channel.input_type.clone();
         let channel_output_locking_mode = channel.output_locking_mode.clone();
+        // The parent channel's own multiview offer, read before the endpoint is borrowed:
+        // what a manifest of this update may pin to is resolved against it below.
+        let channel_multiview = channel.multiview_configuration.clone();
         let Some(endpoint) = channel
             .origin_endpoints
             .get_mut(&input.origin_endpoint_name)
@@ -530,6 +543,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // Every `FilterConfiguration` the replacement manifest set carries, read exactly as
+        // the create reads it: an update writes the whole set, so the same rules decide
+        // which filter configurations the endpoint can be left with.
+        let submitted_filters = crate::state::submitted_filter_configurations(
+            input.hls_manifests.as_deref(),
+            input.low_latency_hls_manifests.as_deref(),
+            input.dash_manifests.as_deref(),
+            input.mss_manifests.as_deref(),
+        );
         if let Some(rejection) = crate::state::origin_endpoint_input_type_violation(
             crate::state::SubmittedOriginEndpointMembers {
                 stream_name_output_mode: input.stream_name_output_mode.is_some(),
@@ -546,8 +568,33 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .as_ref()
                     .is_some_and(|manifests| !manifests.is_empty()),
                 startover_window_seconds: input.startover_window_seconds.is_some(),
+                multiview_filter_configuration: crate::state::pins_multiview_combination(
+                    &submitted_filters,
+                ),
             },
             &input_type,
+        ) {
+            return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
+        }
+        // The rest of a pinned multiview combination, against the same parents the create
+        // resolves it against: the parent channel's available layouts and sources, and the
+        // startover window this update re-materialises for the endpoint.
+        if let Some(multiview) = channel_multiview.as_ref() {
+            if let Some(rejection) =
+                crate::state::multiview_filter_violation(multiview, &submitted_filters)
+            {
+                return Err(
+                    UpdateOriginEndpointErrorModeled::ValidationException(rejection).into(),
+                );
+            }
+        }
+        let startover_window_seconds = crate::state::materialized_startover_window_seconds(
+            input.startover_window_seconds,
+            &input_type,
+        );
+        if let Some(rejection) = crate::state::filter_time_delay_violation(
+            startover_window_seconds,
+            &submitted_filters,
         ) {
             return Err(UpdateOriginEndpointErrorModeled::ValidationException(rejection).into());
         }
@@ -680,10 +727,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         segment.output_timestamp_mode = endpoint.segment.output_timestamp_mode.clone();
         endpoint.segment = segment;
         endpoint.description = input.description;
-        endpoint.startover_window_seconds = crate::state::materialized_startover_window_seconds(
-            input.startover_window_seconds,
-            &input_type,
-        );
+        endpoint.startover_window_seconds = startover_window_seconds;
         endpoint.force_endpoint_error_configuration = input.force_endpoint_error_configuration;
         if let Some(separator) = input.uri_separator {
             endpoint.uri_separator = separator;
