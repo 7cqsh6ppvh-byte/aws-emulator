@@ -28,7 +28,9 @@
 //! The Lambda, Kinesis and stream helpers are the ones `kinesis_event_source_delivery.rs`
 //! publishes, the sink reader is `kinesis_event_source_handler_writes_kinesis.rs`'s, and the
 //! role fixture is `event_source_mapping_role_access.rs`'s, so every suite over this surface
-//! drives the same wire.
+//! drives the same wire. The reporting function, the record writes, the mapping and the report
+//! wait this suite adds to that harness are published with it for the same reason
+//! (`tests/all/kinesis_event_source_encoded_payload_and_leaf_depth.rs`).
 
 use std::time::{Duration, Instant};
 
@@ -70,7 +72,11 @@ const STATE_ENABLED: &str = "Enabled";
 /// The payload quota of the synchronous invocation one batch travels as: "For synchronous
 /// invocations, the maximum payload size is 6 MB" (the model's own `Invoke` documentation),
 /// which is the ceiling every report read below must be inside.
-const MAX_INVOKE_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
+///
+/// `pub(crate)` with the harness beside it, because every suite over what one invocation of a
+/// shard mapping is handed measures against this one figure
+/// (`tests/all/kinesis_event_source_encoded_payload_and_leaf_depth.rs`).
+pub(crate) const MAX_INVOKE_PAYLOAD_BYTES: usize = 6 * 1024 * 1024;
 
 /// How large one record of the payload table is, in bytes of data.
 ///
@@ -118,7 +124,7 @@ def lambda_handler(event, context):
 
 /// A function whose package RUNS [`HANDLER_SOURCE`], running as `role_arn` and told through its
 /// environment which stream to report on, waited out to `Active`.
-async fn given_reporting_function(
+pub(crate) async fn given_reporting_function(
     router: &MultiServiceRouter,
     case: &str,
     name: &str,
@@ -178,7 +184,7 @@ async fn given_reporting_function(
 /// record the shard has no room for yet is put again until the shard's own rate has refilled
 /// — the condition this waits on — rather than failing the row for a throughput refusal that
 /// says nothing about the rule under test.
-async fn put_record(
+pub(crate) async fn put_record(
     router: &MultiServiceRouter,
     case: &str,
     stream: &str,
@@ -214,7 +220,7 @@ async fn put_record(
 /// Create an `Enabled` mapping from `stream_arn` to `function`, reading from the oldest record
 /// the stream holds in batches of `batch_size`, waited out to the one `State` a reading mapping
 /// rests in.
-async fn given_enabled_mapping(
+pub(crate) async fn given_enabled_mapping(
     router: &MultiServiceRouter,
     case: &str,
     function: &str,
@@ -261,7 +267,7 @@ async fn given_enabled_mapping(
 }
 
 /// The labels one report names, in the order that invocation was handed them.
-fn labels_of(case: &str, report: &Value) -> Vec<String> {
+pub(crate) fn labels_of(case: &str, report: &Value) -> Vec<String> {
     report["labels"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case:?}: a report names no labels: {report}"))
@@ -277,7 +283,7 @@ fn labels_of(case: &str, report: &Value) -> Vec<String> {
 
 /// Wait until the reports the sink holds name `expected` labels in all, answering every report
 /// that arrived; the deadline is this suite's own [`BUDGET`].
-async fn wait_for_labels(
+pub(crate) async fn wait_for_labels(
     router: &MultiServiceRouter,
     case: &str,
     reader: &mut SinkReader,
