@@ -11,9 +11,11 @@
 //! the permissions in force on that role AND by the policy the destination resource itself
 //! carries, an allow from either granting it and a deny from either refusing it. A configuration
 //! nothing allows that write to could never deliver the test message: it is refused HTTP 400
-//! `InvalidParameterException` with the sentence this service states for a test message it could
-//! not put on the named stream, and NO filter is stored. A configuration the write is allowed for
-//! is stored and reported back.
+//! `InvalidParameterException` whose message states the delivery this service could not make and
+//! then the AUTHORIZATION ANSWER the write was refused with — the session the write is made as,
+//! the action the destination's service authorizes it under, the destination resource and the rule
+//! that withheld it — and NO filter is stored. A configuration the write is allowed for is stored
+//! and reported back.
 //!
 //! The rows differ along what the rule generalises over: the VENDOR that owns the destination
 //! (which decides both the write action the role needs and the kind the refusal names), WHICH
@@ -47,15 +49,41 @@ const REGION: &str = "us-west-2";
 /// The class a put refuses a configuration it could not deliver the test message under with.
 const INVALID_PARAMETER: &str = "InvalidParameterException";
 
-/// The whole sentence that refusal states for a destination of kind `label`: fixed text whose one
-/// variable part is the KIND of stream the configuration names, and nothing else from the
-/// request. Stated here independently of the crate under test.
-fn undeliverable(label: &str) -> String {
+/// The name of the session a write to a subscription destination is made as: a role is acted as
+/// through a session, which is the identity an authorization refusal of the write is about.
+const DELIVERY_SESSION: &str = "CloudWatchLogsSubscriptionDelivery";
+
+/// The ARN of that session for the role NAMED `role`, the form `sts:AssumeRole` reports a session
+/// of this account's role under.
+fn session_arn(role: &str) -> String {
     format!(
-        "Could not deliver test message to specified {label} stream. Check if the given {label} \
-         stream is in ACTIVE state."
+        "arn:aws:sts::{}:assumed-role/{role}/{DELIVERY_SESSION}",
+        engine::emulator_account_id()
     )
 }
+
+/// The whole sentence that refusal states for a destination of kind `label` whose test delivery a
+/// document in force withheld: the delivery this service could not make, followed by the
+/// authorization answer of the service that owns the destination — the session the write was to be
+/// made as, the action that service authorizes it under, the destination resource, and `reason`,
+/// the rule that withheld it. Stated here independently of the crate under test.
+fn undeliverable(label: &str, role: &str, action: &str, resource: &str, reason: &str) -> String {
+    format!(
+        "Could not deliver test message to specified {label} stream. User: {} is not authorized \
+         to perform: {action} on resource: {resource} {reason}",
+        session_arn(role)
+    )
+}
+
+/// The reason clause of a write no readable document of the role grants and no policy of the
+/// destination grants either: IAM's default deny, which names the action nothing granted.
+fn no_identity_policy_allows(action: &str) -> String {
+    format!("because no identity-based policy allows the {action} action")
+}
+
+/// The reason clause of a write an explicit `Deny` in one of the role's own documents refuses: a
+/// fact about that document, so the sentence names it rather than the action.
+const IDENTITY_POLICY_EXPLICIT_DENY: &str = "with an explicit deny in an identity-based policy";
 
 /// The action the destination's own service authorizes one delivered record under, per vendor, and
 /// the Kinesis sibling that does not cover it: `PutRecord` writes one record, `PutRecords` is the
@@ -372,6 +400,15 @@ impl Vendor {
             Self::Firehose => "Firehose",
         }
     }
+
+    /// The action this vendor's own service authorizes the write of one record under, which is the
+    /// action a refusal of that write names.
+    fn write_action(self) -> &'static str {
+        match self {
+            Self::Kinesis => PUT_RECORD,
+            Self::Firehose => FIREHOSE_PUT_RECORD,
+        }
+    }
 }
 
 /// Where the role that governs the test delivery comes from.
@@ -620,6 +657,23 @@ fn resolved(
     identity_policy(&written)
 }
 
+/// Which rule withheld a refused row's test delivery: a row whose role carries an explicit `Deny`
+/// is refused BY that deny, whatever else any document states, and every other refused row by
+/// IAM's default deny — nothing readable grants the write.
+fn reason(row: &Row) -> String {
+    let denied = row
+        .inline
+        .iter()
+        .flatten()
+        .chain(row.attached.iter().flatten())
+        .any(|(effect, _, _)| *effect == "Deny");
+    if denied {
+        IDENTITY_POLICY_EXPLICIT_DENY.to_string()
+    } else {
+        no_identity_policy_allows(row.vendor.write_action())
+    }
+}
+
 /// RULE: a put configures a filter against a stream destination only where the test delivery it
 /// validates the destination with is authorized under the configured role — by that role's own
 /// permissions or by the stream's own resource policy — and refuses every configuration nothing
@@ -791,7 +845,13 @@ async fn a_subscription_filter_is_configured_only_where_its_test_delivery_is_aut
             continue;
         }
 
-        let expected = undeliverable(row.vendor.kind());
+        let expected = undeliverable(
+            row.vendor.kind(),
+            row.name,
+            row.vendor.write_action(),
+            &target,
+            &reason(&row),
+        );
         assert_eq!(
             status, 400,
             "case {case:?}: expected the put to be refused, got {status} {body}"
@@ -842,8 +902,15 @@ async fn a_refused_configuration_is_served_once_the_role_is_granted_the_write() 
         "roleArn": role_arn(role),
     });
 
-    // Nothing allows the write yet: the put is refused and the group holds no filter.
-    let expected = undeliverable(Vendor::Kinesis.kind());
+    // Nothing allows the write yet: the put is refused — naming the session, the write and the
+    // stream — and the group holds no filter.
+    let expected = undeliverable(
+        Vendor::Kinesis.kind(),
+        role,
+        PUT_RECORD,
+        &arn,
+        &no_identity_policy_allows(PUT_RECORD),
+    );
     let (status, body) = aws.logs("PutSubscriptionFilter", &put).await;
     assert_eq!(
         (status, error_code(&body).as_str(), body["message"].as_str()),

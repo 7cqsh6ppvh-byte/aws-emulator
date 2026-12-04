@@ -107,6 +107,11 @@ pub async fn unassumable(
 /// delivered to the named kind of stream, and the stream's state is what to check. Its variable
 /// part is the KIND of stream the configuration names, read with the one reader of that question
 /// ([`destination_label`]); nothing of the request's own values is interpolated.
+///
+/// That wording holds HERE because no test record was ever attempted: an assume this service
+/// cannot make leaves the destination's own service with nothing to answer about the write, so
+/// there is no authorization answer to state. A write that WAS judged and refused carries that
+/// answer instead ([`super::subscription_delivery::undeliverable_under_role_message`]).
 pub async fn unassumable_role_message(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     region: &str,
