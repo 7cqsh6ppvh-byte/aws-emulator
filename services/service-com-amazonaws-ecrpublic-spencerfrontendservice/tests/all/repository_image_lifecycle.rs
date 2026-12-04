@@ -39,16 +39,19 @@ pub(crate) const ARN_PREFIX: &str = "arn:aws:ecr-public::000000000000:repository
 pub(crate) const PUBLIC_REGISTRY_LABELS: [&str; 2] =
     service_com_amazonaws_ecrpublic_spencerfrontendservice::state::registry_address::GALLERY_HOST_LABELS;
 
-/// The AUTHORITY every URI this registry publishes carries: the address this emulator ANSWERED
-/// the call at, port included. No call in this target states an endpoint or arrives on a socket,
-/// so that address is the authority of the base this emulator reports while it is served on no
-/// port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761 reserves), which names no
-/// port of its own.
+/// The AUTHORITY every URI this registry publishes carries: the two fixed labels of the ECR
+/// Public universal prefix ([`PUBLIC_REGISTRY_LABELS`]) over the zone of the address this
+/// emulator ANSWERED the call at, port included. No call in this target states an endpoint or
+/// arrives on a socket, so that address is the authority of the base this emulator reports while
+/// it is served on no port (`smithy_server_runtime::UNSERVED_URL_BASE`, a name RFC 6761
+/// reserves), which names a zone of its own and no port.
 pub(crate) fn published_authority() -> String {
     let base = smithy_server_runtime::UNSERVED_URL_BASE;
-    base.split_once("://")
-        .map_or(base, |(_scheme, authority)| authority)
-        .to_string()
+    let [public, ecr] = PUBLIC_REGISTRY_LABELS;
+    let zone = base
+        .split_once("://")
+        .map_or(base, |(_scheme, authority)| authority);
+    format!("{public}.{ecr}.{zone}")
 }
 
 /// The alias this account's public registry is assigned
