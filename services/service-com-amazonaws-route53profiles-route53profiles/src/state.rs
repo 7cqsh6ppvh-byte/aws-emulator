@@ -463,11 +463,17 @@ fn resource_type_of_segment(segment: &str) -> String {
 /// priority have priority 100."
 pub const DEFAULT_ASSOCIATION_PRIORITY: i32 = 100;
 
-/// How many Profile associations ONE VPC admits, from `AssociateProfile`'s own
-/// documentation: "A VPC can have up to two Profile associations." A further one is
-/// the operation's `LimitExceededException`
-/// ([`vpc_association_limit_exceeded`]).
-pub const MAX_ASSOCIATIONS_PER_VPC: usize = 2;
+/// How many Profile associations ONE VPC admits: ONE. A VPC that already holds a
+/// Profile association is refused a further one — whatever Profile, `Name` or
+/// `Priority` the request asks for — with `AssociateProfile`'s
+/// `LimitExceededException` ([`vpc_association_limit_exceeded`]), because that
+/// per-VPC allowance is spent.
+///
+/// This is the allowance the service enforces. `AssociateProfile`'s own
+/// documentation describes a VPC evaluating several Profile associations in
+/// priority order and links out to the published quotas for the count, so the
+/// count lives here, in one place, rather than in the handler.
+pub const MAX_ASSOCIATIONS_PER_VPC: usize = 1;
 
 /// The most Profiles this emulator stores for one account.
 ///
@@ -655,10 +661,9 @@ impl ComAmazonawsRoute53profilesRoute53profilesState {
     /// Every stored association holding `resource_id`, whatever Profile each names,
     /// in id order.
     ///
-    /// A VPC admits [`MAX_ASSOCIATIONS_PER_VPC`] Profile associations, each with its
-    /// own priority, so what a VPC already holds is a SET: this is the lookup
-    /// `AssociateProfile` weighs its allowance and its priorities against,
-    /// independent of the `ProfileId` asked for.
+    /// A VPC admits [`MAX_ASSOCIATIONS_PER_VPC`] Profile associations, so what a VPC
+    /// already holds is a SET: this is the lookup `AssociateProfile` weighs that
+    /// allowance against, independent of the `ProfileId` asked for.
     pub fn associations_for_resource(&self, resource_id: &str) -> Vec<&ProfileAssociation> {
         self.profile_associations
             .values()

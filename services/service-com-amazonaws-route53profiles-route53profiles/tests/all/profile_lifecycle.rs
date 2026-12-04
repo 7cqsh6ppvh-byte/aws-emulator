@@ -25,12 +25,13 @@
 //!   associate that would rename or re-prioritise one that already exists, places
 //!   each association in its VPC's evaluation order by `Priority`, and refuses a
 //!   `ProfileId` that names nothing;
-//! * a VPC's Profile associations are evaluated in priority order: the first one may
-//!   be made without a `Priority` and gets 100, a further one has to state a priority
-//!   no other association of that VPC holds, and a VPC past its allowance is refused;
+//! * a VPC admits ONE Profile association: the first one may be made without a
+//!   `Priority` and gets 100, and a further one — whatever Profile, `Name` or
+//!   `Priority` it asks for — is refused as the VPC's spent association allowance
+//!   until the standing association is removed;
 //! * `UpdateProfileAssociation` applies the `Name` and `Priority` the request names
-//!   and nothing else, reports a changed priority as propagating until it settles,
-//!   and refuses a priority another association of the same VPC holds;
+//!   and nothing else, and reports a changed priority as propagating until it
+//!   settles;
 //! * an association's `StatusMessage` states the lifecycle step the response is
 //!   about — the creation the associate call performed, the created association
 //!   every read reports, the removal the disassociate call performed — and both its
@@ -599,16 +600,22 @@ async fn the_association_lifecycle_is_persisted_and_reversible() {
             renamed.body
         );
 
-        // A VPC's associations are evaluated in priority order, so a further one has
-        // to state a priority of its own — and the first association is untouched.
+        // A VPC admits one Profile association, so a second Profile over the same
+        // ResourceId is refused as that spent allowance — and the first association
+        // is untouched.
         let taken = em.associate(&rival_id, resource_id, "rival-assoc").await;
         assert_eq!(
             taken.error.as_deref(),
-            Some("ValidationException"),
-            "case {case}: a second Profile over the same ResourceId with no Priority \
-             must be refused, got {} / {:?}",
+            Some("LimitExceededException"),
+            "case {case}: a second Profile over the same ResourceId must be refused, \
+             got {} / {:?}",
             taken.status,
             taken.body
+        );
+        assert_eq!(
+            taken.message(),
+            vpc_limit_message(resource_id),
+            "case {case}: unexpected refusal message"
         );
         assert_eq!(
             *em.get_association(&association_id)
@@ -883,7 +890,7 @@ async fn list_profile_associations_narrows_by_filter_and_pages_every_record_once
         }
     }
 
-    // A VPC one Profile already holds admits another only at a priority of its own.
+    // A VPC one Profile already holds admits no other.
     let (_, held_by, held_vpc) = expected[0].clone();
     let rival = owners
         .iter()
@@ -892,8 +899,8 @@ async fn list_profile_associations_narrows_by_filter_and_pages_every_record_once
     let taken = em.associate(rival, &held_vpc, "rival-assoc").await;
     assert_eq!(
         taken.error.as_deref(),
-        Some("ValidationException"),
-        "a second association with a VPC and no Priority must be refused, got {} / {:?}",
+        Some("LimitExceededException"),
+        "a second association with a VPC that already has one must be refused, got {} / {:?}",
         taken.status,
         taken.body
     );
@@ -1508,24 +1515,11 @@ const MIN_PRIORITY: i64 = 100;
 /// range.
 const MAX_PRIORITY: i64 = 9900;
 
-/// The message `AssociateProfile` refuses a further association with when the request
-/// states no `Priority`, naming the VPC from the request and the bounds a priority
-/// has to fall inside. Transcribed here for the same reason.
-fn priority_required_message(resource_id: &str) -> String {
-    format!(
-        "VPC [{resource_id}] already has a Profile association. Specify a Priority between \
-         {MIN_PRIORITY} and {MAX_PRIORITY} that no other Profile association for the VPC uses."
-    )
-}
-
-/// The message a priority another association of the same VPC already holds is
-/// refused with, naming the priority asked for, the VPC and the association already
-/// evaluating at it.
-fn priority_in_use_message(priority: i64, resource_id: &str, holder_id: &str) -> String {
-    format!(
-        "Priority {priority} is already used by Profile association \"{holder_id}\" for VPC \
-         [{resource_id}]. Specify a priority that no other Profile association for the VPC uses."
-    )
+/// The message `AssociateProfile` refuses a VPC that already holds a Profile
+/// association with: a fixed sentence whose one variable part is the `ResourceId` the
+/// request named. Transcribed here for the same reason.
+fn vpc_limit_message(resource_id: &str) -> String {
+    format!("VPC [{resource_id}] exceeded its maximum profile association limit.")
 }
 
 /// The message an associate that would rename or re-prioritise an association that
@@ -1680,106 +1674,155 @@ async fn a_priority_outside_the_modelled_range_is_refused_and_persists_nothing()
 }
 
 #[tokio::test]
-async fn a_vpcs_associations_each_hold_a_priority_of_their_own() {
+async fn a_vpc_admits_one_profile_association_whatever_a_further_one_asks_for() {
     let em = Emulator::new();
     let mut profiles: Vec<String> = Vec::new();
-    for index in 0..3 {
+    for index in 0..2 {
         profiles.push(
             em.create_named(&format!("sharing-{index}"))
                 .await
                 .nested_string("Profile", "Id"),
         );
     }
-    let resource_id = "vpc-shared01";
 
-    // The first association with a VPC may be made without a priority.
-    let first = em.associate(&profiles[0], resource_id, "first").await;
-    assert_eq!(
-        first.status, 200,
-        "case first: AssociateProfile expected 200, got {} / {:?}",
-        first.status, first.body
-    );
-    let first_id = first.nested_string("ProfileAssociation", "Id");
-    assert_eq!(
-        reported_priority(&first),
-        MIN_PRIORITY,
-        "case first: an association made without a Priority takes {MIN_PRIORITY}, got {:?}",
-        first.member("ProfileAssociation")
-    );
+    // One row per class of request a SECOND association with the same VPC can make:
+    // no `Priority` at all, the priority the standing association holds, one no
+    // association holds, and each published bound of the modelled range. What is
+    // spent is the VPC's allowance, so none of them is admitted. Each row takes its
+    // own VPC, so the rows say nothing about one another, and the VPC ids differ in
+    // form, including the modelled 64-character maximum of `ResourceId`.
+    let longest_vpc = "q".repeat(64);
+    let rows: [(&str, &str, Option<i64>); 5] = [
+        ("vpc-shared01", "silent", None),
+        ("vpc-0a1b2c3d4e5f67890", "My_Rival 2", Some(MIN_PRIORITY)),
+        ("v", "r", Some(200)),
+        ("vpc-shared04", "o'brien", Some(MAX_PRIORITY)),
+        (longest_vpc.as_str(), "longest", Some(5000)),
+    ];
 
-    // A further one has to say where in the VPC's evaluation order it goes.
-    let silent = em.associate(&profiles[1], resource_id, "silent").await;
-    assert_eq!(
-        silent.error.as_deref(),
-        Some("ValidationException"),
-        "case silent: a further association with no Priority must be refused, got {} / {:?}",
-        silent.status,
-        silent.body
-    );
-    assert_eq!(
-        silent.message(),
-        priority_required_message(resource_id),
-        "case silent: unexpected refusal message"
-    );
+    for (resource_id, rival_name, rival_priority) in rows {
+        let case =
+            format!("resourceId={resource_id:?} name={rival_name:?} priority={rival_priority:?}");
 
-    // And the priority it says has to be one no other association of that VPC holds.
-    let taken = em
-        .associate_with_priority(&profiles[1], resource_id, "taken", Some(MIN_PRIORITY))
-        .await;
-    assert_eq!(
-        taken.error.as_deref(),
-        Some("ValidationException"),
-        "case taken: a priority another association of the VPC holds must be refused, \
-         got {} / {:?}",
-        taken.status,
-        taken.body
-    );
-    assert_eq!(
-        taken.message(),
-        priority_in_use_message(MIN_PRIORITY, resource_id, &first_id),
-        "case taken: unexpected refusal message"
-    );
+        // The first association with a VPC may be made without a priority, and takes
+        // the default one.
+        let first = em.associate(&profiles[0], resource_id, "first").await;
+        assert_eq!(
+            first.status, 200,
+            "case {case}: AssociateProfile expected 200, got {} / {:?}",
+            first.status, first.body
+        );
+        let first_id = first.nested_string("ProfileAssociation", "Id");
+        assert_eq!(
+            reported_priority(&first),
+            MIN_PRIORITY,
+            "case {case}: an association made without a Priority takes {MIN_PRIORITY}, got {:?}",
+            first.member("ProfileAssociation")
+        );
+        let stored = em
+            .get_association(&first_id)
+            .await
+            .member("ProfileAssociation")
+            .clone();
 
-    // A free priority is accepted, and the VPC then reports both associations.
-    let second = em
-        .associate_with_priority(&profiles[1], resource_id, "second", Some(200))
-        .await;
-    assert_eq!(
-        second.status, 200,
-        "case second: AssociateProfile expected 200, got {} / {:?}",
-        second.status, second.body
-    );
-    let second_id = second.nested_string("ProfileAssociation", "Id");
-    let held = em
-        .list_associations(&format!("?resourceId={resource_id}"))
-        .await;
-    let mut held_order: Vec<(i64, String)> = held
-        .list("ProfileAssociations")
-        .iter()
-        .map(|association| {
-            (
-                association["Priority"].as_i64().unwrap_or_default(),
-                association["Id"].as_str().unwrap_or_default().to_string(),
-            )
-        })
-        .collect();
-    held_order.sort();
-    assert_eq!(
-        held_order,
-        vec![
-            (MIN_PRIORITY, first_id.clone()),
-            (200, second_id.clone())
-        ],
-        "case second: the VPC must hold both associations, each at its own priority, got {:?}",
-        held.body
-    );
+        // A further association with that VPC is the spent per-VPC allowance.
+        let refused = em
+            .associate_with_priority(&profiles[1], resource_id, rival_name, rival_priority)
+            .await;
+        assert_eq!(
+            refused.error.as_deref(),
+            Some("LimitExceededException"),
+            "case {case}: expected LimitExceededException, got {} / {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.status, 400,
+            "case {case}: expected HTTP 400, got {}",
+            refused.status
+        );
+        assert_eq!(
+            refused.message(),
+            vpc_limit_message(resource_id),
+            "case {case}: unexpected refusal message"
+        );
 
-    // Nothing but the refusals above touched the first association.
-    assert_eq!(
-        reported_priority(&em.get_association(&first_id).await),
-        MIN_PRIORITY,
-        "case second: a refused association must not have changed the stored one"
-    );
+        // The refused request stored nothing: the VPC still holds only the standing
+        // association, exactly as it stood, and the refused Profile holds none.
+        let listed = em
+            .list_associations(&format!("?resourceId={resource_id}"))
+            .await;
+        let held: Vec<String> = listed
+            .list("ProfileAssociations")
+            .iter()
+            .map(|association| association["Id"].as_str().unwrap_or_default().to_string())
+            .collect();
+        assert_eq!(
+            held,
+            vec![first_id.clone()],
+            "case {case}: the VPC must still hold only the standing association, got {:?}",
+            listed.body
+        );
+        assert_eq!(
+            *em.get_association(&first_id)
+                .await
+                .member("ProfileAssociation"),
+            stored,
+            "case {case}: a refused association must not have changed the stored one"
+        );
+        assert!(
+            em.list_associations(&format!("?profileId={}", profiles[1]))
+                .await
+                .list("ProfileAssociations")
+                .is_empty(),
+            "case {case}: a refused association must not have been stored"
+        );
+
+        // Once the standing association is removed the VPC admits the identical
+        // request, and what it creates is readable with the values it asked for.
+        let removed = em.disassociate(&profiles[0], resource_id).await;
+        assert_eq!(
+            removed.status, 200,
+            "case {case}: DisassociateProfile expected 200, got {} / {:?}",
+            removed.status, removed.body
+        );
+        let admitted = em
+            .associate_with_priority(&profiles[1], resource_id, rival_name, rival_priority)
+            .await;
+        assert_eq!(
+            admitted.status, 200,
+            "case {case}: once the VPC was released AssociateProfile expected 200, got {} / {:?}",
+            admitted.status, admitted.body
+        );
+        let admitted_id = admitted.nested_string("ProfileAssociation", "Id");
+        let read_back = em.get_association(&admitted_id).await;
+        assert_eq!(
+            read_back.nested_string("ProfileAssociation", "ProfileId"),
+            profiles[1],
+            "case {case}: the admitted association must name the Profile that asked for it, \
+             got {:?}",
+            read_back.body
+        );
+        assert_eq!(
+            read_back.nested_string("ProfileAssociation", "ResourceId"),
+            resource_id,
+            "case {case}: the admitted association must name the VPC from the request, got {:?}",
+            read_back.body
+        );
+        assert_eq!(
+            read_back.nested_string("ProfileAssociation", "Name"),
+            rival_name,
+            "case {case}: the admitted association must keep the Name asked for, got {:?}",
+            read_back.body
+        );
+        assert_eq!(
+            reported_priority(&read_back),
+            rival_priority.unwrap_or(MIN_PRIORITY),
+            "case {case}: the admitted association must keep the Priority asked for, got {:?}",
+            read_back.body
+        );
+        em.disassociate(&profiles[1], resource_id).await;
+    }
 }
 
 #[tokio::test]
@@ -1976,66 +2019,28 @@ async fn an_updated_association_keeps_every_member_the_request_does_not_name() {
 }
 
 #[tokio::test]
-async fn an_update_is_refused_a_priority_another_association_of_the_vpc_holds() {
+async fn an_update_reprioritises_the_vpcs_association_and_refuses_what_it_cannot_apply() {
     let em = Emulator::new();
     let holder_profile = em
         .create_named("update-holder")
         .await
         .nested_string("Profile", "Id");
-    let rival_profile = em
-        .create_named("update-rival")
-        .await
-        .nested_string("Profile", "Id");
     let resource_id = "vpc-reorder1";
 
-    let first = em
+    let standing = em
         .associate_with_priority(&holder_profile, resource_id, "first", Some(MIN_PRIORITY))
         .await;
-    let first_id = first.nested_string("ProfileAssociation", "Id");
-    let second = em
-        .associate_with_priority(&rival_profile, resource_id, "second", Some(200))
-        .await;
-    let second_id = second.nested_string("ProfileAssociation", "Id");
     assert_eq!(
-        second.status, 200,
-        "setup: the second association expected 200, got {} / {:?}",
-        second.status, second.body
+        standing.status, 200,
+        "setup: AssociateProfile expected 200, got {} / {:?}",
+        standing.status, standing.body
     );
-
-    // The priority the OTHER association of this VPC holds is refused, and the record
-    // is left exactly as it stood.
-    let refused = em
-        .update_association(&second_id, json!({ "Priority": MIN_PRIORITY }))
-        .await;
-    assert_eq!(
-        refused.error.as_deref(),
-        Some("ValidationException"),
-        "case taken: expected ValidationException, got {} / {:?}",
-        refused.status,
-        refused.body
-    );
-    assert_eq!(
-        refused.message(),
-        priority_in_use_message(MIN_PRIORITY, resource_id, &first_id),
-        "case taken: unexpected refusal message"
-    );
-    let unchanged = em.get_association(&second_id).await;
-    assert_eq!(
-        reported_priority(&unchanged),
-        200,
-        "case taken: a refused update must leave the stored priority as it stood"
-    );
-    assert_eq!(
-        unchanged.nested_string("ProfileAssociation", "Status"),
-        "COMPLETE",
-        "case taken: a refused update must leave the stored status as it stood, got {:?}",
-        unchanged.body
-    );
+    let standing_id = standing.nested_string("ProfileAssociation", "Id");
 
     // An association never conflicts with ITSELF, so re-stating the priority it
     // already evaluates at changes nothing and moves no status.
     let restated = em
-        .update_association(&second_id, json!({ "Priority": 200 }))
+        .update_association(&standing_id, json!({ "Priority": MIN_PRIORITY }))
         .await;
     assert_eq!(
         restated.status, 200,
@@ -2049,41 +2054,42 @@ async fn an_update_is_refused_a_priority_another_association_of_the_vpc_holds() 
         restated.body
     );
 
-    // The priority the other association gives up is then free for this one.
-    let released = em
-        .update_association(&first_id, json!({ "Priority": 300 }))
-        .await;
-    assert_eq!(
-        released.status, 200,
-        "case released: UpdateProfileAssociation expected 200, got {} / {:?}",
-        released.status, released.body
-    );
-    let reordered = em
-        .update_association(&second_id, json!({ "Priority": MIN_PRIORITY }))
-        .await;
-    assert_eq!(
-        reordered.status, 200,
-        "case reordered: a freed priority must be accepted, got {} / {:?}",
-        reordered.status, reordered.body
-    );
-    assert_eq!(
-        reported_priority(&reordered),
-        MIN_PRIORITY,
-        "case reordered: unexpected Priority in {:?}",
-        reordered.member("ProfileAssociation")
-    );
+    // Every other priority inside the published range is applied, whichever way it
+    // moves the association in the VPC's evaluation order.
+    for priority in [300, MIN_PRIORITY, MAX_PRIORITY] {
+        let case = format!("priority={priority}");
+        let reordered = em
+            .update_association(&standing_id, json!({ "Priority": priority }))
+            .await;
+        assert_eq!(
+            reordered.status, 200,
+            "case {case}: UpdateProfileAssociation expected 200, got {} / {:?}",
+            reordered.status, reordered.body
+        );
+        assert_eq!(
+            reported_priority(&reordered),
+            priority,
+            "case {case}: unexpected Priority in {:?}",
+            reordered.member("ProfileAssociation")
+        );
+        em.settle_association(&standing_id);
+        assert_eq!(
+            reported_priority(&em.get_association(&standing_id).await),
+            priority,
+            "case {case}: the settled record must keep the updated Priority"
+        );
+    }
 
     // A `Name` outside the modelled pattern is refused, and persists nothing.
-    em.settle_association(&second_id);
     let stored = em
-        .get_association(&second_id)
+        .get_association(&standing_id)
         .await
         .member("ProfileAssociation")
         .clone();
     for name in ["", "12345", "no/slashes", "tab\there"] {
         let case = format!("name={name:?}");
         let refused = em
-            .update_association(&second_id, json!({ "Name": name }))
+            .update_association(&standing_id, json!({ "Name": name }))
             .await;
         assert_eq!(
             refused.error.as_deref(),
@@ -2093,7 +2099,7 @@ async fn an_update_is_refused_a_priority_another_association_of_the_vpc_holds() 
             refused.body
         );
         assert_eq!(
-            *em.get_association(&second_id)
+            *em.get_association(&standing_id)
                 .await
                 .member("ProfileAssociation"),
             stored,
@@ -2103,9 +2109,9 @@ async fn an_update_is_refused_a_priority_another_association_of_the_vpc_holds() 
 
     // An id that names no association names nothing to update, and the id of one that
     // has been removed is such an id.
-    em.disassociate(&rival_profile, resource_id).await;
+    em.disassociate(&holder_profile, resource_id).await;
     for id in [
-        second_id.as_str(),
+        standing_id.as_str(),
         "rpassoc-0123456789abcdef",
         "nosuchassociation",
     ] {

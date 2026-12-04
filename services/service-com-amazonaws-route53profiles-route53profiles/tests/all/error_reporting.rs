@@ -28,10 +28,10 @@
 //! * `DeleteProfile` refuses a Profile an association still names with
 //!   `ConflictException`, and the message names the blocking ASSOCIATION, read off
 //!   the service's own state, so the caller is told what to delete first;
-//! * a VPC admits a bounded number of Profile associations, so associating a VPC
-//!   whose allowance is spent is the quota refusal `LimitExceededException` naming the
-//!   VPC, while re-associating the SAME pair reports the association as already
-//!   existing;
+//! * a VPC admits ONE Profile association, so associating a VPC that already holds
+//!   one is the quota refusal `LimitExceededException` naming the VPC, whatever
+//!   `Priority` the request asks for, while re-associating the SAME pair reports the
+//!   association as already existing;
 //! * every one of these refusals is HTTP 400.
 
 use std::thread::sleep;
@@ -315,19 +315,19 @@ async fn a_vpc_whose_association_allowance_is_spent_is_refused_as_a_spent_quota(
         .create_named("quota-rival")
         .await
         .nested_string("Profile", "Id");
-    let latecomer = em
-        .create_named("quota-latecomer")
-        .await
-        .nested_string("Profile", "Id");
 
-    // Rows differing in the VPC id's form and in the name the refused request gives
-    // the association.
-    for (resource_id, rival_name) in [
-        ("vpc-12345678", "rival-1"),
-        ("vpc-0a1b2c3d4e5f67890", "My_Rival 2"),
-        ("v", "r"),
+    // Rows differing in the VPC id's form, in the name the refused request gives the
+    // association, and in the `Priority` it asks for — none at all, the one the
+    // standing association holds, and one no association holds (`Priority` is
+    // modelled `range 100..9900`, and an association made without one gets 100). What
+    // is spent is the VPC's allowance, so none of them changes the refusal.
+    for (resource_id, rival_name, rival_priority) in [
+        ("vpc-12345678", "rival-1", None),
+        ("vpc-0a1b2c3d4e5f67890", "My_Rival 2", Some(100)),
+        ("v", "r", Some(200)),
     ] {
-        let case = format!("resourceId={resource_id:?} rivalName={rival_name:?}");
+        let case =
+            format!("resourceId={resource_id:?} rivalName={rival_name:?} priority={rival_priority:?}");
         let held = em.associate(&holder, resource_id, "held").await;
         assert_eq!(
             held.status, 200,
@@ -335,19 +335,9 @@ async fn a_vpc_whose_association_allowance_is_spent_is_refused_as_a_spent_quota(
             held.status, held.body
         );
 
-        // Every association a VPC's allowance admits, each at its own priority.
-        let second = em
-            .associate_with_priority(&rival, resource_id, rival_name, Some(200))
-            .await;
-        assert_eq!(
-            second.status, 200,
-            "case {case}: the second association expected 200, got {} / {:?}",
-            second.status, second.body
-        );
-
         // One past the allowance is the quota refusal, whatever priority it asks for.
         let refused = em
-            .associate_with_priority(&latecomer, resource_id, "latecomer", Some(300))
+            .associate_with_priority(&rival, resource_id, rival_name, rival_priority)
             .await;
         assert_eq!(
             refused.error.as_deref(),
@@ -380,11 +370,11 @@ async fn a_vpc_whose_association_allowance_is_spent_is_refused_as_a_spent_quota(
             duplicate.body
         );
 
-        // Positive control: once the VPC releases one of them the refused association
-        // succeeds, so the refusal is about the spent allowance and nothing else.
+        // Positive control: once the VPC releases the association it holds the refused
+        // one succeeds, so the refusal is about the spent allowance and nothing else.
         em.disassociate(&holder, resource_id).await;
         let now_allowed = em
-            .associate_with_priority(&latecomer, resource_id, "latecomer", Some(300))
+            .associate_with_priority(&rival, resource_id, rival_name, rival_priority)
             .await;
         assert_eq!(
             now_allowed.status, 200,
@@ -394,7 +384,6 @@ async fn a_vpc_whose_association_allowance_is_spent_is_refused_as_a_spent_quota(
             now_allowed.body
         );
         em.disassociate(&rival, resource_id).await;
-        em.disassociate(&latecomer, resource_id).await;
     }
 }
 

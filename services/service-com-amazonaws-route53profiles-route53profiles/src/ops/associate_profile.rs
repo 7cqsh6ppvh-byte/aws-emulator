@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op AssociateProfile
-//! IMPLEMENTED: validates the Profile, places the association in the VPC's evaluation
-//! order by `Priority`, refuses a (ProfileId, ResourceId) pair that is already
-//! associated, a priority another association of the VPC holds and a VPC whose
-//! allowance is spent, and persists the association it reports.
+//! IMPLEMENTED: validates the Profile, refuses a (ProfileId, ResourceId) pair that is
+//! already associated and a VPC whose Profile-association allowance is already spent,
+//! places the association in the VPC's evaluation order by `Priority`, and persists
+//! the association it reports.
 //!
 //! ## Shape of an operation
 //!
@@ -262,7 +262,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A VPC's allowance of Profile associations, spent before this request: a
-        // further one is a quota refusal rather than a request conflict.
+        // further one is a quota refusal rather than a request conflict, and it is
+        // weighed BEFORE anything the request says about priority, so a VPC that can
+        // take no further association is refused as a spent allowance whatever
+        // `Priority` the request asks for.
         if held.len() >= crate::state::MAX_ASSOCIATIONS_PER_VPC {
             return Err(AssociateProfileErrorModeled::LimitExceededException(
                 crate::state::vpc_association_limit_exceeded(&input.resource_id),
