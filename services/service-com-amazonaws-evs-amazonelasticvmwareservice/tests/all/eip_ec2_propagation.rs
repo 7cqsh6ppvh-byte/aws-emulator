@@ -40,7 +40,10 @@
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::environment_lifecycle::{call_in_region, error_type, PAST_THE_TRANSITION};
+use crate::environment_lifecycle::{
+    call_in_region, error_type, poll_environment_created_in_region, PUBLIC_HCX_CIDR,
+    PUBLIC_HCX_SECONDARY_CIDR,
+};
 use crate::vlan_subnet_propagation::{call_ec2, element, elements, emulator};
 
 /// The ten `InitialVlans` members, in the order the model declares them.
@@ -123,6 +126,22 @@ pub(crate) async fn create_environment(
         initial_vlans[*member] = json!({ "cidr": format!("{}.{index}.0/28", network.base) });
     }
     initial_vlans["isHcxPublic"] = json!(true);
+    // "The HCX public VLAN CIDR block must be added to the VPC as a secondary CIDR block"
+    // (`InitialVlans$hcx` doc), so the public VLAN's own block comes out of a range
+    // associated with the VPC through Amazon EC2 itself and not out of its primary range
+    // (`tests/all/public_hcx_secondary_cidr.rs` owns that rule).
+    initial_vlans["hcx"] = json!({ "cidr": PUBLIC_HCX_CIDR });
+    let (status, xml) = call_ec2(
+        router,
+        network.region,
+        "AssociateVpcCidrBlock",
+        &[("VpcId", &vpc_id), ("CidrBlock", PUBLIC_HCX_SECONDARY_CIDR)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {name:?}: AssociateVpcCidrBlock expected 200, got {status} {xml}"
+    );
     // "Required when isHcxPublic is set to true" (`hcxNetworkAclId` doc), and the id names
     // a network ACL of the caller's own account that the create resolves in Amazon EC2's
     // own store: one of this VPC's own, minted by EC2 itself
@@ -164,11 +183,12 @@ pub(crate) async fn create_environment(
         .as_str()
         .unwrap_or_else(|| panic!("case {name:?}: no environmentId in {body}"))
         .to_string();
-    // Wait out the transition the clock owes the new environment: it is CREATING — still
-    // initializing — until then, and a list addressed to an environment in that state is
-    // refused (`tests/all/list_while_initializing.rs`), while every row below reads the
-    // HCX VLAN back through `ListEnvironmentVlans`.
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // Wait for the deployment the clock owes the new environment to BE done, rather than
+    // for a span of wall clock: it is CREATING — still initializing — until then, and a
+    // list addressed to an environment in that state is refused
+    // (`tests/all/list_while_initializing.rs`), while every row below reads the HCX VLAN
+    // back through `ListEnvironmentVlans`.
+    poll_environment_created_in_region(router, network.region, name, &environment_id).await;
     Environment {
         network,
         environment_id,

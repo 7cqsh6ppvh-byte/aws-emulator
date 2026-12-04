@@ -36,7 +36,8 @@ use service_com_amazonaws_ec2_amazonec2 as ec2;
 
 use crate::create_environment_validation::{assert_aggregated_refusal, environment_count};
 use crate::environment_lifecycle::{
-    call, emulator, error_type, vlans_with_prefix, PAST_THE_TRANSITION, REGION, ZONE,
+    associate_secondary_cidr, call, emulator, error_type, vlans_with_prefix, PAST_THE_TRANSITION,
+    REGION, ZONE,
 };
 
 /// The prefix length every VLAN block in these tables carries unless a row overrides the
@@ -48,44 +49,37 @@ const VLAN_PREFIX_LEN: u8 = 28;
 /// `secondary_cidrs` are blocks ASSOCIATED with the VPC after creation, which are part of
 /// the address space a subnet of it may come out of ("Information about the IPv4 CIDR
 /// blocks associated with the VPC", `Vpc$CidrBlockAssociationSet`).
-fn register_vpc(
+///
+/// Shared with the sibling suite that asserts which of those blocks a PUBLIC VLAN subnet
+/// may come out of (`tests/all/public_hcx_secondary_cidr.rs`).
+pub(crate) fn register_vpc(
     engine: &engine::InMemoryEngine,
     primary_cidr: &str,
     secondary_cidrs: &[&str],
 ) -> String {
     let ec2_state = ec2::state::service_state(engine)
         .expect("the in-memory engine carries the account's EC2 store");
-    let mut store = ec2_state.lock();
-    let vpc_id = store.insert_vpc(
-        primary_cidr,
-        false,
-        ec2::state::DEFAULT_INSTANCE_TENANCY,
-        ec2::state::VPC_STATE_AVAILABLE,
-        REGION,
-        Vec::new(),
-    );
+    let vpc_id = {
+        let mut store = ec2_state.lock();
+        store.insert_vpc(
+            primary_cidr,
+            false,
+            ec2::state::DEFAULT_INSTANCE_TENANCY,
+            ec2::state::VPC_STATE_AVAILABLE,
+            REGION,
+            Vec::new(),
+        )
+    };
+    // One writer of a secondary association for this whole target, so the record the two
+    // suites judge is the same one.
     for cidr in secondary_cidrs {
-        let association_id = store.next_id("vpc-cidr-assoc");
-        if let Some(associations) = store
-            .vpcs
-            .get_mut(&vpc_id)
-            .and_then(|vpc| vpc.cidr_block_association_set.as_mut())
-        {
-            associations.push(ec2::ops::types::VpcCidrBlockAssociation {
-                association_id: Some(association_id),
-                cidr_block: Some((*cidr).to_string()),
-                cidr_block_state: Some(ec2::ops::types::VpcCidrBlockState {
-                    state: Some(ec2::state::CIDR_BLOCK_STATE_ASSOCIATED.to_string()),
-                    status_message: None,
-                }),
-            });
-        }
+        associate_secondary_cidr(engine, &vpc_id, cidr);
     }
     vpc_id
 }
 
 /// Write one subnet of `vpc_id` at `cidr` into that same store and answer its `SubnetId`.
-fn register_subnet(engine: &engine::InMemoryEngine, vpc_id: &str, cidr: &str) -> String {
+pub(crate) fn register_subnet(engine: &engine::InMemoryEngine, vpc_id: &str, cidr: &str) -> String {
     let ec2_state = ec2::state::service_state(engine)
         .expect("the in-memory engine carries the account's EC2 store");
     let mut store = ec2_state.lock();

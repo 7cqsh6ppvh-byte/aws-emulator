@@ -38,10 +38,11 @@
 //!    VLAN subnet, the following requirements must be met: Must have a /28 netmask"
 //!    (`InitialVlans$hcx` doc) — the extra requirement the public case carries, which
 //!    the general range alone would admit a larger block for. The other requirements
-//!    of that same list (the block allocated from the account's public IPAM pool, added
-//!    to the VPC as a secondary CIDR block, and two Elastic IP addresses allocated from
-//!    that pool) name no member of this request, so this operation has nothing to
-//!    decide them from and refuses nothing for them.
+//!    of that same list that name a member of this request are rule 8's: the block
+//!    "must be added to the VPC as a secondary CIDR block", which is decided from the
+//!    `vpcId` and the block itself. The two that name none (the block allocated from the
+//!    account's public IPAM pool, and two Elastic IP addresses allocated from that pool)
+//!    leave this operation nothing to decide them from, and it refuses nothing for them.
 //! 3. `hcxNetworkAclId` is required when `isHcxPublic` is true.
 //! 4. An environment name is unique within the account and Region.
 //! 5. `termsAccepted` must be true: it is the caller's confirmation that it holds the
@@ -57,7 +58,11 @@
 //!    overlaps no subnet the VPC already holds: "Amazon EVS VLAN subnet CIDR blocks
 //!    must not overlap with other subnets in the VPC" (`InitialVlans` doc) — rule 2 at
 //!    the scope the doc states it, which is what lets each block become a real subnet
-//!    of the VPC.
+//!    of the VPC. A VLAN subnet Amazon EVS provisions PUBLIC comes out of a SECONDARY
+//!    CIDR block of that VPC and not of its primary block: "The HCX public VLAN CIDR
+//!    block must be added to the VPC as a secondary CIDR block" (`InitialVlans$hcx`
+//!    doc), and a VPC's association set is what says which of its blocks were added to
+//!    it after it was created ([`crate::state::ec2_resources::vlan_placement_failures`]).
 //! 9. A `placementGroupId` or `dedicatedHostId` an entry of `hosts` names resolves in
 //!    that same EC2 store: a host is PLACED on those resources and Amazon EVS creates
 //!    neither, so they are the caller's own, judged exactly as rule 7 judges the
@@ -676,7 +681,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // block of the VPC's own address space and overlap no subnet the VPC already
         // holds ("Amazon EVS VLAN subnet CIDR blocks must not overlap with other
         // subnets in the VPC", `InitialVlans` doc) — the same overlap rule as among the
-        // environment's own ten blocks, at the scope the doc states it.
+        // environment's own ten blocks, at the scope the doc states it. A VLAN subnet
+        // provisioned PUBLIC comes out of a secondary CIDR block of that VPC in
+        // particular: "The HCX public VLAN CIDR block must be added to the VPC as a
+        // secondary CIDR block" (`InitialVlans$hcx` doc), which is why each planned block
+        // carries whether it is public.
         //
         // Judged only when there IS a VPC this environment can be deployed into: a
         // `vpcId` already refused (it names no VPC, or it carries another environment)
@@ -695,6 +704,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .map(|planned| crate::state::ec2_resources::VlanSubnetRequest {
                         member: planned.member,
                         cidr: planned.cidr,
+                        is_public: planned.is_public,
                     })
                     .collect()
             };
@@ -821,6 +831,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .map(|planned| crate::state::ec2_resources::VlanSubnetRequest {
                     member: planned.member,
                     cidr: planned.cidr,
+                    is_public: planned.is_public,
                 })
                 .collect();
             crate::state::ec2_resources::provision_vlan_subnets(

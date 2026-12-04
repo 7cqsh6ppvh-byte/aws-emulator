@@ -26,7 +26,10 @@
 use serde_json::{json, Value};
 
 use crate::create_environment_validation::{assert_aggregated_refusal, environment_count};
-use crate::environment_lifecycle::{call, emulator, error_type, settle, vlans_with_prefix};
+use crate::environment_lifecycle::{
+    associate_secondary_cidr, call, emulator, error_type, settle, vlans_with_prefix,
+    PUBLIC_HCX_SECONDARY_CIDR,
+};
 
 /// The `InitialVlans` member whose VLAN can be provisioned public, and so the member
 /// every row varies: "Only the HCX VLAN can be public" — it is the one `isHcxPublic`
@@ -43,11 +46,15 @@ const PUBLIC_CAPABLE_PATH: &str = "initialVlans.hcx";
 /// only failure such a row can draw is the netmask under test.
 const HCX_NETWORK_ACL_ID: &str = "acl-0123456789abcdef0";
 
-/// The first address of the block every row gives the HCX VLAN: its own `/24` of the
-/// test VPC's `10.0.0.0/16`, clear of the blocks [`vlans_with_prefix`] hands the other
-/// nine VLANs and of the service access subnet — so whatever netmask a row asks for,
-/// the block overlaps nothing and the netmask is the only thing under test.
-const HCX_BLOCK_BASE: &str = "10.0.14.0";
+/// The first address of the block every row gives the HCX VLAN: its own block out of
+/// [`PUBLIC_HCX_SECONDARY_CIDR`], the range every row associates with its VPC as a
+/// SECONDARY CIDR block — which is where a PUBLIC HCX VLAN's block has to come from
+/// (`tests/all/public_hcx_secondary_cidr.rs` owns that rule), and a block of the VPC's
+/// address space for a private one just the same. It is clear of the blocks
+/// [`vlans_with_prefix`] hands the other nine VLANs and of the service access subnet — so
+/// whatever netmask a row asks for, the block overlaps nothing and the netmask is the only
+/// thing under test.
+const HCX_BLOCK_BASE: &str = "198.51.100.0";
 
 /// One row: a netmask for the HCX VLAN's block, whether that VLAN is provisioned
 /// public, and whether the rule admits the combination.
@@ -185,6 +192,14 @@ async fn a_public_vlan_subnet_is_a_slash_28_and_a_private_one_the_whole_range() 
         // Amazon EC2's own store, so the one it names is registered there first and the
         // netmask stays the only thing under test.
         router.register_hcx_network_acl(&request);
+        // And the range the HCX VLAN's block comes out of is associated with the row's VPC
+        // as a secondary CIDR block, which is where a PUBLIC VLAN subnet's block has to
+        // come from and a block of the VPC's address space for a private one either way.
+        associate_secondary_cidr(
+            &router.engine,
+            request["vpcId"].as_str().expect("the request names a VPC"),
+            PUBLIC_HCX_SECONDARY_CIDR,
+        );
         let case = row.case;
 
         let (status, body) = call(&router, "CreateEnvironment", &request).await;
@@ -279,6 +294,11 @@ async fn the_public_narrowing_reaches_only_the_vlan_that_is_public() {
     let mut request = router.create_request(Some("public-hcx-mixed-sizes"));
     request["initialVlans"] = vlans;
     router.register_hcx_network_acl(&request);
+    associate_secondary_cidr(
+        &router.engine,
+        request["vpcId"].as_str().expect("the request names a VPC"),
+        PUBLIC_HCX_SECONDARY_CIDR,
+    );
     let (status, body) = call(&router, "CreateEnvironment", &request).await;
     assert_eq!(
         status, 200,
@@ -324,6 +344,11 @@ async fn the_public_narrowing_reaches_only_the_vlan_that_is_public() {
     let mut request = router.create_request(Some("public-hcx-too-large"));
     request["initialVlans"] = vlans;
     router.register_hcx_network_acl(&request);
+    associate_secondary_cidr(
+        &router.engine,
+        request["vpcId"].as_str().expect("the request names a VPC"),
+        PUBLIC_HCX_SECONDARY_CIDR,
+    );
     let (status, body) = call(&router, "CreateEnvironment", &request).await;
     assert_aggregated_refusal(
         "a public HCX /27 beside correct private blocks",

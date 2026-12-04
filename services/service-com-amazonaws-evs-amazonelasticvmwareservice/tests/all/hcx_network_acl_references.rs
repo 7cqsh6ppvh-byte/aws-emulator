@@ -36,11 +36,12 @@
 //! beside the ids Amazon EC2's own writers mint.
 
 use serde_json::{json, Value};
+use smithy_server_runtime::MultiServiceRouter;
 
 use crate::create_environment_validation::{assert_aggregated_refusal, environment_count};
 use crate::environment_lifecycle::{
-    call, call_in_region, emulator, error_type, register_network_acl, settle, vlans_with_prefix,
-    PAST_THE_TRANSITION, REGION,
+    call, call_in_region, emulator, error_type, poll_environment_created, register_network_acl,
+    settle, vlans_with_prefix, PUBLIC_HCX_CIDR, PUBLIC_HCX_SECONDARY_CIDR, REGION,
 };
 use crate::hcx_eip_associations::hcx_vlan;
 use crate::vlan_subnet_propagation::{call_ec2, element, emulator as evs_with_ec2};
@@ -204,6 +205,11 @@ async fn an_hcx_network_acl_the_account_does_not_hold_in_the_vpc_is_refused() {
             vlans["hcxNetworkAclId"] = json!(named);
         }
         request["initialVlans"] = vlans;
+        // A public HCX VLAN subnet's block comes out of a SECONDARY CIDR block of the
+        // VPC, which the account's own Amazon EC2 store holds
+        // (`tests/all/public_hcx_secondary_cidr.rs` owns that rule), so the only
+        // precondition a row can break is the network ACL one under test.
+        router.request_public_hcx(&mut request);
 
         let case = row.case;
         match row.holding {
@@ -305,6 +311,7 @@ async fn an_unresolved_network_acl_is_reported_beside_every_other_failed_precond
     vlans["hcxNetworkAclId"] = json!(MINTED_SHAPE_ID);
     request["initialVlans"] = vlans;
     request["termsAccepted"] = json!(false);
+    router.request_public_hcx(&mut request);
 
     let (status, body) = call(&router, "CreateEnvironment", &request).await;
     assert_aggregated_refusal(
@@ -317,6 +324,26 @@ async fn an_unresolved_network_acl_is_reported_beside_every_other_failed_precond
         environment_count(&router).await,
         0,
         "a refused create must not persist an environment"
+    );
+}
+
+/// Associate [`PUBLIC_HCX_SECONDARY_CIDR`] with `vpc_id` through Amazon EC2 itself.
+///
+/// "The HCX public VLAN CIDR block must be added to the VPC as a secondary CIDR block"
+/// (`InitialVlans$hcx` doc), and `AssociateVpcCidrBlock` is how a caller adds one — so a
+/// create whose HCX VLAN is public is served only once that block is associated.
+/// `tests/all/public_hcx_secondary_cidr.rs` owns that rule.
+async fn associate_public_hcx_cidr(router: &MultiServiceRouter, vpc_id: &str) {
+    let (status, xml) = call_ec2(
+        router,
+        REGION,
+        "AssociateVpcCidrBlock",
+        &[("VpcId", vpc_id), ("CidrBlock", PUBLIC_HCX_SECONDARY_CIDR)],
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "AssociateVpcCidrBlock in {vpc_id}: expected 200, got {status} {xml}"
     );
 }
 
@@ -363,6 +390,10 @@ async fn the_list_the_hcx_vlan_reports_is_one_amazon_ec2_resolves() {
     let mut vlans = vlans_with_prefix(28);
     vlans["isHcxPublic"] = json!(true);
     vlans["hcxNetworkAclId"] = json!(default_acl_id);
+    // The public HCX VLAN's block comes out of a secondary CIDR block of the VPC, added
+    // through Amazon EC2 itself.
+    vlans["hcx"] = json!({ "cidr": PUBLIC_HCX_CIDR });
+    associate_public_hcx_cidr(&router, &vpc_id).await;
     let (status, body) = call_in_region(
         &router,
         REGION,
@@ -387,9 +418,11 @@ async fn the_list_the_hcx_vlan_reports_is_one_amazon_ec2_resolves() {
         .unwrap_or_else(|| panic!("no environmentId in {body}"))
         .to_string();
 
-    // Wait out the transition the clock owes the new environment: a list addressed to one
-    // that is still initializing is refused (`tests/all/list_while_initializing.rs`).
-    std::thread::sleep(PAST_THE_TRANSITION);
+    // Wait for the deployment the clock owes the new environment to BE done, rather than
+    // for a span of wall clock: a list addressed to an environment that is still
+    // initializing is refused (`tests/all/list_while_initializing.rs`).
+    poll_environment_created(&router, "the VPC's own default network ACL", &environment_id)
+        .await;
     let (status, listed) = call_in_region(
         &router,
         REGION,
@@ -483,6 +516,11 @@ async fn the_list_the_hcx_vlan_reports_is_one_amazon_ec2_resolves() {
         };
         other_vlans.insert(member.clone(), moved);
     }
+    // The public HCX VLAN's own block is no block of the second VPC's primary range
+    // either: it comes out of a secondary CIDR block of that VPC, so the one precondition
+    // this request breaks is the network ACL under test.
+    other_vlans.insert("hcx".to_string(), json!({ "cidr": PUBLIC_HCX_CIDR }));
+    associate_public_hcx_cidr(&router, &other_vpc_id).await;
     let (status, body) = call_in_region(
         &router,
         REGION,

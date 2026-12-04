@@ -77,6 +77,9 @@ pub(crate) async fn create_public_hcx(router: &Emulator, name: &str) -> String {
     // The id names a network ACL of the caller's own account, which the create resolves in
     // Amazon EC2's own store (`tests/all/hcx_network_acl_references.rs` owns that rule).
     router.register_hcx_network_acl(&request);
+    // And the public HCX VLAN's own block comes out of a SECONDARY CIDR block of that VPC
+    // (`tests/all/public_hcx_secondary_cidr.rs` owns that rule).
+    router.request_public_hcx(&mut request);
     let (status, body) = call(router, "CreateEnvironment", &request).await;
     assert_eq!(
         status, 200,

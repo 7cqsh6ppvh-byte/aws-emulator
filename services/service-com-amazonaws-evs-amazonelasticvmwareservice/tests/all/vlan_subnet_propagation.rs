@@ -38,7 +38,9 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::environment_lifecycle::{call_in_region, PAST_THE_TRANSITION};
+use crate::environment_lifecycle::{
+    call_in_region, PAST_THE_TRANSITION, PUBLIC_HCX_CIDR, PUBLIC_HCX_SECONDARY_CIDR,
+};
 
 /// The EC2 API version a client sends in an ec2Query body.
 const EC2_API_VERSION: &str = "2016-11-15";
@@ -256,7 +258,15 @@ impl Row {
 
     /// The CIDR block the row REQUESTS for the `index`-th VLAN. Each sits in its own
     /// `/24`, so the blocks never overlap whatever prefix length the row uses.
+    ///
+    /// An HCX VLAN the row provisions PUBLIC is the one exception: its block "must be
+    /// added to the VPC as a secondary CIDR block" (`InitialVlans$hcx` doc), so it comes
+    /// out of [`PUBLIC_HCX_SECONDARY_CIDR`] — the range `create_network` associates with
+    /// the VPC — rather than out of the VPC's own primary range.
     fn requested_vlan_cidr(&self, index: usize) -> String {
+        if self.public_hcx && VLAN_MEMBERS[index] == "hcx" {
+            return PUBLIC_HCX_CIDR.to_string();
+        }
         format!(
             "{}.{index}.{}/{}",
             self.base,
@@ -268,6 +278,9 @@ impl Row {
     /// That block as a subnet of the VPC holds it: the canonical form, which is what
     /// both `Vlan$cidr` and the subnet's `CidrBlock` must report.
     fn stored_vlan_cidr(&self, index: usize) -> String {
+        if self.public_hcx && VLAN_MEMBERS[index] == "hcx" {
+            return PUBLIC_HCX_CIDR.to_string();
+        }
         format!("{}.{index}.0/{}", self.base, self.vlan_prefix_len(index))
     }
 
@@ -391,6 +404,25 @@ async fn create_network(router: &MultiServiceRouter, row: &Row) -> (String, Stri
     );
     let subnet_id = element(&xml, "subnetId")
         .unwrap_or_else(|| panic!("case {case:?}: no subnetId in {xml}", case = row.case));
+    // A row whose HCX VLAN is PUBLIC takes that VLAN's block out of a SECONDARY CIDR
+    // block of the VPC — "The HCX public VLAN CIDR block must be added to the VPC as a
+    // secondary CIDR block" (`InitialVlans$hcx` doc) — so the range it comes out of is
+    // associated with the VPC through Amazon EC2 itself
+    // (`tests/all/public_hcx_secondary_cidr.rs` owns that rule).
+    if row.public_hcx {
+        let (status, xml) = call_ec2(
+            router,
+            row.region,
+            "AssociateVpcCidrBlock",
+            &[("VpcId", &vpc_id), ("CidrBlock", PUBLIC_HCX_SECONDARY_CIDR)],
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: AssociateVpcCidrBlock expected 200, got {status} {xml}",
+            case = row.case
+        );
+    }
     (vpc_id, subnet_id)
 }
 

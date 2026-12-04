@@ -1181,14 +1181,18 @@ pub fn release_elastic_ips<Eng: Send + Sync + 'static>(
 pub const EVS_SUBNET_TYPE: &str = "Elastic VMware Service";
 
 /// One VLAN subnet of an environment, as the request described it: the `initialVlans`
-/// member it came from (so a refusal names the member the caller sent) and the CIDR
-/// block supplied for it.
+/// member it came from (so a refusal names the member the caller sent), the CIDR
+/// block supplied for it, and whether Amazon EVS provisions it PUBLIC — which narrows
+/// the address space of the VPC that block may come out of
+/// ([`vlan_placement_failures`]).
 #[derive(Debug, Clone, Copy)]
 pub struct VlanSubnetRequest<'a> {
     /// The path of the `initialVlans` member this VLAN subnet came from.
     pub member: &'a str,
     /// The CIDR block the request supplied for it.
     pub cidr: &'a str,
+    /// Whether Amazon EVS provisions this VLAN subnet public.
+    pub is_public: bool,
 }
 
 /// One VLAN subnet as Amazon EC2 provisioned it: the id EC2 minted for it, the block it
@@ -1233,9 +1237,26 @@ pub enum VlanSubnetProvisioning {
 /// has to come out of.
 fn vpc_ipv4_blocks(vpc: &ec2_types::Vpc) -> Vec<String> {
     let mut blocks: Vec<String> = vpc.cidr_block.clone().into_iter().collect();
+    for block in vpc_secondary_ipv4_blocks(vpc) {
+        if !blocks.contains(&block) {
+            blocks.push(block);
+        }
+    }
+    blocks
+}
+
+/// The IPv4 CIDR blocks a later association ADDED to one VPC — its SECONDARY blocks.
+///
+/// A VPC's association set carries "Information about the IPv4 CIDR blocks associated
+/// with the VPC" (`Vpc$CidrBlockAssociationSet`), the primary block `Vpc$CidrBlock`
+/// reports included, so a block is SECONDARY exactly when it is an association of some
+/// other block than the primary one. [`vpc_ipv4_blocks`] is the two kinds together.
+fn vpc_secondary_ipv4_blocks(vpc: &ec2_types::Vpc) -> Vec<String> {
+    let primary = vpc.cidr_block.as_deref();
+    let mut blocks: Vec<String> = Vec::new();
     for association in vpc.cidr_block_association_set.iter().flatten() {
         if let Some(block) = association.cidr_block.clone() {
-            if !blocks.contains(&block) {
+            if Some(block.as_str()) != primary && !blocks.contains(&block) {
                 blocks.push(block);
             }
         }
@@ -1243,11 +1264,45 @@ fn vpc_ipv4_blocks(vpc: &ec2_types::Vpc) -> Vec<String> {
     blocks
 }
 
+/// The clause for a VLAN subnet block that is no block of the address space it has to be
+/// provisioned out of, which `blocks` is: the VPC's own address space in general, and the
+/// SECONDARY CIDR blocks of that VPC alone for a VLAN subnet Amazon EVS provisions public.
+///
+/// The space is named in the clause, so the caller can see what the block has to fit in;
+/// a VPC that holds no such block at all says so, there being nothing to name.
+fn vlan_placement_clause(vpc_id: &str, is_public: bool, blocks: &[String]) -> String {
+    let held = if blocks.is_empty() {
+        "the VPC has none".to_string()
+    } else {
+        blocks.join(", ")
+    };
+    if is_public {
+        format!(
+            "must be a block of a secondary CIDR block of VPC {vpc_id} ({held}), because \
+             the CIDR block of a VLAN subnet Amazon EVS provisions public must be added \
+             to the VPC as a secondary CIDR block"
+        )
+    } else {
+        format!(
+            "must be a block of the CIDR of VPC {vpc_id} ({held}), because Amazon EVS \
+             provisions the VLAN subnet inside that VPC"
+        )
+    }
+}
+
 /// Every failure of the preconditions an environment's VLAN subnet blocks must meet
 /// AGAINST THE VPC they are provisioned inside: each block is a block of the VPC's own
 /// address space, and overlaps no subnet that VPC already holds ("Amazon EVS VLAN
 /// subnet CIDR blocks must not overlap with other subnets in the VPC", `InitialVlans`
 /// doc).
+///
+/// A VLAN subnet Amazon EVS provisions PUBLIC is narrowed further: its block has to come
+/// out of a SECONDARY CIDR block of that VPC, because "The HCX public VLAN CIDR block
+/// must be added to the VPC as a secondary CIDR block" (`InitialVlans$hcx` doc) — so a
+/// block of the VPC's primary range, which the general rule admits, is not a block such a
+/// VLAN subnet can be provisioned out of. Keyed on whether the VLAN subnet is public and
+/// not on which `InitialVlans` member it came from, exactly as the netmask the public case
+/// narrows to is.
 ///
 /// This is the same overlap rule `CreateEnvironment` applies among an environment's own
 /// ten blocks, at the scope the doc states it: the whole VPC. It has to hold, because
@@ -1272,6 +1327,7 @@ pub fn vlan_placement_failures<Eng: Send + Sync + 'static>(
         return Vec::new();
     };
     let vpc_blocks = vpc_ipv4_blocks(vpc);
+    let secondary_blocks = vpc_secondary_ipv4_blocks(vpc);
     let mut failures = Vec::new();
     for vlan in planned {
         // A block the subnet rules cannot read or size is already refused by the
@@ -1279,17 +1335,21 @@ pub fn vlan_placement_failures<Eng: Send + Sync + 'static>(
         let Ok(canonical) = ec2::canonical_subnet_ipv4_cidr(vlan.cidr) else {
             continue;
         };
-        if !vpc_blocks
+        // The address space this VLAN subnet has to be carved out of: the VPC's whole
+        // space for one Amazon EVS provisions private, and only the blocks a later
+        // association ADDED to the VPC for one it provisions public.
+        let space: &[String] = if vlan.is_public {
+            &secondary_blocks
+        } else {
+            &vpc_blocks
+        };
+        if !space
             .iter()
             .any(|block| ec2::ipv4_cidr_block_contains(block, &canonical))
         {
             failures.push(super::field_failure(
                 vlan.member,
-                &format!(
-                    "must be a block of the CIDR of VPC {vpc_id} ({blocks}), because \
-                     Amazon EVS provisions the VLAN subnet inside that VPC",
-                    blocks = vpc_blocks.join(", "),
-                ),
+                &vlan_placement_clause(vpc_id, vlan.is_public, space),
             ));
             continue;
         }

@@ -133,6 +133,28 @@ impl Emulator {
             .expect("a create request names the VPC it is deployed into");
         register_network_acl(&self.engine, vpc_id, network_acl_id);
     }
+
+    /// Give `request` the block and the VPC association a PUBLIC HCX VLAN subnet needs,
+    /// and nothing at all for a request whose HCX VLAN is not public.
+    ///
+    /// Two of the requirements `InitialVlans$hcx` states for a public HCX VLAN subnet are
+    /// about its block: it "Must have a /28 netmask", and "The HCX public VLAN CIDR block
+    /// must be added to the VPC as a secondary CIDR block". So the member takes
+    /// [`PUBLIC_HCX_CIDR`], and the range it comes out of is associated with the VPC the
+    /// request deploys into ([`associate_secondary_cidr`]) — exactly as
+    /// [`Self::register_hcx_network_acl`] registers the list such a VLAN also needs.
+    /// `tests/all/public_hcx_secondary_cidr.rs` owns the secondary-block rule.
+    pub(crate) fn request_public_hcx(&self, request: &mut Value) {
+        if request["initialVlans"]["isHcxPublic"] != json!(true) {
+            return;
+        }
+        request["initialVlans"]["hcx"] = json!({ "cidr": PUBLIC_HCX_CIDR });
+        let vpc_id = request["vpcId"]
+            .as_str()
+            .expect("a create request names the VPC it is deployed into")
+            .to_string();
+        associate_secondary_cidr(&self.engine, &vpc_id, PUBLIC_HCX_SECONDARY_CIDR);
+    }
 }
 
 /// Write one VPC and one subnet inside it into the account's own Amazon EC2 store, at
@@ -204,6 +226,51 @@ pub(crate) fn register_route_server_peers(engine: &engine::InMemoryEngine, peer_
             },
         );
     }
+}
+
+/// The IPv4 CIDR block a PUBLIC HCX VLAN subnet takes in these suites: a `/28` — the one
+/// netmask such a subnet may carry — out of [`PUBLIC_HCX_SECONDARY_CIDR`], a range the
+/// VPC's own primary block ([`VPC_CIDR`]) does not cover.
+pub(crate) const PUBLIC_HCX_CIDR: &str = "198.51.100.0/28";
+
+/// The range that block comes out of, which a request asking for a public HCX VLAN subnet
+/// has associated with its VPC as a SECONDARY CIDR block: "The HCX public VLAN CIDR block
+/// must be added to the VPC as a secondary CIDR block"
+/// (`smithy_query(query="doc", shape="InitialVlans", member="hcx")`), which no block of
+/// the VPC's primary range is. `tests/all/public_hcx_secondary_cidr.rs` owns that rule.
+pub(crate) const PUBLIC_HCX_SECONDARY_CIDR: &str = "198.51.100.0/24";
+
+/// Associate `cidr` with `vpc_id` as a SECONDARY IPv4 CIDR block, in the account's own
+/// Amazon EC2 store.
+///
+/// A VPC's `CidrBlockAssociationSet` is "Information about the IPv4 CIDR blocks associated
+/// with the VPC", the primary block included, so a block added to it after the VPC was
+/// created is an association of some other block than `Vpc$CidrBlock` — exactly what
+/// Amazon EC2's own `AssociateVpcCidrBlock` writes, down to the association id its minter
+/// gives one.
+pub(crate) fn associate_secondary_cidr(
+    engine: &engine::InMemoryEngine,
+    vpc_id: &str,
+    cidr: &str,
+) {
+    let ec2_state = ec2::state::service_state(engine)
+        .expect("the in-memory engine carries the account's EC2 store");
+    let mut store = ec2_state.lock();
+    let association_id = store.next_id("vpc-cidr-assoc");
+    let vpc = store
+        .vpcs
+        .get_mut(vpc_id)
+        .expect("the account holds the VPC the block is associated with");
+    vpc.cidr_block_association_set
+        .get_or_insert_with(Vec::new)
+        .push(ec2::ops::types::VpcCidrBlockAssociation {
+            association_id: Some(association_id),
+            cidr_block: Some(cidr.to_string()),
+            cidr_block_state: Some(ec2::ops::types::VpcCidrBlockState {
+                state: Some(ec2::state::CIDR_BLOCK_STATE_ASSOCIATED.to_string()),
+                status_message: None,
+            }),
+        });
 }
 
 /// Write one network access control list of `vpc_id` into the account's own Amazon EC2
@@ -640,10 +707,23 @@ pub(crate) async fn poll_environment_created(
     case: &str,
     environment_id: &str,
 ) {
+    poll_environment_created_in_region(router, REGION, case, environment_id).await;
+}
+
+/// The Region-addressed form of [`poll_environment_created`], for a suite whose client
+/// signs for some other Region: an environment is read in the Region it was created in,
+/// so that is the Region the condition is looked for in.
+pub(crate) async fn poll_environment_created_in_region(
+    router: &MultiServiceRouter,
+    region: &str,
+    case: &str,
+    environment_id: &str,
+) {
     let deadline = std::time::Instant::now() + POLL_DEADLINE;
     loop {
-        let (status, body) = call(
+        let (status, body) = call_in_region(
             router,
+            region,
             "GetEnvironment",
             &json!({ "environmentId": environment_id }),
         )
@@ -1161,6 +1241,10 @@ async fn create_environment_enforces_the_documented_request_rules() {
         // account: the create resolves it in Amazon EC2's own store, so it is registered
         // there first (`tests/all/hcx_network_acl_references.rs` owns that rule).
         router.register_hcx_network_acl(&request);
+        // And a row whose HCX VLAN is PUBLIC takes its block out of a secondary CIDR
+        // block of that VPC, which the same store holds
+        // (`tests/all/public_hcx_secondary_cidr.rs` owns that rule).
+        router.request_public_hcx(&mut request);
 
         let (status, body) = call(&router, "CreateEnvironment", &request).await;
         assert_eq!(
