@@ -685,6 +685,10 @@ pub use cluster_query_language::*;
 mod task_placement_policy;
 pub use task_placement_policy::*;
 
+/// Which members of a placement the infrastructure its `launchType` names can serve at all.
+mod launch_type_compatibility;
+pub use launch_type_compatibility::*;
+
 /// The tasks a container instance still holds, and the deregistration of it they refuse
 /// while the call does not ask for them to be orphaned.
 mod container_instance_tasks;
@@ -2812,19 +2816,32 @@ pub const AZ_REBALANCING_DISABLED: &str = "DISABLED";
 
 /// The `availabilityZoneRebalancing` a CREATE that named none leaves a service REPORTING.
 ///
-/// The member's doc states the create default with no condition on it — "For create service
-/// requests, when no value is specified for AvailabilityZoneRebalancing, Amazon ECS defaults
-/// the value to ENABLED" — so every service this API creates is reported
-/// [`AZ_REBALANCING_ENABLED`] until a request names the member, wherever its tasks are
-/// placed. The record itself keeps only what a request NAMED
+/// Availability Zone rebalancing is Amazon ECS moving a service's tasks BETWEEN Availability
+/// Zones to even them out, so it is something Amazon ECS can only do for a service that
+/// leaves it to choose where the tasks go. The member's doc gives the create default — "For
+/// create service requests, when no value is specified for AvailabilityZoneRebalancing,
+/// Amazon ECS defaults the value to ENABLED" — and that is what a service whose request said
+/// nothing about WHICH candidate its tasks take is reported with; a service whose own request
+/// states its task placement (`placementConstraints` narrow the candidates,
+/// `placementStrategy` orders them) has said where its tasks go itself, and the recorded
+/// create of such a service reports [`AZ_REBALANCING_DISABLED`].
+///
+/// The record itself keeps only what a request NAMED
 /// ([`ServiceRecord::availability_zone_rebalancing`]), which is what makes the service one
 /// that "never had an AvailabilityZoneRebalancing value set" — the case the same member's
 /// closing sentence gives an UPDATE ([`az_rebalancing_after_update`]).
 ///
 /// ONE statement of that default, so the value a create's answer carries and the value every
 /// later read of the same record reports cannot drift.
-pub fn default_az_rebalancing() -> &'static str {
-    AZ_REBALANCING_ENABLED
+pub fn default_az_rebalancing(
+    placement_constraints: &[PlacementConstraint],
+    placement_strategy: &[PlacementStrategy],
+) -> &'static str {
+    if placement_constraints.is_empty() && placement_strategy.is_empty() {
+        AZ_REBALANCING_ENABLED
+    } else {
+        AZ_REBALANCING_DISABLED
+    }
 }
 
 /// The `availabilityZoneRebalancing` an UPDATE leaves a service with: the value the request

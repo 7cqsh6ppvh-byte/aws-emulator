@@ -273,9 +273,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "The platform version that the tasks in the task set uses ... If one isn't
         // specified, the LATEST platform version is used": a version Fargate once published
-        // and has since RETIRED is no longer one any account may place tasks on, which is
-        // the entitlement `AccessDeniedException` is modelled for
-        // ([`crate::state::names_retired_platform_version`]).
+        // and has since RETIRED is no longer one any
+        // account may place tasks on, which is the entitlement `AccessDeniedException` is
+        // modelled for ([`crate::state::names_retired_platform_version`]).
         if crate::state::names_retired_platform_version(input.platform_version.as_deref()) {
             return Err(CreateTaskSetErrorModeled::AccessDeniedException(
                 AccessDeniedException {
@@ -289,6 +289,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(CreateTaskSetErrorModeled::PlatformUnknownException(
                 PlatformUnknownException {
                     message: Some(crate::state::PLATFORM_UNKNOWN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // And a version that names a platform is still refused where the launch type the
+        // task set names runs its tasks on none: a platform version is "specified only for
+        // tasks using the Fargate launch type"
+        // ([`crate::state::launch_type_compatibility_violation`]) — the same rule the
+        // service's own create is held to. A task set states no placement policy and no
+        // scheduling strategy, so those two members of the rule are not about it.
+        if let Some(message) = crate::state::launch_type_compatibility_violation(
+            input.launch_type.as_deref(),
+            None,
+            input.platform_version.as_deref(),
+            &[],
+            &[],
+        ) {
+            return Err(CreateTaskSetErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
                 },
             )
             .into());

@@ -323,7 +323,10 @@ async fn a_named_platform_version_is_kept_and_a_non_fargate_service_carries_neit
 
     // The rows differ along HOW the service reaches Fargate (a launch type, each of the
     // managed capacity providers) and along the platform version it asks for — plus the
-    // EC2 rows, which reach Fargate not at all.
+    // EC2 row, which reaches Fargate not at all. A service that names a platform version
+    // BESIDE a non-Fargate launch type is not one of them: "a platform version is specified
+    // only for tasks using the Fargate launch type", so such a create is refused rather than
+    // served (see `service_launch_type_compatibility`).
     let rows: Vec<PlatformRow> = vec![
         (
             "a named platform version is kept by both",
@@ -372,14 +375,6 @@ async fn a_named_platform_version_is_kept_and_a_non_fargate_service_carries_neit
         (
             "an EC2 service carries no Fargate member",
             json!({ "taskDefinition": "platformsbridge", "launchType": "EC2" }),
-            None,
-            None,
-            None,
-        ),
-        (
-            "an EC2 service that named a platform version still carries none",
-            json!({ "taskDefinition": "platformsbridge", "launchType": "EC2",
-                    "platformVersion": "1.4.0" }),
             None,
             None,
             None,

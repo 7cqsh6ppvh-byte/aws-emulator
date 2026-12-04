@@ -2771,14 +2771,18 @@ impl ComAmazonawsEcsAmazonec2containerservicev20141113State {
             enable_execute_command: service.enable_execute_command,
             // "For create service requests, when no value is specified for
             // AvailabilityZoneRebalancing, Amazon ECS defaults the value to ENABLED": the
-            // value a service that was never given one of its own is reported with
+            // value a service that was never given one of its own is reported with, read
+            // off the placement the service itself states
             // ([`super::default_az_rebalancing`]), while a value a request named is
             // reported as named.
             availability_zone_rebalancing: Some(
-                service
-                    .availability_zone_rebalancing
-                    .clone()
-                    .unwrap_or_else(|| super::default_az_rebalancing().to_string()),
+                service.availability_zone_rebalancing.clone().unwrap_or_else(|| {
+                    super::default_az_rebalancing(
+                        &service.placement_constraints,
+                        &service.placement_strategy,
+                    )
+                    .to_string()
+                }),
             ),
             resource_management_type: Some(service.resource_management_type().to_string()),
             // The version the service reports, as stored: the modelled default, which no

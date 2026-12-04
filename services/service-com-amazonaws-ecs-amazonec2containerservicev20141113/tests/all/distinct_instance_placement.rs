@@ -694,11 +694,13 @@ async fn create_capacity_group(router: &MultiServiceRouter, case: &str) -> Strin
 /// The constraint is over the cluster's container instances — "each task in a particular
 /// group is running on a different container instance" — and `PlacementConstraint`'s own
 /// note is that "if you're using the Fargate launch type, task placement constraints aren't
-/// supported": a Fargate task runs on capacity AWS owns, and a placement routed through a
-/// capacity provider carries no launch type, so neither takes a container instance of this
-/// cluster and neither is capped by the constraint. Both rows ask for more tasks than the
-/// cluster has hosts, and both must place every one of them and report nothing rejected —
-/// read back through `DescribeTasks`, so a placement that stored nothing cannot pass.
+/// supported": a run that NAMES that launch type beside the constraint asks for something
+/// that launch type cannot serve, so it is refused outright, while a placement routed through
+/// a capacity provider names no launch type at all, takes no container instance of this
+/// cluster and is therefore not capped by the constraint. The provider row asks for more
+/// tasks than the cluster has hosts, and must place every one of them and report nothing
+/// rejected — read back through `DescribeTasks`, so a placement that stored nothing cannot
+/// pass.
 #[tokio::test]
 async fn a_placement_that_takes_no_container_instance_is_not_capped() {
     let case = "a placement off the cluster's own capacity";
@@ -746,8 +748,8 @@ async fn a_placement_that_takes_no_container_instance_is_not_capped() {
     let bridge = register_bridge_definition(&router, "distinctbridge", case).await;
     // One task more than the cluster has hosts, so a cap would show.
     let count = subnets.len() + 1;
-    // (case, the request this row makes)
-    let rows: [(&str, Value); 2] = [
+    // (case, the request this row makes, the refusal it earns — `None` where it places)
+    let rows: [(&str, Value, Option<&str>); 2] = [
         (
             "the Fargate launch type",
             json!({
@@ -762,6 +764,7 @@ async fn a_placement_that_takes_no_container_instance_is_not_capped() {
                     "awsvpcConfiguration": { "subnets": [subnets[0].as_str()] },
                 },
             }),
+            Some("Placement constraints are not supported with FARGATE launch type."),
         ),
         (
             "a capacity provider strategy, which names no launch type",
@@ -774,11 +777,25 @@ async fn a_placement_that_takes_no_container_instance_is_not_capped() {
                 "placementConstraints": [{ "type": DISTINCT_INSTANCE }],
                 "capacityProviderStrategy": [{ "capacityProvider": PROVIDER, "weight": 1 }],
             }),
+            None,
         ),
     ];
 
-    for (case, request) in rows {
+    for (case, request, refused_with) in rows {
         let (status, body) = answered(&router, "RunTask", request).await;
+        if let Some(expected) = refused_with {
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected RunTask to refuse the pairing, got {status} with \
+                 {body}"
+            );
+            assert_eq!(
+                body["message"].as_str().unwrap_or_default(),
+                expected,
+                "case {case:?}: unexpected refusal, got {body}"
+            );
+            continue;
+        }
         assert_eq!(
             status, 200,
             "case {case:?}: expected RunTask to answer 200, got {status} with {body}"

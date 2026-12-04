@@ -32,9 +32,13 @@
 //! valid values are `cpu` and `memory`" — which is the resource name the agent registers that
 //! capacity under ([`RESOURCE_CPU`], [`RESOURCE_MEMORY`]), so the field is read as that
 //! resource whatever case the request spelled it in, and that is also the spelling the service
-//! REPORTS the strategy back in ([`canonical_placement_strategies`]). A `spread` field names
-//! the host itself ([`SPREAD_FIELD_INSTANCE_ID`], or `host`, "which has the same effect") or
-//! an attribute of the candidates, which is text of the caller's own and is reported as given.
+//! REPORTS the strategy back in ([`canonical_placement_strategies`]): the recorded create of a
+//! service that binpacks reports the resource's own name rather than the spelling its request
+//! carried. An entry whose field names NEITHER resource ranks the candidates by nothing, so
+//! the request carrying it is refused ([`placement_strategy_field_violation`]). A `spread`
+//! field names the host itself ([`SPREAD_FIELD_INSTANCE_ID`], or `host`, "which has the same
+//! effect") or an attribute of the candidates, which is text of the caller's own and is
+//! reported as given.
 //!
 //! Nothing here writes: a policy is a QUESTION about the capacity a cluster holds, so two
 //! placements weighed at one instant are weighed against the same hosts.
@@ -140,10 +144,11 @@ pub fn binpack_resource(field: Option<&str>) -> Option<&'static str> {
 /// The placement strategy a service REPORTS, out of the one its request stated.
 ///
 /// A `binpack` entry's `field` names one of the two resources the strategy packs on, so what
-/// is reported for it is that resource's own name ([`binpack_resource`]) — the request's case
-/// is not a value of the service's. Every other entry is reported exactly as it was given: a
-/// `spread` field is a host or an attribute name, which is text of the caller's own, and a
-/// `random` entry uses no field at all.
+/// is reported for it is that resource's own name ([`binpack_resource`]) — the recorded create
+/// of a service that binpacks on memory reports the resource name and not the spelling the
+/// request carried. Every other entry is reported exactly as it was given: a `spread` field is
+/// a host or an attribute name, which is text of the caller's own, and a `random` entry uses
+/// no field at all.
 pub fn canonical_placement_strategies(strategies: &[PlacementStrategy]) -> Vec<PlacementStrategy> {
     strategies
         .iter()
@@ -160,6 +165,35 @@ pub fn canonical_placement_strategies(strategies: &[PlacementStrategy]) -> Vec<P
             }
         })
         .collect()
+}
+
+/// `InvalidParameterException$message` for a `placementStrategy` whose `binpack` entry names
+/// no resource to pack on.
+///
+/// The two resources are the strategy's own doc — "For the `binpack` placement strategy, valid
+/// values are `cpu` and `memory`" — and a `binpack` entry is RANKED by what the candidates
+/// have left of the one its field names, so an entry naming neither ranks them by nothing. The
+/// one variable part is the field the request carried, quoted as it carried it (empty for an
+/// entry that named none at all), which is the value the caller has to change.
+pub fn binpack_field_message(field: &str) -> String {
+    format!("binpack field '{field}' is invalid.")
+}
+
+/// The refusal a `placementStrategy` earns when a `binpack` entry of it names no resource to
+/// pack on, or `None` when every entry names a field its own type can be applied against.
+///
+/// Only `binpack` states which values its field may take; a `spread` field names the host or
+/// "any platform or custom attribute that's applied to a container instance", which is open
+/// text of the caller's own, and "for the `random` placement strategy, this field is not
+/// used". So this is the one field rule there is, and every operation that takes the member —
+/// `RunTask`, `CreateService`, `UpdateService` — is held to it before anything is placed or
+/// stored. The FIRST offending entry is the one reported, since the sentence quotes one field.
+pub fn placement_strategy_field_violation(strategies: &[PlacementStrategy]) -> Option<String> {
+    strategies
+        .iter()
+        .filter(|strategy| strategy.r#type.as_deref() == Some(PLACEMENT_STRATEGY_BINPACK))
+        .find(|strategy| binpack_resource(strategy.field.as_deref()).is_none())
+        .map(|strategy| binpack_field_message(strategy.field.as_deref().unwrap_or_default()))
 }
 
 /// The `memberOf` expressions `constraints` holds a placement to, in the order they were
@@ -622,6 +656,67 @@ mod tests {
             "expected the binpack entries to name their resource and the rest to be echoed, \
              got {reported:?}"
         );
+    }
+
+    /// Which entries of a strategy list are refused for their field: the `binpack` ones
+    /// naming neither resource, whatever the other types' fields carry.
+    #[test]
+    fn only_a_binpack_entry_naming_no_resource_is_refused() {
+        let strategy = |r#type: &str, field: Option<&str>| PlacementStrategy {
+            r#type: Some(r#type.to_string()),
+            field: field.map(str::to_string),
+        };
+        let rows: [(&str, Vec<PlacementStrategy>, Option<&str>); 8] = [
+            ("no entry at all", Vec::new(), None),
+            (
+                "binpack on memory",
+                vec![strategy(PLACEMENT_STRATEGY_BINPACK, Some("memory"))],
+                None,
+            ),
+            (
+                "binpack on the other spelling of a resource",
+                vec![strategy(PLACEMENT_STRATEGY_BINPACK, Some("CPU"))],
+                None,
+            ),
+            (
+                "binpack on a host attribute",
+                vec![strategy(
+                    PLACEMENT_STRATEGY_BINPACK,
+                    Some("attribute:ecs.availability-zone"),
+                )],
+                Some("attribute:ecs.availability-zone"),
+            ),
+            (
+                "binpack naming no field",
+                vec![strategy(PLACEMENT_STRATEGY_BINPACK, None)],
+                Some(""),
+            ),
+            (
+                "spread on a host attribute",
+                vec![strategy(
+                    PLACEMENT_STRATEGY_SPREAD,
+                    Some("attribute:ecs.availability-zone"),
+                )],
+                None,
+            ),
+            ("random naming no field", vec![strategy("random", None)], None),
+            (
+                "a later binpack entry naming no resource",
+                vec![
+                    strategy(PLACEMENT_STRATEGY_SPREAD, Some(SPREAD_FIELD_INSTANCE_ID)),
+                    strategy(PLACEMENT_STRATEGY_BINPACK, Some("slots")),
+                ],
+                Some("slots"),
+            ),
+        ];
+        for (case, strategies, refused) in rows {
+            let violation = placement_strategy_field_violation(&strategies);
+            assert_eq!(
+                violation,
+                refused.map(binpack_field_message),
+                "case {case:?}: unexpected verdict for {strategies:?}, got {violation:?}"
+            );
+        }
     }
 
     /// The expressions a constraint list holds a placement to: the `memberOf` entries that

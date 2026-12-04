@@ -500,6 +500,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         }
+        // And an entry a request NAMES has to name a field its own type can be applied
+        // against, exactly as at create ([`crate::state::placement_strategy_field_violation`]).
+        if let Some(message) = crate::state::placement_strategy_field_violation(
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                UpdateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
         let effective_load_balancers = match &input.load_balancers {
             Some(requested) => requested.clone(),
             // An update that names neither a `loadBalancers` list nor a `taskDefinition`
@@ -1054,6 +1066,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(UpdateServiceErrorModeled::InvalidParameterException(
                 InvalidParameterException {
                     message: Some(message.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // The members an update NAMES have to be ones the infrastructure the service runs on
+        // can serve, the same rule the create was held to
+        // ([`crate::state::launch_type_compatibility_violation`]): the launch type is the one
+        // the service will have once this update lands, and the scheduling strategy is the
+        // service's own, since no member of this call changes it.
+        if let Some(message) = crate::state::launch_type_compatibility_violation(
+            effective_launch_type,
+            Some(&snapshot.scheduling_strategy),
+            input.platform_version.as_deref(),
+            input.placement_constraints.as_deref().unwrap_or_default(),
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(UpdateServiceErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
                 },
             )
             .into());

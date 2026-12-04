@@ -458,6 +458,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And each of those entries has to name a field its own type can be applied against:
+        // a `binpack` entry is ranked by what the candidates have left of the resource its
+        // field names, so one naming neither resource orders them by nothing
+        // ([`crate::state::placement_strategy_field_violation`]).
+        if let Some(message) = crate::state::placement_strategy_field_violation(
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                CreateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
+        }
+
         // "The platform version that your tasks in the service are running on ... If one
         // isn't specified, the LATEST platform version is used": a version Fargate once
         // published and has since RETIRED is no longer one any account may place tasks on,
@@ -480,6 +495,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        }
+
+        // And a version that names a platform can still be one the INFRASTRUCTURE this
+        // service runs on has none of: Fargate holds no container instances of the caller's
+        // to deploy one task per or to choose between, and a platform version is "specified
+        // only for tasks using the Fargate launch type" — so a service pairing one of those
+        // members with a launch type that cannot serve it is refused here
+        // ([`crate::state::launch_type_compatibility_violation`]), before the name it asked
+        // for is looked at and before anything is stored for it.
+        if let Some(message) = crate::state::launch_type_compatibility_violation(
+            input.launch_type.as_deref(),
+            Some(&scheduling_strategy),
+            input.platform_version.as_deref(),
+            input.placement_constraints.as_deref().unwrap_or_default(),
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(
+                CreateServiceErrorModeled::InvalidParameterException(InvalidParameterException {
+                    message: Some(message),
+                })
+                .into(),
+            );
         }
 
         // "This is required if schedulingStrategy is REPLICA or isn't specified. If

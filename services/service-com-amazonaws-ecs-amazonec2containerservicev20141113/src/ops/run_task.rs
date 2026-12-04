@@ -344,6 +344,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
+        // And each `placementStrategy` entry has to name a field its own type can be applied
+        // against ([`crate::state::placement_strategy_field_violation`]).
+        if let Some(message) = crate::state::placement_strategy_field_violation(
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
+                },
+            )
+            .into());
+        }
+
         // "A task can use either a launch type or a capacity provider strategy. If a
         // launchType is specified, the capacityProviderStrategy parameter must be
         // omitted."
@@ -391,6 +404,28 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(RunTaskErrorModeled::PlatformUnknownException(
                 PlatformUnknownException {
                     message: Some(crate::state::PLATFORM_UNKNOWN_MESSAGE.to_string()),
+                },
+            )
+            .into());
+        }
+
+        // And what the run asks for has to be something the INFRASTRUCTURE it names can
+        // serve: Fargate holds no container instances of the caller's to choose between, and
+        // "a platform version is specified only for tasks using the Fargate launch type" — so
+        // a run pairing one of those members with a launch type that cannot serve it is
+        // refused before anything is placed
+        // ([`crate::state::launch_type_compatibility_violation`]). A standalone run has no
+        // scheduling strategy of its own: `RunTask` carries no such member.
+        if let Some(message) = crate::state::launch_type_compatibility_violation(
+            input.launch_type.as_deref(),
+            None,
+            input.platform_version.as_deref(),
+            input.placement_constraints.as_deref().unwrap_or_default(),
+            input.placement_strategy.as_deref().unwrap_or_default(),
+        ) {
+            return Err(RunTaskErrorModeled::InvalidParameterException(
+                InvalidParameterException {
+                    message: Some(message),
                 },
             )
             .into());
