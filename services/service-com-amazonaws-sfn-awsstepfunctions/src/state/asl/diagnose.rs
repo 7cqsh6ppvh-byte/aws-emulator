@@ -18,6 +18,15 @@
 
 use super::*;
 
+/// What a run reaching one state can count on having been ASSIGNED, which the
+/// undefined-variable diagnostics below are read off.
+mod scopes;
+pub(crate) use scopes::*;
+
+/// What the EXPRESSIONS a state writes are judged against, per query language.
+mod expressions;
+pub(crate) use expressions::*;
+
 /// The diagnostic code `INVALID_JSON_DESCRIPTION`: "JSON syntax problem found".
 ///
 /// The codes below are the ones this emulator's validation can reach, out of
@@ -414,14 +423,10 @@ pub fn field_not_supported_message(field: &str) -> String {
 ///
 /// A field the language does not declare is most often a misspelling of one it does,
 /// and the service says which: a caller is told the field it meant rather than only
-/// that the one it wrote is unknown. The opening is the RECORDED sentence
-/// ([`field_not_supported_message`]); the suggestion after it is this service's own
-/// wording for the hint the issue records it giving — no recording of that half is at
-/// hand, so a later reader can tell it from the sentence before it. The suggestion is
-/// the field's own name, read off the closed set the object is judged against, so every
-/// position with such a set — a state machine object, a state, a retrier, a catcher, a
-/// `Choice` rule, a `Map`'s own objects — suggests out of its OWN fields and no list of
-/// names is written for it.
+/// that the one it wrote is unknown. The suggestion is the field's own name, read off
+/// the closed set the object is judged against, so every position with such a set — a
+/// state machine object, a state, a retrier, a catcher, a `Choice` rule, a `Map`'s own
+/// objects — suggests out of its OWN fields and no list of names is written for it.
 pub fn unsupported_field_message(field: &str, declared: &[&str]) -> String {
     match near_miss(field, declared) {
         Some(meant) => format!("{}. Did you mean '{meant}'?", field_not_supported_message(field)),
@@ -780,14 +785,35 @@ pub fn missing_state_fields<'a>(
 }
 
 /// What a schema diagnostic says about a requirement a state does not satisfy: the
-/// field it owes, as the one-field list [`required_fields_message`] states.
+/// field it owes.
 ///
-/// RECORDED sentence, the one every missing field of an object is reported with. Where
-/// the language declares the same work under more than one name, the field named is the
-/// FIRST of the entry — the name the language declares that work under now — since that
-/// is the field a caller is told to add.
+/// RECORDED sentences, and WHICH of the two is stated is decided by the requirement:
+/// a requirement the language declares as ONE field is the missing field of an object
+/// ([`required_fields_message`]), and one it declares as a GROUP of alternatives — the
+/// two names a `Map` state's processor is declared under, the four ways a `Wait` state
+/// says how long it waits — is the one-of rule the state satisfied with none of them
+/// ([`one_of_group_message`]), which names the whole group because any one of them
+/// satisfies it.
 pub fn missing_fields_message(alternatives: &[&str]) -> String {
-    required_fields_message(&alternatives[..alternatives.len().min(1)])
+    match alternatives.len() {
+        0 | 1 => required_fields_message(alternatives),
+        _ => one_of_group_message(alternatives),
+    }
+}
+
+/// What a schema diagnostic says about a group of fields the language declares as
+/// ALTERNATIVES of which an object carries NONE: the whole group, in brackets, as a
+/// list.
+///
+/// RECORDED text. It is told from [`one_of_fields_message`], which is the sentence for
+/// the other way the same rule is broken — an object carrying MORE than one field of
+/// the group — and names the group the same way: what a caller has to do is keep
+/// exactly one of them, so neither sentence names a single field.
+pub fn one_of_group_message(fields: &[&str]) -> String {
+    format!(
+        "This object should have only one of the following fields: [{}]",
+        fields.join(", ")
+    )
 }
 
 /// Where the state `name` of the state machine at `prefix` is: the `/States/<StateName>`
@@ -937,6 +963,26 @@ pub fn entry_object_message(member: &str) -> String {
 /// every field of the schema that may not be empty.
 pub const EMPTY_VALUE_MESSAGE: &str = "Value cannot be empty";
 
+/// The EMPTY-VALUE rule of ONE member: a value the language declares as HOLDING
+/// something — an array of entries, a map of members — holds at least one, and one the
+/// definition left empty is reported with the fixed sentence above, located at the
+/// member that holds it.
+///
+/// Every such member of the schema is reported through here, so the `Choices` array a
+/// `Choice` state decides with, the `Branches` a `Parallel` runs, the rules nested under
+/// a `Choice` rule's `And` or `Or`, the errors an `ErrorEquals` names and the `States`
+/// map of a state machine are reported in one sentence and at one granularity: the
+/// member says nothing at all, whatever the member is.
+fn diagnose_empty_value(empty: bool, at_member: &str, into: &mut Diagnosis) {
+    if empty {
+        into.push(error(
+            SCHEMA_VALIDATION_FAILED,
+            at(at_member, ""),
+            EMPTY_VALUE_MESSAGE,
+        ));
+    }
+}
+
 /// What a schema diagnostic says about a figure the definition wrote BELOW the
 /// smallest value the language documents for it: that smallest value, as the language
 /// writes it.
@@ -1010,8 +1056,15 @@ const fn window_seconds(member: &'static str) -> Bounded {
 ///
 /// "Seconds: A time, in seconds, to wait before beginning the state specified in the
 /// Next field" — a duration, so it is not negative, and a wait of none is a wait the
-/// language admits.
-const WAIT_FIGURES: &[Bounded] = &[at_least("Seconds", 0.0, "0")];
+/// language admits, which is why it is the one window whose smallest value is none at
+/// all. Its LARGEST is the one the language publishes for a window of seconds
+/// ([`MAX_WINDOW_SECONDS`], the same ceiling a `Task`'s two windows and an execution's
+/// own carry): a wait past it is a wait no execution could ever finish.
+const WAIT_FIGURES: &[Bounded] = &[Bounded {
+    member: "Seconds",
+    minimum: Some((0.0, "0")),
+    maximum: Some((MAX_WINDOW_SECONDS as f64, MAX_WINDOW_SECONDS_STATED)),
+}];
 
 /// The figures a `Task` state declares.
 ///
@@ -1256,6 +1309,38 @@ pub fn fields_cannot_be_used_together_message(fields: &[&str]) -> String {
     )
 }
 
+/// One group of state fields the Amazon States Language declares as ALTERNATIVES: the
+/// fields, in the order the diagnostic about the group lists them, and whether the
+/// language REQUIRES one of them.
+///
+/// Both ways the rule is broken are read off this one entry ([`diagnose_exclusive_fields`]):
+/// an object carrying more than one of the fields has declared the same thing twice, and
+/// an object carrying none of them has declared a thing the language requires of it not
+/// at all — which is a defect only where the group is `required`, since the language
+/// leaves a `Fail` state's error pair and a `Task`'s bounds to the definition.
+struct ExclusiveFields {
+    fields: &'static [&'static str],
+    required: bool,
+}
+
+/// A group the language leaves OPTIONAL: a state carrying none of its fields has left
+/// out nothing it owes.
+const fn optional_group(fields: &'static [&'static str]) -> ExclusiveFields {
+    ExclusiveFields {
+        fields,
+        required: false,
+    }
+}
+
+/// A group the language requires ONE field of: a state of a type that declares the
+/// group and carries none of its fields has not said the thing the group is about.
+const fn required_group(fields: &'static [&'static str]) -> ExclusiveFields {
+    ExclusiveFields {
+        fields,
+        required: true,
+    }
+}
+
 /// The groups of state fields the Amazon States Language declares as ALTERNATIVES, in
 /// the order the diagnostic about each group lists them.
 ///
@@ -1267,6 +1352,13 @@ pub fn fields_cannot_be_used_together_message(fields: &[&str]) -> String {
 /// (`Next`, or `"End": true`). A state carrying two fields of one group has declared
 /// the same thing twice and the language says which of the two it meant in neither.
 ///
+/// Two of the groups are REQUIRED of the state types that declare them: a state the
+/// execution continues from says where it goes ("Either Next or End MUST be present"),
+/// and a `Wait` state says how long it waits ("A Wait state MUST contain exactly one of
+/// Seconds, SecondsPath, Timestamp or TimestampPath"), so a state of such a type
+/// carrying none of the group's fields is reported for the same rule from the other
+/// side.
+///
 /// Each group is judged only for a state whose TYPE declares its fields
 /// ([`state_fields`]), so a field a type does not declare at all is reported as the
 /// unsupported field it is and not as an alternative to something.
@@ -1277,18 +1369,23 @@ pub fn fields_cannot_be_used_together_message(fields: &[&str]) -> String {
 /// stated path-first, pair by pair (`[SecondsPath, Seconds, TimestampPath,
 /// Timestamp]`). So each group is written here exactly as the diagnostic about THAT
 /// group states it, and a group added later takes its own order from the same place.
-const EXCLUSIVE_FIELD_GROUPS: &[&[&str]] = &[
-    &["Next", "End"],
-    &["SecondsPath", "Seconds", "TimestampPath", "Timestamp"],
-    &["Error", "ErrorPath"],
-    &["Cause", "CausePath"],
-    &["TimeoutSeconds", "TimeoutSecondsPath"],
-    &["HeartbeatSeconds", "HeartbeatSecondsPath"],
-    &["Items", "ItemsPath"],
-    &["MaxConcurrency", "MaxConcurrencyPath"],
-    &["ToleratedFailureCount", "ToleratedFailureCountPath"],
-    &["ToleratedFailurePercentage", "ToleratedFailurePercentagePath"],
+const EXCLUSIVE_FIELD_GROUPS: &[ExclusiveFields] = &[
+    required_group(TRANSITION_FIELDS),
+    required_group(&["SecondsPath", "Seconds", "TimestampPath", "Timestamp"]),
+    optional_group(&["Error", "ErrorPath"]),
+    optional_group(&["Cause", "CausePath"]),
+    optional_group(&["TimeoutSeconds", "TimeoutSecondsPath"]),
+    optional_group(&["HeartbeatSeconds", "HeartbeatSecondsPath"]),
+    optional_group(&["Items", "ItemsPath"]),
+    optional_group(&["MaxConcurrency", "MaxConcurrencyPath"]),
+    optional_group(&["ToleratedFailureCount", "ToleratedFailureCountPath"]),
+    optional_group(&["ToleratedFailurePercentage", "ToleratedFailurePercentagePath"]),
 ];
+
+/// The two ways a state says where the execution goes when its own work is done:
+/// `Next`, or `"End": true` — which every state type the execution CONTINUES from
+/// declares, and no other type does ([`state_fields`]).
+const TRANSITION_FIELDS: &[&str] = &["Next", "End"];
 
 /// The two names the Amazon States Language declares a `Map` state's processor under,
 /// of which a `Map` state carries one: `ItemProcessor`, and the earlier `Iterator`
@@ -1563,6 +1660,47 @@ fn declared_object_fields(member: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|(name, _)| *name == member)
         .map(|(_, fields)| *fields)
+}
+
+/// WHICH of the objects the language declares `member` carries, as this module names it
+/// — the key the rules keyed on the object itself are read with ([`object_figures`]) —
+/// or the empty name for a member that carries none of them.
+fn declared_object(member: &str) -> &'static str {
+    DECLARED_OBJECT_FIELDS
+        .iter()
+        .find(|(name, _)| *name == member)
+        .map_or("", |(name, _)| *name)
+}
+
+/// The figures the Amazon States Language bounds on an `ItemBatcher`, which says how a
+/// `Map` state groups its items.
+///
+/// "MaxItemsPerBatch: […] Specify a value that is greater than 0" and
+/// "MaxInputBytesPerBatch: […] Specify a value that is greater than 0" — a batch of no
+/// items and a batch of no bytes each describe work no execution could perform, so the
+/// smallest either carries is one, stated as the count it is.
+const ITEM_BATCHER_FIGURES: &[Bounded] = &[
+    at_least("MaxItemsPerBatch", 1.0, "1"),
+    at_least("MaxInputBytesPerBatch", 1.0, "1"),
+];
+
+/// The figures the language bounds on a `ReaderConfig`, which says how the dataset an
+/// `ItemReader` names is read.
+///
+/// "MaxItems: Limits the number of data items passed to the `Map` state […] must be a
+/// positive integer value greater than zero", so it is bounded below like a batch's own
+/// two figures and for the same reason.
+const READER_CONFIG_FIGURES: &[Bounded] = &[at_least("MaxItems", 1.0, "1")];
+
+/// Which figures the object `object` declares, for the one checker every bounded figure
+/// of a definition is judged by: an object whose fields the language bounds none of
+/// declares none, exactly as a state type it does not define declares no field.
+fn object_figures(object: &str) -> &'static [Bounded] {
+    match object {
+        "ItemBatcher" => ITEM_BATCHER_FIGURES,
+        "ReaderConfig" => READER_CONFIG_FIGURES,
+        _ => &[],
+    }
 }
 
 /// What a schema diagnostic says about an entry of an `ErrorEquals` that is not an
@@ -2118,18 +2256,14 @@ pub(super) fn diagnose_machine(
         return;
     };
     if states.is_empty() {
-        into.push(error(
-            SCHEMA_VALIDATION_FAILED,
-            at(prefix, "/States"),
-            EMPTY_VALUE_MESSAGE,
-        ));
+        diagnose_empty_value(true, &nested_at(prefix, "/States"), into);
         return;
     }
-    // What the definition's transitions NAME: the state its `StartAt` names, and
-    // every state a transition of a declared state names. Read once per machine,
-    // before any state is judged, because it is a property of the whole graph rather
-    // than of one state.
-    let named = named_states(states, start_at);
+    // Which states an execution of this machine can REACH: the state its `StartAt`
+    // names, and every state a transition of a state already reached names. Read once
+    // per machine, before any state is judged, because it is a property of the whole
+    // graph rather than of one state.
+    let reached = reachable_states(states, start_at);
     // Which variables each state of THIS machine can count on having been assigned
     // by the time it runs, and which ones it assigns at all, which is what its own
     // reads are judged against. Built once per machine, before any state is judged,
@@ -2162,12 +2296,12 @@ pub(super) fn diagnose_machine(
             into,
         );
     }
-    // The transition graph is also read the other way round: a state nothing in the
-    // definition names is work this state machine can never do, so it is reported
-    // under the code the transition graph's problems are reported under, at the state
-    // itself — what is wrong is not a member the state carries but that nothing leads
-    // to it. These follow the diagnostics about the states, because they are about
-    // the graph those states form.
+    // The transition graph is also read the other way round: a state no execution of
+    // the definition can REACH from its entry point is work this state machine can
+    // never do, so it is reported under the code the transition graph's problems are
+    // reported under, at the state itself — what is wrong is not a member the state
+    // carries but that nothing leads to it. These follow the diagnostics about the
+    // states, because they are about the graph those states form.
     //
     // A machine that declares no entry point at all has no graph to judge this way:
     // that it carries no `StartAt` is already reported above, and every state of it
@@ -2176,7 +2310,7 @@ pub(super) fn diagnose_machine(
         if !into.looking() {
             break;
         }
-        if start_at.is_none() || named.contains(name.as_str()) {
+        if start_at.is_none() || reached.contains(name.as_str()) {
             continue;
         }
         into.push(error(
@@ -2212,18 +2346,22 @@ struct Machine<'a> {
     depth: usize,
 }
 
-/// The states of `states` that something NAMES: the one `start_at` names, and every
-/// one a transition of a declared state names ([`transitions`]).
+/// The states of `states` an execution can REACH: the one `start_at` names, and every
+/// one a transition of a state already reached names ([`transitions`]).
 ///
-/// A state outside this set is one nothing in the definition leads to, which is what
-/// [`unreachable_state_message`] reports. A transition naming a state the machine does
-/// not declare names nothing here and is reported on its own
-/// ([`MISSING_TRANSITION_TARGET`]); an entry point that names no declared state leaves
-/// the machine with nothing named but what its states name.
+/// A state outside this set is one no run of the state machine can ever enter, which is
+/// what [`unreachable_state_message`] reports — and reachability is followed from the
+/// ENTRY POINT rather than read off which states are named somewhere, because a group of
+/// states that only transition among themselves names each of its own members and is
+/// still work no execution of the definition performs. A transition naming a state the
+/// machine does not declare reaches nothing here and is reported on its own
+/// ([`MISSING_TRANSITION_TARGET`]); an entry point that names no declared state reaches
+/// nothing at all.
 ///
-/// Each state's transitions are read once, so this costs one pass over the machine
-/// whatever shape its graph has.
-fn named_states<'a>(
+/// Each state is expanded once, whatever names it, so the walk costs one pass over the
+/// machine's states and their transitions whatever shape its graph has — a cycle
+/// included.
+fn reachable_states<'a>(
     states: &'a Map<String, Value>,
     start_at: Option<&str>,
 ) -> BTreeSet<&'a str> {
@@ -2234,16 +2372,24 @@ fn named_states<'a>(
             .get_key_value(name)
             .map(|(declared, _)| declared.as_str())
     };
-    let mut named: BTreeSet<&str> = start_at.and_then(declared).into_iter().collect();
-    for state in states.values() {
-        let Some(state) = state.as_object() else {
+    let mut reached: BTreeSet<&str> = BTreeSet::new();
+    let mut pending: Vec<&str> = start_at.and_then(declared).into_iter().collect();
+    while let Some(name) = pending.pop() {
+        if !reached.insert(name) {
+            continue;
+        }
+        let Some(state) = states.get(name).and_then(Value::as_object) else {
             continue;
         };
         for transition in transitions(state) {
-            named.extend(declared(transition.target.as_str()));
+            if let Some(target) = declared(transition.target.as_str()) {
+                if !reached.contains(target) {
+                    pending.push(target);
+                }
+            }
         }
     }
-    named
+    reached
 }
 
 /// Whether `state` ENDS an execution: a state of a type that terminates one
@@ -2252,7 +2398,8 @@ fn named_states<'a>(
 /// This is what [`MISSING_END_STATE`] is read off, over every state a machine
 /// DECLARES: what that diagnostic reports is that the workflow has no terminal state,
 /// and a state machine that declares one has one — whether anything this definition
-/// declares LEADS to it is a different question, and the one [`named_states`] answers.
+/// declares LEADS to it is a different question, and the one [`reachable_states`]
+/// answers.
 fn ends_an_execution(state: &Value) -> bool {
     let Some(state) = state.as_object() else {
         return false;
@@ -2448,31 +2595,18 @@ fn diagnose_state<'a>(
     // A type that ENDS an execution declares no `Next` at all, so a state of one
     // carrying the member is reported ONCE, by the closed field set every state is
     // judged against above ([`state_fields`]): the field is not one the language
-    // declares there, which is the whole of what is wrong with it.
-    match state.get("Next") {
-        Some(next) => {
-            if next.as_str().is_none() {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(&here, "/Next"),
-                    format!("state '{name}' has a non-string 'Next' member"),
-                ));
-            }
-        }
-        None => {
-            if CONTINUING_STATE_TYPES.contains(&state_type)
-                && state.get("End").and_then(Value::as_bool) != Some(true)
-            {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(&here, ""),
-                    format!(
-                        "state '{name}' is a '{}' state, so it must carry either \
-                         'Next' or \"End\": true",
-                        echoed(state_type)
-                    ),
-                ));
-            }
+    // declares there, which is the whole of what is wrong with it. That a state the
+    // execution CONTINUES from carries neither `Next` nor `End` is the alternative-field
+    // rule those two fields form, reported by the one checker that rule is read off
+    // ([`diagnose_exclusive_fields`]); what is left to say about a `Next` the state DOES
+    // carry is the value it wrote there.
+    if let Some(next) = state.get("Next") {
+        if next.as_str().is_none() {
+            into.push(error(
+                SCHEMA_VALIDATION_FAILED,
+                at(&here, "/Next"),
+                format!("state '{name}' has a non-string 'Next' member"),
+            ));
         }
     }
     // A state may be written in a query language of its own — but only in the
@@ -2605,6 +2739,14 @@ fn diagnose_state<'a>(
         }
     }
     if let Some(branches) = state.get("Branches").and_then(Value::as_array) {
+        // The `Branches` array holds the state machines a `Parallel` runs, so it holds
+        // at least one: the same empty-value rule as every other member of the schema
+        // that holds something.
+        diagnose_empty_value(
+            branches.is_empty(),
+            &nested_at(&here, "/Branches"),
+            into,
+        );
         for (index, branch) in branches.iter().enumerate() {
             diagnose_machine(
                 branch,
@@ -2679,6 +2821,17 @@ fn diagnose_choice_rules(
         None if member == "Not" => vec![rules],
         None => return,
     };
+    // An array the language declares as holding RULES holds at least one: a `Choices`
+    // array that decides nothing leaves every execution reaching the state with no rule
+    // to hold, and a nested `And` or `Or` with no rule in it is a condition that tests
+    // nothing. It is the empty-value rule of the schema, reported where that rule is.
+    if rules.is_array() {
+        diagnose_empty_value(
+            entries.is_empty(),
+            &nested_at(here, format_args!("/{member}")),
+            into,
+        );
+    }
     for (index, entry) in entries.into_iter().enumerate() {
         let at_entry = match rules.is_array() {
             true => element_at(here, member, index),
@@ -2743,7 +2896,8 @@ fn diagnose_declared_objects(
     here: &str,
     into: &mut Diagnosis,
 ) {
-    let mut pending: ::std::collections::VecDeque<(String, &'static [&'static str], &Value)> =
+    type Object<'a> = (String, &'static str, &'static [&'static str], &'a Value);
+    let mut pending: ::std::collections::VecDeque<Object<'_>> =
         ::std::collections::VecDeque::new();
     for member in into.order().names(here, state) {
         if !declared.contains(&member.as_str()) {
@@ -2752,12 +2906,13 @@ fn diagnose_declared_objects(
         if let Some((fields, value)) = declared_object_fields(member).zip(state.get(member)) {
             pending.push_back((
                 nested_at(here, format_args!("/{}", echoed(member))),
+                declared_object(member),
                 fields,
                 value,
             ));
         }
     }
-    while let Some((at_object, fields, value)) = pending.pop_front() {
+    while let Some((at_object, member, fields, value)) = pending.pop_front() {
         let Some(members) = value.as_object() else {
             continue;
         };
@@ -2775,14 +2930,19 @@ fn diagnose_declared_objects(
             if let Some((nested, value)) = declared_object_fields(field).zip(members.get(field)) {
                 pending.push_back((
                     nested_at(&at_object, format_args!("/{}", echoed(field))),
+                    declared_object(field),
                     nested,
                     value,
                 ));
             }
         }
         // And the values this object's own fields carry, where the language names the
-        // values one of them admits ([`NAMED_VALUE_FIELDS`]).
+        // values one of them admits ([`NAMED_VALUE_FIELDS`]) or BOUNDS the figure one of
+        // them writes ([`object_figures`]) — each judged by the one checker that rule is
+        // read off anywhere in a definition, so a figure the language bounds is held to
+        // that bound wherever the schema declares it.
         diagnose_named_values(members, fields, &at_object, into);
+        diagnose_figures(members, object_figures(member), fields, &at_object, into);
     }
 }
 
@@ -3200,10 +3360,13 @@ fn missing_parameter_message(field: &str) -> String {
 }
 
 /// The ALTERNATIVE-field rule of one state: of a group of fields the language declares
-/// as alternatives ([`EXCLUSIVE_FIELD_GROUPS`]), a state carries at most one.
+/// as alternatives ([`EXCLUSIVE_FIELD_GROUPS`]), a state carries exactly one where the
+/// language requires the group, and at most one everywhere else.
 ///
-/// The diagnostic is located at the STATE rather than at either field: the state is
-/// what carries one field too many, and neither of the two is the one to remove.
+/// The diagnostic is located at the STATE rather than at any one field: the state is
+/// what carries one field too many or none at all, and no single field of the group is
+/// the one to remove or the one to add — which is why both sentences name the whole
+/// group ([`one_of_fields_message`], [`one_of_group_message`]).
 ///
 /// A field is counted as DECLARED where the state writes the member at all, whatever
 /// it wrote in it: the language gives each of these fields one admitted form — `"End"`
@@ -3219,20 +3382,20 @@ fn diagnose_exclusive_fields(
     for group in EXCLUSIVE_FIELD_GROUPS {
         // A group whose fields the type does not declare says nothing about a state of
         // that type: such a field earns the unsupported-field diagnostic instead.
-        if !group.iter().all(|field| declared.contains(field)) {
+        if !group.fields.iter().all(|field| declared.contains(field)) {
             continue;
         }
         let carried = group
+            .fields
             .iter()
             .filter(|field| state.contains_key(**field))
             .count();
-        if carried > 1 {
-            into.push(error(
-                SCHEMA_VALIDATION_FAILED,
-                at(here, ""),
-                one_of_fields_message(group),
-            ));
-        }
+        let broken = match carried {
+            0 if group.required => one_of_group_message(group.fields),
+            carried if carried > 1 => one_of_fields_message(group.fields),
+            _ => continue,
+        };
+        into.push(error(SCHEMA_VALIDATION_FAILED, at(here, ""), broken));
     }
 }
 
@@ -3327,11 +3490,7 @@ fn diagnose_error_handlers(
                     break 'error_equals;
                 };
                 if names.is_empty() {
-                    into.push(error(
-                        SCHEMA_VALIDATION_FAILED,
-                        at(&array, ""),
-                        EMPTY_VALUE_MESSAGE,
-                    ));
+                    diagnose_empty_value(true, &array, into);
                 }
                 for (position, name) in names.iter().enumerate() {
                     if !name.is_string() {
@@ -3380,1360 +3539,6 @@ fn diagnose_error_handlers(
             // retrier declares none of these fields.
             diagnose_reference_paths(entry, fields, &at_entry, into);
         }
-    }
-}
-
-/// The most distinct variables one state machine's scope analysis follows through its
-/// state graph ([`Scopes`]).
-///
-/// Following one variable costs one walk of the graph and a definition is
-/// caller-sized, so the number followed is bounded like every other dimension of this
-/// walk, and the bound is the one the reported list already carries
-/// ([`DEFAULT_MAX_DIAGNOSTICS`]). A variable NO state assigns needs no walk at all and
-/// is not counted against it: it is out of scope wherever it is read. A variable past
-/// the bound is taken to be in scope, so the bound can only leave a warning unsaid,
-/// never invent one.
-///
-/// It is also what fits one state's scope in a single [`ScopeMask`], which is what
-/// keeps the analysis from holding the PRODUCT of the state count and the variable
-/// count.
-const MAX_SCOPED_VARIABLES: usize = DEFAULT_MAX_DIAGNOSTICS;
-
-/// The most states the variable-scope analysis visits across ONE diagnosis.
-///
-/// Following one variable costs one walk of its machine's graph, so the analysis's
-/// cost is the PRODUCT of the variables it follows and the states it walks, and a
-/// definition chooses both — as it chooses how many machines it nests. The product is
-/// therefore spent from ONE budget for the whole diagnosis
-/// ([`Diagnosis::spend_scope_visits`]) rather than bounded per machine: the budget is
-/// the diagnostics one call reports ([`DEFAULT_MAX_DIAGNOSTICS`]) times
-/// [`MAX_ANALYSED_STATES`], which is the largest state graph this analysis walks at
-/// all. Past it no further variable is followed, and a variable that was not followed
-/// is taken to be in scope, so a spent budget can only leave a warning unsaid.
-const MAX_SCOPE_VISITS: usize = DEFAULT_MAX_DIAGNOSTICS * MAX_ANALYSED_STATES;
-
-/// The most states of one definition this create-time analysis walks.
-///
-/// Emulator bound on the ANALYSIS, not on a run: a definition is bounded only at the
-/// modelled 1 MiB, which is room for more states than following every variable through
-/// all of them is worth, so the walk stops here and says nothing further.
-const MAX_ANALYSED_STATES: usize = 1_000;
-
-/// Which of the variables one machine's analysis followed a state can count on: one
-/// BIT each, at the index [`Scopes::assigned`] records for the variable.
-///
-/// A set of NAMES per state would cost the product of the state count and the variable
-/// count, and a definition chooses both, so a state's scope is a mask: the analysis
-/// holds one of these per state and nothing that grows with the names.
-type ScopeMask = u128;
-
-/// [`MAX_SCOPED_VARIABLES`] variables must fit the mask that carries them.
-const _: () = assert!(MAX_SCOPED_VARIABLES <= ScopeMask::BITS as usize);
-
-/// The member a state assigns variables in: "Assign".
-pub(super) const ASSIGN_MEMBER: &str = "Assign";
-
-/// The member a JSONata state's own output is built in: "Output".
-pub(super) const OUTPUT_MEMBER: &str = "Output";
-
-/// The member a JSONata `Task`, `Map` or `Parallel` state builds the document it hands
-/// its work in: "Arguments".
-pub(super) const ARGUMENTS_MEMBER: &str = "Arguments";
-
-/// The member a JSONPath state builds the document it hands its work in: "Parameters".
-pub(super) const PARAMETERS_MEMBER: &str = "Parameters";
-
-/// The member a `Map` state projects each of its items through: "ItemSelector".
-pub(super) const ITEM_SELECTOR_MEMBER: &str = "ItemSelector";
-
-/// The member a `Task` state names the role its work is made under in: "Credentials",
-/// and the one field of it that names that role.
-pub(super) const CREDENTIALS_MEMBER: &str = "Credentials";
-/// See [`CREDENTIALS_MEMBER`].
-pub(super) const ROLE_ARN_FIELD: &str = "RoleArn";
-
-/// What was already in scope where a state machine is DECLARED, which its states
-/// inherit.
-///
-/// A QUESTION asked up the chain of enclosing states, never a set copied into each
-/// level: a copy per level would hold the caller's variable names once per nesting
-/// level, and the nesting is the caller's too.
-#[derive(Clone, Copy)]
-pub(super) enum Outer<'a> {
-    /// The definition itself: a run has assigned nothing where it starts.
-    Nothing,
-    /// A machine one state declares: what reaching that state had in scope, which is
-    /// its own machine's answer for it.
-    State {
-        machine: &'a Scopes<'a>,
-        state: &'a str,
-    },
-}
-
-impl Outer<'_> {
-    /// Whether the enclosing scope holds `name`.
-    fn holds(&self, name: &str) -> bool {
-        match self {
-            Outer::Nothing => false,
-            Outer::State { machine, state } => machine.holds(state, name),
-        }
-    }
-
-    /// Whether SOME run reaching the enclosing state had assigned `name`.
-    fn may_hold(&self, name: &str) -> bool {
-        match self {
-            Outer::Nothing => false,
-            Outer::State { machine, state } => machine.may_hold(state, name),
-        }
-    }
-}
-
-/// Which variables each state of ONE state machine can count on having been assigned
-/// by the time it runs: those EVERY path from the machine's entry point to that state
-/// assigns, together with the ones inherited from the state that declares the machine.
-///
-/// A variable is in a state's scope only when no run can reach that state without
-/// having assigned it — which is what makes the ones outside it "possibly" undefined:
-/// the read resolves on some runs and not on others. A state no run reaches has
-/// nothing but the inherited variables in scope.
-///
-/// It answers the WEAKER question too ([`Scopes::may_hold`]): whether SOME run reaching
-/// the state has assigned the variable, which is what tells a read that resolves on some
-/// runs from one that could resolve on none.
-pub(super) struct Scopes<'a> {
-    /// Every variable some state of this machine assigns, and which bit of a state's
-    /// [`ScopeMask`] answers for it. A variable the analysis did NOT follow — the
-    /// enclosing scope already holds it, or the bound or the budget is spent — carries
-    /// no bit and is taken to be in scope.
-    assigned: BTreeMap<String, Option<usize>>,
-    /// Per state, which of the followed variables every run reaching it has assigned.
-    masks: BTreeMap<&'a str, ScopeMask>,
-    /// Per state, which of them SOME run reaching it has assigned: the weaker question,
-    /// and the one that tells a name no run could have assigned from one a run could.
-    possible: BTreeMap<&'a str, ScopeMask>,
-    /// What this machine is declared inside.
-    outer: Outer<'a>,
-}
-
-impl<'a> Scopes<'a> {
-    /// Follow each variable `states` assigns through the transition graph from
-    /// `start_at`, with `outer` already in scope.
-    ///
-    /// Each variable is followed with ONE walk of the graph, from the entry point
-    /// along the transitions that do NOT assign it, and each walk is spent from the
-    /// diagnosis's own [`MAX_SCOPE_VISITS`] budget, so the analysis holds one walk's
-    /// states at a time and costs the same whatever the definition declares.
-    fn of(
-        states: &'a Map<String, Value>,
-        start_at: Option<&str>,
-        outer: Outer<'a>,
-        into: &mut Diagnosis,
-    ) -> Self {
-        // Which assignment block runs on the way along each transition: the state's own
-        // when its work completed, a `Catch` catcher's when it did not, and a `Choice`
-        // rule's for the rule that matched. The blocks are held ONCE and the transitions
-        // name them by index, so a state with many transitions does not hold its block
-        // once per transition.
-        let mut blocks: Vec<BTreeSet<String>> = Vec::new();
-        let mut graph: BTreeMap<&str, Vec<ScopeEdge>> = BTreeMap::new();
-        for (name, state) in states {
-            let mut out = Vec::new();
-            if let Some(state) = state.as_object() {
-                let Assignments {
-                    own,
-                    caught,
-                    chosen,
-                } = assignments(state);
-                let own_block = blocks.len();
-                blocks.push(own);
-                let mut held = |of: Vec<BTreeSet<String>>| -> Vec<usize> {
-                    of.into_iter()
-                        .map(|block| {
-                            blocks.push(block);
-                            blocks.len() - 1
-                        })
-                        .collect()
-                };
-                let caught_blocks = held(caught);
-                let chosen_blocks = held(chosen);
-                for transition in transitions(state) {
-                    if !states.contains_key(transition.target.as_str()) {
-                        continue;
-                    }
-                    let assigns = match transition.assigns {
-                        AssignedOnTheWay::Own => Some(own_block),
-                        AssignedOnTheWay::Catcher(index) => caught_blocks.get(index).copied(),
-                        AssignedOnTheWay::ChoiceRule(index) => chosen_blocks.get(index).copied(),
-                    };
-                    out.push(ScopeEdge {
-                        target: transition.target,
-                        assigns: assigns.unwrap_or(own_block),
-                    });
-                }
-            }
-            graph.insert(name.as_str(), out);
-        }
-        // Each walk below visits each state at most once, so one walk costs at most
-        // this many visits of the budget; following one variable takes TWO of them — one
-        // for the states that reach it unassigned and one for the states some
-        // assignment of it reaches.
-        let per_walk = states.len();
-        let per_variable = per_walk.saturating_mul(2);
-        let mut scopes = Self {
-            assigned: BTreeMap::new(),
-            masks: states.keys().map(|name| (name.as_str(), 0)).collect(),
-            possible: states.keys().map(|name| (name.as_str(), 0)).collect(),
-            outer,
-        };
-        // Every variable this machine assigns somewhere. One set per MACHINE, so what
-        // this holds is the machine's own text rather than that text once per state.
-        let declared: BTreeSet<&String> = blocks.iter().flatten().collect();
-        if !into.spend_scope_visits(per_walk) {
-            // Nothing can be followed, so nothing this machine assigns is judged.
-            scopes.assigned = declared.into_iter().map(|name| (name.clone(), None)).collect();
-            return scopes;
-        }
-        // A machine whose entry point names no declared state has no run to reason
-        // about, so no state of it reaches a read with anything assigned.
-        let entry = start_at.filter(|start_at| states.contains_key(*start_at));
-        let entries: Vec<&str> = entry.into_iter().collect();
-        // Where a run can be at all: the states a read of a variable is judged in.
-        let reachable = reached_from(&entries, &graph, &blocks, None);
-        let mut followed = 0_usize;
-        for name in declared {
-            // A variable the enclosing scope already holds is in scope at every state
-            // of this machine whatever this machine does with it, and one the bound or
-            // the budget cannot reach is taken to be, so neither is followed.
-            if followed >= MAX_SCOPED_VARIABLES
-                || scopes.outer.holds(name)
-                || !into.spend_scope_visits(per_variable)
-            {
-                scopes.assigned.insert(name.clone(), None);
-                continue;
-            }
-            let index = followed;
-            followed += 1;
-            // Where the variable is NOT yet assigned: every state a run can reach
-            // without having taken a transition that assigns it.
-            let unassigned = reached_from(&entries, &graph, &blocks, Some(name));
-            // And where SOME run has assigned it: every state reachable from the far
-            // side of a transition that assigns it, which is the states a run could
-            // arrive at carrying the variable.
-            let assigned_at: Vec<&str> = graph
-                .iter()
-                .filter(|(state, _)| reachable.contains(**state))
-                .flat_map(|(_, edges)| edges.iter())
-                .filter(|edge| {
-                    blocks
-                        .get(edge.assigns)
-                        .is_some_and(|block| block.contains(name))
-                })
-                .map(|edge| edge.target.as_str())
-                .collect();
-            let assigned_before = reached_from(&assigned_at, &graph, &blocks, None);
-            for (state, mask) in &mut scopes.masks {
-                if reachable.contains(state) && !unassigned.contains(state) {
-                    *mask |= 1 << index;
-                }
-            }
-            for (state, mask) in &mut scopes.possible {
-                if reachable.contains(state) && assigned_before.contains(state) {
-                    *mask |= 1 << index;
-                }
-            }
-            scopes.assigned.insert(name.clone(), Some(index));
-        }
-        scopes
-    }
-
-    /// Whether `state` can count on `name` having been assigned by the time it runs.
-    fn holds(&self, state: &str, name: &str) -> bool {
-        match self.assigned.get(name) {
-            // A variable this machine assigns and the analysis followed: in scope
-            // where every run reaching the state has passed an assignment of it.
-            Some(Some(index)) => {
-                self.masks.get(state).copied().unwrap_or(0) & (1 << index) != 0
-            }
-            // One it did not follow, which is taken to be in scope.
-            Some(None) => true,
-            // One no state of this machine assigns: only the enclosing scope can hold
-            // it.
-            None => self.outer.holds(name),
-        }
-    }
-
-    /// Whether SOME run reaching `state` has assigned `name` by the time it runs.
-    ///
-    /// The weaker question [`Scopes::holds`] asks, and the one that tells a read the
-    /// definition leaves with NOTHING to resolve from a read that resolves on some runs
-    /// of it and not on others: a variable this machine assigns somewhere upstream of
-    /// `state` is one a run can arrive carrying, however many other runs arrive without
-    /// it.
-    fn may_hold(&self, state: &str, name: &str) -> bool {
-        match self.assigned.get(name) {
-            Some(Some(index)) => {
-                self.possible.get(state).copied().unwrap_or(0) & (1 << index) != 0
-            }
-            Some(None) => true,
-            None => self.outer.may_hold(name),
-        }
-    }
-}
-
-/// One transition of a machine's graph as the scope analysis walks it: where it goes,
-/// and which of the machine's assignment blocks runs on the way there.
-struct ScopeEdge {
-    target: String,
-    /// Index into the machine's blocks.
-    assigns: usize,
-}
-
-/// The states one run can reach from any of `entries`, following `graph` — past a
-/// transition whose own block assigns `without`, that run has assigned it, so such a
-/// transition is not followed.
-///
-/// `without` `None` makes this the states reachable at all. The walk visits each state
-/// once, so it costs one pass over the graph whatever it was entered from.
-fn reached_from<'a>(
-    entries: &[&str],
-    graph: &BTreeMap<&'a str, Vec<ScopeEdge>>,
-    blocks: &[BTreeSet<String>],
-    without: Option<&str>,
-) -> BTreeSet<&'a str> {
-    let mut reached = BTreeSet::new();
-    let mut pending: Vec<&str> = entries.to_vec();
-    while let Some(state) = pending.pop() {
-        let Some((state, edges)) = graph.get_key_value(state) else {
-            continue;
-        };
-        if !reached.insert(*state) {
-            continue;
-        }
-        for edge in edges {
-            let assigned = without.is_some_and(|name| {
-                blocks
-                    .get(edge.assigns)
-                    .is_some_and(|block| block.contains(name))
-            });
-            if !assigned {
-                pending.push(edge.target.as_str());
-            }
-        }
-    }
-    reached
-}
-
-/// What one state ASSIGNS, by the path the assignment runs on.
-///
-/// A key written as a JSONPath reference field (`"<name>.$"`) assigns the variable
-/// `<name>`, the suffix being how that language spells a value read from a path. A
-/// state machine NESTED in this state assigns in a scope of its own, so its states'
-/// blocks are not read here.
-struct Assignments {
-    /// The keys of the state's own `Assign` block, which the language evaluates when
-    /// the state's work completed.
-    own: BTreeSet<String>,
-    /// The keys of each `Catch` catcher's own `Assign`, in the catchers' own order,
-    /// which are evaluated INSTEAD when the work failed and that catcher took over.
-    caught: Vec<BTreeSet<String>>,
-    /// The keys of each `Choice` rule's own `Assign`, in the rules' own order, which are
-    /// evaluated for the ONE rule that matched — "you can use Assign in a Choice rule" —
-    /// so they are the assignments made on the way along that rule's transition.
-    chosen: Vec<BTreeSet<String>>,
-}
-
-/// The ASSIGNMENT rules of one state: every block of assignments it declares is a JSON
-/// OBJECT, and every name it assigns is a name the language admits for a variable.
-///
-/// "Assign […] store values in variables" is a block of name-to-value members, so a
-/// value of any other shape declares no assignment at all, and a KEY the language
-/// cannot read as a variable name declares a variable nothing could ever read: both are
-/// defects of the submitted definition, reported at the block that carries them. A
-/// JSONPath block spells a member read from a path as `"<name>.$"`, so the suffix is
-/// dropped before the name is judged, exactly as the scope analysis reads it
-/// ([`assignments`]).
-///
-/// The blocks are the state's OWN, each `Catch` catcher's and each rule of a `Choice`
-/// state's own `Choices`, which are the three positions the language declares
-/// assignments at — the same three the scope analysis reads them from
-/// ([`assignments`]); the member is judged only for a state whose TYPE declares it,
-/// since a block written where the type carries no `Assign` is reported as the
-/// unsupported field it is.
-fn diagnose_assignments(
-    state: &Map<String, Value>,
-    state_type: &str,
-    here: &str,
-    into: &mut Diagnosis,
-) {
-    if !state_fields(state_type).contains(&ASSIGN_MEMBER) {
-        return;
-    }
-    let mut blocks: Vec<(String, &Value)> = Vec::new();
-    if let Some(block) = state.get(ASSIGN_MEMBER) {
-        blocks.push((nested_at(here, format_args!("/{ASSIGN_MEMBER}")), block));
-    }
-    blocks.extend(nested_assignment_blocks(state, here));
-    for (at_block, block) in blocks {
-        let Some(assigned) = block.as_object() else {
-            into.push(error(
-                SCHEMA_VALIDATION_FAILED,
-                at(&at_block, ""),
-                format!("'{ASSIGN_MEMBER}' must be a JSON object of variables"),
-            ));
-            continue;
-        };
-        for name in into.order().names(&at_block, assigned) {
-            let declared = name.strip_suffix(".$").unwrap_or(name);
-            if !super::is_variable_name(declared) {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(&at_block, ""),
-                    invalid_variable_name_message(declared),
-                ));
-            }
-        }
-    }
-}
-
-/// The blocks of assignments one state declares BESIDE its own `Assign`: each `Catch`
-/// catcher's and each rule of a `Choice` state's own `Choices`, paired with where that
-/// block is.
-///
-/// The language declares assignments at three positions — the state's own, a catcher's
-/// ("you can use Assign in a Catch block") and a `Choice` rule's ("you can use Assign in
-/// a Choice rule") — and the scope analysis reads all three ([`assignments`]), so every
-/// rule about a block of assignments is applied to all three: the names it declares
-/// ([`diagnose_assignments`]) and, for a JSONPath state, the reference fields it reads
-/// them from ([`diagnose_reference_fields`]). The state's OWN block is left to each
-/// caller, which reports it among the state's other members and so in the order the
-/// definition writes them.
-fn nested_assignment_blocks<'a>(
-    state: &'a Map<String, Value>,
-    here: &str,
-) -> Vec<(String, &'a Value)> {
-    let mut blocks: Vec<(String, &Value)> = Vec::new();
-    for member in [CATCH_MEMBER, CHOICES_MEMBER] {
-        let entries = state
-            .get(member)
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        for (index, entry) in entries.iter().enumerate() {
-            if let Some(block) = entry.get(ASSIGN_MEMBER) {
-                blocks.push((
-                    nested_at(
-                        &element_at(here, member, index),
-                        format_args!("/{ASSIGN_MEMBER}"),
-                    ),
-                    block,
-                ));
-            }
-        }
-    }
-    blocks
-}
-
-/// [`Assignments`] of one state.
-fn assignments(state: &Map<String, Value>) -> Assignments {
-    let names = |block: Option<&Value>| -> BTreeSet<String> {
-        block
-            .and_then(Value::as_object)
-            .map(|block| {
-                block
-                    .keys()
-                    .map(|key| key.strip_suffix(".$").unwrap_or(key).to_string())
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let blocks_of = |member: &str| -> Vec<BTreeSet<String>> {
-        state
-            .get(member)
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-            .iter()
-            .map(|entry| names(entry.get(ASSIGN_MEMBER)))
-            .collect()
-    };
-    Assignments {
-        own: names(state.get(ASSIGN_MEMBER)),
-        caught: blocks_of(CATCH_MEMBER),
-        chosen: blocks_of(CHOICES_MEMBER),
-    }
-}
-
-/// Every variable one state can assign, on whichever path it runs: what its OWN
-/// fields may read, since the language evaluates a state's assignments — its own, or
-/// its catcher's where that catcher took over — before the output they feed.
-///
-/// Which of them a state the transition LEADS TO can count on is a different question,
-/// and the one [`Scopes`] answers per transition.
-fn assigned_variables(state: &Map<String, Value>) -> BTreeSet<String> {
-    let Assignments {
-        mut own,
-        caught,
-        chosen: _,
-    } = assignments(state);
-    for block in caught {
-        own.extend(block);
-    }
-    own
-}
-
-/// Every variable one state's own fields READ: the path from the state to the field
-/// that reads it, and the variable's name, each pair once and in the order the state
-/// — at `state_at`, in the order `order` says the definition writes it — writes those
-/// fields.
-///
-/// A read is what [`super::variable_references`] reports a state referencing a
-/// variable through, so the lint below and `DescribeStateMachine`'s
-/// `variableReferences` cannot disagree about what a read is: a `$name` term of a
-/// JSONata expression (which the language delimits with `{%` and `%}`) or of a
-/// JSONPath reference field (a member whose name ends in `.$`). A state machine NESTED
-/// in this state is walked as the states it declares, so its reads are reported under
-/// their own names.
-///
-/// The walk is the one [`walk_fields`] does for every field this module reads, so the
-/// path a field is reported at is the same one every other diagnostic about it
-/// carries.
-///
-/// A `Choice` state's own rules are entered member by member rather than as one value
-/// ([`choice_rule_roots`]), because WHICH of a rule's members resolves a path is the
-/// rule's own fact: a generic descent reads only the reference-field suffix, which a
-/// rule's `Variable` and its `*Path` operands do not carry.
-fn variable_reads(
-    state: &Map<String, Value>,
-    state_at: &str,
-    order: &MemberOrder,
-) -> Vec<(String, (String, bool))> {
-    let mut found: BTreeSet<(String, String, bool)> = BTreeSet::new();
-    let mut roots: Vec<(String, &Value, bool)> = Vec::new();
-    for (member, value) in state
-        .iter()
-        .filter(|(member, _)| !NESTED_MACHINE_MEMBERS.contains(&member.as_str()))
-    {
-        let at_member = nested_at("", format_args!("/{}", echoed(member)));
-        match (member.as_str(), value.as_array()) {
-            (CHOICES_MEMBER, Some(rules)) => {
-                for (index, rule) in rules.iter().enumerate() {
-                    choice_rule_roots(
-                        rule,
-                        &indexed_at(&at_member, index),
-                        MAX_EXPRESSION_DEPTH,
-                        &mut roots,
-                    );
-                }
-            }
-            _ => roots.push((at_member, value, reads_a_path(member))),
-        }
-    }
-    walk_fields(roots, |path, text, reference_field| {
-        let mut names = BTreeSet::new();
-        for expression in jsonata_expressions(text) {
-            scan_expression(expression, &mut names);
-        }
-        if reference_field {
-            scan_expression(text, &mut names);
-        }
-        for name in names {
-            found.insert((path.to_string(), name, reference_field));
-        }
-    });
-    let mut reads: Vec<(String, (String, bool))> = found
-        .into_iter()
-        .map(|(path, name, reference_field)| (path, (name, reference_field)))
-        .collect();
-    order.paths(state_at, &mut reads);
-    reads
-}
-
-/// The roots one `Choice` rule contributes to [`variable_reads`]: each member of the
-/// rule, at its own position, paired with whether the language RESOLVES a path at that
-/// member ([`reads_a_path`]) — and the same for every rule nested in its `And`, `Or`
-/// and `Not`.
-///
-/// A rule names the value its comparator tests through `Variable` and reads a second
-/// operand through a `*Path` comparator, neither of which carries the reference-field
-/// suffix a generic descent reads: entering the rule member by member is what makes a
-/// variable named THERE a path the language resolves rather than a literal, exactly as
-/// it is at a state's own `*Path` member.
-///
-/// `depth` bounds the nesting this follows, as every other walk of a caller-shaped rule
-/// tree here is bounded.
-fn choice_rule_roots<'a>(
-    rule: &'a Value,
-    at_rule: &str,
-    depth: usize,
-    into: &mut Vec<(String, &'a Value, bool)>,
-) {
-    let Some(depth) = depth.checked_sub(1) else {
-        return;
-    };
-    let Some(members) = rule.as_object() else {
-        return;
-    };
-    for (member, value) in members {
-        let at_member = nested_at(at_rule, format_args!("/{}", echoed(member)));
-        match (member.as_str(), value.as_array()) {
-            (NESTED_RULE_MEMBER_AND | NESTED_RULE_MEMBER_OR, Some(nested)) => {
-                for (index, rule) in nested.iter().enumerate() {
-                    choice_rule_roots(rule, &indexed_at(&at_member, index), depth, into);
-                }
-            }
-            (NESTED_RULE_MEMBER_NOT, _) => choice_rule_roots(value, &at_member, depth, into),
-            _ => into.push((at_member, value, reads_a_path(member))),
-        }
-    }
-}
-
-/// The member a `Choice` state holds its rules in.
-const CHOICES_MEMBER: &str = "Choices";
-
-/// The three members of a `Choice` rule that carry rules of their own
-/// ([`NESTED_RULE_MEMBERS`] is the same three as the set a rule is judged against).
-const NESTED_RULE_MEMBER_AND: &str = "And";
-/// See [`NESTED_RULE_MEMBER_AND`].
-const NESTED_RULE_MEMBER_OR: &str = "Or";
-/// See [`NESTED_RULE_MEMBER_AND`].
-const NESTED_RULE_MEMBER_NOT: &str = "Not";
-
-/// Whether the value of the state member `member` is a PATH the language resolves,
-/// rather than a literal or an expression it evaluates.
-///
-/// The two ways the JSONPath half of the Amazon States Language writes a path at a
-/// member of a state: the `*Path` family, whose value IS the path the member reads its
-/// figure or its document from, and the reference field (`"<name>.$"`), which is how a
-/// payload template says that a member it renders is read from one. A `Choice` rule's
-/// `Variable` names the value its comparator tests the same way.
-///
-/// What this decides is whether a `$name` term written there is a variable the language
-/// RESOLVES — so a variable nothing in scope assigns is an error rather than an
-/// expression that evaluates to nothing ([`diagnose_state`]).
-fn reads_a_path(member: &str) -> bool {
-    member.ends_with(".$") || member.ends_with("Path") || member == CHOICE_VARIABLE_MEMBER
-}
-
-/// The member a JSONPath `Choice` rule names the value it tests with.
-const CHOICE_VARIABLE_MEMBER: &str = "Variable";
-
-/// The query language `declared` names, `None` when the member is absent, or why it
-/// is not a query language the Amazon States Language defines.
-pub(super) fn declared_language(declared: Option<&Value>) -> Result<Option<&'static str>, String> {
-    let Some(declared) = declared else {
-        return Ok(None);
-    };
-    let Some(named) = declared.as_str() else {
-        return Err("'QueryLanguage' must be a string".to_string());
-    };
-    QUERY_LANGUAGES
-        .iter()
-        .find(|language| **language == named)
-        .copied()
-        .map(Some)
-        .ok_or_else(|| {
-            format!(
-                "'QueryLanguage' must be one of {}, and this definition names '{}'",
-                QUERY_LANGUAGES.join(", "),
-                echoed(named)
-            )
-        })
-}
-
-/// The members a state reads its data through in JSONPath, which a state written in
-/// JSONata must not carry: that language reads its data through members of its own
-/// (`Arguments`, `Output`, `Items`, a `Choice` rule's `Condition`), so each of these
-/// is a field of the OTHER query language.
-///
-/// These are the JSONPath data-flow members the Amazon States Language declares, as
-/// [`super::executable_members`] lists them per state type: the `*Path` family, the
-/// payload templates and `Pass`'s static `Result`.
-pub(super) const JSONPATH_ONLY_MEMBERS: &[&str] = &[
-    "CausePath",
-    "ErrorPath",
-    "HeartbeatSecondsPath",
-    "InputPath",
-    "ItemsPath",
-    "MaxConcurrencyPath",
-    "OutputPath",
-    "Parameters",
-    "Result",
-    "ResultPath",
-    "ResultSelector",
-    "SecondsPath",
-    "TimeoutSecondsPath",
-    "TimestampPath",
-    "ToleratedFailureCountPath",
-    "ToleratedFailurePercentagePath",
-];
-
-/// The members that declare a state machine of their own, walked as one rather than
-/// scanned as this state's data.
-///
-/// `pub(in crate::state)`, not private to this module: every reader that has to descend
-/// a definition's nested state lists — the diagnostics here, the one that echoes a
-/// document the definition wrote, the one that finds the state an event belongs to —
-/// descends the SAME members, so there is one statement of which they are. A member
-/// naming ONE machine carries it as an object and `Branches` carries a list of them, so
-/// a reader takes both shapes.
-pub(in crate::state) const NESTED_MACHINE_MEMBERS: &[&str] =
-    &["Branches", "ItemProcessor", "Iterator"];
-
-/// The member a state hands a failure to, whose own `Assign` and `Output` are the
-/// only ones the error output is in scope in.
-pub(super) const CATCH_MEMBER: &str = "Catch";
-
-/// The member a state declares the retries of its own work in.
-pub(super) const RETRY_MEMBER: &str = "Retry";
-
-/// The member a retrier and a catcher name the errors they take over in.
-pub(super) const ERROR_EQUALS_MEMBER: &str = "ErrorEquals";
-
-/// The reserved term a JSONata expression reads the error of a caught failure
-/// through, which the language scopes to a `Catch`: `$states.errorOutput` holds "the
-/// error output" of the state that failed, and only that `Catch`'s own `Assign` and
-/// `Output` are evaluated with it in scope.
-const ERROR_OUTPUT: &str = "$states.errorOutput";
-
-/// The reserved term a JSONata expression reads the state's own outcome through,
-/// which the language binds only where there IS one: `$states.result` holds what the
-/// state's work produced, so it is in scope in a state whose work produces a result
-/// ([`RESULT_STATE_TYPES`]) and on that state's success path — never in a `Catch`,
-/// which runs because the work produced no result at all.
-const RESULT: &str = "$states.result";
-
-/// The state types whose work produces a result, which is what binds [`RESULT`]: a
-/// `Task`'s own work, and the per-item and per-branch results a `Map` and a
-/// `Parallel` gather. Every other type carries its input through, so there is no
-/// result for an expression of it to read.
-const RESULT_STATE_TYPES: &[&str] = &["Map", "Parallel", "Task"];
-
-/// How the service states a field an expression reads that the expression's scope does
-/// not bind: the field is not there to read, so it is reported as the field it named.
-///
-/// `field` is the whole field expression as the definition wrote it — the reserved term
-/// together with the member accessors written after it ([`super::field_read`]) —
-/// because that, and not the term it starts with, is what the caller has to change.
-pub(super) fn field_does_not_exist(field: &str) -> String {
-    format!("Field '{field}' does not exist.")
-}
-
-/// The reserved terms of the state's own outcome that a `member` of a state of this
-/// type must NOT read.
-///
-/// One rule, read off the member and the state's type: a term is reported wherever
-/// the language does not bind it, so an expression that could never resolve is
-/// refused at validation time rather than at run time.
-pub(super) fn out_of_scope_terms(state_type: &str, member: &str) -> Vec<&'static str> {
-    let caught = member == CATCH_MEMBER;
-    let mut terms = Vec::new();
-    if !caught {
-        terms.push(ERROR_OUTPUT);
-    }
-    if caught || !RESULT_STATE_TYPES.contains(&state_type) {
-        terms.push(RESULT);
-    }
-    terms
-}
-
-/// The rules a state written in JSONata must satisfy: it carries none of the other
-/// language's data-flow members, and each reserved term of its own outcome is read
-/// only where the language binds it ([`out_of_scope_terms`]).
-fn diagnose_jsonata_state(
-    name: &str,
-    state: &Map<String, Value>,
-    state_type: &str,
-    here: &str,
-    into: &mut Diagnosis,
-) {
-    for member in into.order().names(here, state) {
-        // A `"<name>.$"` member is a JSONPath reference field, which is how that
-        // language — and only that one — spells a member read from the state's data.
-        if JSONPATH_ONLY_MEMBERS.contains(&member.as_str()) || member.ends_with(".$") {
-            let member = echoed(member);
-            into.push(error(
-                SCHEMA_VALIDATION_FAILED,
-                at(here, &format!("/{member}")),
-                format!(
-                    "state '{name}' is written in '{JSONATA}', so it must not carry the \
-                     '{JSONPATH}' member '{member}'"
-                ),
-            ));
-        }
-    }
-    if state_type == "Choice" {
-        if let Some(rules) = state.get("Choices").and_then(Value::as_array) {
-            for (index, rule) in rules.iter().enumerate() {
-                diagnose_jsonata_rule(
-                    name,
-                    rule,
-                    &element_at(here, "Choices", index),
-                    MAX_EXPRESSION_DEPTH,
-                    into,
-                );
-            }
-        }
-    }
-    for (member, value) in into.order().members(here, state) {
-        if NESTED_MACHINE_MEMBERS.contains(&member.as_str()) {
-            continue;
-        }
-        let shown = echoed(member);
-        // A member the language declares ONE SHAPE for carries a value of that shape,
-        // or one JSONata expression that evaluates to one: "Arguments […] used to pass
-        // information to the API actions of connected resources" is a document, `Items`
-        // the array a `Map` iterates, and a value of any other shape declares work the
-        // language cannot do with it. A STRING counts as the declared shape only where
-        // it IS an expression: a string that opens no expression is the literal it is
-        // written as, which is a document and an array in neither case.
-        if let Some(declared) = declared_member_shape(member) {
-            if let Some(why) = declared.unsatisfied(member, value) {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(here, &format!("/{shown}")),
-                    why,
-                ));
-            }
-        }
-        // Every field of this member whose text OPENS a JSONata expression without
-        // being one: the language embeds an expression as the WHOLE value of a field,
-        // between `{%` and `%}`, so a value that carries those marks anywhere else is
-        // neither the expression it reads as nor the literal it would otherwise be.
-        // Reported before the parse below, which is about the expression INSIDE those
-        // marks. A member whose value NAMES something — a state, a type, a language, a
-        // comment — holds no expression at all, so its text is left as written.
-        if !NAMING_MEMBERS.contains(&member.as_str()) {
-            for (field, text) in malformed_expressions(
-                value,
-                &nested_at(here, format_args!("/{shown}")),
-                into.order(),
-            ) {
-                into.push(error(
-                    SCHEMA_VALIDATION_FAILED,
-                    at(here, &format!("/{shown}{field}")),
-                    malformed_expression_message(&text),
-                ));
-            }
-        }
-        // The expressions of this member are PARSED first: a field whose text the
-        // language cannot parse at all could never be evaluated, whatever data a run
-        // reaches it with, so it is a defect of the submitted definition rather than an
-        // outcome of running it. One diagnostic per FIELD, which is the granularity
-        // `location` documents, located at that field.
-        let unparsed = unparsed_fields(value, &nested_at(here, format_args!("/{shown}")), into);
-        for (field, why) in unparsed {
-            into.push(error(
-                INVALID_JSONATA_EXPRESSION,
-                at(here, &format!("/{shown}{field}")),
-                why,
-            ));
-        }
-        for term in out_of_scope_terms(state_type, member) {
-            // One diagnostic per FIELD that reads the term, which is the granularity
-            // `location` documents (`/States/<StateName>/<FieldName>`): a member
-            // carrying several such fields is several problems to fix, each at its own
-            // place in the caller's document, reported in the order the member writes
-            // those fields.
-            let reading = fields_reading(value, term, &nested_at(here, format_args!("/{shown}")), into.order());
-            for (field, read) in reading {
-                into.push(error(
-                    UNSUPPORTED_JSONATA_EXPRESSION,
-                    at(here, &format!("/{shown}{field}")),
-                    field_does_not_exist(&read),
-                ));
-            }
-        }
-    }
-}
-
-/// One `Choice` rule of a JSONata state, and every rule nested in its `And`, `Or`
-/// and `Not`: each one tests a `Condition`, never a JSONPath `Variable`.
-///
-/// `depth` bounds the nesting this follows, as every other expression tree here is
-/// bounded: the rule tree is caller-shaped.
-fn diagnose_jsonata_rule(
-    name: &str,
-    rule: &Value,
-    here: &str,
-    depth: usize,
-    into: &mut Diagnosis,
-) {
-    let Some(depth) = depth.checked_sub(1) else {
-        return;
-    };
-    let Some(rule) = rule.as_object() else {
-        return;
-    };
-    for (member, value) in into.order().members(here, rule) {
-        if member == "Variable" || member.ends_with(".$") {
-            let shown = echoed(member);
-            into.push(error(
-                SCHEMA_VALIDATION_FAILED,
-                at(here, &format!("/{shown}")),
-                format!(
-                    "a 'Choice' rule of state '{name}' is written in '{JSONATA}', so it must not \
-                     carry the '{JSONPATH}' member '{shown}'"
-                ),
-            ));
-        }
-        match member.as_str() {
-            CONDITION_MEMBER => {
-                // "Condition — A JSONata expression that evaluates to true or false":
-                // the member states the TEST the rule holds by, so it carries a boolean
-                // or the expression that evaluates to one, judged by the same rule every
-                // other member of a declared shape is ([`DeclaredShape`]).
-                if let Some(why) = DeclaredShape::Boolean.unsatisfied(member, value) {
-                    into.push(error(
-                        SCHEMA_VALIDATION_FAILED,
-                        at(here, &format!("/{}", echoed(member))),
-                        why,
-                    ));
-                }
-            }
-            "And" | "Or" => {
-                if let Some(nested) = value.as_array() {
-                    for (index, rule) in nested.iter().enumerate() {
-                        diagnose_jsonata_rule(
-                            name,
-                            rule,
-                            &element_at(here, echoed(member), index),
-                            depth,
-                            into,
-                        );
-                    }
-                }
-            }
-            "Not" => diagnose_jsonata_rule(name, value, &nested_at(here, "/Not"), depth, into),
-            _ => {}
-        }
-    }
-}
-
-/// Every FIELD inside `value` whose text the language cannot PARSE as the expression it
-/// is written as: the path from the member that carries `value` down to that field — the
-/// empty path for a member that is itself such a field — paired with the parser's own
-/// diagnostic for it ([`super::super::jsonata::parse_diagnostic`]).
-///
-/// A field is one the language PARSES when its whole value is one expression; a value
-/// carrying anything else is the literal it is written as, so there is nothing to parse
-/// in it. The list is in the order the definition writes those fields, read off
-/// `into`'s order for the member at `member_at`, exactly as [`fields_reading`]'s is.
-///
-/// Each parse is spent from this walk's own budget ([`Diagnosis::spend_parse`]), so the
-/// parsing one request asks for is bounded however many such fields the definition
-/// declares.
-fn unparsed_fields(value: &Value, member_at: &str, into: &mut Diagnosis) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let mut parses_left = true;
-    walk_fields(vec![(String::new(), value, false)], |path, text, _| {
-        if !parses_left {
-            return;
-        }
-        if !super::super::jsonata::is_expression(text) {
-            return;
-        }
-        if !into.spend_parse() {
-            parses_left = false;
-            return;
-        }
-        if let Some(why) = super::super::jsonata::parse_diagnostic(text) {
-            found.push((path.to_string(), why));
-        }
-    });
-    found.sort();
-    into.order().paths(member_at, &mut found);
-    found
-}
-
-/// Every FIELD inside `value` whose JSONata expression reads `term`: the path from the
-/// member that carries `value` down to that field — the empty path for a member that is
-/// itself such an expression — paired with the field expression that read the term
-/// there ([`field_read`]).
-///
-/// The list is in the order the definition writes those fields, read off `order` for
-/// the member at `member_at`: a field the order does not carry falls after the ones it
-/// does, in the lexicographic order that makes the per-field list of one member
-/// deterministic whatever shape the document has.
-fn fields_reading(
-    value: &Value,
-    term: &str,
-    member_at: &str,
-    order: &MemberOrder,
-) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    walk_fields(vec![(String::new(), value, false)], |path, text, _| {
-        // One field is one problem to fix, so it is reported once: the field
-        // expression reported for it is the FIRST its expressions read the term
-        // through.
-        if let Some(read) = jsonata_expressions(text)
-            .iter()
-            .find_map(|expression| field_read(expression, term))
-        {
-            found.push((path.to_string(), read));
-        }
-    });
-    found.sort();
-    order.paths(member_at, &mut found);
-    found
-}
-
-/// The SHAPE the Amazon States Language declares for the value of one member of a
-/// JSONata state, of which it carries a value — or one JSONata expression, which
-/// evaluates to one.
-///
-/// A member whose value may be any JSON value at all (a state's own `Output`) declares
-/// no shape and carries none of these.
-#[derive(Clone, Copy)]
-enum DeclaredShape {
-    /// A JSON OBJECT: the document the member builds.
-    Document,
-    /// A JSON ARRAY: the items the member holds.
-    Array,
-    /// A BOOLEAN: the test the member states.
-    Boolean,
-}
-
-impl DeclaredShape {
-    /// Why `value` does not satisfy this shape at the member `member`, or `None` when it
-    /// does — and `None` too for the one defect reported on its own: a string that
-    /// CARRIES the marks an expression is embedded between without being one is the
-    /// malformed expression it is written as ([`malformed_expressions`]), reported there
-    /// and not twice.
-    ///
-    /// The sentence a defect is stated by is the one its own value calls for. A STRING at
-    /// such a member is only ever the expression it is written as — a string carrying no
-    /// expression is a literal, which is of none of these shapes — so it is stated by the
-    /// sentence this service states every value that is no expression by
-    /// ([`malformed_expression_message`]); a value of any OTHER JSON type is judged by the
-    /// SHAPE the language declares ([`Self::message`]).
-    fn unsatisfied(self, member: &str, value: &Value) -> Option<String> {
-        if let Some(text) = value.as_str() {
-            if crate::state::jsonata::is_expression(text) || is_malformed_expression(text) {
-                return None;
-            }
-            return Some(malformed_expression_message(&echoed(text)));
-        }
-        (!self.admits(value)).then(|| self.message(member))
-    }
-
-    /// Whether `value` is of this shape, or is the one form the language evaluates TO a
-    /// value — a whole JSONata expression, whose own value no walk of the definition
-    /// can know.
-    ///
-    /// A string is admitted ONLY as such an expression: a string carrying no expression
-    /// is the literal it is written as, which is of none of these shapes. Whether the
-    /// expression itself is well formed and parses is judged on its own
-    /// ([`malformed_expressions`], [`unparsed_fields`]), so a value is not reported
-    /// twice.
-    fn admits(self, value: &Value) -> bool {
-        if let Some(text) = value.as_str() {
-            return crate::state::jsonata::is_expression(text);
-        }
-        match self {
-            Self::Document => value.is_object(),
-            Self::Array => value.is_array(),
-            Self::Boolean => value.is_boolean(),
-        }
-    }
-
-    /// What a schema diagnostic says about a member the definition wrote as something
-    /// else: the member, and the two shapes the language declares for it.
-    fn message(self, member: &str) -> String {
-        let shape = match self {
-            Self::Document => "a JSON object",
-            Self::Array => "a JSON array",
-            Self::Boolean => "a boolean",
-        };
-        format!(
-            "'{}' must be {shape} or a JSONata expression",
-            echoed(member)
-        )
-    }
-}
-
-/// The shape the language declares for the member `member` of a JSONata state, or
-/// `None` for a member whose value it leaves open.
-///
-/// `Arguments` is the member a JSONata `Task`, `Map` or `Parallel` hands its work
-/// ("Arguments […] used to pass information to the API actions of connected
-/// resources") and `ItemSelector` the document a `Map` projects each item through, so
-/// each builds a JSON object; `Items` is "the array that the Map state iterates over".
-/// `Assign` is absent because its own rule ([`diagnose_assignments`]) is the stricter
-/// one, and `Output` because "Output … can be any JSON value".
-fn declared_member_shape(member: &str) -> Option<DeclaredShape> {
-    match member {
-        ARGUMENTS_MEMBER | ITEM_SELECTOR_MEMBER => Some(DeclaredShape::Document),
-        ITEMS_MEMBER => Some(DeclaredShape::Array),
-        _ => None,
-    }
-}
-
-/// The member a JSONata `Map` state holds the array it iterates in: "Items".
-const ITEMS_MEMBER: &str = "Items";
-
-/// The member a JSONata `Choice` rule states its test in: "Condition".
-const CONDITION_MEMBER: &str = "Condition";
-
-/// Every FIELD inside `value` whose text CARRIES the marks a JSONata expression is
-/// embedded between without BEING one such expression: the path from the member that
-/// carries `value` down to that field, paired with the text itself.
-///
-/// The language embeds an expression as the WHOLE value of a field, opened with `{%`
-/// and closed with `%}` — so text that opens one and does not close it, closes one it
-/// never opened, carries anything outside the marks, or carries a second pair inside
-/// them is a defect of the language's SCHEMA for that field and not the literal the
-/// field would otherwise hold. It is told from [`unparsed_fields`], which is about the
-/// expression INSIDE a well-formed pair.
-///
-/// The list is in the order the definition writes those fields, read off `order` for
-/// the member at `member_at`, exactly as [`fields_reading`]'s is.
-fn malformed_expressions(
-    value: &Value,
-    member_at: &str,
-    order: &MemberOrder,
-) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    walk_fields(vec![(String::new(), value, false)], |path, text, _| {
-        if is_malformed_expression(text) {
-            found.push((path.to_string(), echoed(text)));
-        }
-    });
-    found.sort();
-    order.paths(member_at, &mut found);
-    found
-}
-
-/// Whether `text` carries the marks an embedded JSONata expression is delimited by
-/// without being one whole expression between them.
-fn is_malformed_expression(text: &str) -> bool {
-    let text = text.trim();
-    let opens = text.contains(EXPRESSION_OPEN);
-    if !opens && !text.contains(EXPRESSION_CLOSE) {
-        return false;
-    }
-    let Some(inner) = text
-        .strip_prefix(EXPRESSION_OPEN)
-        .and_then(|rest| rest.strip_suffix(EXPRESSION_CLOSE))
-    else {
-        return true;
-    };
-    inner.contains(EXPRESSION_OPEN) || inner.contains(EXPRESSION_CLOSE)
-}
-
-/// The marks the Amazon States Language embeds a JSONata expression between.
-const EXPRESSION_OPEN: &str = "{%";
-const EXPRESSION_CLOSE: &str = "%}";
-
-/// What a diagnostic says about a value that is no embedded JSONata expression: the
-/// text, quoted, and the form an embedded expression takes.
-///
-/// The one sentence every such value is stated by — the text that carries the marks
-/// without being one expression ([`malformed_expressions`]) and the literal string
-/// written at a member whose value the language evaluates
-/// ([`DeclaredShape::unsatisfied`]) — so one rule is not worded two ways.
-fn malformed_expression_message(text: &str) -> String {
-    format!(
-        "'{text}' is not a JSONata expression: an expression is the whole value of the field, \
-         opened with '{EXPRESSION_OPEN}' and closed with '{EXPRESSION_CLOSE}'"
-    )
-}
-
-/// Visit every string `roots` carries, with the path from its root down to it and
-/// whether it is the value of a JSONPath reference field (a member whose name ends in
-/// `.$`), which is what makes a string a reference rather than a literal.
-///
-/// The one walk of a caller-shaped document this module reads a state's fields with,
-/// so the path a field is reported at cannot differ between what reads it. It is
-/// ITERATIVE: the document is a caller's, so it carries its own stack rather than the
-/// thread's, and each path is built through [`nested_at`], so it is bounded as it
-/// grows.
-fn walk_fields(roots: Vec<(String, &Value, bool)>, mut visit: impl FnMut(&str, &str, bool)) {
-    let mut pending = roots;
-    while let Some((path, value, reference_field)) = pending.pop() {
-        match value {
-            Value::String(text) => visit(&path, text, reference_field),
-            Value::Array(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    pending.push((indexed_at(&path, index), item, reference_field));
-                }
-            }
-            Value::Object(members) => {
-                for (member, child) in members {
-                    pending.push((
-                        nested_at(&path, format_args!("/{}", echoed(member))),
-                        child,
-                        member.ends_with(".$"),
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The FIELD a JSONata `expression` reads `term` through, or `None` when it reads it
-/// nowhere.
-///
-/// A field expression is the term together with the member accessors written after it:
-/// the language reads a member of a value by a `.` followed by that member's name, so
-/// the field runs from the term through every such step that follows it and ends at the
-/// first character that can be part of neither. A term that is itself only the start of
-/// a longer name is read to the end of that name, since what was written there is a
-/// different field and not the term at all.
-///
-/// The result is [`echoed`]: the accessors are the caller's own text.
-fn field_read(expression: &str, term: &str) -> Option<String> {
-    let read = &expression[expression.find(term)?..];
-    let bytes = read.as_bytes();
-    let mut end = term.len();
-    while bytes.get(end).is_some_and(|byte| is_member_byte(*byte)) {
-        end += 1;
-    }
-    while bytes.get(end) == Some(&b'.') {
-        let mut step = end + 1;
-        let name = step;
-        while bytes.get(step).is_some_and(|byte| is_member_byte(*byte)) {
-            step += 1;
-        }
-        if step == name {
-            break;
-        }
-        end = step;
-    }
-    Some(echoed(&read[..end]))
-}
-
-/// Whether `byte` can be part of a name written without quoting: what bounds the field
-/// expression [`field_read`] reads, and the `$name` term
-/// [`super::scan_expression`] reads.
-pub(super) fn is_member_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
-}
-
-/// The payload templates a JSONPath state renders: every member of one is a LITERAL
-/// unless its name ends in `.$`, which is what makes its value a path.
-const PAYLOAD_TEMPLATE_MEMBERS: &[&str] = &["ItemSelector", "Parameters", "ResultSelector"];
-
-/// Members whose string value names something — a state, a type, a language — rather
-/// than holding the state's data, so a `$` in one is part of that name.
-const NAMING_MEMBERS: &[&str] = &[
-    "Comment",
-    "Default",
-    "Next",
-    "QueryLanguage",
-    "StartAt",
-    "Type",
-];
-
-/// The WARNINGS a state written in JSONPath can carry — each one is a value that
-/// READS as a path or an intrinsic invocation where the language takes a literal, so
-/// the definition is created and the value is used verbatim — and the one ERROR about
-/// the other direction: a field whose NAME makes its value a path, holding text that is
-/// neither a path nor an intrinsic invocation ([`diagnose_reference_fields`]).
-fn diagnose_jsonpath_state(
-    name: &str,
-    state: &Map<String, Value>,
-    state_type: &str,
-    here: &str,
-    into: &mut Diagnosis,
-) {
-    // A `"<name>.$"` member is READ from the state's data, so what it holds has to be
-    // something the language can read: the payload templates the state renders and the
-    // variables it assigns are where such a member is written.
-    for member in into.order().names(here, state) {
-        if !PAYLOAD_TEMPLATE_MEMBERS.contains(&member.as_str()) && member != ASSIGN_MEMBER {
-            continue;
-        }
-        if let Some(declared) = state.get(member) {
-            diagnose_reference_fields(
-                declared,
-                &nested_at(here, format_args!("/{}", echoed(member))),
-                into,
-            );
-        }
-    }
-    // The blocks of assignments the state declares beside its own, which are read from
-    // the state's data exactly as that one is ([`nested_assignment_blocks`]).
-    for (at_block, block) in nested_assignment_blocks(state, here) {
-        diagnose_reference_fields(block, &at_block, into);
-    }
-    // PASS_RESULT_IS_STATIC: "Attempt to use a path in the result of a pass state".
-    if state_type == "Pass" {
-        if let Some(result) = state.get("Result").and_then(Value::as_str) {
-            if looks_like_a_path(result) {
-                into.push(warning(
-                    PASS_RESULT_IS_STATIC,
-                    at(here, "/Result"),
-                    format!(
-                        "the 'Result' of state '{name}' holds '{}', which reads as a path, \
-                         but a 'Result' is the state's literal result: 'Parameters' or \
-                         'ResultPath' read a path",
-                        echoed(result)
-                    ),
-                ));
-            }
-        }
-    }
-    // NO_DOLLAR: "No `.$` on a field that appears to be a JSONPath or Intrinsic
-    // Function".
-    // NO_DOLLAR: "No `.$` on a field that appears to be a JSONPath or Intrinsic
-    // Function". The state's own members are read in the order the definition writes
-    // them, as everywhere here, so a state carrying two payload templates reports the
-    // one it writes first first.
-    for (member, declared) in into.order().members(here, state) {
-        if !PAYLOAD_TEMPLATE_MEMBERS.contains(&member.as_str()) {
-            continue;
-        }
-        let Some(template) = declared.as_object() else {
-            continue;
-        };
-        let members = into
-            .order()
-            .members(&nested_at(here, format_args!("/{member}")), template);
-        for (key, value) in members {
-            let Some(text) = value.as_str() else {
-                continue;
-            };
-            if key.ends_with(".$") || !(looks_like_a_path(text) || looks_like_an_intrinsic(text)) {
-                continue;
-            }
-            let key = echoed(key);
-            let text = echoed(text);
-            into.push(warning(
-                NO_DOLLAR,
-                at(here, &format!("/{member}/{key}")),
-                format!(
-                    "'{key}' of the '{member}' of state '{name}' holds '{text}', which reads as a \
-                     path or an intrinsic function, but a member evaluated as one is named \
-                     '{key}.$'"
-                ),
-            ));
-        }
-    }
-    // NO_PATH: "Field value looks like a path, but field name does not end with
-    // 'Path'".
-    for (member, value) in into.order().members(here, state) {
-        let Some(text) = value.as_str() else {
-            continue;
-        };
-        if NAMING_MEMBERS.contains(&member.as_str())
-            || member.ends_with("Path")
-            || member.ends_with(".$")
-            || (state_type == "Pass" && member == "Result")
-            || !looks_like_a_path(text)
-        {
-            continue;
-        }
-        let member = echoed(member);
-        let text = echoed(text);
-        into.push(warning(
-            NO_PATH,
-            at(here, &format!("/{member}")),
-            format!(
-                "the '{member}' of state '{name}' holds '{text}', which reads as a path, but \
-                 '{member}' does not end in 'Path', so it is used as the literal it is"
-            ),
-        ));
     }
 }
 
@@ -4927,5 +3732,3 @@ pub(super) fn transition_targets(state: &Value) -> Vec<String> {
         })
         .unwrap_or_default()
 }
-
-

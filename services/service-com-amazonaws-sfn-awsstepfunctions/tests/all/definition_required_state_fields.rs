@@ -63,6 +63,26 @@ fn required(fields: &str) -> String {
     format!("These fields are required: [{fields}]")
 }
 
+/// The sentence a schema diagnostic states the requirement `field` belongs to with,
+/// read off the one table the service holds a state to its type's fields with
+/// (`state_required_fields`): a requirement the language declares as ONE field is
+/// stated as the field an object owes, and one it declares under SEVERAL names — a
+/// `Map` state's processor, under `ItemProcessor` and the earlier `Iterator` — is
+/// stated as the group of alternatives it is, because any one of them satisfies it.
+fn owed(field: &str) -> String {
+    let group = STATE_TYPES
+        .iter()
+        .flat_map(|state_type| state_required_fields(state_type).iter().copied())
+        .find(|alternatives| alternatives.contains(&field));
+    match group {
+        Some(alternatives) if alternatives.len() > 1 => format!(
+            "This object should have only one of the following fields: [{}]",
+            alternatives.join(", ")
+        ),
+        _ => required(field),
+    }
+}
+
 /// What `CreateStateMachine` answers for `definition`, as `(status, code, message)`.
 async fn created(emulator: &Emulator, name: &str, definition: &str) -> (u16, String, String) {
     let (status, body) = emulator
@@ -272,7 +292,7 @@ async fn a_state_missing_the_field_its_type_requires_is_refused() {
             location,
             complete,
         } = row;
-        let expected = error_at(SCHEMA_VALIDATION_FAILED, &required(field), &location);
+        let expected = error_at(SCHEMA_VALIDATION_FAILED, &owed(field), &location);
         let found = reported(&emulator, case, &definition).await;
         assert!(
             found.contains(&expected),
@@ -293,7 +313,7 @@ async fn a_state_missing_the_field_its_type_requires_is_refused() {
             message,
             refusal(&subject(
                 SCHEMA_VALIDATION_FAILED,
-                &required(field),
+                &owed(field),
                 &location
             )),
             "case {case:?}: expected the refusal to state the missing field, got {message:?}"
@@ -386,7 +406,7 @@ async fn an_update_refused_for_a_missing_field_stores_nothing() {
             Some(
                 refusal(&subject(
                     SCHEMA_VALIDATION_FAILED,
-                    &required(field),
+                    &owed(field),
                     &format!("/States/{state}")
                 ))
                 .as_str()

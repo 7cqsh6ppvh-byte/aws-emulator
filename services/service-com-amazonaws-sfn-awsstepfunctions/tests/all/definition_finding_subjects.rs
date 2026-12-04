@@ -141,8 +141,8 @@ async fn a_definition_refusal_states_every_problem_and_where_it_is() {
                 },
             }),
             vec![
-                "SCHEMA_VALIDATION_FAILED: state 'Start' is a 'Pass' state, so it must carry \
-                 either 'Next' or \"End\": true at /States/Start"
+                "SCHEMA_VALIDATION_FAILED: This object should have only one of the following \
+                 fields: [Next, End] at /States/Start"
                     .to_string(),
                 "MISSING_TRANSITION_TARGET: State \"Orphan\" is not reachable. at /States/Orphan"
                     .to_string(),
