@@ -18,7 +18,7 @@
 //! [`SeriesSource`] its caller passes in, so the one reader of the metric store stays the
 //! handler that holds its lock.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// One time series an expression reads or produces: its label, and its `(time stamp in epoch
 /// seconds, value)` points, oldest first.
@@ -323,6 +323,151 @@ pub fn references(expression: &Expression) -> Vec<String> {
     found
 }
 
+/// One `LAMBDA()` call of an expression: the data-source connector it names, and the arguments
+/// it passes that connector.
+///
+/// A call is read out of the parse rather than out of the text, so the reader that INVOKES the
+/// connector and the evaluator that computes over what it answered agree about which calls an
+/// expression makes and what each passes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DataSourceCall {
+    /// The Lambda function the call names: a connector's name or its ARN, as the expression
+    /// spelled it.
+    pub function: String,
+    /// The arguments the call passes it, in order.
+    pub arguments: Vec<DataSourceArgument>,
+}
+
+/// One argument a data-source call passes its connector: the literal values such a call carries.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DataSourceArgument {
+    /// A string.
+    Text(String),
+    /// A number.
+    Number(f64),
+}
+
+impl DataSourceCall {
+    /// What identifies this call among a request's: the connector it names, the arguments it
+    /// passes and the window and granularity it asks them over.
+    ///
+    /// So two queries making the same call over the same window share the one invocation, and
+    /// two asking over different windows are each answered for their own.
+    pub fn key(&self, window: (f64, f64), period: f64) -> String {
+        use std::fmt::Write as _;
+
+        let mut key = format!(
+            "{}\u{1}{}\u{1}{}\u{1}{period}",
+            self.function, window.0, window.1
+        );
+        for argument in &self.arguments {
+            match argument {
+                DataSourceArgument::Text(text) => {
+                    let _ = write!(key, "\u{1}t{text}");
+                }
+                DataSourceArgument::Number(number) => {
+                    let _ = write!(key, "\u{1}n{number}");
+                }
+            }
+        }
+        key
+    }
+}
+
+/// Every data-source call `expression` makes, at any depth, or why one of them is not a call
+/// this service can make.
+///
+/// What the reader of this question does with the calls is its own: the operation that answers a
+/// request invokes each connector and hands the evaluation what they answered
+/// ([`MathScope::data_sources`]).
+pub fn data_source_calls(expression: &Expression) -> Result<Vec<DataSourceCall>, MathError> {
+    let mut found = Vec::new();
+    collect_data_source_calls(expression, &mut found)?;
+    Ok(found)
+}
+
+/// Append the data-source calls `expression` makes to `found`.
+fn collect_data_source_calls(
+    expression: &Expression,
+    found: &mut Vec<DataSourceCall>,
+) -> Result<(), MathError> {
+    match expression {
+        Expression::Number(_)
+        | Expression::Text(_)
+        | Expression::Reference(_)
+        | Expression::Keyword(_) => {}
+        Expression::Call { name, arguments } => {
+            if name.eq_ignore_ascii_case(DATA_SOURCE_FUNCTION) {
+                found.push(data_source_call(arguments)?);
+                return Ok(());
+            }
+            for argument in arguments {
+                collect_data_source_calls(argument, found)?;
+            }
+        }
+        Expression::Array(items) => {
+            for item in items {
+                collect_data_source_calls(item, found)?;
+            }
+        }
+        Expression::Negate(inner) | Expression::Not(inner) => {
+            collect_data_source_calls(inner, found)?;
+        }
+        Expression::Binary { left, right, .. } => {
+            collect_data_source_calls(left, found)?;
+            collect_data_source_calls(right, found)?;
+        }
+    }
+    Ok(())
+}
+
+/// The call one `LAMBDA()` invocation makes: the connector its first argument names, and the
+/// literal values the rest pass it.
+fn data_source_call(arguments: &[Expression]) -> Result<DataSourceCall, MathError> {
+    let Some((named, passed)) = arguments.split_first() else {
+        return Err(MathError::new(DATA_SOURCE_TAKES_A_FUNCTION));
+    };
+    let function = name_argument(named)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| MathError::new(DATA_SOURCE_TAKES_A_FUNCTION))?;
+    let mut carried = Vec::with_capacity(passed.len());
+    for argument in passed {
+        carried.push(match argument {
+            Expression::Text(text) => DataSourceArgument::Text(text.clone()),
+            Expression::Number(number) => DataSourceArgument::Number(*number),
+            // A bare word in this position spells the value it passes rather than naming a
+            // query, as it does for every other function whose arguments are names.
+            Expression::Reference(word) | Expression::Keyword(word) => {
+                DataSourceArgument::Text(word.clone())
+            }
+            Expression::Negate(inner) => match inner.as_ref() {
+                Expression::Number(number) => DataSourceArgument::Number(-*number),
+                _ => return Err(MathError::new(DATA_SOURCE_PASSES_LITERALS)),
+            },
+            _ => return Err(MathError::new(DATA_SOURCE_PASSES_LITERALS)),
+        });
+    }
+    Ok(DataSourceCall {
+        function,
+        arguments: carried,
+    })
+}
+
+/// The name a data-source call is made under.
+const DATA_SOURCE_FUNCTION: &str = "LAMBDA";
+
+/// The refusal for a data-source call that names no connector.
+const DATA_SOURCE_TAKES_A_FUNCTION: &str =
+    "LAMBDA takes the name of a Lambda function and the arguments to pass it";
+
+/// The refusal for a data-source call passing its connector something that is no literal value.
+const DATA_SOURCE_PASSES_LITERALS: &str =
+    "LAMBDA passes its function numbers and quoted strings";
+
+/// The refusal for a data-source call made where no connector was invoked for it: a reader that
+/// queries no data source cannot compute what one would have answered.
+const DATA_SOURCE_NOT_ANSWERED: &str = "LAMBDA is evaluated only for a GetMetricData request";
+
 /// Every function this module computes, by the name an expression calls it under.
 ///
 /// The one catalog: the evaluator resolves a call against it before evaluating any argument,
@@ -346,6 +491,7 @@ const KNOWN_FUNCTIONS: &[&str] = &[
     "IF",
     "INSIGHT_RULE_METRIC",
     "INTEGRAL",
+    "LAMBDA",
     "LAST",
     "LOG",
     "LOG10",
@@ -374,8 +520,15 @@ const KNOWN_FUNCTIONS: &[&str] = &[
 const TIME_FUNCTIONS: &[&str] = &["MINUTE", "HOUR", "DAY", "DATE", "MONTH", "YEAR", "EPOCH"];
 
 /// The functions whose value is an ARRAY of time series whatever they are given: a search and
-/// `METRICS()` return every series they matched, and an anomaly band returns its two bounds.
-const ARRAY_FUNCTIONS: &[&str] = &["SEARCH", "METRICS", "ANOMALY_DETECTION_BAND", "REMOVE_EMPTY"];
+/// `METRICS()` return every series they matched, a data source returns every result its
+/// connector answered with, and an anomaly band returns its two bounds.
+const ARRAY_FUNCTIONS: &[&str] = &[
+    "SEARCH",
+    "METRICS",
+    "LAMBDA",
+    "ANOMALY_DETECTION_BAND",
+    "REMOVE_EMPTY",
+];
 
 /// The functions whose value is an array exactly when their first argument's is: they order,
 /// cut or transform what they are given without changing how many series it is.
@@ -906,11 +1059,19 @@ impl Parser {
 pub struct MathScope<'a> {
     /// The value of every query id the expression may refer to.
     pub resolved: &'a HashMap<String, MathValue>,
-    /// Every series the request RETRIEVES, in request order, each paired with the metric name
-    /// it was retrieved for — what `METRICS()` returns and what its filter matches against.
+    /// Every series the request RETRIEVES, in request order, each paired with the `Id` of the
+    /// query it was retrieved by — what `METRICS()` returns and what its filter matches against.
     pub retrieved: &'a [(String, MathSeries)],
     /// Where a `SEARCH` call finds its series.
     pub source: &'a dyn SeriesSource,
+    /// What each `LAMBDA()` call of this request ANSWERED, by the key the call is identified by
+    /// ([`DataSourceCall::key`]).
+    ///
+    /// Answered before the evaluation rather than during it: a data source is a function of
+    /// another service, invoked off this store's guard, so the evaluation computes over what it
+    /// returned. A reader that queries no data source passes none, and an expression that calls
+    /// one is then refused rather than answered with series nothing returned.
+    pub data_sources: &'a HashMap<String, Vec<MathSeries>>,
     /// The first instant of the requested range, in epoch seconds.
     pub start: f64,
     /// The first instant after the requested range, in epoch seconds.
@@ -1299,6 +1460,9 @@ impl<'a> Evaluation<'a> {
         match upper.as_str() {
             "METRICS" => return self.metrics(arguments),
             "SEARCH" => return self.search(arguments),
+            // A data source names a FUNCTION and passes it literal arguments, so neither is
+            // evaluated as a value of this language.
+            "LAMBDA" => return self.data_source(arguments),
             "FILL" => return self.fill(arguments),
             // A rule's name and the statistic asked of it are NAMES rather than values, so
             // neither argument is evaluated as one.
@@ -1427,7 +1591,12 @@ impl<'a> Evaluation<'a> {
     }
 
     /// `METRICS()` — every series the request retrieves, optionally filtered by a string the
-    /// metric name must contain.
+    /// query's `Id` must contain.
+    ///
+    /// The filter matches the `Id` of the query each series was retrieved by, not the metric it
+    /// names: "a short name used to tie this object to the results in the response"
+    /// (`MetricDataQuery$Id`) is what a request groups its queries by, so an expression rolls up
+    /// a family of them by naming part of the id they share.
     fn metrics(&mut self, arguments: &[Expression]) -> Result<MathValue, MathError> {
         let filter = match arguments {
             [] => None,
@@ -1442,10 +1611,10 @@ impl<'a> Evaluation<'a> {
             .scope
             .retrieved
             .iter()
-            .filter(|(metric_name, _)| {
-                filter.as_ref().is_none_or(|filter| {
-                    metric_name.to_ascii_lowercase().contains(filter.as_str())
-                })
+            .filter(|(id, _)| {
+                filter
+                    .as_ref()
+                    .is_none_or(|filter| id.to_ascii_lowercase().contains(filter.as_str()))
             })
             .map(|(_, series)| series.clone())
             .collect();
@@ -1454,6 +1623,34 @@ impl<'a> Evaluation<'a> {
             return Err(MathError::new(BUDGET_SPENT));
         }
         Ok(MathValue::Array(series))
+    }
+
+    /// `LAMBDA('<function>', …)` — the series the Lambda data-source connector the call names
+    /// answered for this request's window.
+    ///
+    /// The connector was invoked BEFORE this evaluation ([`MathScope::data_sources`]), because
+    /// it is another service's resource and an evaluation runs under this store's guard, so what
+    /// the call evaluates to is what that invocation answered: the array of its results, and the
+    /// array of none at all for a connector that answered with no data.
+    fn data_source(&mut self, arguments: &[Expression]) -> Result<MathValue, MathError> {
+        let call = data_source_call(arguments)?;
+        let key = call.key((self.scope.start, self.scope.end), self.scope.period);
+        let Some(series) = self.scope.data_sources.get(&key) else {
+            return Err(MathError::new(DATA_SOURCE_NOT_ANSWERED));
+        };
+        // A source answers with as many series as it likes, so its answer is held to the same
+        // count every other many-series value of this language is ([`MAX_ARRAY_SERIES`]), the
+        // way an array literal is checked as it is built.
+        if series.len() > MAX_ARRAY_SERIES {
+            return Err(MathError::new(format!(
+                "an expression holds at most {MAX_ARRAY_SERIES} time series"
+            )));
+        }
+        let points: usize = series.iter().map(|one| one.points.len()).sum();
+        if !self.charge(points) {
+            return Err(MathError::new(BUDGET_SPENT));
+        }
+        Ok(MathValue::Array(series.clone()))
     }
 
     /// `SEARCH(query, stat, period)` — the series the store holds that the query matches.
@@ -1534,6 +1731,9 @@ impl<'a> Evaluation<'a> {
     }
 
     /// `FILL(series, value)` — the same series with the window's empty periods filled.
+    ///
+    /// What fills them is a number, the keyword `REPEAT` or `LINEAR`, or ANOTHER series, in
+    /// which case each empty period takes that series' value at the same time stamp.
     fn fill(&mut self, arguments: &[Expression]) -> Result<MathValue, MathError> {
         let [source, filler] = arguments else {
             return Err(MathError::new("FILL takes a time series and a fill value"));
@@ -1563,7 +1763,7 @@ impl<'a> Evaluation<'a> {
                 if !self.charge(grid.len()) {
                     return Err(MathError::new(BUDGET_SPENT));
                 }
-                Ok(MathValue::Series(fill_series(&series, &grid, mode)))
+                Ok(MathValue::Series(fill_series(&series, &grid, &mode)))
             }
             MathValue::Array(many) => {
                 if !self.charge(grid.len().saturating_mul(many.len())) {
@@ -1571,7 +1771,7 @@ impl<'a> Evaluation<'a> {
                 }
                 Ok(MathValue::Array(
                     many.iter()
-                        .map(|series| fill_series(series, &grid, mode))
+                        .map(|series| fill_series(series, &grid, &mode))
                         .collect(),
                 ))
             }
@@ -1579,18 +1779,27 @@ impl<'a> Evaluation<'a> {
         }
     }
 
-    /// The number a `FILL` call fills with, when it does not name a mode.
+    /// What a `FILL` call fills with, when it does not name a mode: one number, or the value
+    /// ANOTHER series holds at each of the empty periods' own time stamps.
     fn fill_value(&mut self, filler: &Expression) -> Result<FillMode, MathError> {
         match self.value(filler)? {
             MathValue::Scalar(number) => Ok(FillMode::Value(number)),
-            _ => Err(MathError::new(
-                "FILL fills with a number, REPEAT or LINEAR",
+            MathValue::Series(series) => {
+                // Indexing the series the fill reads from is a walk over its points, charged
+                // the way every other alignment of two series is ([`Self::index_of`]).
+                let index = self.index_of(&series)?;
+                Ok(FillMode::From(index))
+            }
+            MathValue::Array(_) => Err(MathError::new(
+                "FILL fills with a number, another time series, REPEAT or LINEAR",
             )),
         }
     }
 
     /// `SUM` / `AVG` / `MIN` / `MAX` / `STDDEV`: over one series' points it is a number, and
-    /// over an array of series it is the series of that statistic at each time stamp.
+    /// over an array of series it is the series of that statistic at each time stamp — over
+    /// EVERY member of the array at each of those time stamps, a member with no datapoint there
+    /// counting as 0.
     fn aggregate(
         &mut self,
         aggregator: Aggregator,
@@ -1606,25 +1815,38 @@ impl<'a> Evaluation<'a> {
                 ))
             }
             MathValue::Array(many) => {
-                let mut columns: BTreeMap<i64, Vec<f64>> = BTreeMap::new();
-                for series in &many {
-                    // The walk stops where the budget does: the series after the one that spent
-                    // it are not visited either.
-                    if self.exhausted() {
-                        break;
-                    }
-                    for (timestamp, value) in &series.points {
-                        if !self.charge(1) {
-                            break;
-                        }
-                        columns
-                            .entry(time_key(*timestamp))
-                            .or_default()
-                            .push(*value);
-                    }
+                // An aggregate over an array is answered at every time stamp ANY member of it
+                // carries a datapoint at, with EVERY member contributing a number there: a
+                // member that has no datapoint at that time stamp contributes 0, both to the
+                // statistic and to the count it is divided by. That is the same reading of an
+                // absent operand the operators apply over two series
+                // ([`Self::zip_indexed`]), so a fleet's average is per MEMBER rather than per
+                // present member and a member that went silent moves the aggregate.
+                //
+                // Each member is indexed once, and the grid of time stamps is the union of
+                // those indexes — so the work is the members' points plus the union times the
+                // members, which is what is charged before either is built.
+                let total: usize = many.iter().map(|series| series.points.len()).sum();
+                if !self.charge(total) {
+                    return Err(MathError::new(BUDGET_SPENT));
                 }
-                let mut points = Vec::with_capacity(columns.len());
-                for (key, numbers) in columns {
+                let indexed: Vec<BTreeMap<i64, f64>> = many.iter().map(point_map).collect();
+                let mut stamps: BTreeSet<i64> = BTreeSet::new();
+                for index in &indexed {
+                    stamps.extend(index.keys().copied());
+                }
+                if !self.charge(stamps.len().saturating_mul(indexed.len())) {
+                    return Err(MathError::new(BUDGET_SPENT));
+                }
+                let mut points = Vec::with_capacity(stamps.len());
+                let mut numbers: Vec<f64> = Vec::with_capacity(indexed.len());
+                for key in stamps {
+                    numbers.clear();
+                    numbers.extend(
+                        indexed
+                            .iter()
+                            .map(|index| index.get(&key).copied().unwrap_or(0.0)),
+                    );
                     if let Some(value) = aggregator.of(&numbers) {
                         if value.is_finite() {
                             points.push((key_time(key), value));
@@ -1810,39 +2032,72 @@ impl<'a> Evaluation<'a> {
         }
     }
 
-    /// `IF(condition, then, else)`, decided point by point.
+    /// `IF(condition, then, else)` and `IF(condition, then)`, decided point by point.
+    ///
+    /// The call takes two or three arguments: with a value for both outcomes every time stamp
+    /// of the inputs is answered, and with only the value the condition selects the time stamps
+    /// where it does NOT hold are filtered out — the "IF(m1 > 10, m1)" idiom, which keeps the
+    /// matching time stamps and their values.
+    ///
+    /// Decided over the UNION of the time stamps the condition and the branches carry, which is
+    /// how every other alignment of this language reads two series
+    /// ([`Self::zip_indexed`]): a branch that has no datapoint at a time stamp the condition
+    /// selects it at contributes 0 there, so the time stamp is still answered rather than
+    /// dropped out of a conditional series.
     fn conditional(&mut self, values: Vec<MathValue>) -> Result<MathValue, MathError> {
-        let [condition, when_true, when_false] = values.as_slice() else {
-            return Err(MathError::new(
-                "IF takes a condition, a value when it holds and a value when it does not",
-            ));
+        let (condition, when_true, when_false) = match values.as_slice() {
+            [condition, when_true] => (condition, when_true, None),
+            [condition, when_true, when_false] => (condition, when_true, Some(when_false)),
+            _ => {
+                return Err(MathError::new(
+                    "IF takes a condition, a value when it holds and, optionally, a value when \
+                     it does not",
+                ))
+            }
         };
         match condition {
-            MathValue::Scalar(number) => Ok(if *number == 0.0 {
-                when_false.clone()
-            } else {
-                when_true.clone()
-            }),
+            MathValue::Scalar(number) => {
+                if *number != 0.0 {
+                    return Ok(when_true.clone());
+                }
+                // A condition that holds nowhere and no value for that outcome selects nothing
+                // at all, which is the series of no points.
+                Ok(when_false.map_or_else(
+                    || MathValue::Series(MathSeries::default()),
+                    Clone::clone,
+                ))
+            }
             MathValue::Series(series) => {
-                // Each branch is indexed ONCE, before the walk over the condition's points:
-                // a lookup per point over a freshly built index would make the work the
-                // product of the two series' lengths rather than the sum.
+                // Each branch is indexed ONCE, before the walk over the time stamps: a lookup
+                // per point over a freshly built index would make the work the product of the
+                // two series' lengths rather than the sum.
                 let on_true = branch_index(when_true);
-                let on_false = branch_index(when_false);
+                let on_false = when_false.map_or(Branch::Nowhere, branch_index);
                 if !self.charge(on_true.points().saturating_add(on_false.points())) {
                     return Err(MathError::new(BUDGET_SPENT));
                 }
-                let mut points = Vec::with_capacity(series.points.len());
-                for (timestamp, holds) in &series.points {
-                    if !self.charge(1) {
-                        break;
-                    }
-                    let branch = if *holds == 0.0 { &on_false } else { &on_true };
-                    let Some(value) = branch.at(*timestamp) else {
+                // The time stamps this call answers at: the condition's own, plus the ones only
+                // a branch carries — where the condition has no datapoint it holds no more than
+                // an absent operand does, so such a time stamp takes the other branch.
+                let mut stamps: BTreeMap<i64, f64> = series
+                    .points
+                    .iter()
+                    .map(|(timestamp, holds)| (time_key(*timestamp), *holds))
+                    .collect();
+                for key in on_true.stamps().chain(on_false.stamps()) {
+                    stamps.entry(key).or_insert(0.0);
+                }
+                if !self.charge(stamps.len()) {
+                    return Err(MathError::new(BUDGET_SPENT));
+                }
+                let mut points = Vec::with_capacity(stamps.len());
+                for (key, holds) in stamps {
+                    let branch = if holds == 0.0 { &on_false } else { &on_true };
+                    let Some(value) = branch.at(key) else {
                         continue;
                     };
                     if value.is_finite() {
-                        points.push((*timestamp, value));
+                        points.push((key_time(key), value));
                     } else {
                         self.dropped += 1;
                     }
@@ -2059,7 +2314,7 @@ const MAX_GRID_POINTS: usize = 100_800;
 const MAX_ARRAY_SERIES: usize = 500;
 
 /// How a `FILL` call fills a window's empty periods.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum FillMode {
     /// With one number.
     Value(f64),
@@ -2067,6 +2322,9 @@ enum FillMode {
     Repeat,
     /// With the straight line between the points on either side.
     Linear,
+    /// With another series' value at the empty period's own time stamp, where that series holds
+    /// one.
+    From(BTreeMap<i64, f64>),
 }
 
 impl FillMode {
@@ -2089,7 +2347,7 @@ impl FillMode {
 /// ONE pass over the grid: the next time stamp the series holds a point at is found once, from
 /// the back, so a sparse series over a wide window costs the grid's length rather than its
 /// square.
-fn fill_series(series: &MathSeries, grid: &[f64], mode: FillMode) -> MathSeries {
+fn fill_series(series: &MathSeries, grid: &[f64], mode: &FillMode) -> MathSeries {
     let held = point_map(series);
     // `next_held[i]` is the first `(time stamp, value)` the series holds at or after `grid[i]`.
     let mut next_held: Vec<Option<(f64, f64)>> = vec![None; grid.len()];
@@ -2108,8 +2366,9 @@ fn fill_series(series: &MathSeries, grid: &[f64], mode: FillMode) -> MathSeries 
             continue;
         }
         let filled = match mode {
-            FillMode::Value(number) => Some(number),
+            FillMode::Value(number) => Some(*number),
             FillMode::Repeat => points.last().map(|(_, value)| *value),
+            FillMode::From(other) => other.get(&time_key(*at)).copied(),
             FillMode::Linear => {
                 let earlier = points.last().copied();
                 let later = next_held.get(index).copied().flatten();
@@ -2133,25 +2392,41 @@ fn fill_series(series: &MathSeries, grid: &[f64], mode: FillMode) -> MathSeries 
     }
 }
 
-/// One branch of an `IF`, indexed once so the walk over the condition's points is a lookup
-/// per point rather than a rebuild per point.
+/// One branch of an `IF`, indexed once so the walk over the time stamps it is decided at is a
+/// lookup per time stamp rather than a rebuild per time stamp.
 enum Branch {
     /// A number, which the branch takes at every time stamp.
     Everywhere(f64),
-    /// A series, which the branch takes only where the series carries a point.
+    /// A series, whose value the branch takes where it carries a point and 0 where it does not.
     Where(BTreeMap<i64, f64>),
-    /// An array of series, which is not a value a branch can take.
+    /// No branch at all — the outcome a two-argument `IF` names no value for, and the array of
+    /// series that is not a value a branch can take.
     Nowhere,
 }
 
 impl Branch {
-    /// The branch's value at `timestamp`.
-    fn at(&self, timestamp: f64) -> Option<f64> {
+    /// The branch's value at the time stamp `key`.
+    ///
+    /// A series branch answers 0 where it carries no datapoint: the outcome the condition
+    /// selected is still a value at that time stamp, as an absent operand is in every other
+    /// alignment of this language. `None` is the branch that selects nothing at all, whose time
+    /// stamps are left out of the result.
+    fn at(&self, key: i64) -> Option<f64> {
         match self {
             Self::Everywhere(number) => Some(*number),
-            Self::Where(points) => points.get(&time_key(timestamp)).copied(),
+            Self::Where(points) => Some(points.get(&key).copied().unwrap_or(0.0)),
             Self::Nowhere => None,
         }
+    }
+
+    /// The time stamps the branch carries a datapoint at, which the call is decided at as well
+    /// as at the condition's own.
+    fn stamps(&self) -> impl Iterator<Item = i64> + '_ {
+        let points = match self {
+            Self::Where(points) => Some(points),
+            Self::Everywhere(_) | Self::Nowhere => None,
+        };
+        points.into_iter().flat_map(|points| points.keys().copied())
     }
 
     /// How many points the index holds, which is what building it cost.

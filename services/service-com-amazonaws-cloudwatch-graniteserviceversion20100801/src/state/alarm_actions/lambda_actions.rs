@@ -183,7 +183,11 @@ async fn invoke_refusal(
 /// `Some(Some(document))` for a function carrying one, `Some(None)` for one that carries none,
 /// and `None` for a function that did not answer the read at all — the three told apart because
 /// only the last leaves the decision to the invocation itself.
-async fn function_policy(
+///
+/// `pub(crate)` because every hop of this service onto a function is admitted by the same
+/// document: an alarm action's invocation ([`invoke_refusal`]) and the one a metric data source
+/// makes ([`crate::state::metric_data_source`]) read it through this one call.
+pub(crate) async fn function_policy(
     client: &::aws_sdk_lambda::Client,
     arn: &str,
 ) -> Option<Option<String>> {
@@ -208,7 +212,11 @@ async fn function_policy(
 
 /// An AWS Lambda client over the in-process callback into this same emulator, addressed in
 /// `region`.
-fn lambda_client(
+///
+/// `pub(crate)` because every Lambda hop of this service is made over one client construction:
+/// an alarm action's invocation and the one a metric data source makes
+/// ([`crate::state::metric_data_source`]).
+pub(crate) fn lambda_client(
     callback: &::smithy_server_runtime::EmbeddedEmulator,
     region: &str,
 ) -> ::aws_sdk_lambda::Client {

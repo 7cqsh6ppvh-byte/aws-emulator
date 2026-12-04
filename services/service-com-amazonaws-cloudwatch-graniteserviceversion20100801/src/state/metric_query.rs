@@ -329,11 +329,17 @@ pub fn folded_series(
 pub struct Resolution {
     /// The value of every query resolved so far, by its `Id`.
     values: HashMap<String, MathValue>,
-    /// The series this resolution RETRIEVES, in request order, each beside the metric name a
-    /// `METRICS()` filter matches against — what `METRICS()` answers with.
+    /// The series this resolution RETRIEVES, in request order, each beside the `Id` of the query
+    /// it was retrieved by, which a `METRICS()` filter matches against — what `METRICS()`
+    /// answers with.
     retrieved: Vec<(String, MathSeries)>,
     /// How many points an expression's arithmetic could not produce a number for, by query.
     dropped: HashMap<String, usize>,
+    /// What each data-source call of the request ANSWERED, by the key the call is identified by
+    /// ([`super::metric_math::DataSourceCall::key`]) — recorded by the caller before the
+    /// expressions making those calls are evaluated, because a connector is another service's
+    /// function and an evaluation runs under the store's guard.
+    data_sources: HashMap<String, Vec<MathSeries>>,
     /// How many data points this resolution has RETRIEVED, against [`MAX_RETRIEVED_POINTS`].
     points: usize,
     /// How much of the evaluation budget this resolution's expressions have spent, against the
@@ -363,12 +369,9 @@ impl Resolution {
         if self.points > MAX_RETRIEVED_POINTS {
             return Err(too_many_points());
         }
-        let metric_name = query
-            .metric_stat
-            .as_ref()
-            .and_then(|stat| stat.metric.metric_name.clone())
-            .unwrap_or_default();
-        self.retrieved.push((metric_name, series.clone()));
+        // "This name must be unique within a single call" (`MetricDataQuery$Id`) — the name a
+        // request ties a query's results to, and what a `METRICS()` filter selects queries by.
+        self.retrieved.push((query.id.clone(), series.clone()));
         self.values
             .insert(query.id.clone(), MathValue::Series(series));
         Ok(())
@@ -408,6 +411,7 @@ impl Resolution {
             resolved: &self.values,
             retrieved: &self.retrieved,
             source,
+            data_sources: &self.data_sources,
             start: window.0,
             end: window.1,
             period,
@@ -431,6 +435,35 @@ impl Resolution {
         self.values.insert(id.to_string(), evaluated.value);
         self.dropped.insert(id.to_string(), evaluated.dropped);
         self.spent = evaluated.spent;
+    }
+
+    /// Keep what one data-source call answered, so every expression that makes it is evaluated
+    /// over the series its connector returned — refusing a resolution that would then hold more
+    /// data points than one may.
+    ///
+    /// A source's series are RETRIEVED rather than computed: they are read from outside this
+    /// store and kept for the whole resolution, so they are charged to the same budget the
+    /// series read out of the store are ([`MAX_RETRIEVED_POINTS`]), and a request cannot retain
+    /// more by asking several connectors than by asking this store.
+    pub fn record_data_source(
+        &mut self,
+        key: String,
+        series: Vec<MathSeries>,
+    ) -> Result<(), QueryRefusal> {
+        let points: usize = series.iter().map(|one| one.points.len()).sum();
+        self.points = self.points.saturating_add(points);
+        if self.points > MAX_RETRIEVED_POINTS {
+            return Err(too_many_points());
+        }
+        self.data_sources.insert(key, series);
+        Ok(())
+    }
+
+    /// Whether this resolution already holds what the data-source call `key` answered, so one
+    /// call made by several queries of a request is invoked once.
+    #[must_use]
+    pub fn answered_data_source(&self, key: &str) -> bool {
+        self.data_sources.contains_key(key)
     }
 
     /// The value the query `id` resolved to, or `None` for an id this resolution did not

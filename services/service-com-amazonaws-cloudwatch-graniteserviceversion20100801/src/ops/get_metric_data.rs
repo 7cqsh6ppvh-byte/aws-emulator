@@ -170,6 +170,8 @@
 
 #[allow(unused_imports)]
 use super::types::*;
+use std::collections::HashMap;
+
 use crate::state::metric_math::{MathSeries, MathValue};
 
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
@@ -248,8 +250,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // `ctx` carries only request metadata; this operation answers from the store.
-        let _ = ctx;
+        // `ctx` carries request metadata: the Region and the credential scope this request was
+        // signed in, which a dynamic label states.
 
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             GetMetricDataError::from(GetMetricDataErrorModeled::InternalServiceFault(
@@ -457,6 +459,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(refused(crate::state::end_after_start_message()));
         }
         let now = crate::state::now_secs();
+        // The Region this request was signed for: where a data-source invocation is addressed,
+        // and what a dynamic label's `PROP('Region')` states.
+        let region = crate::state::request_region(ctx.parts());
         // How much of the requested range THIS page answers, query by query: the budget is spent
         // on the `Period` slots of the range, empty ones included, in query order
         // ([`query_pages`]).
@@ -537,6 +542,82 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             crate::state::metric_query::parse_queries(&input.metric_data_queries).map_err(refusal)?;
         let order = crate::state::metric_query::evaluation_order(&input.metric_data_queries, &parsed)
             .map_err(refusal)?;
+        // A `LAMBDA()` call reads a DATA SOURCE — a Lambda connector, which is another
+        // service's resource — so every such call of this request is answered BEFORE any
+        // expression is evaluated: the invocation is made over the in-process callback, off this
+        // store's guard, and the evaluations below then compute over what each connector
+        // returned ([`crate::state::metric_data_source`]). A connector that REFUSED the request
+        // refuses the whole call, in its own words, under the query that called it; one that
+        // answered no data leaves that query's result carrying the status it reported
+        // (`Forbidden` for an invocation its policy does not admit, `InternalError` for a
+        // connector that failed) and no values.
+        let mut query_reports: HashMap<String, DataSourceReport> = HashMap::new();
+        let mut answered_reports: HashMap<String, DataSourceReport> = HashMap::new();
+        let mut invocations = 0usize;
+        for (at, query) in input.metric_data_queries.iter().enumerate() {
+            let Some(tree) = parsed.get(query.id.as_str()) else {
+                continue;
+            };
+            let Some(page) = pages.get(at) else {
+                continue;
+            };
+            if page.forbidden || page.done {
+                continue;
+            }
+            let calls = crate::state::metric_math::data_source_calls(tree)
+                .map_err(|error| expression_refusal(&query.id, &error.message))?;
+            for call in &calls {
+                let period = crate::state::metric_query::query_period(query);
+                let key = call.key((page.start, page.end), period);
+                if !resolution.answered_data_source(&key) {
+                    // Each invocation is work on another service, so how many ONE request can
+                    // ask for is bounded before the next one is made rather than by how many
+                    // calls its expressions carry.
+                    invocations += 1;
+                    if invocations > MAX_DATA_SOURCE_CALLS {
+                        return Err(expression_refusal(
+                            &query.id,
+                            &format!(
+                                "one request queries at most {MAX_DATA_SOURCE_CALLS} data sources"
+                            ),
+                        ));
+                    }
+                    let outcome = crate::state::metric_data_source::answer(
+                        ctx.callback(),
+                        &region,
+                        call,
+                        (page.start, page.end),
+                        period,
+                    )
+                    .await;
+                    let answer = match outcome {
+                        crate::state::metric_data_source::DataSourceOutcome::Refused(message) => {
+                            return Err(expression_refusal(&query.id, &message))
+                        }
+                        crate::state::metric_data_source::DataSourceOutcome::Answered(answer) => {
+                            answer
+                        }
+                    };
+                    answered_reports.insert(
+                        key.clone(),
+                        DataSourceReport {
+                            status: answer.status.clone(),
+                            messages: answer.messages.clone(),
+                        },
+                    );
+                    resolution
+                        .record_data_source(key.clone(), answer.series)
+                        .map_err(refusal)?;
+                }
+                // What a data source said about its answer is reported on the result of EVERY
+                // query that called it, which is where a client reads it.
+                if let Some(report) = answered_reports.get(&key) {
+                    let carried = query_reports.entry(query.id.clone()).or_default();
+                    carried.status = report.status.clone().or_else(|| carried.status.clone());
+                    carried.messages.extend(report.messages.iter().cloned());
+                }
+            }
+        }
         for (index, id) in order.iter().enumerate() {
             let Some(tree) = parsed.get(id) else {
                 continue;
@@ -556,12 +637,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 continue;
             }
             // "The granularity, in seconds, of the returned data points"
-            // (`MetricDataQuery$Period`): an expression's own period is what a constructed
-            // series is spaced at, and the default is the one minute every regular-resolution
-            // metric is stored at.
-            let period = query
-                .period
-                .map_or(crate::state::metric_query::DEFAULT_EXPRESSION_PERIOD, f64::from);
+            // (`MetricDataQuery$Period`): read by the one rule every reader of a query's period
+            // reads it by, so the grid an expression is evaluated on, the window a data source
+            // is asked over and the granularity a label states are one number.
+            let period = crate::state::metric_query::query_period(query);
             let evaluated = {
                 let store = state.lock();
                 resolution.evaluate(
@@ -584,7 +663,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let answers = answers(&resolution, &input, &pages).await?;
+        let answers = answers(
+            &resolution,
+            &input,
+            &pages,
+            // A dynamic label states the Region and the account the data belongs to as well as
+            // what the series itself carries, and a relative time the distance back from now.
+            &LabelContext {
+                timezone: input
+                    .label_options
+                    .as_ref()
+                    .and_then(|options| options.timezone.clone()),
+                region: region.clone(),
+                account: ::emulator_server::emulator_account_id().to_string(),
+                now,
+            },
+            &query_reports,
+        )
+        .await?;
 
         // Each result reports the slice ITS query answered: "Complete indicates that all data
         // points in the requested time range were returned. PartialData means that an incomplete
@@ -610,7 +706,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
             more |= answer.more;
 
-            for series in answer.series {
+            // The account a DATA SOURCE gave of this query's answer is reported ONCE — on the
+            // first result it answers with — rather than copied onto each: a query may answer
+            // with as many series as a source returned, and the account is about the query, so
+            // copying it would make the response grow with the product of the two. The
+            // arithmetic's own report is one message about the computation of each series, so it
+            // stays on each.
+            let mut source_messages = source_result_messages(&answer);
+            for (at, series) in answer.series.into_iter().enumerate() {
                 let mut points: Vec<(f64, f64)> = series.points;
                 // "TimestampDescending returns the newest data first […] TimestampAscending
                 // returns the oldest data first." The windows are built oldest first.
@@ -629,20 +732,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     label: Some(series.label),
                     timestamps: Some(timestamps),
                     values: Some(values),
-                    status_code: Some(
+                    status_code: Some(answer.status.clone().unwrap_or_else(|| {
                         if answer.more {
                             STATUS_PARTIAL_DATA
                         } else {
                             STATUS_COMPLETE
                         }
-                        .to_string(),
-                    ),
+                        .to_string()
+                    })),
                     // "Any message about a specific metric returned by the operation appears
-                    // in the MetricDataResult object returned for that metric": the points an
-                    // expression's arithmetic could not produce a number for are reported
-                    // here, and a series this store answered in full needs no message.
-                    messages: Some(arithmetic_messages(answer.dropped)),
+                    // in the MetricDataResult object returned for that metric": what a data
+                    // source said about this query's answer, and the points an expression's
+                    // arithmetic could not produce a number for. A series this store answered in
+                    // full needs neither.
+                    messages: Some({
+                        let mut messages = std::mem::take(&mut source_messages);
+                        messages.extend(arithmetic_messages(answer.dropped));
+                        messages
+                    }),
                 });
+                // A query that answers with many series is as long a walk as a request with
+                // many queries, so it yields on the same interval: a cancelled or timed-out
+                // request has somewhere to land inside one query's results as well as between
+                // them.
+                if at > 0 && at.is_multiple_of(QUERY_YIELD_INTERVAL) {
+                    ::tokio::task::yield_now().await;
+                }
             }
             // A yield every `QUERY_YIELD_INTERVAL` queries, so a cancelled or timed-out
             // request has somewhere to land mid-walk.
@@ -726,6 +841,14 @@ const NO_DATAPOINTS_AT_ALL: &str = "0";
 /// somewhere to land instead of folding every query of the request first.
 const QUERY_YIELD_INTERVAL: usize = 16;
 
+/// How many data-source connectors ONE request invokes at most.
+///
+/// Each invocation is a call onto another service, so the cross-service work one request can ask
+/// for is bounded by the same number as the series it can ask for — "can retrieve as many as 500
+/// different metrics in a single request" (`GetMetricData`) — rather than by how many
+/// `LAMBDA()` calls its expressions happen to carry.
+const MAX_DATA_SOURCE_CALLS: usize = MAX_QUERIES;
+
 /// One query's answer: the series it reports, in the order they are reported.
 ///
 /// A `MetricStat` query and most expressions report ONE series; a search or a `METRICS()`
@@ -744,6 +867,12 @@ struct QueryAnswer {
     more: bool,
     /// Whether the account the query named is one this read may answer from.
     forbidden: bool,
+    /// The modelled `StatusCode` this query's results carry when it is not the one this page's
+    /// own progress through the range gives: what a data source reported about its own answer.
+    status: Option<String>,
+    /// What a data source SAID about this query's answer, each a `(Code, Value)` pair, reported
+    /// on every result of the query.
+    messages: Vec<(String, String)>,
     /// The series to report, each with its label and its points oldest first.
     series: Vec<crate::state::metric_math::MathSeries>,
 }
@@ -964,8 +1093,9 @@ struct QueryPage {
 /// its refusal on every page. A query whose data is not returned ("If you are performing this
 /// call just to do math expressions and do not also need the raw data returned, you can specify
 /// false", `MetricDataQuery$ReturnData`) returns no datapoint, so it spends none of a budget
-/// counted in datapoints: it is resolved over the window this page covers, which is what the
-/// expressions that read it are evaluated over.
+/// counted in datapoints: it is resolved over the window this page covers, and every such query
+/// of the request together is held to as many `Period` slots as one page answers with
+/// ([`slots_of_window`]), which is what the expressions that read them are evaluated over.
 fn query_pages(
     queries: &[MetricDataQuery],
     requested_start: f64,
@@ -1019,13 +1149,43 @@ fn query_pages(
         ));
     }
     let covered = page_window(queries, &pages, requested_start);
+    // ONE pool of slots for every query whose data is not returned, spent in query order: such
+    // a query returns no datapoint, so it draws on no budget counted in datapoints, but the
+    // window it is RESOLVED over is work like any other — this file counts one datapoint per
+    // `Period` slot of a range, published or not. So the slots the whole REQUEST resolves for
+    // them is held to the datapoints one page answers with ([`MAX_PAGE_DATAPOINTS`]), not that
+    // many per query: a request cannot ask for more of this store by marking its queries as not
+    // returned, however many of them it carries.
+    let mut resolvable = MAX_PAGE_DATAPOINTS as u64;
     for (page, query) in pages.iter_mut().zip(queries) {
-        if !page.forbidden && !query.return_data.unwrap_or(true) {
-            page.start = covered.0;
-            page.end = covered.1;
+        if page.forbidden || query.return_data.unwrap_or(true) {
+            continue;
         }
+        // Each takes as many of its OWN slots as the pool has left, keeping the edge the scan
+        // order starts at, and what it took comes out of the pool.
+        let period = crate::state::metric_query::query_period(query).max(1.0);
+        let (start, end) = slots_of_window(covered, period, resolvable, descending);
+        resolvable = resolvable.saturating_sub(slots_in_range((end - start).max(0.0), period));
+        page.start = start;
+        page.end = end;
     }
     pages
+}
+
+/// `window` narrowed to at most `slots` `period`-wide slots, keeping the edge the scan order
+/// starts at — the newest instants when the scan is descending, and the oldest when it is not.
+fn slots_of_window(window: (f64, f64), period: f64, slots: u64, descending: bool) -> (f64, f64) {
+    let span = (window.1 - window.0).max(0.0);
+    if slots_in_range(span, period) <= slots {
+        return window;
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let width = period * slots as f64;
+    if descending {
+        ((window.1 - width).max(window.0), window.1)
+    } else {
+        (window.0, (window.0 + width).min(window.1))
+    }
 }
 
 /// How many `Period` slots a range of `span` seconds holds at the granularity `period`: the last
@@ -1139,14 +1299,10 @@ async fn answers(
     resolution: &crate::state::metric_query::Resolution,
     input: &GetMetricDataInput,
     pages: &[QueryPage],
+    labels: &LabelContext,
+    query_reports: &HashMap<String, DataSourceReport>,
 ) -> Result<Vec<QueryAnswer>, GetMetricDataError> {
     let mut answers = Vec::with_capacity(input.metric_data_queries.len());
-    // "The time zone to use for metric data return in this operation."
-    // (`LabelOptions$Timezone`) — the zone the instants a dynamic label states are written in.
-    let timezone = input
-        .label_options
-        .as_ref()
-        .and_then(|options| options.timezone.as_deref());
     for (index, query) in input.metric_data_queries.iter().enumerate() {
         let Some(page) = pages.get(index) else {
             continue;
@@ -1167,6 +1323,8 @@ async fn answers(
                 dropped: 0,
                 more: false,
                 forbidden: true,
+                status: None,
+                messages: Vec::new(),
                 series: Vec::new(),
             });
             continue;
@@ -1186,6 +1344,7 @@ async fn answers(
                 EXPRESSION_IS_NOT_A_SERIES_REFUSAL,
             ));
         }
+        let report = query_reports.get(&query.id).cloned().unwrap_or_default();
         answers.push(QueryAnswer {
             id: query.id.clone(),
             label: refused_label(query),
@@ -1193,7 +1352,12 @@ async fn answers(
             dropped: resolution.dropped(&query.id),
             more: page.more,
             forbidden: false,
-            series: reported_series(value, query, page.start, timezone),
+            // A query whose data came from a data source carries the status that source
+            // reported, rather than the one this page's own progress gives, and whatever it
+            // said about the answer.
+            status: report.status,
+            messages: report.messages,
+            series: reported_series(value, query, page.start, labels),
         });
         if index > 0 && index.is_multiple_of(QUERY_YIELD_INTERVAL) {
             ::tokio::task::yield_now().await;
@@ -1232,7 +1396,7 @@ fn reported_series(
     value: MathValue,
     query: &MetricDataQuery,
     requested_start: f64,
-    timezone: Option<&str>,
+    labels: &LabelContext,
 ) -> Vec<MathSeries> {
     // An array's series each carry the label of the series they came from — a search reports
     // what it discovered — while one series or one number is the EXPRESSION's own result, so
@@ -1270,7 +1434,7 @@ fn reported_series(
         // from the data it is returning ([`resolved_label`]): the label on the wire carries
         // numbers and names, never the `${…}` tokens the request wrote.
         one.label = match query.label.clone() {
-            Some(label) => resolved_label(&label, one, &default_label, query, timezone),
+            Some(label) => resolved_label(&label, one, &default_label, query, labels),
             None => default_label,
         };
     }
@@ -1285,16 +1449,17 @@ fn reported_series(
 /// in, so what a client reads back is the filled-in text and never the `${…}` token. The
 /// tokens are the published set (AWS CloudWatch's "Using dynamic labels" catalogue): the
 /// statistics of the returned series (`${MIN}`, `${MAX}`, `${SUM}`, `${AVG}`, `${FIRST}`,
-/// `${LAST}`) and the instants they occurred at (the same names suffixed `_TIME`), how many
-/// datapoints the series carries (`${DATAPOINT_COUNT}`), the label the result would carry
-/// without the dynamic one (`${LABEL}`), and a property of the metric the query names
-/// (`${PROP('…')}`).
+/// `${LAST}`) and the span between two of them (`${MIN_MAX_RANGE}`, `${FIRST_LAST_RANGE}`), the
+/// instants they occurred at (the same names suffixed `_TIME`), how long ago those instants
+/// were (suffixed `_TIME_RELATIVE`) and how far apart the first and the last are
+/// (`${FIRST_LAST_TIME_RANGE}`), how many datapoints the series carries
+/// (`${DATAPOINT_COUNT}`), the label the result would carry without the dynamic one
+/// (`${LABEL}`), and a property of the series being returned (`${PROP('…')}`).
 ///
 /// A token this service does not resolve is left exactly as the request wrote it: filling it
 /// with something invented would report a value nothing measured.
 ///
-/// `timezone` is the request's `LabelOptions$Timezone`, the zone every instant a label states
-/// is written in.
+/// `labels` carries what a token states that is not in the series itself ([`LabelContext`]).
 ///
 /// BOUNDED by [`MAX_RESOLVED_LABEL_TOKENS`]: a statistic token is one pass over the result's
 /// datapoints, so the work a label can ask for is the number of placeholders TIMES the length
@@ -1306,7 +1471,7 @@ fn resolved_label(
     series: &MathSeries,
     default_label: &str,
     query: &MetricDataQuery,
-    timezone: Option<&str>,
+    labels: &LabelContext,
 ) -> String {
     /// What opens a placeholder.
     const OPEN: &str = "${";
@@ -1328,7 +1493,7 @@ fn resolved_label(
         let token = body.get(..end).unwrap_or_default();
         tokens += 1;
         let value = (tokens <= MAX_RESOLVED_LABEL_TOKENS)
-            .then(|| label_token(token, series, default_label, query, timezone))
+            .then(|| label_token(token, series, default_label, query, labels))
             .flatten();
         match value {
             Some(value) => resolved.push_str(&value),
@@ -1342,6 +1507,23 @@ fn resolved_label(
     }
     resolved.push_str(rest);
     resolved
+}
+
+/// What a dynamic label states that the series it labels does not carry: the Region and the
+/// account the data belongs to, the zone the instants it states are written in, and the instant
+/// a relative time is measured back from.
+struct LabelContext {
+    /// "The time zone to use for metric data return in this operation."
+    /// (`LabelOptions$Timezone`) — the zone the instants a label states are written in.
+    timezone: Option<String>,
+    /// The Region this request was answered in, which `PROP('Region')` states.
+    region: String,
+    /// The account this endpoint serves, which `PROP('AccountId')` states for a query that
+    /// names none of its own.
+    account: String,
+    /// The instant this request is answered at, which a `_TIME_RELATIVE` token states the
+    /// distance back from.
+    now: f64,
 }
 
 /// How many placeholders of ONE dynamic label this service resolves.
@@ -1360,17 +1542,22 @@ fn label_token(
     series: &MathSeries,
     default_label: &str,
     query: &MetricDataQuery,
-    timezone: Option<&str>,
+    labels: &LabelContext,
 ) -> Option<String> {
+    let timezone = labels.timezone.as_deref();
     let values = || series.points.iter().map(|(_at, value)| *value);
     let extreme = |pick: fn(&(f64, f64), &(f64, f64)) -> std::cmp::Ordering| {
         series.points.iter().copied().min_by(pick)
     };
     let by_value = |left: &(f64, f64), right: &(f64, f64)| left.1.total_cmp(&right.1);
     let by_value_desc = |left: &(f64, f64), right: &(f64, f64)| right.1.total_cmp(&left.1);
+    let smallest = extreme(by_value);
+    let largest = extreme(by_value_desc);
+    let first = series.points.first().copied();
+    let last = series.points.last().copied();
     match token {
-        "MIN" => extreme(by_value).map(|(_at, value)| number_text(value)),
-        "MAX" => extreme(by_value_desc).map(|(_at, value)| number_text(value)),
+        "MIN" => smallest.map(|(_at, value)| number_text(value)),
+        "MAX" => largest.map(|(_at, value)| number_text(value)),
         "SUM" => Some(number_text(values().sum())),
         "AVG" => {
             let count = series.points.len();
@@ -1378,35 +1565,51 @@ fn label_token(
             let average = values().sum::<f64>() / count as f64;
             (count > 0).then(|| number_text(average))
         }
-        "FIRST" => series.points.first().map(|(_at, value)| number_text(*value)),
-        "LAST" => series.points.last().map(|(_at, value)| number_text(*value)),
-        "MIN_TIME" => extreme(by_value).and_then(|(at, _value)| label_instant(at, timezone)),
-        "MAX_TIME" => {
-            extreme(by_value_desc).and_then(|(at, _value)| label_instant(at, timezone))
-        }
-        "FIRST_TIME" => series
-            .points
-            .first()
-            .and_then(|(at, _value)| label_instant(*at, timezone)),
-        "LAST_TIME" => series
-            .points
-            .last()
-            .and_then(|(at, _value)| label_instant(*at, timezone)),
+        "FIRST" => first.map(|(_at, value)| number_text(value)),
+        "LAST" => last.map(|(_at, value)| number_text(value)),
+        // The two RANGE tokens are the numeric span between two of the series' own values.
+        "MIN_MAX_RANGE" => smallest
+            .zip(largest)
+            .map(|((_, low), (_, high))| number_text(high - low)),
+        "FIRST_LAST_RANGE" => first
+            .zip(last)
+            .map(|((_, from), (_, to))| number_text(to - from)),
+        "MIN_TIME" => smallest.and_then(|(at, _value)| label_instant(at, timezone)),
+        "MAX_TIME" => largest.and_then(|(at, _value)| label_instant(at, timezone)),
+        "FIRST_TIME" => first.and_then(|(at, _value)| label_instant(at, timezone)),
+        "LAST_TIME" => last.and_then(|(at, _value)| label_instant(at, timezone)),
+        // A RELATIVE time is how long ago that instant was, and the TIME RANGE is how long the
+        // series' own datapoints span.
+        "MIN_TIME_RELATIVE" => smallest.map(|(at, _value)| relative_time(at, labels.now)),
+        "MAX_TIME_RELATIVE" => largest.map(|(at, _value)| relative_time(at, labels.now)),
+        "FIRST_TIME_RELATIVE" => first.map(|(at, _value)| relative_time(at, labels.now)),
+        "LAST_TIME_RELATIVE" => last.map(|(at, _value)| relative_time(at, labels.now)),
+        "FIRST_LAST_TIME_RANGE" => first
+            .zip(last)
+            .map(|((from, _), (to, _))| duration_text(to - from)),
         "DATAPOINT_COUNT" => Some(series.points.len().to_string()),
         // "The original label of the metric or expression" — what the result would carry had
         // the request named no label at all.
         "LABEL" => Some(default_label.to_string()),
-        _ => metric_property(token, query),
+        _ => metric_property(token, series, query, labels),
     }
 }
 
-/// What a `PROP('…')` token stands for: one property of the metric the query NAMES, or `None`
-/// for a token that is not such a call or names a property the query does not carry.
+/// What a `PROP('…')` token stands for: one property of the SERIES being returned, or `None`
+/// for a token that is not such a call or names a property this result has none of.
 ///
-/// The properties are the ones a `MetricStat` query carries — its metric's namespace, name and
-/// dimensions, and the statistic and period it is folded by — since those are what the request
-/// states about the series being returned.
-fn metric_property(token: &str, query: &MetricDataQuery) -> Option<String> {
+/// The properties are the metric's own — its namespace, name and dimensions, and the statistic
+/// and period it is folded by — read off the identity THIS series was retrieved under
+/// ([`MathSeries::metric`]) and otherwise off the metric the query names, which is what makes a
+/// label over `Dim.<name>` name each series of a search rather than the one metric a request
+/// wrote. The Region and the account the data belongs to are properties of the request, so they
+/// are the same for every series of it.
+fn metric_property(
+    token: &str,
+    series: &MathSeries,
+    query: &MetricDataQuery,
+    labels: &LabelContext,
+) -> Option<String> {
     /// The dimension a `Dim.<name>` property names.
     const DIMENSION_PREFIX: &str = "Dim.";
 
@@ -1416,23 +1619,84 @@ fn metric_property(token: &str, query: &MetricDataQuery) -> Option<String> {
     let property = property
         .strip_suffix("')")
         .or_else(|| property.strip_suffix("\")"))?;
-    let stat = query.metric_stat.as_ref()?;
+    match property {
+        "Region" => return Some(labels.region.clone()),
+        // "The ID of the account where the metrics are located" (`MetricDataQuery$AccountId`)
+        // — the account the query named, else the one this endpoint serves.
+        "AccountId" => {
+            return Some(
+                query
+                    .account_id
+                    .clone()
+                    .unwrap_or_else(|| labels.account.clone()),
+            )
+        }
+        _ => {}
+    }
+    let retrieved = series.metric.as_ref();
+    let stat = query.metric_stat.as_ref();
     if let Some(name) = property.strip_prefix(DIMENSION_PREFIX) {
-        return stat
-            .metric
-            .dimensions
-            .iter()
-            .flatten()
-            .find(|dimension| dimension.name == name)
-            .map(|dimension| dimension.value.clone());
+        if let Some(metric) = retrieved {
+            return metric.dimensions.get(name).cloned();
+        }
+        return stat.and_then(|stat| {
+            stat.metric
+                .dimensions
+                .iter()
+                .flatten()
+                .find(|dimension| dimension.name == name)
+                .map(|dimension| dimension.value.clone())
+        });
     }
     match property {
-        "Namespace" => stat.metric.namespace.clone(),
-        "MetricName" => stat.metric.metric_name.clone(),
-        "Stat" => Some(stat.stat.clone()),
-        "Period" => Some(stat.period.to_string()),
+        "Namespace" => retrieved
+            .map(|metric| metric.namespace.clone())
+            .or_else(|| stat.and_then(|stat| stat.metric.namespace.clone())),
+        "MetricName" => retrieved
+            .map(|metric| metric.metric_name.clone())
+            .or_else(|| stat.and_then(|stat| stat.metric.metric_name.clone())),
+        "Stat" => retrieved
+            .map(|metric| metric.stat.clone())
+            .or_else(|| stat.map(|stat| stat.stat.clone())),
+        // The granularity this query's own points are spaced at, by the one rule every reader
+        // of a query's period reads it by.
+        "Period" => Some(number_text(crate::state::metric_query::query_period(query))),
         _ => None,
     }
+}
+
+/// How long ago `secs` was, as a `_TIME_RELATIVE` token states it: the span back to it from the
+/// instant the request is answered at.
+fn relative_time(secs: f64, now: f64) -> String {
+    format!("{} ago", duration_text(now - secs))
+}
+
+/// One span of time as a dynamic label states it: how many whole units of the largest unit it
+/// reaches, which is how a label states a range between two instants and how long ago one was.
+fn duration_text(seconds: f64) -> String {
+    /// The units a span is stated in, largest first, each with how many seconds it is.
+    const UNITS: [(&str, u64); 4] = [
+        ("day", 86_400),
+        ("hour", 3_600),
+        ("minute", 60),
+        ("second", 1),
+    ];
+
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let total = if seconds.is_finite() {
+        seconds.max(0.0).trunc() as u64
+    } else {
+        0
+    };
+    for (unit, size) in UNITS {
+        if total < size {
+            continue;
+        }
+        let count = total / size;
+        let plural = if count == 1 { "" } else { "s" };
+        return format!("{count} {unit}{plural}");
+    }
+    format!("0 {}s", UNITS[UNITS.len() - 1].0)
 }
 
 /// One number as a dynamic label carries it: a whole number with no fractional part, and
@@ -1486,6 +1750,34 @@ fn utc_offset_secs(timezone: &str) -> Option<f64> {
     let hours: f64 = hours.parse().ok()?;
     let minutes: f64 = minutes.parse().ok()?;
     Some(sign * (hours * HOUR_SECS + minutes * MINUTE_SECS))
+}
+
+/// What one data source reported about the answer of one query: the status its results carry,
+/// and what it SAID about that answer.
+///
+/// Kept per query because a result is reported per query: a request may carry several
+/// data-source queries, and each reports its own source's account of what it answered.
+#[derive(Debug, Clone, Default)]
+struct DataSourceReport {
+    /// The modelled `StatusCode` the query's results carry, when the source reported one.
+    status: Option<String>,
+    /// What it said about the answer, each a `(Code, Value)` pair.
+    messages: Vec<(String, String)>,
+}
+
+/// What a DATA SOURCE said about one query's answer, as the messages a result carries.
+///
+/// Reported on one result of the query rather than on each: it is an account of the query's
+/// answer, and a query may answer with as many series as its source returned.
+fn source_result_messages(answer: &QueryAnswer) -> Vec<MessageData> {
+    answer
+        .messages
+        .iter()
+        .map(|(code, value)| MessageData {
+            code: Some(code.clone()),
+            value: Some(value.clone()),
+        })
+        .collect()
 }
 
 /// The messages a result carries about the points its arithmetic could not produce a number

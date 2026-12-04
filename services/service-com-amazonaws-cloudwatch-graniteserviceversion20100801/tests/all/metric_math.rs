@@ -271,7 +271,11 @@ async fn an_expression_is_computed_over_the_queries_it_refers_to() {
         ("TIME_SERIES(7)", vec![7.0, 7.0, 7.0]),
         // Everything the request retrieves, summed per time stamp.
         ("SUM(METRICS())", vec![11.0, 20.0, 34.0]),
-        ("SUM(METRICS('Errors'))", vec![1.0, 0.0, 4.0]),
+        // `METRICS("string")` selects the retrieving queries whose own `Id` contains the
+        // string — the metric each names is not what it matches, so the Errors series is
+        // selected by its query's id and not by its metric's name.
+        ("SUM(METRICS('m2'))", vec![1.0, 0.0, 4.0]),
+        ("SUM(METRICS('Errors'))", vec![]),
     ];
 
     for (expression, expected) in cases {
@@ -458,7 +462,9 @@ async fn an_expression_the_service_cannot_evaluate_is_refused() {
         "NOPE(m1)",
         "SUM(5)",
         "'text' + 1",
-        "IF(m1 > 1, m1)",
+        // An `IF` takes a condition and one or two outcomes, so a call carrying only the
+        // condition names no value at all.
+        "IF(m1)",
         "[m1,m2] + [m1,m2]",
         "m1 @ m2",
     ] {

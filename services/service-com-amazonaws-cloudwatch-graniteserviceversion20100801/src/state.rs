@@ -140,6 +140,9 @@ pub mod metrics_insights;
 /// alarm's configuration is — resolved over the series this store holds.
 pub mod metric_query;
 
+/// The Lambda DATA SOURCE a `LAMBDA()` call of a metric math expression reads its series from.
+pub mod metric_data_source;
+
 /// The metric widget definition `GetMetricWidgetImage` renders, resolved over the series this
 /// store holds and drawn into the graph it answers with.
 pub mod metric_widget;
