@@ -13,9 +13,14 @@
 //! the body's members, one per line and unindented, separated by a blank line — and a
 //! member that NAMES A TYPE (a field, an input field) is followed by one further blank
 //! line, while a member that is a name alone (an enum value) is not — then the closing
-//! brace on its own line, and the whole document terminated by a newline. A kind whose
-//! definition has no `{ … }` body — a union, a scalar — is the declaration alone,
-//! terminated the same way.
+//! brace on its own line, and the whole document terminated by a newline.
+//!
+//! A UNION states its members in a `= A | B` list rather than in a `{ … }` body, and that
+//! list is written over the same lines a body is: the declaration, a blank line, the token
+//! that OPENS the list ([`UNION_LIST_OPEN`]) on a line of its own — where a body writes
+//! its brace — and then the member names on one line, joined as GraphQL joins them
+//! ([`UNION_MEMBER_SEPARATOR`]). A kind that states neither — a scalar, and a union that
+//! names no member at all — is the declaration alone, terminated the same way.
 //!
 //! What CLOSES a body is read off its last member: the brace follows one further blank
 //! line when that member names a NON-NULL type ([`closing_blank_lines`]), so the lines
@@ -37,6 +42,18 @@ use super::schema_types::{
 /// The line a rendered body opens with.
 const BLOCK_OPEN: &str = "{";
 
+/// The line a rendered UNION member list opens with — what a body's brace is to a kind
+/// that has one.
+///
+/// RECORDED behaviour: the `=` that introduces a union's member list stands on a line of
+/// its own, between the spaces that separate it from the declaration and from the members
+/// GraphQL's grammar writes around it.
+const UNION_LIST_OPEN: &str = " = ";
+
+/// What separates two members of a union's member list, as GraphQL's SDL grammar writes
+/// one.
+const UNION_MEMBER_SEPARATOR: &str = " | ";
+
 /// The line a rendered body closes with.
 const BLOCK_CLOSE: &str = "}";
 
@@ -57,6 +74,15 @@ impl TypeDefinition {
     pub fn render_sdl(&self) -> String {
         let mut lines = description_lines(self.description.as_deref());
         lines.push(self.declaration_line());
+
+        // A union states its members in a list rather than in a body, written over the
+        // lines a body is written over: the blank line, the token that opens the list, and
+        // then the members themselves on one line.
+        if self.kind == UNION_KIND && !self.members.is_empty() {
+            lines.push(String::new());
+            lines.push(UNION_LIST_OPEN.to_string());
+            lines.push(self.members.join(UNION_MEMBER_SEPARATOR));
+        }
 
         let members = self.member_lines();
         if !members.is_empty() {
@@ -81,8 +107,12 @@ impl TypeDefinition {
     }
 
     /// The line that declares this type: its keyword and name, the interfaces an object
-    /// or interface type implements, the directives the definition carries and the
-    /// members a union names — each where GraphQL's SDL grammar writes it.
+    /// or interface type implements and the directives the definition carries — each where
+    /// GraphQL's SDL grammar writes it.
+    ///
+    /// What the declaration INTRODUCES — a body, or a union's member list — is written over
+    /// the lines that follow it ([`Self::render_sdl`]), so the declaration line ends with
+    /// the last thing written ON it.
     fn declaration_line(&self) -> String {
         let mut line = format!("{} {}", keyword(self.kind), self.name);
         if !self.interfaces.is_empty() {
@@ -90,10 +120,6 @@ impl TypeDefinition {
             line.push_str(&self.interfaces.join(" & "));
         }
         line.push_str(&directives_text(&self.directives));
-        if self.kind == UNION_KIND && !self.members.is_empty() {
-            line.push_str(" = ");
-            line.push_str(&self.members.join(" | "));
-        }
         line
     }
 
@@ -159,6 +185,7 @@ fn closing_blank_lines(value_type: Option<&TypeRef>) -> Vec<String> {
     let non_null = matches!(value_type, Some(TypeRef::NonNull(_)));
     vec![String::new(); usize::from(non_null)]
 }
+
 
 /// One field of an object or interface type: its description, then its name, the
 /// arguments it takes, the type it resolves to and the directives it carries — and then

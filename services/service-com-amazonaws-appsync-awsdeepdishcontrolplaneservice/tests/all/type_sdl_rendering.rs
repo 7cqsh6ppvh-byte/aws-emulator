@@ -13,6 +13,11 @@
 //! as and whichever way it got into the API, while the call that STATED a definition
 //! (`CreateType`, `UpdateType`) reports that definition back as the request wrote it.
 //!
+//! A union states its members in a list rather than in a body, and the list is written over
+//! the same lines: the declaration, a blank line, the ` = ` that opens the list on a line of
+//! its own where a body writes its brace, then the member names on one line joined by
+//! ` | `.
+//!
 //! The table spans the shapes the rule generalises over: every kind of type a GraphQL SDL
 //! definition declares, bodies of none, one, two and three members, definitions arriving
 //! on one line and over several, with and without a description, arguments, default
@@ -128,10 +133,10 @@ pub(crate) fn rows() -> Vec<Row> {
                        enum PostOrder\n\n{\nNEWEST\n\nOLDEST @deprecated\n}\n",
         },
         Row {
-            label: "a union type, which has no body at all",
+            label: "a union type, whose members are a list rather than a body",
             name: "SearchResult",
             stated: "union SearchResult = Post | Blog\n",
-            rendered: "union SearchResult = Post | Blog\n",
+            rendered: "union SearchResult\n\n = \nPost | Blog\n",
         },
         Row {
             label: "a described scalar type, which has no body at all",

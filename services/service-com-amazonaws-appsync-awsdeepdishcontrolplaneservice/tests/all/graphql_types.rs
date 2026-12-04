@@ -814,13 +814,15 @@ async fn the_json_rendering_reports_arguments_defaults_and_deprecations() {
         field("comments")
     );
 
-    // An input object reports its fields as input fields, with their defaults.
+    // An input object reports its fields as input fields, with their defaults and their
+    // deprecation.
     assert_eq!(
         rendered_json(&router, &api_id, "PostInput").await["inputFields"],
         json!([
             {
                 "name": "title",
                 "type": {"kind": state::NON_NULL_KIND, "ofType": {"name": "String"}},
+                "isDeprecated": false,
             },
             {
                 "name": "tags",
@@ -829,6 +831,7 @@ async fn the_json_rendering_reports_arguments_defaults_and_deprecations() {
                     "ofType": {"kind": state::NON_NULL_KIND, "ofType": {"name": "String"}},
                 },
                 "defaultValue": "[]",
+                "isDeprecated": false,
             },
         ]),
         "case PostInput: expected its two input fields"

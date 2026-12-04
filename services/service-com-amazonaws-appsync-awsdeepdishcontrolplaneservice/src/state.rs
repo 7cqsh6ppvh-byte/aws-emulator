@@ -2107,22 +2107,26 @@ impl SourceApiAssociationRecord {
     /// activity on that API cannot postpone an owed merge and leave the association
     /// non-terminal for as long as a caller keeps changing the source schema.
     ///
-    /// An association the service has NOT finished with — one whose
-    /// `SourceApiAssociationStatus` is not a terminal one ([`merge_status_terminal`]):
-    /// a merge it still owes, or the deletion that is destroying it — already has an
-    /// operation in progress, so initiating another is refused for the whole of that
-    /// window ([`ASSOCIATION_OPERATION_IN_PROGRESS_MESSAGE`]) rather than coalescing
-    /// into the owed one. Serializing merges is what the refusal is for: a caller told
-    /// 200 takes it to mean the merge it asked for is the one now pending, which a merge
-    /// that was folded into somebody else's is not. Only an association in a terminal
-    /// status admits a new merge — which the clock reaches with no further call, so the
-    /// guard clears by itself.
+    /// A merge the service already owes this association is NOT a reason to refuse: the
+    /// merge that is owed carries the source API's schema as it stands when it comes due,
+    /// which is the schema the caller is asking to have merged, so the initiation is
+    /// folded into it and answers the [`MERGE_SCHEDULED`] it leaves the association in.
+    /// Refusing instead would make an on-demand merge unreachable for the whole of that
+    /// window with an error a caller can only retry — a modification the service is
+    /// already carrying out is the opposite of one it cannot start.
+    ///
+    /// The one modification that is genuinely incompatible with a merge is the association's
+    /// own DELETION ([`Self::schedule_deletion`]): the association is being destroyed, so
+    /// there is nothing left to merge into the Merged API and the call is refused
+    /// `ConcurrentModificationException` ([`ASSOCIATION_OPERATION_IN_PROGRESS_MESSAGE`]).
+    /// That guard clears by itself too — the clock carries the deletion out, after which
+    /// the association no longer resolves at all.
     pub fn start_merge(
         &mut self,
         now: SystemTime,
         source_schema_due: Option<SystemTime>,
     ) -> Result<String, AssociationRefusal> {
-        if !self.status_terminal() {
+        if self.deletion_pending() {
             return Err(AssociationRefusal::ConcurrentModification(
                 ASSOCIATION_OPERATION_IN_PROGRESS_MESSAGE.to_string(),
             ));
@@ -3447,8 +3451,8 @@ pub fn invalid_association_id_message(association_id: &str) -> String {
 /// already in progress is one the ADDRESSED association itself owes.
 ///
 /// AppSync states this refusal about the association the call names rather than about the
-/// Merged API behind it — a merge initiated on an association the service has not
-/// finished with ([`merge_status_terminal`]) is answered with it — and the sentence
+/// Merged API behind it — a merge initiated on an association whose deletion is in flight
+/// is answered with it ([`SourceApiAssociationRecord::start_merge`]) — and the sentence
 /// interpolates no request value, so it is entirely fixed text.
 pub const ASSOCIATION_OPERATION_IN_PROGRESS_MESSAGE: &str =
     "This association currently has an operation in progress, please wait until that is complete";
@@ -3541,8 +3545,9 @@ pub const AUTO_MERGE_SCHEDULE_FAILED: &str = "AUTO_MERGE_SCHEDULE_FAILED";
 ///
 /// Every other value of the enum names work that is still to come — a merge that is
 /// scheduled or running, or a deletion — so it is a status the service is not finished
-/// with, which is what an operation refusing a concurrent modification goes on
-/// ([`SourceApiAssociationRecord::start_merge`]).
+/// with. It is what a caller waiting for an association to settle polls for; it is NOT
+/// what a merge initiation is refused on ([`SourceApiAssociationRecord::start_merge`]:
+/// only a deletion in flight refuses one).
 pub fn merge_status_terminal(status: &str) -> bool {
     [MERGE_SUCCESS, MERGE_FAILED, AUTO_MERGE_SCHEDULE_FAILED].contains(&status)
 }
@@ -3602,9 +3607,9 @@ pub fn no_types_detail(account_id: &str, source_api_id: &str) -> String {
 ///
 /// It is never zero, and it is longer than a call of this emulator takes: AppSync
 /// reports a new association in the non-terminal [`MERGE_SCHEDULED`] status, so a caller
-/// acting straight after the create still observes that status and the refusals that go
-/// with it — a merge initiation arriving then is answered
-/// [`ASSOCIATION_OPERATION_IN_PROGRESS_MESSAGE`]. A merge that DEPENDS on a schema
+/// acting straight after the create still observes that status — and a merge initiated
+/// inside that window is folded into the merge the window is made of
+/// ([`SourceApiAssociationRecord::start_merge`]). A merge that DEPENDS on a schema
 /// creation the source API still owes takes one such span after that creation comes due
 /// ([`merge_due_instant`]). Nothing sleeps for it — the due instant is stored on the
 /// record and [`ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState::settle_associations`]

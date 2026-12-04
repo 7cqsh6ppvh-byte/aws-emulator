@@ -22,8 +22,9 @@
 //!    initiated on it is refused 409 `ConcurrentModificationException` and the deletion
 //!    the refusal left alone still comes due.
 //!
-//! The whole non-terminal window that refusal belongs to — every modification in progress,
-//! not only a deletion — is the `schema_merge_concurrency_guard` suite's rule.
+//! What an initiation made inside a NON-TERMINAL window answers — accepted, because a
+//! merge the service already owes is not a conflicting modification — is the
+//! `schema_merge_concurrency_guard` suite's rule.
 //!
 //! The harness (`router`, `call`, `create_api`, `create_pair`) is the one the
 //! association suites already carry, so every assertion goes through the router the

@@ -11,12 +11,13 @@
 //! non-terminal `MERGE_SCHEDULED` and the association reaches `MERGE_SUCCESS` with no
 //! further call.
 //!
-//! An association the service has not finished with already has an operation in progress,
-//! so a merge initiated on it is refused `ConcurrentModificationException` (409) for the
-//! whole of that non-terminal window — the merge it still owes, or the deletion that is
-//! destroying it ([`crate::state::SourceApiAssociationRecord::start_merge`] states the
-//! rule). The guard clears by itself: the clock carries the owed work to a terminal status
-//! with no further call, and only then does this operation accept one.
+//! An association whose DELETION is in flight is being destroyed, so there is nothing left
+//! to merge into the Merged API and a merge initiated on it is refused
+//! `ConcurrentModificationException` (409) until the clock has carried that deletion out
+//! ([`crate::state::SourceApiAssociationRecord::start_merge`] states the rule). A merge the
+//! service already owes is NOT such a conflict: the initiation is folded into it and
+//! answered `MERGE_SCHEDULED`, since that merge carries the source API's schema as it
+//! stands when it comes due.
 //!
 //! The pair is resolved by the rule this operation and `GetSourceApiAssociation` share
 //! ([`crate::state::ComAmazonawsAppsyncAwsdeepdishcontrolplaneserviceState::resolve_association`]):

@@ -111,14 +111,15 @@ fn directive_rows() -> Vec<Row> {
             stated: "input TodoInput @aws_iam { title: String @aws_api_key }",
             sdl: "input TodoInput @aws_iam\n\n{\ntitle: String @aws_api_key\n\n}\n",
             json: "{\"name\":\"TodoInput\",\"kind\":\"INPUT_OBJECT\",\"inputFields\":[\
-                   {\"name\":\"title\",\"type\":{\"name\":\"String\"}}],\
+                   {\"name\":\"title\",\"type\":{\"name\":\"String\"},\"isDeprecated\":false}],\
                    \"directives\":[{\"name\":\"aws_iam\",\"args\":[]}]}",
         },
         Row {
-            label: "a union type carrying a directive, which has no body at all",
+            label: "a union type carrying a directive, whose members are a list rather than a \
+                    body",
             name: "Anything",
             stated: "union Anything @aws_api_key = Todo | Note",
-            sdl: "union Anything @aws_api_key = Todo | Note\n",
+            sdl: "union Anything @aws_api_key\n\n = \nTodo | Note\n",
             json: "{\"name\":\"Anything\",\"kind\":\"UNION\",\"possibleTypes\":[\
                    {\"name\":\"Todo\"},{\"name\":\"Note\"}],\
                    \"directives\":[{\"name\":\"aws_api_key\",\"args\":[]}]}",
@@ -191,8 +192,9 @@ fn body_rows() -> Vec<Row> {
             stated: "input Inputs { alpha: ID! beta: String }",
             sdl: "input Inputs\n\n{\nalpha: ID!\n\n\nbeta: String\n\n}\n",
             json: "{\"name\":\"Inputs\",\"kind\":\"INPUT_OBJECT\",\"inputFields\":[\
-                   {\"name\":\"alpha\",\"type\":{\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"ID\"}}},\
-                   {\"name\":\"beta\",\"type\":{\"name\":\"String\"}}],\
+                   {\"name\":\"alpha\",\"type\":{\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"ID\"}},\
+                   \"isDeprecated\":false},\
+                   {\"name\":\"beta\",\"type\":{\"name\":\"String\"},\"isDeprecated\":false}],\
                    \"directives\":[]}",
         },
     ]

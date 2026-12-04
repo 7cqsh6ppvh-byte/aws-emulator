@@ -13,6 +13,11 @@
 //! it says itself: the name for a named reference, and the wrapper's kind with the
 //! reference it wraps for a list or non-null one.
 //!
+//! What every member document of a type DOES state is its deprecation: a field, an enum
+//! value and an input field each carry `isDeprecated` (and the reason, when they are
+//! deprecated), so a client reads one deprecation member wherever a type's members are
+//! reported.
+//!
 //! This is the representation of ONE type. The whole SCHEMA's introspection document
 //! (`super::introspection_schema`) is the result of an introspection query over the type
 //! system and is written as that system defines it, which is a different document — that
@@ -27,9 +32,10 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::schema_types::{
-    DirectiveUse, EnumValueDefinition, FieldDefinition, InputValueDefinition, TypeDefinition,
-    TypeRecord, TypeRef, TypeWrapper, ENUM_KIND, INPUT_OBJECT_KIND, INTERFACE_KIND, LIST_KIND,
-    NON_NULL_KIND, OBJECT_KIND, UNION_KIND,
+    DirectiveUse, Deprecation, EnumValueDefinition, FieldDefinition, InputValueDefinition,
+    TypeDefinition, TypeRecord, TypeRef, TypeWrapper, DEFAULT_DEPRECATION_REASON,
+    DEPRECATED_DIRECTIVE, DEPRECATED_REASON_ARGUMENT, ENUM_KIND, INPUT_OBJECT_KIND, INTERFACE_KIND,
+    LIST_KIND, NON_NULL_KIND, OBJECT_KIND, UNION_KIND,
 };
 
 impl TypeDefinition {
@@ -54,7 +60,7 @@ impl TypeDefinition {
             description: self.description.clone(),
             fields: has_fields.then(|| self.fields.iter().map(field_document).collect()),
             input_fields: (self.kind == INPUT_OBJECT_KIND)
-                .then(|| self.input_fields.iter().map(input_value_document).collect()),
+                .then(|| self.input_fields.iter().map(input_field_document).collect()),
             interfaces: (self.kind == OBJECT_KIND)
                 .then(|| self.interfaces.iter().map(named_document).collect()),
             enum_values: (self.kind == ENUM_KIND)
@@ -90,7 +96,7 @@ struct TypeDocument {
     #[serde(skip_serializing_if = "Option::is_none")]
     fields: Option<Vec<FieldDocument>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    input_fields: Option<Vec<InputValueDocument>>,
+    input_fields: Option<Vec<InputFieldDocument>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     interfaces: Option<Vec<TypeReferenceDocument>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,6 +122,69 @@ struct FieldDocument {
     is_deprecated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     deprecation_reason: Option<String>,
+}
+
+/// One field of an INPUT OBJECT type, as the document writes it.
+///
+/// RECORDED behaviour: an input field states the type it takes and the default value it
+/// carries, as every `__InputValue` does, AND its deprecation — the member every other
+/// member document of a type states too ([`FieldDocument`], [`EnumValueDocument`]) — so a
+/// client reads one deprecation member wherever a type's members are reported. What it does
+/// NOT state is a field's arguments or the directives written on it: an input field takes no
+/// arguments, and its deprecation reaches the document through the member above, exactly as
+/// an enum value's does.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InputFieldDocument {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    r#type: Option<TypeReferenceDocument>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_value: Option<String>,
+    is_deprecated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    deprecation_reason: Option<String>,
+}
+
+/// One field of an input object type, with the type it takes, the default value it states
+/// and the deprecation its directives carry.
+fn input_field_document(input: &InputValueDefinition) -> InputFieldDocument {
+    let deprecation = directive_deprecation(&input.directives);
+    InputFieldDocument {
+        name: input.name.clone(),
+        description: input.description.clone(),
+        r#type: input.value_type.as_ref().map(type_reference_document),
+        default_value: input.default_value.clone(),
+        is_deprecated: deprecation.is_deprecated,
+        deprecation_reason: deprecation.reason,
+    }
+}
+
+/// Whether the directives an input field carries deprecate it, and the reason they state.
+///
+/// Read off the stored directives, so the document reports the deprecation the definition
+/// declared rather than a fixed value: `@deprecated` with no `reason` carries GraphQL's own
+/// default, the same reason a deprecated field or enum value reports
+/// ([`super::schema_types::DEFAULT_DEPRECATION_REASON`]).
+fn directive_deprecation(directives: &[DirectiveUse]) -> Deprecation {
+    let Some(directive) = directives
+        .iter()
+        .find(|directive| directive.name == DEPRECATED_DIRECTIVE)
+    else {
+        return Deprecation::default();
+    };
+    let reason = directive
+        .arguments
+        .iter()
+        .find(|argument| argument.name == DEPRECATED_REASON_ARGUMENT)
+        .and_then(|argument| argument.strings.first().cloned())
+        .unwrap_or_else(|| DEFAULT_DEPRECATION_REASON.to_string());
+    Deprecation {
+        is_deprecated: true,
+        reason: Some(reason),
+    }
 }
 
 /// One argument of a field, or one field of an input object type: the same shape in

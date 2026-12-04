@@ -115,10 +115,10 @@ fn rows() -> Vec<Row> {
             stated: "input PostInput { title: String! tags: [String!] = [] }",
             document: "{\"name\":\"PostInput\",\"kind\":\"INPUT_OBJECT\",\"inputFields\":[\
                        {\"name\":\"title\",\"type\":{\"kind\":\"NON_NULL\",\
-                       \"ofType\":{\"name\":\"String\"}}},\
+                       \"ofType\":{\"name\":\"String\"}},\"isDeprecated\":false},\
                        {\"name\":\"tags\",\"type\":{\"kind\":\"LIST\",\"ofType\":\
                        {\"kind\":\"NON_NULL\",\"ofType\":{\"name\":\"String\"}}},\
-                       \"defaultValue\":\"[]\"}],\"directives\":[]}",
+                       \"defaultValue\":\"[]\",\"isDeprecated\":false}],\"directives\":[]}",
         },
         Row {
             label: "a described enum type with a deprecated value",
