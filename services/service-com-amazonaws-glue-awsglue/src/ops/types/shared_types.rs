@@ -2986,8 +2986,8 @@ pub struct ConditionCheckFailureException {
 
 /// `Capabilities` as the connection-type catalog answers them, declared from this crate's
 /// overlay model (`smithy-model/local-additions.json`): the snapshot's three supported-*
-/// lists, with the type discriminator the catalog writes onto this nested structure beside
-/// them.
+/// lists, with the four capability flags and the type discriminator the catalog writes onto
+/// this nested structure beside them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Capabilities",
     model = "smithy-model/local-additions.json"
@@ -2997,17 +2997,39 @@ pub struct Capabilities {
     pub supported_authentication_types: Vec<String>,
     pub supported_data_operations: Vec<String>,
     pub supported_compute_environments: Vec<String>,
+    /// Whether a source of this connection type can be queried through a federated
+    /// catalog. Derived from the type's own capabilities by the connection-type catalog.
+    pub supports_catalog_federation: Option<bool>,
+    /// Whether a connection of this type can route its traffic through a proxy the caller
+    /// states. See [`Self::supports_catalog_federation`].
+    pub supports_custom_http_proxy: Option<bool>,
+    /// Whether the entities a source of this type holds can be retrieved through the
+    /// connector. See [`Self::supports_catalog_federation`].
+    pub supports_resource_retrieval: Option<bool>,
+    /// Whether the service itself authorizes a connection of this type, so the connection
+    /// carries no credentials of its own. See [`Self::supports_catalog_federation`].
+    pub supports_service_managed_authorization: Option<bool>,
     /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
     /// nested structure — this shape's own name. See [`Property::__type`].
     pub __type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#RestConfiguration")]
+/// `RestConfiguration` as a read of a REGISTERED connection type answers it, declared from
+/// this crate's overlay model (`smithy-model/local-additions.json`): the snapshot's own
+/// three members, with the type discriminator the catalog writes onto this nested structure
+/// beside them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#RestConfiguration",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct RestConfiguration {
     pub global_source_configuration: Option<SourceConfiguration>,
     pub validation_endpoint_configuration: Option<SourceConfiguration>,
     pub entity_configurations: Option<std::collections::HashMap<String, EntityConfiguration>>,
+    /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
+    /// nested structure — this shape's own name. See [`Property::__type`].
+    pub __type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.glue#SourceConfiguration")]

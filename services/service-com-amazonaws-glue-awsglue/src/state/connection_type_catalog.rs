@@ -34,13 +34,15 @@ use std::collections::HashMap;
 
 use super::{AUTHENTICATION_TYPE_BASIC, AUTHENTICATION_TYPE_CUSTOM, AUTHENTICATION_TYPE_OAUTH2};
 use crate::ops::types::{
-    AllowedValue, AuthConfiguration, Capabilities, ComputeEnvironmentConfiguration, Property,
-    RestConfiguration,
+    AllowedValue, AuthConfiguration, Capabilities, ComputeEnvironmentConfiguration,
+    ConnectorAuthenticationConfiguration, Property, RestConfiguration, Validation,
 };
 
 mod entries;
+mod publication;
 
 pub use entries::*;
+pub use publication::*;
 
 /// The `AuthenticationType` whose credentials are the caller's own IAM identity, so the
 /// connection carries none: the fourth of the modelled `AuthenticationType` values, beside
@@ -61,18 +63,78 @@ const AUTH_CONFIGURATION_TYPE_TAG: &str = "AuthConfiguration";
 /// [`PROPERTY_TYPE_TAG`].
 const CAPABILITIES_TYPE_TAG: &str = "Capabilities";
 
-/// The capabilities of a connection type as the catalog REPORTS them: what it supports, plus
-/// the shape tag ([`CAPABILITIES_TYPE_TAG`]).
+/// The `__type` tag the connection-type catalog writes onto a nested `RestConfiguration`,
+/// the one structure of the document only a REGISTERED type carries. See
+/// [`PROPERTY_TYPE_TAG`].
+pub const REST_CONFIGURATION_TYPE_TAG: &str = "RestConfiguration";
+
+/// The phase of a connection's life at which a property's value is supplied: when the
+/// connection is CREATED, which is when every property the connection ITSELF carries is
+/// stated — the properties of its own configuration and the credentials it is reached with.
+/// The options a Spark script passes the source and the placement a VPC states are not
+/// properties of the connection's creation, so neither reports a phase.
+pub const PHASE_CONNECTION_CREATION: &str = "CONNECTION_CREATION";
+
+/// The type of a property's VALUE where that value is text, named by the modelled
+/// `FieldDataType` values ([`crate::ops::types::FIELD_DATA_TYPE_VALUES`]) — the one
+/// vocabulary this service names data types in. Every property of this catalog takes text
+/// unless the values it admits are the two boolean literals ([`DATA_TYPE_BOOLEAN`]).
+pub const DATA_TYPE_STRING: &str = "STRING";
+
+/// The type of a property's value where the property admits the two boolean literals alone.
+/// See [`DATA_TYPE_STRING`].
+pub const DATA_TYPE_BOOLEAN: &str = "BOOLEAN";
+
+/// The two values a BOOLEAN property admits, which is what makes it one.
+const BOOLEAN_VALUES: [&str; 2] = ["true", "false"];
+
+/// A validation that matches a property's value against patterns: the kind of check the
+/// catalog declares for a value that has to be written in one form.
+pub const VALIDATION_TYPE_REGEX: &str = "REGEX";
+
+/// The capabilities of a connection type as the catalog REPORTS them: the three supported-*
+/// lists, the four capability flags that follow from them and from what this service can do
+/// with a connection of the type, and the shape tag ([`CAPABILITIES_TYPE_TAG`]).
 ///
-/// The one place the tag is stamped, so `DescribeConnectionType` and `ListConnectionTypes`
-/// cannot report the same capabilities tagged differently.
+/// The one place the lists are turned into a reported document, so
+/// `DescribeConnectionType` and `ListConnectionTypes` cannot report the same capabilities
+/// differently.
+///
+/// * catalog federation is what an ATHENA compute environment IS — a source queried through
+///   a federated catalog — so a type usable from that environment supports it;
+/// * a custom HTTP proxy is a route this service holds no configuration of anywhere, so
+///   nothing is reported as supporting one;
+/// * the entities of a source can be retrieved only where this service has a connector that
+///   reads them, which `entities_retrievable` states
+///   ([`crate::state::entity_source`] for a shipped connector, the registration's own entity
+///   configurations for a registered one);
+/// * authorization is managed by the service where the connection carries no credentials of
+///   its own, i.e. where it is reached with the caller's own IAM identity.
 #[must_use]
-pub fn tagged_capabilities(capabilities: Capabilities) -> Capabilities {
+pub fn reported_capabilities(
+    supported_authentication_types: Vec<String>,
+    supported_data_operations: Vec<String>,
+    supported_compute_environments: Vec<String>,
+    entities_retrievable: bool,
+) -> Capabilities {
+    let federated = supported_compute_environments
+        .iter()
+        .any(|environment| environment == COMPUTE_ENVIRONMENT_ATHENA);
+    let service_managed = supported_authentication_types
+        .iter()
+        .any(|kind| kind == AUTHENTICATION_TYPE_IAM);
     Capabilities {
+        supported_authentication_types,
+        supported_data_operations,
+        supported_compute_environments,
+        supports_catalog_federation: Some(federated),
+        supports_custom_http_proxy: Some(false),
+        supports_resource_retrieval: Some(entities_retrievable),
+        supports_service_managed_authorization: Some(service_managed),
         __type: Some(CAPABILITIES_TYPE_TAG.to_string()),
-        ..capabilities
     }
 }
+
 
 /// The Glue Spark runtime, one of the modelled `ComputeEnvironment` values
 /// ([`crate::ops::types::COMPUTE_ENVIRONMENT_VALUES`]).
@@ -171,6 +233,18 @@ pub struct ConnectionTypeDetails {
     /// only where it was REGISTERED with one (`RegisterConnectionType`): `None` for every
     /// connector the service itself ships.
     pub rest_configuration: Option<RestConfiguration>,
+    /// The authentication the connector itself declares, which a type carries only where a
+    /// registration declared it: the declaration the descriptors of
+    /// [`Self::authentication_configuration`] are composed from, reported beside them.
+    pub connector_authentication_configuration: Option<ConnectorAuthenticationConfiguration>,
+    /// The human-readable name of the type, as the catalog publishes it.
+    pub display_name: Option<String>,
+    /// The vendor that created or maintains the type, as the catalog publishes it, or `None`
+    /// where nothing states one — a type an account registered, whose registration names no
+    /// vendor.
+    pub vendor: Option<String>,
+    /// The categories the type belongs to, which a caller filters the types by.
+    pub categories: Vec<String>,
 }
 
 /// What a LISTING of the service's connection types reports about ONE of them: the type's
@@ -191,6 +265,12 @@ pub struct ConnectionTypeSummary {
     pub description: Option<String>,
     /// The authentication types, data operations and compute environments it supports.
     pub capabilities: Capabilities,
+    /// The human-readable name of the type, as the catalog publishes it.
+    pub display_name: Option<String>,
+    /// The vendor that created or maintains the type, or `None` where nothing states one.
+    pub vendor: Option<String>,
+    /// The categories the type belongs to.
+    pub categories: Vec<String>,
 }
 
 /// Everything the service knows about `connection_type`, or `None` when it serves no such
@@ -208,44 +288,54 @@ pub fn describe_connection_type(connection_type: &str) -> Option<ConnectionTypeD
         connection_type: summary.connection_type,
         description: summary.description,
         capabilities,
-        connection_properties: family
-            .connection_properties(takes_stored_credentials(entry.authentication_types)),
+        connection_properties: at_connection_creation(
+            family.connection_properties(takes_stored_credentials(entry.authentication_types)),
+        ),
         connection_options,
         authentication_configuration: authentication_configuration(entry.authentication_types),
         compute_environment_configurations,
         physical_connection_requirements: family.physical_connection_requirements(),
         // A connector the service ships is reached by the driver it ships with, not by a
-        // REST configuration an account registered for it.
+        // REST configuration an account registered for it, and the authentication it takes
+        // is the one the service publishes rather than one a registration declared.
         rest_configuration: None,
+        connector_authentication_configuration: None,
+        display_name: summary.display_name,
+        vendor: summary.vendor,
+        categories: summary.categories,
     })
 }
 
 impl ConnectionTypeEntry {
     /// The capabilities of a connection of this type, as `DescribeConnectionType` and
     /// `ListConnectionTypes` both report them: the credentials this type takes come from its
-    /// own entry, and what a job may do with it and which runtimes can use it from the way it
-    /// reaches its source.
+    /// own entry, what a job may do with it and which runtimes can use it from the way it
+    /// reaches its source, and whether the entities of that source can be retrieved from
+    /// whether this service has a connector that reads them.
     pub fn capabilities(&self) -> Capabilities {
-        tagged_capabilities(Capabilities {
-            supported_authentication_types: self
-                .authentication_types
+        reported_capabilities(
+            self.authentication_types
                 .iter()
                 .map(|value| (*value).to_string())
                 .collect(),
-            supported_data_operations: self.family.supported_data_operations(),
-            supported_compute_environments: self.family.supported_compute_environments(),
-            __type: None,
-        })
+            self.family.supported_data_operations(),
+            self.family.supported_compute_environments(),
+            super::entity_source(self.connection_type).is_some(),
+        )
     }
 
     /// What the service states about this type wherever it states it: its name, what a
     /// connection of it connects to, and what it supports — the summary a LISTING reports
     /// and a read of this one type is composed from.
     pub fn summary(&self) -> ConnectionTypeSummary {
+        let published = connection_type_publication(self.connection_type);
         ConnectionTypeSummary {
             connection_type: self.connection_type.to_string(),
             description: Some(self.family.describe(self.source)),
             capabilities: self.capabilities(),
+            display_name: Some(published.display_name.to_string()),
+            vendor: Some(published.vendor.to_string()),
+            categories: self.family.categories(),
         }
     }
 }
@@ -640,7 +730,73 @@ impl ConnectionFamily {
             ),
         ])
     }
+
+    /// The categories a connection type of this family belongs to, which "help users filter
+    /// and find appropriate connection types based on their use cases"
+    /// (`ConnectionTypeBrief$Categories`): what a source of this family IS, which is the one
+    /// thing every type reached that way has in common.
+    pub fn categories(self) -> Vec<String> {
+        let category = match self {
+            Self::GenericJdbc | Self::Relational | Self::DocumentStore => CATEGORY_DATABASE,
+            Self::Stream => CATEGORY_STREAM,
+            Self::FileTransfer => CATEGORY_FILE_TRANSFER,
+            Self::AwsService => CATEGORY_AWS,
+            Self::Network => CATEGORY_NETWORK,
+            Self::Connector => CATEGORY_CONNECTOR,
+            Self::RestSource => CATEGORY_SAAS,
+            Self::ViewValidationRedshift | Self::ViewValidationAthena => {
+                CATEGORY_VIEW_VALIDATION
+            }
+        };
+        vec![category.to_string()]
+    }
 }
+
+/// A data store a job reads and writes through a driver of this service's own.
+const CATEGORY_DATABASE: &str = "Database";
+/// A record stream.
+const CATEGORY_STREAM: &str = "Streaming";
+/// An endpoint files are transferred from and to.
+const CATEGORY_FILE_TRANSFER: &str = "File transfer";
+/// A service of this cloud.
+const CATEGORY_AWS: &str = "Amazon Web Services";
+/// A path into a VPC, which carries no data source of its own.
+const CATEGORY_NETWORK: &str = "Networking";
+/// A connector the customer supplies or subscribes to.
+const CATEGORY_CONNECTOR: &str = "Custom connector";
+/// An application read through the vendor's own API.
+const CATEGORY_SAAS: &str = "Software as a service";
+/// An engine a catalog view's SQL is validated against.
+const CATEGORY_VIEW_VALIDATION: &str = "View validation";
+
+/// The path the logo of `connection_type` is published on.
+fn connection_type_logo_path(connection_type: &str) -> String {
+    format!("/{CONNECTION_TYPE_LOGO_PREFIX}/{connection_type}/{CONNECTION_TYPE_LOGO_FILE}")
+}
+
+/// Where the logo of `connection_type` is published, as both reads of a connection type
+/// report it (`ConnectionTypeBrief$LogoUrl`, "the URL of the logo associated with a
+/// connection type"): an address on the endpoint this emulator serves, so a client that
+/// renders a connection-type tile is led back here and never to a host outside it.
+///
+/// `endpoint` is the base address of this emulator (`ctx.endpoint()`); the rest of the
+/// address is composed from the type's own name, so the logo of a type is at the same
+/// address on every read and no two types share one.
+#[must_use]
+pub fn connection_type_logo_url(endpoint: &str, connection_type: &str) -> String {
+    format!(
+        "{}{}",
+        endpoint.trim_end_matches('/'),
+        connection_type_logo_path(connection_type)
+    )
+}
+
+/// The first segment of a published logo address: what the address is OF.
+const CONNECTION_TYPE_LOGO_PREFIX: &str = "connection-types";
+
+/// The last segment of a published logo address. One logo per connection type, so the file
+/// is the logo of the type the segment before it names.
+const CONNECTION_TYPE_LOGO_FILE: &str = "logo.svg";
 
 /// Whether credentials of one of these authentication types may be held in a Secrets
 /// Manager secret: the two credential kinds the model documents a `SecretArn` as an
@@ -679,29 +835,56 @@ pub fn authentication_configuration(authentication_types: &[&str]) -> Option<Aut
     authentication_type.allowed_values = Some(
         authentication_types
             .iter()
-            .map(|kind| AllowedValue {
-                description: Some(authentication_type_description(kind)),
-                value: (*kind).to_string(),
-            })
+            .map(|kind| allowed_value(kind, Some(authentication_type_description(kind))))
             .collect(),
     );
 
     Some(AuthConfiguration {
-        authentication_type,
-        secret_arn: takes_stored_credentials(authentication_types).then(|| {
-            optional_input(
-                "SecretArn",
-                "The ARN of the Secrets Manager secret holding this connection's credentials.",
-            )
-        }),
-        o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2).then(oauth2_properties),
+        authentication_type: created_with(authentication_type),
+        secret_arn: takes_stored_credentials(authentication_types).then(secret_arn_property),
+        o_auth2_properties: supports(AUTHENTICATION_TYPE_OAUTH2)
+            .then(|| at_connection_creation(oauth2_properties())),
         basic_authentication_properties: supports(AUTHENTICATION_TYPE_BASIC)
-            .then(basic_authentication_properties),
+            .then(|| at_connection_creation(basic_authentication_properties())),
         custom_authentication_properties: supports(AUTHENTICATION_TYPE_CUSTOM)
-            .then(custom_authentication_properties),
+            .then(|| at_connection_creation(custom_authentication_properties())),
         __type: Some(AUTH_CONFIGURATION_TYPE_TAG.to_string()),
     })
 }
+
+/// The descriptor of the Secrets Manager secret a connection's credentials may be held in
+/// instead of on the connection itself: the one property of the configuration whose value
+/// has a FORM, so it is the one that carries a validation.
+///
+/// The form is an ARN of a Secrets Manager secret, written out as the model's own ARN
+/// patterns spell one (`GlueResourceArn`'s `^arn:aws(-(cn|us-gov|iso(-[bef])?))?:glue:`,
+/// with this service's name replaced by the one holding the secret).
+fn secret_arn_property() -> Property {
+    let mut property = created_with(optional_input(
+        "SecretArn",
+        "The ARN of the Secrets Manager secret holding this connection's credentials.",
+    ));
+    property.display_name = Some(SECRET_ARN_DISPLAY_NAME.to_string());
+    property.validations = Some(vec![Validation {
+        validation_type: Some(VALIDATION_TYPE_REGEX.to_string()),
+        patterns: Some(vec![SECRET_ARN_PATTERN.to_string()]),
+        description: Some(SECRET_ARN_VALIDATION_DESCRIPTION.to_string()),
+    }]);
+    property
+}
+
+/// The label of the `SecretArn` property: what the value IS rather than the words of its
+/// own name — the secret of this cloud the connection's credentials are held in.
+const SECRET_ARN_DISPLAY_NAME: &str = "AWS Secret";
+
+/// What the `SecretArn` validation requires of the value: an ARN, which is the form every
+/// ARN-valued property of this surface is written in.
+const SECRET_ARN_VALIDATION_DESCRIPTION: &str = "Entry must be in IAM ARN format";
+
+/// The pattern a `SecretArn` is matched against: a Secrets Manager secret ARN in any
+/// partition the model's own ARN patterns name.
+const SECRET_ARN_PATTERN: &str =
+    r"^arn:aws(-(cn|us-gov|iso(-[bef])?))?:secretsmanager:[a-z0-9-]*:[0-9]{12}:secret:.+$";
 
 /// What the `AuthenticationType` property of a connection type IS, as the service publishes
 /// the descriptor: one sentence, the same for every connection type, because the property is
@@ -874,9 +1057,13 @@ fn enforce_ssl_property() -> Property {
 ///
 /// `PropertyType` and `PropertyTypes` are the same statement in two members: the list is
 /// what the model binds, and the single-valued member names its PRIMARY entry — so the
-/// primary is taken from the list here rather than stated twice. `Validations` is the empty
-/// list: what constrains a property of this catalog is its type and its allowed values, and
-/// no entry declares a validation beyond those.
+/// primary is taken from the list here rather than stated twice. `DisplayName` is the label
+/// of the property's own name ([`display_label`]), so the key a request sends the value
+/// under and the label a console renders cannot name different properties. `DataType` is
+/// the type of the VALUE, which is text unless the property admits the boolean literals
+/// alone ([`allowing`]). `Validations` is the empty list for a property constrained by
+/// nothing beyond its type and its allowed values, and `Phase` is reported only for a
+/// property of the connection's own configuration ([`created_with`]).
 fn property(name: &str, description: &str, required: bool, property_type: &str) -> Property {
     Property {
         name: name.to_string(),
@@ -889,20 +1076,106 @@ fn property(name: &str, description: &str, required: bool, property_type: &str) 
         key_override: None,
         property_location: None,
         property_type: Some(property_type.to_string()),
+        display_name: Some(display_label(name)),
+        data_type: Some(DATA_TYPE_STRING.to_string()),
+        phase: None,
         validations: Some(Vec::new()),
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }
 }
 
-/// The same property, with the values it admits.
+/// The human-readable LABEL of the property or value named `name`: the name's own words,
+/// each rendered as a word, where a word is a run between the underscores an upper-case name
+/// is written with and the capitals a camel-cased one is. A word already written as a word
+/// is kept as written; one the name spells in CAPITALS is rendered as a word, unless it is
+/// no longer than [`MAX_ABBREVIATION`], which makes it an abbreviation and keeps it.
+///
+/// Composed from the name, so no label has to be recorded beside it and a property the
+/// catalog adds later is labelled the same way every one of them is.
+#[must_use]
+pub fn display_label(name: &str) -> String {
+    let labelled: Vec<String> = name_words(name).iter().map(|word| label_of(word)).collect();
+    labelled.join(" ")
+}
+
+/// The words of `name`: the underscore-, hyphen- and space-separated parts of it, each split
+/// again where a capital follows a lower-case letter, which is where one word of a
+/// camel-cased name ends and the next begins.
+fn name_words(name: &str) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for part in name.split(['_', '-', ' ']).filter(|part| !part.is_empty()) {
+        let mut word = String::new();
+        for character in part.chars() {
+            if character.is_uppercase() && word.chars().any(char::is_lowercase) {
+                words.push(std::mem::take(&mut word));
+            }
+            word.push(character);
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+    }
+    words
+}
+
+/// One word of a name, as a label renders it ([`display_label`]).
+fn label_of(word: &str) -> String {
+    // A word carrying a lower-case letter is already written as a word.
+    if word.chars().any(char::is_lowercase) || word.chars().count() <= MAX_ABBREVIATION {
+        return word.to_string();
+    }
+    let mut characters = word.chars();
+    match characters.next() {
+        Some(first) => first.to_string() + &characters.as_str().to_lowercase(),
+        None => String::new(),
+    }
+}
+
+/// The longest word a label keeps the capitals of ([`display_label`]): the width of the
+/// abbreviations this surface's names are written with — `URL`, `ARN`, `SSL`, `ID`.
+const MAX_ABBREVIATION: usize = 3;
+
+/// The same property, stated when the CONNECTION is created: the phase a property of the
+/// connection's own configuration is supplied at ([`PHASE_CONNECTION_CREATION`]).
+#[must_use]
+pub fn created_with(mut property: Property) -> Property {
+    property.phase = Some(PHASE_CONNECTION_CREATION.to_string());
+    property
+}
+
+/// The same properties, each stated when the connection is created ([`created_with`]).
+#[must_use]
+pub fn at_connection_creation(
+    properties: HashMap<String, Property>,
+) -> HashMap<String, Property> {
+    properties
+        .into_iter()
+        .map(|(key, property)| (key, created_with(property)))
+        .collect()
+}
+
+/// One value a property admits: the value, what it IS where the catalog states that, and
+/// the label a console renders it under — the value AS WRITTEN, which is the only name an
+/// admitted value has.
+#[must_use]
+pub fn allowed_value(value: &str, description: Option<String>) -> AllowedValue {
+    AllowedValue {
+        description,
+        value: value.to_string(),
+        display_name: Some(value.to_string()),
+    }
+}
+
+/// The same property, with the values it admits. A property admitting the two boolean
+/// literals and nothing else takes a BOOLEAN value, which is what its data type then says.
 fn allowing(mut property: Property, values: &[&str]) -> Property {
+    if values == BOOLEAN_VALUES {
+        property.data_type = Some(DATA_TYPE_BOOLEAN.to_string());
+    }
     property.allowed_values = Some(
         values
             .iter()
-            .map(|value| AllowedValue {
-                description: None,
-                value: value.to_string(),
-            })
+            .map(|value| allowed_value(value, None))
             .collect(),
     );
     property

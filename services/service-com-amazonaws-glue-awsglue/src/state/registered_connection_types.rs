@@ -27,10 +27,9 @@ use std::collections::HashMap;
 
 use super::*;
 use crate::ops::types::{
-    AllowedValue, AuthConfiguration, BasicAuthenticationProperties, Capabilities,
-    ConnectionPropertiesConfiguration, ConnectorAuthenticationConfiguration,
-    ConnectorOAuth2Properties, ConnectorProperty, CustomAuthenticationProperties, Property,
-    RegisterConnectionTypeInput, RestConfiguration,
+    AuthConfiguration, BasicAuthenticationProperties, ConnectionPropertiesConfiguration,
+    ConnectorAuthenticationConfiguration, ConnectorOAuth2Properties, ConnectorProperty,
+    CustomAuthenticationProperties, Property, RegisterConnectionTypeInput, RestConfiguration,
 };
 
 /// The prefix a custom connection type's name must carry: "must be prefixed with "REST-" to
@@ -114,15 +113,26 @@ impl RegisteredConnectionTypeEntry {
         ConnectionTypeSummary {
             connection_type: self.connection_type.clone(),
             description: self.description.clone(),
-            capabilities: tagged_capabilities(Capabilities {
-                supported_authentication_types: self
-                    .connector_authentication_configuration
+            capabilities: reported_capabilities(
+                self.connector_authentication_configuration
                     .authentication_types
                     .clone(),
-                supported_data_operations: family.supported_data_operations(),
-                supported_compute_environments: family.supported_compute_environments(),
-                __type: None,
-            }),
+                family.supported_data_operations(),
+                family.supported_compute_environments(),
+                // The entities of a registered source can be retrieved only where the
+                // registration declared how to read them, which is what its entity
+                // configurations are (`RestConfiguration$EntityConfigurations`).
+                self.rest_configuration
+                    .entity_configurations
+                    .as_ref()
+                    .is_some_and(|configured| !configured.is_empty()),
+            ),
+            // The name the registration gave the type is the only name it has, so it is
+            // also how the type is displayed; a registration states no VENDOR, and the
+            // service publishes none of its own for an account's own connector.
+            display_name: Some(self.connection_type.clone()),
+            vendor: None,
+            categories: family.categories(),
         }
     }
 
@@ -142,12 +152,24 @@ impl RegisteredConnectionTypeEntry {
             connection_type: summary.connection_type,
             description: summary.description,
             capabilities,
-            connection_properties: self.connection_property_descriptors(),
+            connection_properties: at_connection_creation(self.connection_property_descriptors()),
             connection_options,
             authentication_configuration: self.authentication_descriptors(),
             compute_environment_configurations,
             physical_connection_requirements: family.physical_connection_requirements(),
-            rest_configuration: Some(self.rest_configuration.clone()),
+            rest_configuration: Some(RestConfiguration {
+                __type: Some(REST_CONFIGURATION_TYPE_TAG.to_string()),
+                ..self.rest_configuration.clone()
+            }),
+            // The declaration the credential descriptors are composed from, reported as the
+            // registration stated it: a read of a registered type answers what was
+            // registered.
+            connector_authentication_configuration: Some(
+                self.connector_authentication_configuration.clone(),
+            ),
+            display_name: summary.display_name,
+            vendor: summary.vendor,
+            categories: summary.categories,
         }
     }
 
@@ -178,10 +200,18 @@ impl RegisteredConnectionTypeEntry {
                 BASE_URL_PROPERTY.to_string(),
                 Property {
                     name: BASE_URL_PROPERTY.to_string(),
+                    display_name: Some(display_label(BASE_URL_PROPERTY)),
                     ..descriptor_of(url)
                 },
             );
         }
+        // The role a job assumes to reach the source is a property of the create for every
+        // REST-based type, whatever the registration declared: the connector reaches the
+        // source and the secret holding its credentials as a role, not as the caller.
+        descriptors.insert(
+            ROLE_ARN_PROPERTY.to_string(),
+            role_arn_descriptor(),
+        );
         descriptors
     }
 
@@ -206,13 +236,16 @@ impl RegisteredConnectionTypeEntry {
             .collect();
         let mut descriptors = authentication_configuration(&types)?;
         if let Some(basic) = configuration.basic_authentication_properties.as_ref() {
-            descriptors.basic_authentication_properties = Some(basic_descriptors(basic));
+            descriptors.basic_authentication_properties =
+                Some(at_connection_creation(basic_descriptors(basic)));
         }
         if let Some(oauth2) = configuration.o_auth2_properties.as_ref() {
-            descriptors.o_auth2_properties = Some(oauth2_descriptors(oauth2));
+            descriptors.o_auth2_properties =
+                Some(at_connection_creation(oauth2_descriptors(oauth2)));
         }
         if let Some(custom) = configuration.custom_authentication_properties.as_ref() {
-            descriptors.custom_authentication_properties = Some(custom_descriptors(custom));
+            descriptors.custom_authentication_properties =
+                Some(at_connection_creation(custom_descriptors(custom)));
         }
         Some(descriptors)
     }
@@ -273,25 +306,17 @@ fn oauth2_descriptors(properties: &ConnectorOAuth2Properties) -> HashMap<String,
     // grants that connector supports.
     descriptors.insert(
         OAUTH2_GRANT_TYPE_PROPERTY.to_string(),
-        Property {
-            name: OAUTH2_GRANT_TYPE_PROPERTY.to_string(),
-            description: String::new(),
-            required: true,
-            default_value: None,
-            property_types: vec![PROPERTY_TYPE_USER_INPUT.to_string()],
-            allowed_values: Some(vec![AllowedValue {
-                description: None,
-                value: properties.o_auth2_grant_type.clone(),
-            }]),
-            data_operation_scopes: None,
-            key_override: None,
-            property_location: None,
-            property_type: Some(PROPERTY_TYPE_USER_INPUT.to_string()),
-            validations: Some(Vec::new()),
-            __type: Some(PROPERTY_TYPE_TAG.to_string()),
-        },
+        grant_type_descriptor(&properties.o_auth2_grant_type),
     );
     descriptors
+}
+
+/// The descriptor of the OAuth2 grant an access token is obtained by, admitting the one
+/// grant `grant` the registration declared.
+fn grant_type_descriptor(grant: &str) -> Property {
+    let mut descriptor = required_connection_property(OAUTH2_GRANT_TYPE_PROPERTY, "");
+    descriptor.allowed_values = Some(vec![allowed_value(grant, None)]);
+    descriptor
 }
 
 /// The member of `AuthenticationConfigurationInput` that carries the OAuth2 grant an
@@ -305,9 +330,55 @@ const OAUTH2_GRANT_TYPE_PROPERTY: &str = "OAuth2GrantType";
 /// registration gave its declaration.
 const BASE_URL_PROPERTY: &str = "URL";
 
+/// The key a create of a connection of a custom type names the role it reaches its source
+/// as under: the value of the modelled `ConnectionPropertyKey` enum for a role
+/// (`ROLE_ARN`), which is the key every connection of this surface names one under.
+const ROLE_ARN_PROPERTY: &str = "ROLE_ARN";
+
+/// The descriptor of that role: a property the caller may supply, since a connection that
+/// names none is reached as the role of the job that uses it.
+fn role_arn_descriptor() -> Property {
+    created_with(optional_connection_property(
+        ROLE_ARN_PROPERTY,
+        "The role a job assumes to reach the data source and the secret holding its \
+         credentials, when it is not the job's own role.",
+    ))
+}
+
 /// A property the caller supplies, one of the modelled `PropertyType` values — the type a
 /// registered property carries when its own declaration states none.
 const PROPERTY_TYPE_USER_INPUT: &str = "USER_INPUT";
+
+/// A property the caller must supply, as a descriptor of a registered type reports one: the
+/// descriptor every member of this module composes, so a registered property and a
+/// published one carry the same members.
+fn required_connection_property(name: &str, description: &str) -> Property {
+    Property {
+        name: name.to_string(),
+        description: description.to_string(),
+        required: true,
+        default_value: None,
+        property_types: vec![PROPERTY_TYPE_USER_INPUT.to_string()],
+        allowed_values: None,
+        data_operation_scopes: None,
+        key_override: None,
+        property_location: None,
+        property_type: Some(PROPERTY_TYPE_USER_INPUT.to_string()),
+        display_name: Some(display_label(name)),
+        data_type: Some(DATA_TYPE_STRING.to_string()),
+        phase: None,
+        validations: Some(Vec::new()),
+        __type: Some(PROPERTY_TYPE_TAG.to_string()),
+    }
+}
+
+/// The same property, where the caller may supply it rather than must.
+fn optional_connection_property(name: &str, description: &str) -> Property {
+    Property {
+        required: false,
+        ..required_connection_property(name, description)
+    }
+}
 
 /// The properties a registration declared, as the descriptors a read reports them as, keyed
 /// by each property's own name.
@@ -336,19 +407,20 @@ fn descriptor_of(property: &ConnectorProperty) -> Property {
         allowed_values: property.allowed_values.as_ref().map(|values| {
             values
                 .iter()
-                .map(|value| AllowedValue {
-                    description: None,
-                    value: value.clone(),
-                })
+                .map(|value| allowed_value(value, None))
                 .collect()
         }),
         data_operation_scopes: None,
         key_override: property.key_override.clone(),
         property_location: property.property_location.clone(),
-        // The primary of the one type the declaration states, and the empty validation
-        // list, exactly as the catalogue's own descriptors report them
+        // The primary of the one type the declaration states, the label of the name it was
+        // declared under, the type of its value and the empty validation list, exactly as
+        // the catalogue's own descriptors report them
         // ([`crate::state::connection_type_catalog`]'s property builder).
         property_type: Some(property.property_type.clone()),
+        display_name: Some(display_label(&property.name)),
+        data_type: Some(DATA_TYPE_STRING.to_string()),
+        phase: None,
         validations: Some(Vec::new()),
         __type: Some(PROPERTY_TYPE_TAG.to_string()),
     }

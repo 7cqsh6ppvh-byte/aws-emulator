@@ -17,7 +17,10 @@ pub struct DescribeConnectionTypeInput {
     pub connection_type: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#DescribeConnectionTypeResponse")]
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#DescribeConnectionTypeResponse",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct DescribeConnectionTypeOutput {
     pub connection_type: Option<String>,
@@ -32,13 +35,30 @@ pub struct DescribeConnectionTypeOutput {
     pub python_connection_properties: Option<std::collections::HashMap<String, Property>>,
     pub spark_connection_properties: Option<std::collections::HashMap<String, Property>>,
     pub rest_configuration: Option<RestConfiguration>,
+    /// The human-readable name of the connection type, which the modelled listing of the
+    /// same types binds as `ConnectionTypeBrief$DisplayName` and a read of ONE type carries
+    /// beside it. Declared from this crate's overlay model, as [`Property`] is.
+    pub display_name: Option<String>,
+    /// The vendor or provider that created or maintains the connection type
+    /// (`ConnectionTypeBrief$Vendor`). See [`Self::display_name`].
+    pub vendor: Option<String>,
+    /// The categories the connection type belongs to, which a caller filters the types by
+    /// (`ConnectionTypeBrief$Categories`). See [`Self::display_name`].
+    pub categories: Option<Vec<String>>,
+    /// The address of the logo of the connection type (`ConnectionTypeBrief$LogoUrl`). See
+    /// [`Self::display_name`].
+    pub logo_url: Option<String>,
+    /// The authentication the connector itself declares, as a registration stated it — the
+    /// declaration a read of a REGISTERED type reports beside the descriptors composed from
+    /// it. See [`Self::display_name`].
+    pub connector_authentication_configuration: Option<ConnectorAuthenticationConfiguration>,
 }
 
 /// `Property` as the connection-type catalog answers one, declared from this crate's
 /// overlay model (`smithy-model/local-additions.json`, see
 /// `smithy-model/LOCAL-ADDITIONS.md`): the snapshot's own nine members, plus the primary
-/// property type, the validation list and the type discriminator the catalog writes beside
-/// them.
+/// property type, the human label, the value's data type, the phase it is supplied at, the
+/// validation list and the type discriminator the catalog writes beside them.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.glue#Property",
     model = "smithy-model/local-additions.json"
@@ -59,10 +79,19 @@ pub struct Property {
     /// from the modelled list by the catalog's property builders, never stated separately,
     /// so the two can never disagree.
     pub property_type: Option<String>,
+    /// The human-readable label of this property, which a console renders in place of the
+    /// key a request sends the value under. Composed from [`Self::name`] by the catalog's
+    /// property builders, so the label and the key cannot name different properties.
+    pub display_name: Option<String>,
+    /// The type of the VALUE this property takes, as the catalog publishes it beside the
+    /// property's own type ([`Self::property_type`], which says how the value is supplied).
+    pub data_type: Option<String>,
+    /// The phase of a connection's life the value is supplied at, reported for the
+    /// properties the connection itself carries.
+    pub phase: Option<String>,
     /// The validations the catalog declares for this property's value beyond its type and
-    /// its allowed values — none for every property this service publishes, so the list is
-    /// reported EMPTY rather than absent.
-    pub validations: Option<Vec<String>>,
+    /// its allowed values — the empty list for a property constrained by nothing else.
+    pub validations: Option<Vec<Validation>>,
     /// The awsJson1.1 type discriminator the connection-type catalog writes onto this
     /// nested structure — this shape's own name. Stamped by the catalog's own property
     /// builders (`crate::state::connection_type_catalog`), which is how every descriptor a
@@ -70,11 +99,35 @@ pub struct Property {
     pub __type: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.glue#AllowedValue")]
+/// One validation a connection-type property's value must satisfy, declared from this
+/// crate's overlay model for the same reason as [`Property`]: what kind of check it is, the
+/// patterns the value is matched against where the check is a pattern match, and what the
+/// check requires of the value.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#Validation",
+    model = "smithy-model/local-additions.json"
+)]
+#[derive(Debug, Clone, Default)]
+pub struct Validation {
+    pub validation_type: Option<String>,
+    pub patterns: Option<Vec<String>>,
+    pub description: Option<String>,
+}
+
+/// `AllowedValue` as the connection-type catalog answers one, declared from this crate's
+/// overlay model for the same reason as [`Property`]: the snapshot's description and value,
+/// plus the human label the catalog writes beside them.
+#[smithy_macros::smithy(
+    shape = "com.amazonaws.glue#AllowedValue",
+    model = "smithy-model/local-additions.json"
+)]
 #[derive(Debug, Clone, Default)]
 pub struct AllowedValue {
     pub description: Option<String>,
     pub value: String,
+    /// The human-readable label of this value, which a console renders in place of the value
+    /// a request sends. Composed from [`Self::value`] by the catalog's property builders.
+    pub display_name: Option<String>,
 }
 
 /// `AuthConfiguration` as the connection-type catalog answers one, declared from this

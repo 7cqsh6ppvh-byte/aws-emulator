@@ -55,6 +55,10 @@ fn already_exists(connection_type: &str) -> String {
 /// custom type whatever display name its declaration carries.
 const BASE_URL_KEY: &str = "URL";
 
+/// The key a create of a connection of a custom type names the role it reaches its source
+/// as under: the value of the modelled `ConnectionPropertyKey` enum for a role.
+const ROLE_ARN_KEY: &str = "ROLE_ARN";
+
 /// The ARN a connection type registered under `name` is addressed by, as served in this
 /// harness's Region.
 fn expected_arn(name: &str) -> String {
@@ -356,10 +360,12 @@ async fn a_registered_connection_type_is_described_as_it_was_registered() {
         // creation for this connection type": those declarations are the properties a
         // connection of the type is created with. A request parameter is keyed by its own
         // name; the base URL is keyed by the key a create states it under (`URL`), whatever
-        // display name its declaration carries.
+        // display name its declaration carries. The role a job reaches the source as is a
+        // property of the create for every REST-based type, so it is reported beside them.
         assert_eq!(
             map_keys(&read, "ConnectionProperties"),
-            std::iter::once(BASE_URL_KEY.to_string())
+            [BASE_URL_KEY.to_string(), ROLE_ARN_KEY.to_string()]
+                .into_iter()
                 .chain(
                     row.connection_property_names[1..]
                         .iter()

@@ -11,10 +11,9 @@
 //! type is composed from ([`crate::state::ConnectionTypeSummary`]), so a listing and a read
 //! of one type cannot disagree. Reporting only — nothing is written.
 //!
-//! The members a brief does NOT carry are the ones nothing in the service's record states:
-//! a console display name, a vendor, a category, a logo and a type's variants are published
-//! neither by the model (the `ConnectionType` enum documents no value) nor by a
-//! registration, so they are reported for no type rather than invented per type.
+//! The one member a brief does NOT carry is the one nothing in the service's record states:
+//! a type's VARIANTS are published neither by the model (the `ConnectionType` enum documents
+//! no value) nor by a registration, so none is reported rather than invented per type.
 //!
 //! ## Shape of an operation
 //!
@@ -112,22 +111,23 @@ impl Listed<'_> {
     }
 
     /// What a listing reports about this entry: the brief composed from the same summary a
-    /// read of this one type is composed from.
-    fn brief(&self) -> ConnectionTypeBrief {
+    /// read of this one type is composed from, with the logo published on `endpoint`.
+    fn brief(&self, endpoint: &str) -> ConnectionTypeBrief {
         let summary = match self {
             Self::Shipped(entry) => entry.summary(),
             Self::Registered(entry) => entry.summary(),
         };
+        let logo_url = crate::state::connection_type_logo_url(endpoint, &summary.connection_type);
         ConnectionTypeBrief {
             connection_type: Some(summary.connection_type),
             description: summary.description,
             capabilities: Some(summary.capabilities),
-            // See the module header: nothing the service records states a display name, a
-            // vendor, a category, a logo or the variants of a connection type.
-            display_name: None,
-            vendor: None,
-            categories: None,
-            logo_url: None,
+            display_name: summary.display_name,
+            vendor: summary.vendor,
+            categories: Some(summary.categories),
+            logo_url: Some(logo_url),
+            // See the module header: nothing the service records states the variants of a
+            // connection type.
             connection_type_variants: None,
         }
     }
@@ -214,8 +214,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     ) -> Result<Self::Output, Self::Error> {
         // The connectors the service ships are the same for every caller and the registered
         // types are this ACCOUNT's, addressed by name alone, so nothing here depends on the
-        // request's Region.
-        let _ = ctx;
+        // request's Region. The endpoint this request arrived on is read for one thing: the
+        // address each type's logo is published on.
+        let endpoint = ctx.endpoint();
         let Some(state) = crate::state::service_state(&*self.engine) else {
             // This operation models a server fault, so an unreachable store is reported as
             // that rather than as a client error the caller could act on.
@@ -302,7 +303,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(ListConnectionTypesOutput {
             // "A list of ConnectionTypeBrief objects containing brief information about the
             // supported connection types", each summarised from its own record.
-            connection_types: Some(page.iter().map(|entry| entry.brief()).collect()),
+            connection_types: Some(
+                page.iter()
+                    .map(|entry| entry.brief(endpoint.as_str()))
+                    .collect(),
+            ),
             next_token,
         })
     }

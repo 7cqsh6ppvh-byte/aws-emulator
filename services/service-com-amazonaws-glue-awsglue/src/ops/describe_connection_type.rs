@@ -35,6 +35,13 @@
 //! entry and a registration alike state one set of properties common to them all and report
 //! each environment's own options in `ComputeEnvironmentConfigurations`.
 //!
+//! What the answer carries BESIDE the modelled members is the rest of the document both
+//! connection-type reads answer: the type's publication — the display name and the vendor
+//! the catalogue records, the categories the way it is reached puts it in, and the address
+//! this emulator publishes its logo on — and, for a REGISTERED type, the authentication its
+//! connector declared, which is the declaration the credential descriptors are composed
+//! from. See `smithy-model/LOCAL-ADDITIONS.md` for where each is declared.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -193,7 +200,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     async fn handle(
         &self,
         input: Self::Input,
-        _ctx: &smithy_server_runtime::OperationContext<'_>,
+        ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
         // The connector kinds the SERVICE ships are described the same for every caller, so
         // for those there is no record of this account to read. A CUSTOM connection type is
@@ -243,7 +250,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
 
         Ok(DescribeConnectionTypeOutput {
-            connection_type: Some(details.connection_type),
+            connection_type: Some(details.connection_type.clone()),
             description: details.description,
             capabilities: Some(details.capabilities),
             connection_properties: Some(details.connection_properties),
@@ -258,6 +265,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             python_connection_properties: None,
             spark_connection_properties: None,
             rest_configuration: details.rest_configuration,
+            connector_authentication_configuration: details.connector_authentication_configuration,
+            display_name: details.display_name,
+            vendor: details.vendor,
+            categories: Some(details.categories),
+            // The logo is published on this emulator's own endpoint, which is the only host
+            // a URL it answers leads to — the one piece of the document that depends on
+            // where this request arrived.
+            logo_url: Some(crate::state::connection_type_logo_url(
+                ctx.endpoint().as_str(),
+                &details.connection_type,
+            )),
         })
     }
 }
