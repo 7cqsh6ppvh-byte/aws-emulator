@@ -1,0 +1,241 @@
+{
+  "smithy": "2.0",
+  "shapes": {
+    "com.amazonaws.elementalinference#CroppingConfig": {
+      "type": "structure",
+      "members": {
+        "audioInput": {
+          "target": "com.amazonaws.elementalinference#ResourceName",
+          "traits": {
+            "smithy.api#documentation": "<p>The name of the audio input in the feed that this output reads from. Elemental Inference sets this property to the audio input that it assigned to the output.</p>"
+          }
+        },
+        "templateGroups": { "target": "com.amazonaws.elementalinference#TemplateGroupList" }
+      }
+    },
+    "com.amazonaws.elementalinference#ClippingConfig": {
+      "type": "structure",
+      "members": {
+        "audioInput": {
+          "target": "com.amazonaws.elementalinference#ResourceName",
+          "traits": {
+            "smithy.api#documentation": "<p>The name of the audio input in the feed that this output reads from. Elemental Inference sets this property to the audio input that it assigned to the output.</p>"
+          }
+        },
+        "callbackMetadata": { "target": "com.amazonaws.elementalinference#ResourceDescription" },
+        "dataSourceConfiguration": {
+          "target": "com.amazonaws.elementalinference#DataSourceConfiguration"
+        }
+      }
+    },
+    "com.amazonaws.elementalinference#SubtitlingConfig": {
+      "type": "structure",
+      "members": {
+        "audioInput": {
+          "target": "com.amazonaws.elementalinference#ResourceName",
+          "traits": {
+            "smithy.api#documentation": "<p>The name of the audio input in the feed that this output reads from. Elemental Inference sets this property to the audio input that it assigned to the output.</p>"
+          }
+        },
+        "language": {
+          "target": "com.amazonaws.elementalinference#TranscriptionLanguage",
+          "traits": { "smithy.api#required": {} }
+        },
+        "aspectRatio": { "target": "com.amazonaws.elementalinference#AspectRatio" },
+        "dictionary": { "target": "com.amazonaws.elementalinference#DictionaryId" },
+        "profanityFilter": { "target": "com.amazonaws.elementalinference#ProfanityFilterMode" }
+      }
+    },
+    "com.amazonaws.elementalinference#GetFeedResponse": {
+      "type": "structure",
+      "members": {
+        "inputs": {
+          "target": "com.amazonaws.elementalinference#FeedInputs",
+          "traits": {
+            "smithy.api#documentation": "<p>The media inputs that the feed exposes.</p>"
+          }
+        },
+        "arn": {
+          "target": "com.amazonaws.elementalinference#FeedArn",
+          "traits": { "smithy.api#required": {} }
+        },
+        "name": {
+          "target": "com.amazonaws.elementalinference#ResourceName",
+          "traits": { "smithy.api#required": {} }
+        },
+        "id": {
+          "target": "com.amazonaws.elementalinference#FeedId",
+          "traits": { "smithy.api#required": {} }
+        },
+        "dataEndpoints": {
+          "target": "com.amazonaws.elementalinference#StringList",
+          "traits": { "smithy.api#required": {} }
+        },
+        "outputs": {
+          "target": "com.amazonaws.elementalinference#GetOutputList",
+          "traits": { "smithy.api#required": {} }
+        },
+        "accessRoleArn": { "target": "com.amazonaws.elementalinference#IamRoleArn" },
+        "status": {
+          "target": "com.amazonaws.elementalinference#FeedStatus",
+          "traits": { "smithy.api#required": {} }
+        },
+        "association": { "target": "com.amazonaws.elementalinference#FeedAssociation" },
+        "tags": { "target": "com.amazonaws.elementalinference#TagMap" }
+      }
+    },
+    "com.amazonaws.elementalinference#FeedInputs": {
+      "type": "structure",
+      "members": {
+        "audio": {
+          "target": "com.amazonaws.elementalinference#AudioInputList",
+          "traits": {
+            "smithy.api#documentation": "<p>An array of the audio inputs in the feed.</p>",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>The media inputs that a feed exposes. It is used in the GetFeed response.</p>"
+      }
+    },
+    "com.amazonaws.elementalinference#AudioInputList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.elementalinference#AudioInput" }
+    },
+    "com.amazonaws.elementalinference#AudioInput": {
+      "type": "structure",
+      "members": {
+        "name": {
+          "target": "com.amazonaws.elementalinference#ResourceName",
+          "traits": {
+            "smithy.api#documentation": "<p>The name of the audio input.</p>",
+            "smithy.api#required": {}
+          }
+        }
+      },
+      "traits": {
+        "smithy.api#documentation": "<p>One audio input of a feed. The calling application pushes source media to the input, and the outputs in the feed read the audio from it.</p>"
+      }
+    },
+    "com.amazonaws.elementalinference#ResourceName": {
+      "type": "string",
+      "traits": {
+        "smithy.api#pattern": "^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$"
+      }
+    },
+    "com.amazonaws.elementalinference#ResourceDescription": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "max": 1024 },
+        "smithy.api#pattern": "^[\\w \\-\\.',@:;]*$"
+      }
+    },
+    "com.amazonaws.elementalinference#DictionaryId": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 1, "max": 19 },
+        "smithy.api#pattern": "^[a-zA-Z0-9]+$"
+      }
+    },
+    "com.amazonaws.elementalinference#FeedId": {
+      "type": "string",
+      "traits": { "smithy.api#pattern": "^[a-z0-9]{19}$" }
+    },
+    "com.amazonaws.elementalinference#FeedArn": { "type": "string" },
+    "com.amazonaws.elementalinference#IamRoleArn": {
+      "type": "string",
+      "traits": {
+        "smithy.api#length": { "min": 32, "max": 255 },
+        "smithy.api#pattern": "^arn:aws[a-z\\-]*:iam::[0-9]{12}:role/.+$"
+      }
+    },
+    "com.amazonaws.elementalinference#TranscriptionLanguage": {
+      "type": "enum",
+      "members": {
+        "ENG": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "eng" } },
+        "ENG_AU": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "eng-au" } },
+        "ENG_GB": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "eng-gb" } },
+        "ENG_US": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "eng-us" } },
+        "FRA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "fra" } },
+        "ITA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ita" } },
+        "DEU": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "deu" } },
+        "SPA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "spa" } },
+        "POR": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "por" } },
+        "ARA": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ara" } }
+      }
+    },
+    "com.amazonaws.elementalinference#ProfanityFilterMode": {
+      "type": "enum",
+      "members": {
+        "DISABLED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DISABLED" }
+        },
+        "CENSOR": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "CENSOR" } },
+        "DROP": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DROP" } }
+      }
+    },
+    "com.amazonaws.elementalinference#FeedStatus": {
+      "type": "enum",
+      "members": {
+        "CREATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "CREATING" }
+        },
+        "AVAILABLE": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "AVAILABLE" }
+        },
+        "ACTIVE": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "ACTIVE" } },
+        "UPDATING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "UPDATING" }
+        },
+        "DELETING": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "DELETING" }
+        },
+        "DELETED": { "target": "smithy.api#Unit", "traits": { "smithy.api#enumValue": "DELETED" } },
+        "ARCHIVED": {
+          "target": "smithy.api#Unit",
+          "traits": { "smithy.api#enumValue": "ARCHIVED" }
+        }
+      }
+    },
+    "com.amazonaws.elementalinference#TemplateGroupList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.elementalinference#TemplateGroup" },
+      "traits": { "smithy.api#length": { "min": 1, "max": 4 } }
+    },
+    "com.amazonaws.elementalinference#StringList": {
+      "type": "list",
+      "member": { "target": "smithy.api#String" }
+    },
+    "com.amazonaws.elementalinference#GetOutputList": {
+      "type": "list",
+      "member": { "target": "com.amazonaws.elementalinference#GetOutput" }
+    },
+    "com.amazonaws.elementalinference#TagMap": {
+      "type": "map",
+      "key": { "target": "com.amazonaws.elementalinference#TagKey" },
+      "value": { "target": "com.amazonaws.elementalinference#TagValue" }
+    },
+    "com.amazonaws.elementalinference#TagKey": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "min": 1, "max": 128 } }
+    },
+    "com.amazonaws.elementalinference#TagValue": {
+      "type": "string",
+      "traits": { "smithy.api#length": { "max": 256 } }
+    },
+    "com.amazonaws.elementalinference#TemplateGroup": { "type": "structure", "members": {} },
+    "com.amazonaws.elementalinference#DataSourceConfiguration": {
+      "type": "structure",
+      "members": {}
+    },
+    "com.amazonaws.elementalinference#AspectRatio": { "type": "structure", "members": {} },
+    "com.amazonaws.elementalinference#FeedAssociation": { "type": "structure", "members": {} },
+    "com.amazonaws.elementalinference#GetOutput": { "type": "structure", "members": {} }
+  }
+}

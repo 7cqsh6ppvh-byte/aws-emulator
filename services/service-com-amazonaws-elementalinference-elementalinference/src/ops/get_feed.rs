@@ -63,6 +63,8 @@
 //!   the feed. It's possible that there is no associated resource. This is not an error.
 //! * `dataEndpoints` (StringList) **required** — The dataEndpoints of the feed.
 //! * `id` (FeedId, pattern ^[a-z0-9]{19}$) **required** — The ID of the feed.
+//! * `inputs` (FeedInputs, declared in `smithy-model/local-additions.json`) — The media
+//!   inputs that the feed exposes.
 //! * `name` (ResourceName, pattern ^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$)
 //!   **required** — The name of the feed.
 //! * `outputs` (GetOutputList) **required** — An array of the outputs in the feed.
@@ -190,6 +192,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             arn: feed.arn.clone(),
             name: feed.name.clone(),
             id: feed.id.clone(),
+            // The media inputs this feed exposes, which a read of the feed is what
+            // reports: a client learns the input set from here, and addresses one of
+            // these inputs by its POSITION on the media data plane
+            // (`crate::state::feed_inputs`).
+            inputs: Some(feed.inputs()),
             // The address a client sends this feed's media to and reads its metadata
             // back from: the endpoint THIS request reached, which is the only one a
             // caller holding this response can dial

@@ -26,6 +26,7 @@
 
 use crate::harness::{
     call, expected_data_endpoint, output_config, past_the_transition_span, router,
+    with_resolved_audio_input,
 };
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
@@ -287,8 +288,12 @@ struct ConfigCase {
 /// (`smithy_query(query="shape",shape="OutputConfig")`: cropping, clipping,
 /// subtitling, contextualMetadata, function) that carries a service-resolved member, in
 /// both the omitted and the supplied case.
+///
+/// Each row's expected config is widened with the audio input the service resolves for
+/// the output ([`with_resolved_audio_input`]): the binding is resolved for every output
+/// config that carries one, so it is not a per-row expectation.
 fn config_cases() -> Vec<ConfigCase> {
-    vec![
+    let cases = vec![
         ConfigCase {
             label: "subtitling without an aspect ratio or a profanity filter",
             submitted: json!({"subtitling": {"language": "eng"}}),
@@ -324,12 +329,12 @@ fn config_cases() -> Vec<ConfigCase> {
             }}),
         },
         ConfigCase {
-            label: "cropping, which models no service-resolved member",
+            label: "cropping, whose only service-resolved member is its audio binding",
             submitted: output_config("cropping"),
             expected: output_config("cropping"),
         },
         ConfigCase {
-            label: "clipping, which models no service-resolved member",
+            label: "clipping, whose only service-resolved member is its audio binding",
             submitted: output_config("clipping"),
             expected: output_config("clipping"),
         },
@@ -346,7 +351,14 @@ fn config_cases() -> Vec<ConfigCase> {
                 "extendedAnalysis": "ENABLED"
             }}),
         },
-    ]
+    ];
+    cases
+        .into_iter()
+        .map(|case| ConfigCase {
+            expected: with_resolved_audio_input(case.expected),
+            ..case
+        })
+        .collect()
 }
 
 /// CreateFeed stores the output with the service's defaults applied, so the create

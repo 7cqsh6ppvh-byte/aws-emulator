@@ -298,6 +298,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // in below. Built BEFORE the lock, so the store is not held while a request's
         // own members are normalised.
         let audio_inputs = crate::state::minted_audio_inputs();
+        // The audio input the feed this create mints exposes, so each output it stores
+        // reads from an input the feed really has: the create mints the input set and the
+        // outputs together, from the one set below.
+        let feed_audio_input = crate::state::default_audio_input(&audio_inputs)
+            .map(ToString::to_string);
         let outputs: Vec<crate::state::Output> = input
             .outputs
             .into_iter()
@@ -308,6 +313,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     output.status,
                     output.description,
                     false,
+                    feed_audio_input.as_deref(),
                 )
             })
             .collect();

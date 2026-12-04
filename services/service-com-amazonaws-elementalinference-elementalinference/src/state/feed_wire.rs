@@ -101,6 +101,15 @@ pub fn parse_feed_metadata_path(path: &str) -> Option<FeedMetadataPath> {
 /// input's NAME rather than an identity: every feed exposes an input of this name.
 pub const DEFAULT_AUDIO_INPUT_NAME: &str = "default-audio";
 
+/// The audio input an output of a feed whose input set is `audio_inputs` reads from,
+/// when the request that stored the output named none: the FIRST input of the set, which
+/// is the input the media data plane addresses at position 0 ([`minted_audio_inputs`]).
+///
+/// `None` only for a feed exposing no input at all, which no feed this service mints is.
+pub fn default_audio_input(audio_inputs: &[String]) -> Option<&str> {
+    audio_inputs.first().map(String::as_str)
+}
+
 /// The audio inputs a feed is minted with: the one default input
 /// ([`DEFAULT_AUDIO_INPUT_NAME`]).
 ///
@@ -159,15 +168,33 @@ pub const DEFAULT_PROFANITY_FILTER: &str = "DISABLED";
 /// configuration back instead of dropping it.
 ///
 /// Only members this service's model declares can be reported, so the defaults are
-/// exactly the modelled optional members the service resolves itself: the ones whose
-/// documentation names the value the service applies when the request omits them —
+/// exactly the modelled optional members the service resolves itself: the AUDIO INPUT the
+/// output reads from ([`audio_input_member`]), and the ones whose documentation names the
+/// value the service applies when the request omits them —
 /// [`DEFAULT_SUMMARY_GENERATION`], [`DEFAULT_EXTENDED_ANALYSIS`] and
 /// [`DEFAULT_PROFANITY_FILTER`] — plus a subtitling output's
 /// [`DEFAULT_SUBTITLING_ASPECT_RATIO`]. A member the request DID carry is never
 /// rewritten: the stored config is the request's, widened with what it left unsaid.
-pub fn output_config_with_defaults(mut config: OutputConfig) -> OutputConfig {
+///
+/// `feed_audio_input` is the input the output's feed exposes for it to read
+/// ([`default_audio_input`]), which is a property of the FEED and so cannot be resolved
+/// from the config alone.
+pub fn output_config_with_defaults(
+    mut config: OutputConfig,
+    feed_audio_input: Option<&str>,
+) -> OutputConfig {
+    // Which of the feed's audio inputs an output reads from is part of the output's
+    // configuration: the service resolves it when the output is stored, to the input the
+    // request named or — since a feed always exposes one — to the feed's own default
+    // ([`default_audio_input`]). It is resolved for every output config that carries the
+    // reference, so no two of them can come to report the binding differently.
+    if let Some(audio_input) = audio_input_member(&mut config) {
+        if let Some(feed_audio_input) = feed_audio_input {
+            audio_input.get_or_insert_with(|| feed_audio_input.to_string());
+        }
+    }
     match &mut config {
-        // A cropping output's only member is its template groups, which the request
+        // A cropping output's other member is its template groups, which the request
         // either states or leaves to the service unstated: the model documents no
         // value the service fills in.
         OutputConfig::Cropping(_) | OutputConfig::Clipping(_) => {}
@@ -193,4 +220,41 @@ pub fn output_config_with_defaults(mut config: OutputConfig) -> OutputConfig {
         OutputConfig::Function(_) => {}
     }
     config
+}
+
+/// The member naming the audio input of its feed that this output reads from, for an
+/// output config that carries one, and `None` for a config kind that carries none.
+///
+/// The reference is declared on the output features that read the feed's audio directly —
+/// `CroppingConfig$audioInput`, `ClippingConfig$audioInput` and
+/// `SubtitlingConfig$audioInput` — so those are the configs the service resolves an audio
+/// input for. The other two members of the union carry no such reference: a function
+/// output reads what OTHER outputs of the feed produced and names those by output name
+/// (`FunctionConfig$subtitlingSettings` and its siblings), and a contextual-metadata
+/// output's modelled members name no input.
+///
+/// One reader for all three, so a stored config's binding is resolved and reported the
+/// same way whichever feature the output is for.
+fn audio_input_member(config: &mut OutputConfig) -> Option<&mut Option<String>> {
+    match config {
+        OutputConfig::Cropping(cropping) => Some(&mut cropping.audio_input),
+        OutputConfig::Clipping(clipping) => Some(&mut clipping.audio_input),
+        OutputConfig::Subtitling(subtitling) => Some(&mut subtitling.audio_input),
+        OutputConfig::contextualMetadata(_) | OutputConfig::Function(_) => None,
+    }
+}
+
+/// The input set a feed exposing `audio_inputs` reports: `GetFeedResponse$inputs`, one
+/// entry per input in the order the feed exposes them.
+///
+/// That order is the one the media data plane addresses an input by position in
+/// ([`FeedMetadataPath`]), so the list a client reads here is exactly the list those
+/// positions index, and an output's own `audio_input` names one of these entries.
+pub fn feed_inputs(audio_inputs: &[String]) -> FeedInputs {
+    FeedInputs {
+        audio: audio_inputs
+            .iter()
+            .map(|name| AudioInput { name: name.clone() })
+            .collect(),
+    }
 }

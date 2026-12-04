@@ -45,17 +45,20 @@ impl Output {
     /// The config is stored with the service's own defaults already materialised
     /// ([`output_config_with_defaults`]), so every later read of the feed reports the
     /// configuration the service actually applied rather than only the members the
-    /// request happened to carry.
+    /// request happened to carry. `feed_audio_input` is the audio input the feed this
+    /// output belongs to exposes for it to read ([`Feed::default_audio_input`]), which is
+    /// the binding the service resolves when the request names none.
     pub fn new(
         name: String,
         output_config: OutputConfig,
         status: String,
         description: Option<String>,
         from_association: bool,
+        feed_audio_input: Option<&str>,
     ) -> Self {
         Self {
             name,
-            output_config: output_config_with_defaults(output_config),
+            output_config: output_config_with_defaults(output_config, feed_audio_input),
             status,
             description,
             from_association,
@@ -87,8 +90,9 @@ pub struct Feed {
     /// The media inputs this feed exposes, by name: the calling application sends media
     /// to them, and the media data plane addresses one by its position in this set
     /// ([`Self::audio_input_at`]). Minted WITH the feed ([`minted_audio_inputs`]) — a
-    /// feed always exposes at least one — and not a modelled member of any response:
-    /// the model declares no inputs member on a feed shape.
+    /// feed always exposes at least one — and reported by a read of the feed as its
+    /// input set ([`Self::inputs`]), which is also where each output's own binding
+    /// points ([`Self::default_audio_input`]).
     pub audio_inputs: Vec<String>,
     pub outputs: Vec<Output>,
     pub access_role_arn: Option<String>,
@@ -252,6 +256,19 @@ impl Feed {
     /// ([`minted_audio_inputs`]).
     pub fn audio_input_at(&self, position: usize) -> Option<&str> {
         self.audio_inputs.get(position).map(String::as_str)
+    }
+
+    /// The audio input an output of this feed reads from when the request that stored it
+    /// named none: this feed's own default ([`default_audio_input`]), which is the input
+    /// at position 0 of its input set.
+    pub fn default_audio_input(&self) -> Option<&str> {
+        default_audio_input(&self.audio_inputs)
+    }
+
+    /// The input set this feed exposes, as a read of the feed reports it
+    /// (`GetFeedResponse$inputs`, built by [`feed_inputs`]).
+    pub fn inputs(&self) -> FeedInputs {
+        feed_inputs(&self.audio_inputs)
     }
 
     /// The output of this feed named `name`, or `None` when it holds none.

@@ -337,6 +337,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .iter()
                 .map(|held| (held.name.as_str(), held.from_association))
                 .collect();
+            // The audio input THIS feed exposes: an output this PUT stores reads from an
+            // input of the feed it belongs to, whichever operation wrote the output.
+            let feed_audio_input = feed.default_audio_input().map(ToString::to_string);
             let mut outputs = Vec::with_capacity(input.outputs.len());
             for (index, output) in input.outputs.into_iter().enumerate() {
                 let from_association = held_provenance
@@ -363,6 +366,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     output.status,
                     output.description,
                     from_association,
+                    feed_audio_input.as_deref(),
                 ));
             }
             outputs

@@ -92,11 +92,10 @@ pub enum OutputConfig {
     Function(FunctionConfig),
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#CroppingConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct CroppingConfig {
-    pub template_groups: Option<Vec<TemplateGroup>>,
-}
+// `CroppingConfig`, `ClippingConfig` and `SubtitlingConfig` are declared in
+// `feed_audio_input_types.rs` instead, from the overlay model
+// `smithy-model/local-additions.json`: AWS reports an `audioInput` member on each of them
+// that the published snapshot does not declare (see `smithy-model/LOCAL-ADDITIONS.md`).
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#TemplateGroup")]
 #[derive(Debug, Clone, Default)]
@@ -105,26 +104,10 @@ pub struct TemplateGroup {
     pub template_uris: Vec<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#ClippingConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct ClippingConfig {
-    pub callback_metadata: Option<String>,
-    pub data_source_configuration: Option<DataSourceConfiguration>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#DataSourceConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct DataSourceConfiguration {
     pub fixture_id: String,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#SubtitlingConfig")]
-#[derive(Debug, Clone, Default)]
-pub struct SubtitlingConfig {
-    pub language: String,
-    pub aspect_ratio: Option<AspectRatio>,
-    pub dictionary: Option<String>,
-    pub profanity_filter: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#AspectRatio")]

@@ -16,8 +16,15 @@
 //!
 //! The rule for a member the model documents no resolved value for — a cropping output's
 //! template groups, a clipping output's callback metadata — is that it stays absent.
+//!
+//! The AUDIO BINDING an output config carries is resolved alike for every config that
+//! carries one, so it is widened into every row's expectation rather than stated per row;
+//! what that binding is and where it points is pinned by
+//! `tests/all/feed_audio_binding.rs`.
 
-use crate::harness::{call, output_config, past_the_transition_span, router};
+use crate::harness::{
+    call, output_config, past_the_transition_span, router, with_resolved_audio_input,
+};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -59,6 +66,10 @@ struct Row {
 /// contextualMetadata), and for each config carrying a service-resolved member every
 /// combination of stating it and leaving it out — including values that are NOT the
 /// documented default, which the service must never rewrite.
+///
+/// Every row's expected config is finally widened with the audio input the service
+/// resolves for the output ([`with_resolved_audio_input`]), which is resolved for every
+/// output config carrying that binding and so belongs to no single row.
 fn rows() -> Vec<Row> {
     let mut rows = vec![
         // The configs the model documents no resolved member for: stored verbatim.
@@ -185,6 +196,12 @@ fn rows() -> Vec<Row> {
     }
 
     rows
+        .into_iter()
+        .map(|row| Row {
+            expected: with_resolved_audio_input(row.expected),
+            ..row
+        })
+        .collect()
 }
 
 /// `POST /v1/feed` with one output carrying `config`; returns (id, create response).

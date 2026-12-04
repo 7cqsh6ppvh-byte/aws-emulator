@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_elementalinference_elementalinference::state::{
-    current_epoch_secs, default_fixture_catalog, TRANSITION_SPAN,
+    current_epoch_secs, default_fixture_catalog, DEFAULT_AUDIO_INPUT_NAME, TRANSITION_SPAN,
 };
 use service_com_amazonaws_elementalinference_elementalinference::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -318,6 +318,24 @@ pub fn output_config(kind: &str) -> Value {
         }}),
         other => panic!("no such OutputConfig member: {other}"),
     }
+}
+
+/// `config` widened with the audio input the service resolves for an output that carries
+/// one: the feed's own default audio input.
+///
+/// Every output of a feed reads one of the feed's audio inputs, and the service resolves
+/// that binding when it stores the output, so every feed response reports it on the
+/// output's own config. A config kind whose shape carries no such member is reported
+/// exactly as it was submitted.
+pub fn with_resolved_audio_input(mut config: Value) -> Value {
+    for member in ["cropping", "clipping", "subtitling"] {
+        if let Some(object) = config.get_mut(member).and_then(Value::as_object_mut) {
+            object
+                .entry("audioInput")
+                .or_insert_with(|| json!(DEFAULT_AUDIO_INPUT_NAME));
+        }
+    }
+    config
 }
 
 /// Seconds in a UTC day: a UTC day has no offset changes, so an instant's day number is

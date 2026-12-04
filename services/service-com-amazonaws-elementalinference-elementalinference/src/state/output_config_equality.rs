@@ -60,14 +60,19 @@ structural_union_eq!(OutputConfig {
     Function,
 });
 
-structural_eq!(CroppingConfig { template_groups });
+structural_eq!(CroppingConfig {
+    audio_input,
+    template_groups,
+});
 structural_eq!(TemplateGroup { name, template_uris });
 structural_eq!(ClippingConfig {
+    audio_input,
     callback_metadata,
     data_source_configuration,
 });
 structural_eq!(DataSourceConfiguration { fixture_id });
 structural_eq!(SubtitlingConfig {
+    audio_input,
     language,
     aspect_ratio,
     dictionary,

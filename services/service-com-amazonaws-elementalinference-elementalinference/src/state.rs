@@ -125,9 +125,9 @@ pub use tags::*;
 use ids::*;
 
 use crate::ops::types::{
-    AspectRatio, Competitor, DictionarySummary, FeedAssociation, FeedSummary, FixtureSummary,
-    GetOutput, OutputConfig, QuestionSetReference, ScheduleActionOperation,
-    ScheduleActionStartConfiguration,
+    AspectRatio, AudioInput, Competitor, DictionarySummary, FeedAssociation, FeedInputs,
+    FeedSummary, FixtureSummary, GetOutput, OutputConfig, QuestionSetReference,
+    ScheduleActionOperation, ScheduleActionStartConfiguration,
 };
 
 /// This service's SigV4 signing name and ARN namespace (`OPERATIONS.md`, "Wire

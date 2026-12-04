@@ -122,7 +122,7 @@ contents — read that shape in the model above when you need its own members.
 - **Route:** `GET /v1/feed/{id} -> 200`
 - **Traits:** @readonly
 - **Input:** `id` (string, pattern ^[a-z0-9]{19}$, @httpLabel, required)
-- **Output:** `arn` (string, required), `name` (string, pattern ^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$, required), `id` (string, pattern ^[a-z0-9]{19}$, required), `dataEndpoints` (list<string>, required), `outputs` (list<GetOutput>, required), `accessRoleArn` (string, len 32..255, pattern ^arn:aws[a-z\-]*:iam::[0-9]{12}:role/.+$), `status` (FeedStatus, one of: ACTIVE | ARCHIVED | AVAILABLE | CREATING | DELETED | DELETING | UPDATING, required), `association` (FeedAssociation), `tags` (map<string,string>)
+- **Output:** `inputs` (FeedInputs, from `smithy-model/local-additions.json`), `arn` (string, required), `name` (string, pattern ^[a-zA-Z0-9]([a-zA-Z0-9-_]{0,126}[a-zA-Z0-9])?$, required), `id` (string, pattern ^[a-z0-9]{19}$, required), `dataEndpoints` (list<string>, required), `outputs` (list<GetOutput>, required), `accessRoleArn` (string, len 32..255, pattern ^arn:aws[a-z\-]*:iam::[0-9]{12}:role/.+$), `status` (FeedStatus, one of: ACTIVE | ARCHIVED | AVAILABLE | CREATING | DELETED | DELETING | UPDATING, required), `association` (FeedAssociation), `tags` (map<string,string>)
 - **Errors:** `AccessDeniedException (HTTP 403)`, `InternalServerErrorException (HTTP 500)`, `ResourceNotFoundException (HTTP 404)`, `TooManyRequestException (HTTP 429)`
 
 ## UpdateFeed

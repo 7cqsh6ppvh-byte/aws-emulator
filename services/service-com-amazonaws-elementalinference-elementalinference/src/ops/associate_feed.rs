@@ -379,8 +379,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // The request's outputs as the service STORES them: an output that enters a feed
         // this way reports `fromAssociation: true` (`GetOutput$fromAssociation`) and its
         // configuration is kept with this service's defaults materialised
-        // (`crate::state::Output::new`), so a requested output and a stored one are
-        // comparable member by member.
+        // (`crate::state::Output::new`) — including the audio input of THIS feed that the
+        // output reads from, since an appended output belongs to the feed it is appended
+        // to — so a requested output and a stored one are comparable member by member.
+        let feed_audio_input = feed.default_audio_input().map(ToString::to_string);
         let requested: Vec<crate::state::Output> = input
             .outputs
             .into_iter()
@@ -391,6 +393,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     requested.status,
                     requested.description,
                     true,
+                    feed_audio_input.as_deref(),
                 )
             })
             .collect();

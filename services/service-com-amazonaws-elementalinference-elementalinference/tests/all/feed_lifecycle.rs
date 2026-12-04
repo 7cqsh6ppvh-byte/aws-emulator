@@ -31,7 +31,8 @@
 
 use crate::harness::{
     call, create_feed, expected_data_endpoint, message_of,
-    output_config, past_the_transition_span, router, REGION, SIGNING_NAME,
+    output_config, past_the_transition_span, router, with_resolved_audio_input, REGION,
+    SIGNING_NAME,
 };
 use serde_json::{json, Value};
 use service_com_amazonaws_elementalinference_elementalinference::state::{
@@ -56,7 +57,8 @@ fn expected_arn(id: &str) -> String {
 }
 
 /// The `GetOutput` list a feed reports for outputs that entered it through CreateFeed
-/// or UpdateFeed: the submitted outputs, each carrying `fromAssociation`.
+/// or UpdateFeed: the submitted outputs, each carrying `fromAssociation` and the audio
+/// input the service resolved for it ([`with_resolved_audio_input`]).
 fn expected_outputs(submitted: &Value) -> Value {
     Value::Array(
         submitted
@@ -75,7 +77,10 @@ fn expected_outputs(submitted: &Value) -> Value {
                     .get("outputConfig")
                     .cloned()
                     .expect("an output carries its outputConfig");
-                members.insert("outputConfig".to_string(), config);
+                members.insert(
+                    "outputConfig".to_string(),
+                    with_resolved_audio_input(config),
+                );
                 output
             })
             .collect(),

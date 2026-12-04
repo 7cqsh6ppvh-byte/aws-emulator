@@ -30,6 +30,9 @@ pub mod delete_question_set_version_types;
 pub mod delete_schedule_action_types;
 pub mod disassociate_feed_types;
 pub mod export_dictionary_entries_types;
+/// The feed shapes carrying the audio input a feed exposes, declared from the overlay
+/// model `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md`).
+pub mod feed_audio_input_types;
 pub mod get_dictionary_types;
 pub mod get_feed_policy_types;
 pub mod get_feed_types;
@@ -85,6 +88,8 @@ pub use delete_schedule_action_types::*;
 pub use disassociate_feed_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use export_dictionary_entries_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use feed_audio_input_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_dictionary_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

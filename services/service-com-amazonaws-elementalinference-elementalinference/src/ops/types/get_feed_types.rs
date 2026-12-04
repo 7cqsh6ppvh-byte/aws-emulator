@@ -17,17 +17,8 @@ pub struct GetFeedInput {
     pub id: String,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.elementalinference#GetFeedResponse")]
-#[derive(Debug, Clone, Default)]
-pub struct GetFeedOutput {
-    pub arn: String,
-    pub name: String,
-    pub id: String,
-    pub data_endpoints: Vec<String>,
-    pub outputs: Vec<GetOutput>,
-    pub access_role_arn: Option<String>,
-    pub status: String,
-    pub association: Option<FeedAssociation>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-}
+// `GetFeedOutput` is declared in `feed_audio_input_types.rs` instead, from the overlay
+// model `smithy-model/local-additions.json`: AWS reports an `inputs` member on this
+// response that the published snapshot does not declare (see
+// `smithy-model/LOCAL-ADDITIONS.md`).
 

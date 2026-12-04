@@ -32,7 +32,7 @@
 //! admits, at the minimum and the maximum of its `@length` 1..2048), and how many times
 //! the request is repeated, with and without `dryRun` on the repeat.
 
-use crate::harness::{call, output, output_config, router};
+use crate::harness::{call, output, output_config, router, with_resolved_audio_input};
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -102,7 +102,8 @@ fn described_output(name: &str, kind: &str, status: &str, description: &str) -> 
 
 /// The `GetOutput` projection of `submitted`, with `fromAssociation` set to
 /// `from_association` (`GetOutput$fromAssociation`: true only for an output that entered
-/// the feed through `AssociateFeed`).
+/// the feed through `AssociateFeed`) and the audio input the service resolved for the
+/// output ([`with_resolved_audio_input`]).
 fn expected_outputs(submitted: &Value, from_association: bool) -> Vec<Value> {
     submitted
         .as_array()
@@ -116,7 +117,10 @@ fn expected_outputs(submitted: &Value, from_association: bool) -> Vec<Value> {
                 .get("outputConfig")
                 .cloned()
                 .expect("an output carries its outputConfig");
-            members.insert("outputConfig".to_string(), config);
+            members.insert(
+                "outputConfig".to_string(),
+                with_resolved_audio_input(config),
+            );
             output
         })
         .collect()
