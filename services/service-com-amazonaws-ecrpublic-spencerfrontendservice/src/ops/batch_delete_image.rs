@@ -58,8 +58,10 @@
 //!   registry alias, that's associated with the registry that contains the image to delete.
 //!   If you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   repository in a public registry that contains the image to delete.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The repository in a public registry that contains the image to delete.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //!
 //! ## Output
 //!
@@ -68,6 +70,9 @@
 //!
 //! ## Errors
 //!
+//! * `DeletionNotAllowedException` (HTTP 400) — You can't delete this image directly because
+//!   the premium repository is no longer in the DRAFT state. To remove the image, use
+//!   SetImageStatus to deprecate it.
 //! * `InvalidParameterException` (HTTP 400) — The specified parameter is invalid. Review the
 //!   available parameters for the API request.
 //! * `RepositoryNotFoundException` (HTTP 400) — The specified repository can't be found.
@@ -93,6 +98,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 #[smithy_macros::operation_error("com.amazonaws.ecrpublic#BatchDeleteImage")]
 #[derive(Debug)]
 pub enum BatchDeleteImageErrorModeled {
+    DeletionNotAllowedException(DeletionNotAllowedException),
     InvalidParameterException(InvalidParameterException),
     RepositoryNotFoundException(RepositoryNotFoundException),
     ServerException(ServerException),
@@ -188,7 +194,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        let Some(repository) = store.repositories.get_mut(&input.repository_name) else {
+        // Which repository the deletion is from includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
+        let Some(repository) = store.repository_in_mut(&input.repository_name, &repository_type)
+        else {
             let message = store.repository_not_found_message(&input.repository_name);
             return Err(BatchDeleteImageErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {

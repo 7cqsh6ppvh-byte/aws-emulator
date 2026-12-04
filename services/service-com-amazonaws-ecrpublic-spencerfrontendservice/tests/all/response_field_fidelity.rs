@@ -765,3 +765,156 @@ async fn catalog_data_omits_the_certification_member_the_service_never_set() {
         }
     }
 }
+
+/// One pushed manifest, and the subject this registry must report for it.
+struct SubjectCase {
+    case: &'static str,
+    manifest: String,
+    /// The `subjectManifestDigest` a reader must report, or `None` when the document
+    /// refers to no subject this registry can name.
+    expected: Option<String>,
+}
+
+/// An OCI artifact manifest that refers to `subject` — the `subject` descriptor is what an
+/// image uses to attach itself to another manifest — or, when `subject` is `None`, the same
+/// document without one.
+fn referrer(name: &str, subject: Option<Value>) -> String {
+    let mut document: Value = serde_json::from_str(&image_manifest(name, 9, &[31]))
+        .expect("the shared builder makes a JSON document");
+    if let Some(subject) = subject {
+        document["subject"] = subject;
+    }
+    document.to_string()
+}
+
+#[tokio::test]
+async fn an_image_reports_the_subject_its_own_manifest_refers_to() {
+    // `ImageDetail$subjectManifestDigest` is "the digest of the manifest that this image
+    // refers to as its subject", which is a statement the PUSHED DOCUMENT makes, so it is
+    // read out of that document and reported by every reader of the image — and absent for
+    // a manifest that refers to no subject. The rows differ along what the document says:
+    // no subject at all, a subject naming a manifest in the repository, one naming a
+    // manifest that is not, a digest spelled in upper-case hex (a digest is the same digest
+    // either way), and `subject` values that name no digest at all, which state no subject.
+    let router = service();
+    let repository_name = "subjects/images";
+    repository(&router, repository_name).await;
+
+    let target = image_manifest("subject-target", 9, &[41]);
+    let target_digest = push(&router, repository_name, &target, Some("target"), "the target").await;
+    let absent_digest =
+        "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_string();
+    let mixed_case = format!("sha256:{}", "ABCDEF0123456789".repeat(4));
+
+    let cases = vec![
+        SubjectCase {
+            case: "a manifest with no subject descriptor",
+            manifest: referrer("subject-none", None),
+            expected: None,
+        },
+        SubjectCase {
+            case: "a subject naming a manifest this repository holds",
+            manifest: referrer(
+                "subject-held",
+                Some(json!({
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": target_digest,
+                    "size": 1,
+                })),
+            ),
+            expected: Some(target_digest.clone()),
+        },
+        SubjectCase {
+            case: "a subject naming a manifest this repository does not hold",
+            manifest: referrer(
+                "subject-absent",
+                Some(json!({
+                    "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": absent_digest,
+                    "size": 1,
+                })),
+            ),
+            // The subject is what the document says, not what the registry holds: nothing
+            // in the model makes the member a claim that the subject is present.
+            expected: Some(absent_digest.clone()),
+        },
+        SubjectCase {
+            case: "a subject whose hex is upper case",
+            manifest: referrer(
+                "subject-mixed-case",
+                Some(json!({"digest": mixed_case.clone(), "size": 1})),
+            ),
+            expected: Some(mixed_case.to_ascii_lowercase()),
+        },
+        SubjectCase {
+            case: "a subject descriptor naming no digest",
+            manifest: referrer("subject-no-digest", Some(json!({"size": 1}))),
+            expected: None,
+        },
+        SubjectCase {
+            case: "a subject whose digest is not a digest",
+            manifest: referrer(
+                "subject-not-a-digest",
+                Some(json!({"digest": "not-a-digest"})),
+            ),
+            expected: None,
+        },
+        SubjectCase {
+            case: "a subject that is not a descriptor at all",
+            manifest: referrer("subject-not-an-object", Some(json!("the other manifest"))),
+            expected: None,
+        },
+    ];
+
+    for (index, case) in cases.into_iter().enumerate() {
+        // Short, pattern-safe tags: what the row varies is the manifest, not the tag.
+        let tag = format!("subject-{index}");
+        let digest = push(
+            &router,
+            repository_name,
+            &case.manifest,
+            Some(&tag),
+            case.case,
+        )
+        .await;
+
+        // The push reports it on the image it stored...
+        let pushed = ok(
+            &router,
+            "PutImage",
+            json!({
+                "repositoryName": repository_name,
+                "imageManifest": case.manifest,
+                "imageTag": format!("{tag}-again"),
+            }),
+            case.case,
+        )
+        .await;
+        assert_eq!(
+            pushed["image"]["subjectManifestDigest"]
+                .as_str()
+                .map(ToString::to_string),
+            case.expected,
+            "case {:?}: expected the pushed image to report its subject, got {pushed}",
+            case.case
+        );
+
+        // ...and so does every later read of the image.
+        let detail = detail_of(&router, repository_name, &digest, case.case).await;
+        assert_eq!(
+            detail["subjectManifestDigest"]
+                .as_str()
+                .map(ToString::to_string),
+            case.expected,
+            "case {:?}: expected the described image to report its subject, got {detail}",
+            case.case
+        );
+        assert_eq!(
+            detail.get("subjectManifestDigest").is_some(),
+            case.expected.is_some(),
+            "case {:?}: expected the member to be absent exactly when the document states \
+             no subject, got {detail}",
+            case.case
+        );
+    }
+}

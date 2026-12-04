@@ -59,8 +59,8 @@
 //!   that's associated with the registry that contains the repositories to be described. If
 //!   you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository to retrieve the catalog metadata for.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository to retrieve the catalog metadata for.
 //!
 //! ## Output
 //!
@@ -205,7 +205,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         };
 
-        let catalog_data = repository.catalog_data.clone();
+        let catalog_data = repository.reported_catalog_data();
         drop(store);
 
         Ok(GetRepositoryCatalogDataOutput {

@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct PutImageInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub image_manifest: String,
     pub image_manifest_media_type: Option<String>,
     pub image_tag: Option<String>,
@@ -33,9 +34,11 @@ pub struct PutImageOutput {
 pub struct Image {
     pub registry_id: Option<String>,
     pub repository_name: Option<String>,
+    pub repository_type: Option<String>,
     pub image_id: Option<ImageIdentifier>,
     pub image_manifest: Option<String>,
     pub image_manifest_media_type: Option<String>,
+    pub subject_manifest_digest: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ImageAlreadyExistsException")]

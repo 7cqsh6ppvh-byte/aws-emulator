@@ -14,35 +14,52 @@
 //! here named after an operation would make that operation's own module name
 //! ambiguous inside `ops` (`E0659`).
 
+pub mod associate_repositories_types;
 pub mod batch_check_layer_availability_types;
 pub mod batch_delete_image_types;
 pub mod complete_layer_upload_types;
+pub mod create_premium_repository_types;
 pub mod create_repository_types;
+pub mod delete_premium_repository_policy_types;
+pub mod delete_premium_repository_types;
 pub mod delete_repository_policy_types;
 pub mod delete_repository_types;
+pub mod describe_entitled_image_tags_types;
+pub mod describe_entitled_images_types;
+pub mod describe_entitled_repositories_types;
+pub mod describe_image_scan_findings_types;
 pub mod describe_image_tags_types;
 pub mod describe_images_types;
+pub mod describe_premium_repositories_types;
 pub mod describe_registries_types;
 pub mod describe_repositories_types;
+pub mod disassociate_repositories_types;
 pub mod get_authorization_token_types;
+pub mod get_download_url_for_publisher_report_types;
+pub mod get_premium_repository_catalog_data_types;
+pub mod get_premium_repository_policy_types;
 pub mod get_registry_catalog_data_types;
 pub mod get_repository_catalog_data_types;
 pub mod get_repository_policy_types;
-/// `ImageDetail`, declared from the local overlay model rather than from the published
-/// snapshot: AWS carries a member the snapshot does not declare (see
-/// `smithy-model/LOCAL-ADDITIONS.md`).
-pub mod image_detail_types;
 pub mod initiate_layer_upload_types;
+pub mod list_publisher_reports_types;
 pub mod list_tags_for_resource_types;
 pub mod put_image_types;
+pub mod put_premium_repository_catalog_data_types;
+pub mod put_premium_repository_products_types;
 pub mod put_registry_catalog_data_types;
 pub mod put_repository_catalog_data_types;
+pub mod set_image_status_types;
+pub mod set_premium_repository_policy_types;
 pub mod set_repository_policy_types;
+pub mod set_repository_state_types;
 pub mod shared_types;
 pub mod tag_resource_types;
 pub mod untag_resource_types;
 pub mod upload_layer_part_types;
 
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_repositories_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_check_layer_availability_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -50,21 +67,45 @@ pub use batch_delete_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use complete_layer_upload_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_premium_repository_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_repository_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_premium_repository_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_premium_repository_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_repository_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_repository_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_entitled_image_tags_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_entitled_images_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_entitled_repositories_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_image_scan_findings_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_image_tags_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_images_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use describe_premium_repositories_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_registries_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_repositories_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_repositories_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_authorization_token_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_download_url_for_publisher_report_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_premium_repository_catalog_data_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_premium_repository_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_registry_catalog_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -72,19 +113,29 @@ pub use get_repository_catalog_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_repository_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
-pub use image_detail_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use initiate_layer_upload_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_publisher_reports_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_premium_repository_catalog_data_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use put_premium_repository_products_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_registry_catalog_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use put_repository_catalog_data_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use set_image_status_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use set_premium_repository_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use set_repository_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use set_repository_state_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]

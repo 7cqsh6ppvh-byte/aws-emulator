@@ -227,21 +227,32 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// points a login at, so it carries the universal prefix every ECR Public authority leads with
 /// over the address this emulator answered the reader at, scoped by that alias
 /// (`crate::state::registry_address`).
+/// `premiumStatus` is "whether the registry is enabled for premium repositories", which a
+/// registry reaches by being a verified vendor with an approved custom alias ("your
+/// registry must be verified and have an approved custom registry alias; otherwise, the
+/// request fails with `ValidationException`", `CreatePremiumRepository`). That standing is
+/// the one `verified` reports, so the two answers are read off the same fact rather than
+/// stated twice. `premiumRegistryUri` is "the URI of the endpoint for the premium
+/// repositories in the registry": a registry that is not enabled for them publishes no
+/// such endpoint, so the member is absent rather than naming an address nothing serves.
 fn registry_of(
     store: &crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState,
     gallery_authority: &str,
 ) -> Registry {
+    let verified = crate::state::REGISTRY_VERIFIED;
     Registry {
         registry_id: store.registry_id.clone(),
         registry_arn: store.registry_arn(),
         registry_uri: store.registry_uri(gallery_authority),
-        verified: false,
+        verified,
         aliases: vec![RegistryAlias {
             name: store.registry_alias.clone(),
             status: crate::state::REGISTRY_ALIAS_STATUS_ACTIVE.to_string(),
             primary_registry_alias: true,
             default_registry_alias: true,
         }],
+        premium_status: Some(crate::state::registry_premium_status(verified).to_string()),
+        premium_registry_uri: None,
     }
 }
 

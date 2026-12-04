@@ -67,8 +67,10 @@
 //!   where the image is put. If you do not specify a registry, the default public registry is
 //!   assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository where the image is put.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository where the image is put.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //!
 //! ## Output
 //!
@@ -76,6 +78,8 @@
 //!
 //! ## Errors
 //!
+//! * `ConflictException` (HTTP 400) — Another operation is in progress on the same resource.
+//!   Wait and then retry the request.
 //! * `ImageAlreadyExistsException` (HTTP 400) — The specified image has already been pushed,
 //!   and there were no changes to the manifest or image tag after the last push.
 //! * `ImageDigestDoesNotMatchException` (HTTP 400) — The specified image digest doesn't match
@@ -97,6 +101,8 @@
 //!   operations on the correct registry.
 //! * `ServerException` (HTTP 500) — These errors are usually caused by a server-side issue.
 //! * `UnsupportedCommandException` (HTTP 400) — The action isn't supported in this Region.
+//! * `ValidationException` (HTTP 400) — There was an error validating the request. Check the
+//!   request parameters and try again.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -115,6 +121,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 #[smithy_macros::operation_error("com.amazonaws.ecrpublic#PutImage")]
 #[derive(Debug)]
 pub enum PutImageErrorModeled {
+    ConflictException(ConflictException),
     ImageAlreadyExistsException(ImageAlreadyExistsException),
     ImageDigestDoesNotMatchException(ImageDigestDoesNotMatchException),
     ImageTagAlreadyExistsException(ImageTagAlreadyExistsException),
@@ -126,6 +133,7 @@ pub enum PutImageErrorModeled {
     RepositoryNotFoundException(RepositoryNotFoundException),
     ServerException(ServerException),
     UnsupportedCommandException(UnsupportedCommandException),
+    ValidationException(ValidationException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -283,6 +291,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // one push parses one manifest exactly once. (A body that is not JSON never
         // reaches here: it was refused above.)
         let references = crate::state::manifest_content_of(&manifest_json);
+        // The manifest a referrer attaches itself to, read from the same document
+        // (`crate::state::manifest_subject_digest`): it is a statement the pushed document
+        // makes, so it is read once here and stored with the image.
+        let subject_manifest_digest = crate::state::manifest_subject_digest(&manifest_json);
+        // Which repository the push is into includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
 
         let image_tag = input.image_tag.as_deref().filter(|tag| !tag.is_empty());
         let pushed_at = ::std::time::SystemTime::now();
@@ -325,7 +341,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
-        let Some(repository) = store.repositories.get_mut(&input.repository_name) else {
+        let Some(repository) = store.repository_in_mut(&input.repository_name, &repository_type)
+        else {
             let message = store.repository_not_found_message(&input.repository_name);
             return Err(PutImageErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
@@ -469,6 +486,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 size_in_bytes: None,
                 manifest_media_type: manifest_media_type.clone(),
                 artifact_media_type,
+                subject_manifest_digest: subject_manifest_digest.clone(),
                 pushed_at,
                 tags: ::std::collections::BTreeSet::new(),
             });
@@ -478,12 +496,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let image = Image {
             registry_id: Some(registry_id),
             repository_name: Some(input.repository_name.clone()),
+            // The tier the image was pushed into, which is the tier of the repository that
+            // holds it.
+            repository_type: Some(repository_type),
             image_id: Some(ImageIdentifier {
                 image_digest: Some(stored.digest.clone()),
                 image_tag: image_tag.map(ToString::to_string),
             }),
             image_manifest: Some(stored.manifest.clone()),
             image_manifest_media_type: stored.manifest_media_type.clone(),
+            // Reported from what was STORED rather than from the request: a manifest
+            // already in the repository keeps the subject it was pushed with.
+            subject_manifest_digest: stored.subject_manifest_digest.clone(),
         };
 
         // An image the repository did not hold changes what a manifest list stored

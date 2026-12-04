@@ -26,9 +26,3 @@ pub struct CreateRepositoryOutput {
     pub catalog_data: Option<RepositoryCatalogData>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryAlreadyExistsException")]
-#[derive(Debug, Clone, Default)]
-pub struct RepositoryAlreadyExistsException {
-    pub message: Option<String>,
-}
-

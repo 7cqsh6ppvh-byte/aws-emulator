@@ -33,6 +33,8 @@ pub struct Registry {
     pub registry_uri: String,
     pub verified: bool,
     pub aliases: Vec<RegistryAlias>,
+    pub premium_status: Option<String>,
+    pub premium_registry_uri: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RegistryAlias")]

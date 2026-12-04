@@ -213,22 +213,91 @@ pub fn default_registry_alias(registry_id: &str) -> String {
 /// usable — `ACTIVE`.
 pub const REGISTRY_ALIAS_STATUS_ACTIVE: &str = "ACTIVE";
 
-/// The registry tier a repository this registry holds sits in.
+/// The registry tier a repository `CreateRepository` inserts sits in, and the tier a
+/// request that selects none is served from.
 ///
-/// A public registry hosts its repositories in one tier, and the caller does not pick it:
-/// `CreateRepository` carries no tier member, so the tier is a property of the registry a
-/// repository was created in rather than of the request or of any image pushed to it. The
-/// default public registry of an account hosts free public repositories, which is the one
-/// value `RepositoryType` is declared with
-/// ([`crate::ops::types::REPOSITORY_TYPE_VALUES`], from the overlay model
-/// `smithy-model/local-additions.json` — see `smithy-model/LOCAL-ADDITIONS.md`), so every
-/// repository this store holds carries this tier and every image in it reports it
+/// `RepositoryType` is modelled as the two tiers a public registry hosts repositories in
+/// ([`crate::ops::types::REPOSITORY_TYPE_VALUES`]), and the caller does not pick a
+/// repository's tier when it creates one: `CreateRepository` carries no tier member and
+/// makes a FREE repository, while a PREMIUM one is created by its own operation. So the
+/// tier is a property of the repository rather than of the request or of any image pushed
+/// to it, and every image of a repository reports the tier of the repository that holds it
 /// ([`StoredRepository::image_detail`]).
 ///
+/// It is also the default every request member that SELECTS a tier documents — "If you
+/// don't specify a type, Amazon ECR uses `FREE`"
+/// (`smithy_query(query="doc", shape="CompleteLayerUploadRequest", member="repositoryType")`)
+/// — which is what [`selected_repository_type`] resolves.
+///
 /// Stated here rather than read off the value list, so the tier does not follow that
-/// list's ordering if `RepositoryType` ever gains another value; that it is one of the
-/// declared values is asserted by `tests/all/image_detail_repository_type.rs`.
+/// list's ordering; that it is one of the declared values is asserted by
+/// `tests/all/repository_tier_selection.rs`.
 pub const DEFAULT_REPOSITORY_TYPE: &str = "FREE";
+
+/// The registry tier a request selected: the `repositoryType` it named, else
+/// [`DEFAULT_REPOSITORY_TYPE`].
+///
+/// Every operation that names a repository in BOTH tiers carries this optional member, and
+/// each documents the same default, so the resolution is one rule rather than one per
+/// operation. The member targets the `RepositoryType` enum, so a value outside the
+/// modelled set is refused before a handler runs and what reaches here is a declared tier.
+///
+/// What the tier then SELECTS is [`ComAmazonawsEcrpublicSpencerfrontendserviceState::repository_in`]:
+/// a repository answers a request only in the tier it was created in.
+pub fn selected_repository_type(requested: Option<&str>) -> &str {
+    match requested {
+        Some(tier) if !tier.is_empty() => tier,
+        _ => DEFAULT_REPOSITORY_TYPE,
+    }
+}
+
+/// Whether the account that owns this registry is a verified Amazon Web Services
+/// Marketplace vendor.
+///
+/// `Registry$verified` is "whether the account is a verified Amazon Web Services
+/// Marketplace vendor" — a standing conferred outside this API, which no operation of this
+/// service can grant — so an emulated registry is never verified, and everything that
+/// follows from the standing follows from this one fact
+/// ([`registry_premium_status`]).
+pub const REGISTRY_VERIFIED: bool = false;
+
+/// The `RegistryPremiumStatus` of a registry enabled for premium repositories.
+pub const REGISTRY_PREMIUM_STATUS_ENABLED: &str = "ENABLED";
+
+/// The `RegistryPremiumStatus` of a registry that is not.
+pub const REGISTRY_PREMIUM_STATUS_DISABLED: &str = "DISABLED";
+
+/// Whether a registry whose vendor standing is `verified` is enabled for premium
+/// repositories: `Registry$premiumStatus`, one of
+/// [`REGISTRY_PREMIUM_STATUS_ENABLED`] / [`REGISTRY_PREMIUM_STATUS_DISABLED`]
+/// (`REGISTRY_PREMIUM_STATUS_VALUES` in `ops/types/shared_types.rs`).
+///
+/// Premium repositories rest on that standing — "your registry must be verified and have
+/// an approved custom registry alias; otherwise, the request fails with
+/// `ValidationException`" (`CreatePremiumRepository`) — so the two answers are read off
+/// the same fact rather than stated twice.
+pub fn registry_premium_status(verified: bool) -> &'static str {
+    if verified {
+        REGISTRY_PREMIUM_STATUS_ENABLED
+    } else {
+        REGISTRY_PREMIUM_STATUS_DISABLED
+    }
+}
+
+/// The `RepositoryArtifactType` of a Helm chart, and of a container image
+/// (`REPOSITORY_ARTIFACT_TYPE_VALUES` in `ops/types/shared_types.rs`).
+pub const REPOSITORY_ARTIFACT_TYPE_HELM: &str = "HELM";
+
+/// See [`REPOSITORY_ARTIFACT_TYPE_HELM`].
+pub const REPOSITORY_ARTIFACT_TYPE_IMAGE: &str = "IMAGE";
+
+/// The media type a Helm chart's config descriptor carries, as the Helm project registers
+/// it for charts stored in an OCI registry (`application/vnd.cncf.helm.config.v1+json`).
+///
+/// It is what tells a Helm chart apart from a container image in a registry that holds
+/// both: the manifest is the same shape either way, and only the config descriptor says
+/// which artifact it describes ([`StoredRepository::artifact_types`]).
+pub const HELM_CONFIG_MEDIA_TYPE: &str = "application/vnd.cncf.helm.config.v1+json";
 
 /// The largest page either `Describe*` operation will serve, and the page size a request
 /// that named none resolves to: `MaxResults` is modelled `range 1..1000`, so 1000 is the
@@ -342,6 +411,11 @@ pub struct LayerUpload {
     /// The repository the upload was opened against. An upload id is only valid for the
     /// repository it was issued for, so every later call names both.
     pub repository_name: String,
+    /// The registry tier of that repository ([`selected_repository_type`]). A name may be
+    /// held in either tier, so the tier is part of which repository the upload was opened
+    /// against: a later call that selects the other tier names a repository this upload is
+    /// not for.
+    pub repository_type: String,
     /// The `partSize` reported to the client when the upload was opened.
     pub part_size: i64,
     /// When `InitiateLayerUpload` opened it. Read by nothing that answers a request: AWS
@@ -422,6 +496,10 @@ pub struct StoredImage {
     pub manifest_media_type: Option<String>,
     /// The artifact media type: the manifest document's `config.mediaType`.
     pub artifact_media_type: Option<String>,
+    /// `subjectManifestDigest`: "the digest of the manifest that this image refers to as
+    /// its subject", read ONCE from the manifest document when the image was stored
+    /// ([`manifest_subject_digest`]), or `None` for a manifest that refers to no subject.
+    pub subject_manifest_digest: Option<String>,
     /// When the manifest was pushed.
     pub pushed_at: SystemTime,
     /// Every tag currently pointing at this digest, in tag order.
@@ -573,6 +651,16 @@ impl StoredRepository {
             image_manifest_media_type: image.manifest_media_type.clone(),
             artifact_media_type: image.artifact_media_type.clone(),
             repository_type: Some(self.repository_type.clone()),
+            subject_manifest_digest: image.subject_manifest_digest.clone(),
+            // `imageStatus` / `scheduledDeletionAt` describe an image DEPRECATED by
+            // `SetImageStatus`, which operates on an image of a premium repository and
+            // schedules it for deletion. Nothing has deprecated an image of this
+            // repository, so neither member is reported: `scheduledDeletionAt` is returned
+            // "only when the image status is DEPRECATED", and claiming a status for an
+            // image no call has ever set one on would be a statement this registry has not
+            // made.
+            image_status: None,
+            scheduled_deletion_at: None,
         }
     }
 
@@ -592,6 +680,10 @@ impl StoredRepository {
             image_pushed_at: Some(as_timestamp(image.pushed_at)),
             image_manifest_media_type: image.manifest_media_type.clone(),
             artifact_media_type: image.artifact_media_type.clone(),
+            // Absent for the same reason they are absent from [`Self::image_detail`]: no
+            // call has deprecated an image of this repository.
+            image_status: None,
+            scheduled_deletion_at: None,
         }
     }
 
@@ -754,6 +846,50 @@ impl StoredRepository {
             .collect()
     }
 
+    /// This repository's catalog record as every reader of it reports it: the stored
+    /// document, with the one member that follows the repository's CONTENTS rather than a
+    /// catalog write filled in.
+    ///
+    /// `RepositoryCatalogData$artifactTypes` is "the types of artifacts that the repository
+    /// contains, such as `IMAGE` or `HELM`", and `RepositoryCatalogDataInput` declares no
+    /// such member, so it is not a caller's statement at all: it is read off the images the
+    /// repository holds ([`Self::artifact_types`]) and so changes as pushes and deletions
+    /// change what is in there.
+    pub fn reported_catalog_data(&self) -> RepositoryCatalogData {
+        RepositoryCatalogData {
+            artifact_types: self.artifact_types(),
+            ..self.catalog_data.clone()
+        }
+    }
+
+    /// The `RepositoryArtifactType` of every artifact this repository holds, in value
+    /// order, or `None` for a repository holding none — an empty list would claim the
+    /// service had looked at the contents and found no artifact type, which is a different
+    /// statement from "there is nothing in here".
+    ///
+    /// An artifact announces what it IS in the media type of its config descriptor, which
+    /// is the member this registry keeps per image
+    /// ([`StoredImage::artifact_media_type`]): a Helm chart's config carries Helm's own
+    /// config media type ([`HELM_CONFIG_MEDIA_TYPE`]), and a container image's carries one
+    /// of the image-config types, so anything that is not the former is `IMAGE` — which is
+    /// also what a manifest list, whose entries are images and which has no config
+    /// descriptor of its own, holds.
+    pub fn artifact_types(&self) -> Option<Vec<String>> {
+        let mut types: BTreeSet<&str> = BTreeSet::new();
+        for image in self.images.values() {
+            let helm = image
+                .artifact_media_type
+                .as_deref()
+                .is_some_and(|media_type| media_type == HELM_CONFIG_MEDIA_TYPE);
+            types.insert(if helm {
+                REPOSITORY_ARTIFACT_TYPE_HELM
+            } else {
+                REPOSITORY_ARTIFACT_TYPE_IMAGE
+            });
+        }
+        (!types.is_empty()).then(|| types.into_iter().map(ToString::to_string).collect())
+    }
+
     /// This repository as the modelled `Repository` shape, published under the registry
     /// URI this answer is served at (`registry_uri`, composed by
     /// [`ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_uri`]).
@@ -762,6 +898,12 @@ impl StoredRepository {
     /// the shape, so it follows the address this emulator answered that reader at, while the
     /// ARN, the registry id, the name and `createdAt` are labels this record carries whoever
     /// reads it.
+    ///
+    /// `associatedRepositories` is "the repositories that are associated with this
+    /// repository" — an association a caller makes with `AssociateRepositories` and breaks
+    /// with `DisassociateRepositories`, between one free and one premium repository. This
+    /// repository is in none, and the member is neither required nor defaulted, so it is
+    /// absent rather than reported as an empty list.
     pub fn as_repository(&self, registry_uri: &str) -> Repository {
         Repository {
             repository_arn: Some(self.arn.clone()),
@@ -769,6 +911,7 @@ impl StoredRepository {
             repository_name: Some(self.name.clone()),
             repository_uri: Some(registry_address::repository_uri(registry_uri, &self.name)),
             created_at: Some(as_timestamp(self.created_at)),
+            associated_repositories: None,
         }
     }
 }
@@ -850,13 +993,27 @@ pub struct ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// Repositories keyed by `repositoryName`, so `DescribeRepositories` pages in name
     /// order.
     pub repositories: BTreeMap<String, StoredRepository>,
-    /// The registry's catalog display name — the ONE `RegistryCatalogData` this registry
-    /// has (`RegistryCatalogData` is "the metadata for a public registry" and carries
-    /// `displayName` alone), so it lives here beside the registry id rather than per
-    /// repository. `None` until a `PutRegistryCatalogData` call sets one, which is what
-    /// lets `GetRegistryCatalogData` report an unset display name as absent rather than
-    /// as an invented string.
+    /// The registry's catalog display name — one of the three members the ONE
+    /// `RegistryCatalogData` of this registry carries, so they live here beside the
+    /// registry id rather than per repository. `None` until a `PutRegistryCatalogData` call
+    /// sets one, which is what lets `GetRegistryCatalogData` report an unset member as
+    /// absent rather than as an invented string.
     pub registry_display_name: Option<String>,
+    /// The registry's catalog description, written and cleared by the same call, for the
+    /// same reason [`Self::registry_display_name`] is.
+    pub registry_description: Option<String>,
+    /// The logo payload the registry catalog currently publishes, which is the asset
+    /// [`RegistryCatalogData::logo_url`] names, or `None` while the record names none.
+    ///
+    /// `logoImageBlob` is an INPUT-only member here exactly as it is on a repository's
+    /// catalog, so these bytes are observable only by fetching that URL — which is why the
+    /// payload is kept rather than counted and dropped
+    /// ([`logo_asset::REGISTRY_LOGO_SEGMENT`]).
+    pub registry_logo: Option<StoredLogo>,
+    /// The URL [`Self::registry_logo`] is published at, minted by the write that published
+    /// the payload ([`logo_asset::registry_logo_url`]) so a read reports the address the
+    /// asset is really served at rather than composing one of its own.
+    pub registry_logo_url: Option<String>,
     /// In-flight layer uploads keyed by the `uploadId` `InitiateLayerUpload` minted, the
     /// handle `UploadLayerPart` and `CompleteLayerUpload` address an upload by.
     pub uploads: BTreeMap<String, LayerUpload>,
@@ -875,6 +1032,9 @@ impl Default for ComAmazonawsEcrpublicSpencerfrontendserviceState {
             registry_alias: default_registry_alias(::engine::EMULATOR_ACCOUNT_ID),
             repositories: BTreeMap::new(),
             registry_display_name: None,
+            registry_description: None,
+            registry_logo: None,
+            registry_logo_url: None,
             uploads: BTreeMap::new(),
             logo_socket: None,
         }
@@ -915,10 +1075,12 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// This registry's catalog metadata as the modelled `RegistryCatalogData` shape: what
     /// `GetRegistryCatalogData` reports and `PutRegistryCatalogData` answers with after a
     /// write. There is exactly one per registry, so both operations project this one
-    /// stored value.
+    /// stored record.
     pub fn registry_catalog_data(&self) -> RegistryCatalogData {
         RegistryCatalogData {
             display_name: self.registry_display_name.clone(),
+            description: self.registry_description.clone(),
+            logo_url: self.registry_logo_url.clone(),
         }
     }
 
@@ -936,6 +1098,11 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// this one, an unknown repository, a repository with no logo, or an asset id the
     /// repository's current logo is not.
     ///
+    /// The registry's OWN catalog logo is published on the same plane, under the one
+    /// segment no repository can be named by ([`logo_asset::REGISTRY_LOGO_SEGMENT`]), so a
+    /// path carrying that segment resolves to the registry's payload and every other path
+    /// to a repository's.
+    ///
     /// The registry is part of the lookup rather than assumed: the fetch of a logo carries
     /// no credential of its own (AWS serves a gallery logo anonymously), so the scope the
     /// asset is read in is the one the URL this service minted named, and a path naming
@@ -952,6 +1119,12 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
         if registry_id != self.registry_id {
             return None;
         }
+        if repository_name == logo_asset::REGISTRY_LOGO_SEGMENT {
+            return self
+                .registry_logo
+                .as_ref()
+                .filter(|logo| logo.asset_id == asset_id);
+        }
         self.repositories
             .get(repository_name)?
             .logo
@@ -967,6 +1140,36 @@ impl ComAmazonawsEcrpublicSpencerfrontendserviceState {
     /// against this registry's id and not against its alias.
     pub fn is_this_registry(&self, registry_id: &str) -> bool {
         registry_id == self.registry_id || registry_id == self.registry_alias
+    }
+
+    /// The repository `repository_name` names IN THE TIER `repository_type`, or `None`
+    /// when this registry holds no such repository in that tier.
+    ///
+    /// A public registry holds free and premium repositories under the same names — "you
+    /// can give a premium repository the same name as a free repository in the same
+    /// registry" — so a repository is addressed by name AND tier, and a request's
+    /// `repositoryType` ([`selected_repository_type`]) is what picks between them. A name
+    /// this registry holds in the other tier answers nothing here, exactly as a name it
+    /// never held: the repository the request asked for does not exist.
+    pub fn repository_in(
+        &self,
+        repository_name: &str,
+        repository_type: &str,
+    ) -> Option<&StoredRepository> {
+        self.repositories
+            .get(repository_name)
+            .filter(|repository| repository.repository_type == repository_type)
+    }
+
+    /// [`Self::repository_in`], for a caller that writes to the repository it resolves.
+    pub fn repository_in_mut(
+        &mut self,
+        repository_name: &str,
+        repository_type: &str,
+    ) -> Option<&mut StoredRepository> {
+        self.repositories
+            .get_mut(repository_name)
+            .filter(|repository| repository.repository_type == repository_type)
     }
 
     /// What `RepositoryNotFoundException` states for a name this registry does not hold:
@@ -1495,6 +1698,25 @@ pub fn manifest_content_of(document: &serde_json::Value) -> ManifestContent {
     ManifestContent::Blobs(blobs)
 }
 
+/// The subject a stored manifest refers to, read from a PARSED manifest document.
+///
+/// `ImageDetail$subjectManifestDigest` is "the digest of the manifest that this image
+/// refers to as its subject", which a registry manifest states in its own `subject`
+/// descriptor — the member an artifact manifest carries to attach itself to another
+/// manifest. The descriptor is read like every other content descriptor of the document
+/// ([`manifest_content_of`]): its `digest`, under the spelling digests are compared by
+/// ([`canonical_layer_digest`]), and only when it has the form a digest has
+/// ([`is_layer_digest_form`]) — a document is caller-supplied, so a `subject` that names
+/// no usable digest states no subject rather than one this registry reports back.
+pub fn manifest_subject_digest(document: &serde_json::Value) -> Option<String> {
+    document
+        .get("subject")?
+        .get("digest")?
+        .as_str()
+        .filter(|digest| is_layer_digest_form(digest))
+        .map(canonical_layer_digest)
+}
+
 /// A `SystemTime` as a modelled timestamp.
 pub fn as_timestamp(at: SystemTime) -> ::aws_smithy_types::DateTime {
     let since_epoch = at
@@ -1531,8 +1753,9 @@ impl CatalogRecord {
     /// absence of a statement about it. A member written with an empty string or an empty
     /// list IS a statement, and replaces what was stored.
     ///
-    /// `marketplaceCertified` is nothing an API caller states, so it is carried over from
-    /// the stored record rather than taken from either side's document.
+    /// `marketplaceCertified`, `badges` and `artifactTypes` are nothing an API caller
+    /// states — none of them is a member of `RepositoryCatalogDataInput` — so they are
+    /// carried over from the stored record rather than taken from either side's document.
     pub fn written_over(
         self,
         stored: &RepositoryCatalogData,
@@ -1558,6 +1781,9 @@ impl CatalogRecord {
                 about_text: written.about_text.or_else(|| stored.about_text.clone()),
                 usage_text: written.usage_text.or_else(|| stored.usage_text.clone()),
                 marketplace_certified: stored.marketplace_certified,
+                categories: written.categories.or_else(|| stored.categories.clone()),
+                badges: stored.badges.clone(),
+                artifact_types: stored.artifact_types.clone(),
             },
             logo: self.logo.or_else(|| stored_logo.cloned()),
         }
@@ -1577,7 +1803,14 @@ impl CatalogRecord {
 /// Amazon Web Services Marketplace": it is neither required nor defaulted, and nothing a
 /// caller of this API can do makes a certification statement about a repository, so it
 /// stays unset and is absent from every response — `false` would claim the service had
-/// decided the repository is not certified.
+/// decided the repository is not certified. `badges` ("the badges that apply to the
+/// repository") is unset for the same reason: a badge is conferred outside this API, and
+/// an empty list would claim the service had looked and found none apply.
+///
+/// `artifactTypes` is not written here either: it is "the types of artifacts that the
+/// repository CONTAINS", so it follows what has been pushed rather than what a catalog
+/// write said, and it is derived where the record is reported
+/// ([`StoredRepository::reported_catalog_data`]).
 pub fn catalog_record_of(
     registry_id: &str,
     repository_name: &str,
@@ -1607,6 +1840,9 @@ pub fn catalog_record_of(
             about_text: input.about_text.clone(),
             usage_text: input.usage_text.clone(),
             marketplace_certified: None,
+            categories: input.categories.clone(),
+            badges: None,
+            artifact_types: None,
         },
         logo,
     }

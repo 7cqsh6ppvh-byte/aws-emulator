@@ -57,8 +57,10 @@
 //!   registry alias, that's associated with the registry to which you intend to upload
 //!   layers. If you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository that you want to upload layers to.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository that you want to upload layers to.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //!
 //! ## Output
 //!
@@ -244,8 +246,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // A layer is uploaded INTO a repository, so there has to be one: an upload
         // against a repository this registry does not hold is refused rather than opened.
+        // Which repository that is includes the tier the request selected
+        // (`crate::state::selected_repository_type`): a name held in the other tier is not
+        // the repository this call asked for.
         let registry_id = store.registry_id.clone();
-        if !store.repositories.contains_key(&input.repository_name) {
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
+        if store
+            .repository_in(&input.repository_name, &repository_type)
+            .is_none()
+        {
             return Err(
                 InitiateLayerUploadErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {
@@ -287,6 +297,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             upload_id.clone(),
             crate::state::LayerUpload {
                 repository_name: input.repository_name.clone(),
+                repository_type,
                 part_size,
                 started_at: ::std::time::SystemTime::now(),
                 // A freshly opened upload has received no layer part yet, so the next

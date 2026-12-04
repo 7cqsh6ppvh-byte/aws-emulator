@@ -15,6 +15,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 #[derive(Debug, Clone, Default)]
 pub struct PutRegistryCatalogDataInput {
     pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub logo_image_blob: Option<Vec<u8>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#PutRegistryCatalogDataResponse")]

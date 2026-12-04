@@ -1,34 +1,36 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! `ImageDetail$repositoryType`: the registry tier of the repository an image sits in,
-//! reported on EVERY entry `DescribeImages` serves.
+//! The registry TIER of a repository: the `repositoryType` a request selects a repository
+//! in, and the one every image of that repository is reported with.
 //!
-//! The rule under test: a described image reports the tier of the repository that holds
-//! it, so the member is on every entry of every page whatever the image is and however
-//! the request selected it — it is a property of the repository, not of the manifest, of
-//! the tag set or of the request. Its value is the one `RepositoryType` is declared with
-//! ([`REPOSITORY_TYPE_VALUES`]), which is the tier a repository created in the account's
-//! default public registry is hosted in.
+//! The rules under test:
 //!
-//! AWS carries this member while the published model snapshot does not declare it, so
-//! this crate declares `ImageDetail` itself, from the overlay model
-//! `smithy-model/local-additions.json` (see `smithy-model/LOCAL-ADDITIONS.md` and
-//! `src/ops/types/image_detail_types.rs`). The last three tests pin that declaration
-//! against the two model files: the snapshot's own member list, which the local
-//! declaration must cover in full and which must still not declare the member; every
-//! shape the overlay restates, compared declaration for declaration with the snapshot's;
-//! and the value catalogue, against the overlay's own enum. A refreshed snapshot that
-//! declares the member, adds one the overlay does not restate, or changes a target, value
-//! set or constraint fails there rather than silently narrowing what this service reports.
+//! 1. A described image reports the tier of the repository that holds it, so the member is
+//!    on every entry of every page whatever the image is and however the request selected
+//!    it — it is a property of the repository, not of the manifest, of the tag set or of
+//!    the request.
+//! 2. Every operation that names a repository in both tiers carries an optional
+//!    `repositoryType` that SELECTS which repository the call acts on, and a request that
+//!    names none acts in the default tier ("If you don't specify a type, Amazon ECR uses
+//!    `FREE`", `smithy_query(query="doc", shape="CompleteLayerUploadRequest",
+//!    member="repositoryType")`). A name this registry holds in the other tier answers
+//!    nothing: the repository the request asked for does not exist. Where the response
+//!    declares the member, it echoes the tier the call acted in.
 //!
-//! Every row of the table below differs along what that rule generalises over: the form
+//! A repository is created in a tier rather than asked for one — `CreateRepository` carries
+//! no tier member and makes a free repository, and a premium repository is created by its
+//! own operation — so the tier a repository of this registry carries is the default one,
+//! which is also the only tier a repository here can be found in.
+//!
+//! Every row of the tables below differs along what those rules generalise over: the form
 //! of the repository name, how many images the repository holds, whether an image carries
-//! tags, whether it is an image manifest or a manifest list, and which of the four ways a
-//! caller can select entries (the whole repository, by digest, by tag, one page at a
-//! time) asked for them. The boundary is pinned too: `ReferencedImageDetail`, the shape
+//! tags, whether it is an image manifest or a manifest list, which of the four ways a
+//! caller can select entries asked for them, and — for the selection rule — which
+//! operation named the tier and whether it named the tier it is held in, the other tier, or
+//! none at all. The boundary is pinned too: `ReferencedImageDetail`, the shape
 //! `DescribeImageTags` reports a tag's manifest with, declares no such member
-//! (`smithy_query(query="shape", shape="ReferencedImageDetail")`), so that reader must
-//! not grow one.
+//! (`smithy_query(query="shape", shape="ReferencedImageDetail")`), so that reader must not
+//! grow one.
 //!
 //! Everything goes through the front door a client uses, via the harness in
 //! [`crate::repository_image_lifecycle`]: nothing reaches into the state struct.
@@ -39,36 +41,33 @@ use serde_json::{json, Map, Value};
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::ops::types::REPOSITORY_TYPE_VALUES;
 use smithy_server_runtime::MultiServiceRouter;
 
-use crate::harness::{given_manifest_blobs, image_manifest, manifest_list};
-use crate::repository_image_lifecycle::{digest_of, ok, service, REGISTRY_ID};
+use crate::harness::{given_manifest_blobs, image_manifest, layer_digest, manifest_list};
+use crate::repository_image_lifecycle::{call, digest_of, ok, refused, service, text, REGISTRY_ID};
 
 /// The tier a repository of this registry is hosted in, stated here rather than read from
-/// the service: it is the single value the `RepositoryType` enum declares, which
-/// [`REPOSITORY_TYPE_VALUES`] carries and the case below cross-checks against.
+/// the service: it is the tier a repository `CreateRepository` inserts carries, which
+/// [`REPOSITORY_TYPE_VALUES`] must declare and the cases below cross-check against.
 const EXPECTED_TIER: &str = "FREE";
 
+/// The tier this registry holds no repository in, because the operation that creates one is
+/// not the one these cases create with.
+const OTHER_TIER: &str = "PREMIUM";
+
 /// The published model snapshot this crate is generated from, embedded at compile time so
-/// the local declaration is checked against the model rather than against a copy of it.
+/// what the service reports is checked against the model rather than against a copy of it.
 const SNAPSHOT: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/smithy-model/com-amazonaws-ecrpublic-spencerfrontendservice.json"
 ));
 
-/// The overlay model the local `ImageDetail` declaration is generated from, embedded for
-/// the same reason: what it restates of the snapshot must still match it.
-const OVERLAY: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/smithy-model/local-additions.json"
-));
-
-/// The shape the local declaration is of.
+/// The shape a described image is reported as.
 const IMAGE_DETAIL_SHAPE: &str = "com.amazonaws.ecrpublic#ImageDetail";
 
-/// The shape the overlay adds, which the snapshot declares nowhere.
+/// The shape the tier member targets.
 const REPOSITORY_TYPE_SHAPE: &str = "com.amazonaws.ecrpublic#RepositoryType";
 
-/// The member this crate declares locally, which the snapshot does not.
-const LOCAL_MEMBER: &str = "repositoryType";
+/// The member under test.
+const TIER_MEMBER: &str = "repositoryType";
 
 /// The config-blob size every manifest this suite builds carries. Nothing here asserts on
 /// a reported image size, so one size serves every row; the documents themselves are the
@@ -471,6 +470,20 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
             "case {whole:?}: expected a page holding every image to carry no token, got \
              {next:?}"
         );
+
+        // 6. Naming the tier the repository is held in is the same request as naming none.
+        let selected_tier = format!("{}: the tier named explicitly", case.case);
+        let (named_tier, _) = describe(
+            &router,
+            json!({"repositoryName": case.repository, "repositoryType": EXPECTED_TIER}),
+            &selected_tier,
+        )
+        .await;
+        assert_eq!(
+            named_tier, details,
+            "case {selected_tier:?}: expected the same entries as the request that named no \
+             tier, got {named_tier:?} after {details:?}"
+        );
     }
 }
 
@@ -478,8 +491,10 @@ async fn every_described_image_reports_the_tier_of_the_repository_that_holds_it(
 async fn the_tag_entries_of_describe_image_tags_report_no_repository_tier() {
     // `ReferencedImageDetail` — the shape `DescribeImageTags` reports a tag's manifest
     // with — declares imageDigest, imageSizeInBytes, imagePushedAt,
-    // imageManifestMediaType and artifactMediaType and no member for the tier, so this
-    // reader states nothing about it.
+    // imageManifestMediaType, artifactMediaType, imageStatus and scheduledDeletionAt, and
+    // no member for the tier, so this reader states nothing about it. The last two
+    // describe an image deprecated by `SetImageStatus`, which nothing here has done, so
+    // the service states neither.
     const REFERENCED_MEMBERS: &[&str] = &[
         "artifactMediaType",
         "imageDigest",
@@ -524,145 +539,275 @@ async fn the_tag_entries_of_describe_image_tags_report_no_repository_tier() {
     );
 }
 
-/// The `shapes` object of one model document.
-fn model_shapes(model: &str) -> Value {
-    let parsed: Value = serde_json::from_str(model).expect("a model document must be JSON");
-    let shapes = parsed["shapes"]
-        .as_object()
-        .unwrap_or_else(|| panic!("a model document must carry a shapes object"))
-        .clone();
-    Value::Object(shapes)
+/// One operation that selects a repository by name AND tier, with a request body that is
+/// otherwise serveable against the repository this suite creates.
+struct TierSelecting {
+    case: &'static str,
+    operation: &'static str,
+    /// The request, bar the tier member each case adds.
+    body: Value,
+    /// The response member that echoes the tier the call acted in, when the output
+    /// declares one.
+    echoes_tier: bool,
 }
 
-/// `declaration` with every documentation trait dropped, recursively — and with a traits
-/// object left empty by that dropped too, so a member the snapshot documents and nothing
-/// else compares equal to the same member restated with no traits at all.
-///
-/// Documentation is prose: the overlay restates what codegen READS — targets, types, enum
-/// values and constraint traits — so comparing declarations has to ignore the one trait
-/// that carries no behaviour.
-fn without_docs(declaration: &Value) -> Value {
-    match declaration {
-        Value::Object(members) => Value::Object(
-            members
-                .iter()
-                .filter(|(key, _)| key.as_str() != "smithy.api#documentation")
-                .map(|(key, value)| (key.clone(), without_docs(value)))
-                .filter(|(key, value)| {
-                    key.as_str() != "traits" || !value.as_object().is_some_and(Map::is_empty)
-                })
-                .collect(),
-        ),
-        Value::Array(items) => Value::Array(items.iter().map(without_docs).collect()),
-        other => other.clone(),
+/// The `shapes` object of the model snapshot.
+fn snapshot_shapes() -> Value {
+    let parsed: Value = serde_json::from_str(SNAPSHOT).expect("the model snapshot must be JSON");
+    Value::Object(
+        parsed["shapes"]
+            .as_object()
+            .expect("the model snapshot carries a shapes object")
+            .clone(),
+    )
+}
+
+#[tokio::test]
+async fn naming_the_other_tier_names_a_repository_this_registry_does_not_hold() {
+    let router = service();
+    let case = "a repository of the default tier";
+    repository(&router, "tier-selection", case).await;
+    let manifest = image_manifest("tier-selection-image", CONFIG_SIZE, &[5]);
+    push(&router, "tier-selection", &manifest, &["only"], case).await;
+    let digest = digest_of(&manifest);
+    let other = image_manifest("tier-selection-other", CONFIG_SIZE, &[6]);
+    given_manifest_blobs(&router, "tier-selection", &other, case).await;
+    // The bytes the layer-part rows send, and the digest the registry computes over them:
+    // what must decide those rows is the tier, so everything else about them is serveable.
+    let part: &[u8] = b"part";
+    let part_digest = layer_digest(part);
+
+    // An upload of this registry, so the two layer-upload rows name one that really
+    // exists: what must decide their answer is the tier, not the upload id.
+    let opened = ok(
+        &router,
+        "InitiateLayerUpload",
+        json!({"repositoryName": "tier-selection"}),
+        case,
+    )
+    .await;
+    let upload_id = text(&opened, &["uploadId"], case);
+
+    let rows = vec![
+        TierSelecting {
+            case: "the images of a repository",
+            operation: "DescribeImages",
+            body: json!({"repositoryName": "tier-selection"}),
+            echoes_tier: false,
+        },
+        TierSelecting {
+            case: "the image tags of a repository",
+            operation: "DescribeImageTags",
+            body: json!({"repositoryName": "tier-selection"}),
+            echoes_tier: false,
+        },
+        TierSelecting {
+            case: "the layers a repository holds",
+            operation: "BatchCheckLayerAvailability",
+            body: json!({
+                "repositoryName": "tier-selection",
+                "layerDigests": [part_digest.clone()],
+            }),
+            echoes_tier: false,
+        },
+        TierSelecting {
+            case: "opening a layer upload",
+            operation: "InitiateLayerUpload",
+            body: json!({"repositoryName": "tier-selection"}),
+            echoes_tier: false,
+        },
+        TierSelecting {
+            case: "sending a layer part",
+            operation: "UploadLayerPart",
+            body: json!({
+                "repositoryName": "tier-selection",
+                "uploadId": upload_id,
+                "partFirstByte": 0,
+                "partLastByte": i64::try_from(part.len()).expect("a part length fits") - 1,
+                "layerPartBlob": aws_smithy_types::base64::encode(part),
+            }),
+            echoes_tier: true,
+        },
+        TierSelecting {
+            case: "completing a layer upload",
+            operation: "CompleteLayerUpload",
+            body: json!({
+                "repositoryName": "tier-selection",
+                "uploadId": upload_id,
+                "layerDigests": [part_digest.clone()],
+            }),
+            echoes_tier: true,
+        },
+        TierSelecting {
+            case: "pushing a manifest",
+            operation: "PutImage",
+            body: json!({"repositoryName": "tier-selection", "imageManifest": other}),
+            // `PutImage` reports the tier on the image it stored rather than at the top
+            // level, which the case after this table asserts.
+            echoes_tier: false,
+        },
+        TierSelecting {
+            case: "deleting an image",
+            operation: "BatchDeleteImage",
+            body: json!({
+                "repositoryName": "tier-selection",
+                "imageIds": [{"imageDigest": digest}],
+            }),
+            echoes_tier: false,
+        },
+    ];
+
+    for row in &rows {
+        // The other tier: this registry holds no repository of that name there, so the
+        // call is refused rather than served from the tier it was not asked for.
+        let mut request = row.body.clone();
+        request["repositoryType"] = json!(OTHER_TIER);
+        let refusal = refused(
+            &router,
+            row.operation,
+            request,
+            "RepositoryNotFoundException",
+            row.case,
+        )
+        .await;
+        assert!(
+            !refusal["message"]
+                .as_str()
+                .unwrap_or_default()
+                .is_empty(),
+            "case {:?}: expected the refusal to state why, got {refusal}",
+            row.case
+        );
+
+        // A tier outside the modelled value set is not a tier at all.
+        for rejected in ["free", "", "GOLD"] {
+            let mut request = row.body.clone();
+            request["repositoryType"] = json!(rejected);
+            refused(
+                &router,
+                row.operation,
+                request,
+                "InvalidParameterException",
+                &format!("{}: the tier {rejected:?}", row.case),
+            )
+            .await;
+        }
+    }
+
+    // Every refusal above left the repository exactly as it was: the image it held is
+    // still there, and nothing of the other tier was created.
+    let (details, _) = describe(
+        &router,
+        json!({"repositoryName": "tier-selection"}),
+        "after the refusals",
+    )
+    .await;
+    assert_eq!(
+        details.len(),
+        1,
+        "expected the one pushed image to be untouched by the refused calls, got {details:?}"
+    );
+
+    // The tier the repository IS held in serves the same calls, and every response that
+    // declares the member echoes it.
+    for row in &rows {
+        let mut request = row.body.clone();
+        request["repositoryType"] = json!(EXPECTED_TIER);
+        let served = ok(
+            &router,
+            row.operation,
+            request,
+            &format!("{}: the tier it is held in", row.case),
+        )
+        .await;
+        if row.echoes_tier {
+            assert_eq!(
+                served["repositoryType"].as_str(),
+                Some(EXPECTED_TIER),
+                "case {:?}: expected the answer to echo the tier it acted in, got {served}",
+                row.case
+            );
+        }
+    }
+
+    // `PutImage` reports the tier on the image it stored rather than at the top level.
+    let third = image_manifest("tier-selection-third", CONFIG_SIZE, &[7]);
+    given_manifest_blobs(&router, "tier-selection", &third, "the pushed image").await;
+    let pushed = ok(
+        &router,
+        "PutImage",
+        json!({
+            "repositoryName": "tier-selection",
+            "imageManifest": third,
+            "repositoryType": EXPECTED_TIER,
+        }),
+        "the pushed image",
+    )
+    .await;
+    assert_eq!(
+        pushed["image"]["repositoryType"].as_str(),
+        Some(EXPECTED_TIER),
+        "expected the pushed image to report the tier it was pushed into, got {pushed}"
+    );
+}
+
+#[tokio::test]
+async fn a_call_against_a_name_held_in_neither_tier_is_refused_in_both() {
+    // The tier does not invent a repository: a name this registry never held answers
+    // nothing in either tier, so the member narrows the lookup rather than widening it.
+    let router = service();
+    for tier in [None, Some(EXPECTED_TIER), Some(OTHER_TIER)] {
+        let case = format!("an unknown repository, tier {tier:?}");
+        let mut request = json!({"repositoryName": "never-created"});
+        if let Some(tier) = tier {
+            request["repositoryType"] = json!(tier);
+        }
+        refused(
+            &router,
+            "DescribeImages",
+            request,
+            "RepositoryNotFoundException",
+            &case,
+        )
+        .await;
     }
 }
 
 #[test]
-fn the_snapshot_lacks_the_locally_declared_member_and_nothing_else() {
-    // The local declaration stands in for the snapshot's shape, so it has to cover the
-    // snapshot's own member list in full: a member the snapshot declares and this crate
-    // does not would simply stop being reported.
-    let snapshot = model_shapes(SNAPSHOT);
-    let members = snapshot[IMAGE_DETAIL_SHAPE]["members"]
+fn the_reported_tier_is_the_modelled_member_and_one_of_its_modelled_values() {
+    // The member and its value set come from the snapshot, so a refreshed model that drops
+    // the member, renames it or changes its value set fails here rather than leaving the
+    // service reporting something the model does not declare.
+    let shapes = snapshot_shapes();
+    let members = shapes[IMAGE_DETAIL_SHAPE]["members"]
         .as_object()
         .unwrap_or_else(|| panic!("the snapshot must declare {IMAGE_DETAIL_SHAPE} with members"))
         .clone();
-    assert!(
-        !members.contains_key(LOCAL_MEMBER),
-        "the snapshot now declares {LOCAL_MEMBER}, so the local declaration should give way \
-         to the modelled member; snapshot members {:?}",
-        members.keys().collect::<Vec<_>>()
-    );
-    let reported: BTreeSet<&str> = TAGGED_IMAGE_MEMBERS.iter().copied().collect();
-    for member in members.keys() {
-        assert!(
-            reported.contains(member.as_str()),
-            "the snapshot declares {member}, which a described image must still report; this \
-             suite expects {reported:?}"
-        );
-    }
     assert_eq!(
-        reported.len(),
-        members.len() + 1,
-        "a tagged image reports the snapshot's members plus {LOCAL_MEMBER} only; expected \
-         {reported:?}, snapshot {:?}",
+        members[TIER_MEMBER]["target"].as_str(),
+        Some(REPOSITORY_TYPE_SHAPE),
+        "the snapshot must declare {TIER_MEMBER} on {IMAGE_DETAIL_SHAPE}, targeting \
+         {REPOSITORY_TYPE_SHAPE}; declared members {:?}",
         members.keys().collect::<Vec<_>>()
     );
-}
 
-#[test]
-fn the_overlay_restates_the_snapshot_exactly_but_for_the_member_it_adds() {
-    // The overlay is what the local declaration is generated from, so anything it restates
-    // of the snapshot — a member's target, a shape's type, a constraint trait — must still
-    // BE what the snapshot says, or the type on the wire would be narrower or wider than
-    // the model without any other test noticing.
-    let snapshot = model_shapes(SNAPSHOT);
-    let overlay = model_shapes(OVERLAY);
-    let restated = overlay
-        .as_object()
-        .expect("the overlay carries a shapes object");
-
-    for (shape_id, declared) in restated {
-        if shape_id == REPOSITORY_TYPE_SHAPE {
-            assert!(
-                snapshot[shape_id].is_null(),
-                "the snapshot now declares {shape_id}, so the local declaration should give \
-                 way to the modelled shape"
-            );
-            continue;
-        }
-        let modelled = &snapshot[shape_id];
+    // Every member a described image reports is one the snapshot declares. The reverse
+    // does not hold: a member this registry has nothing to state is absent, which the
+    // behaviour cases above pin member by member.
+    for member in TAGGED_IMAGE_MEMBERS
+        .iter()
+        .chain(UNTAGGED_IMAGE_MEMBERS)
+        .chain(TAGGED_LIST_MEMBERS)
+    {
         assert!(
-            !modelled.is_null(),
-            "the overlay restates {shape_id}, which the snapshot does not declare"
-        );
-
-        if shape_id == IMAGE_DETAIL_SHAPE {
-            // The one shape that differs on purpose: the snapshot's members, restated as
-            // the snapshot declares them, plus the member AWS carries and it does not.
-            let declared_members = declared["members"]
-                .as_object()
-                .expect("the overlay declares the image-detail members");
-            let modelled_members = modelled["members"]
-                .as_object()
-                .expect("the snapshot declares the image-detail members");
-            for (member, modelled_member) in modelled_members {
-                assert_eq!(
-                    without_docs(&declared_members[member]),
-                    without_docs(modelled_member),
-                    "member {member} of {shape_id} must be restated as the snapshot declares \
-                     it, got {:?}",
-                    declared_members.get(member)
-                );
-            }
-            let added: Vec<&String> = declared_members
-                .keys()
-                .filter(|member| !modelled_members.contains_key(*member))
-                .collect();
-            assert_eq!(
-                added,
-                vec![LOCAL_MEMBER],
-                "{shape_id} may add {LOCAL_MEMBER} and nothing else, added {added:?}"
-            );
-            continue;
-        }
-
-        assert_eq!(
-            without_docs(declared),
-            without_docs(modelled),
-            "{shape_id} must be restated exactly as the snapshot declares it"
+            members.contains_key(*member),
+            "a described image reports {member}, which {IMAGE_DETAIL_SHAPE} does not declare; \
+             declared members {:?}",
+            members.keys().collect::<Vec<_>>()
         );
     }
-}
 
-#[test]
-fn the_value_catalogue_is_the_overlay_enum_value_set() {
-    // `REPOSITORY_TYPE_VALUES` is written out in `image_detail_types` because the shape it
-    // belongs to is declared in the overlay rather than in the snapshot, so what the
-    // catalogue claims has to be what that file declares.
-    let overlay = model_shapes(OVERLAY);
-    let shape = &overlay[REPOSITORY_TYPE_SHAPE];
+    let shape = &shapes[REPOSITORY_TYPE_SHAPE];
     assert_eq!(
         shape["type"], "enum",
         "{REPOSITORY_TYPE_SHAPE} must be declared as an enum, got {shape}"
@@ -678,17 +823,62 @@ fn the_value_catalogue_is_the_overlay_enum_value_set() {
                 .to_string()
         })
         .collect();
+    let catalogue: BTreeSet<&str> = REPOSITORY_TYPE_VALUES.iter().copied().collect();
+    let modelled: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
     assert_eq!(
-        declared,
-        REPOSITORY_TYPE_VALUES
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<String>>(),
-        "the catalogue must be the overlay's value set, got {REPOSITORY_TYPE_VALUES:?}"
+        catalogue, modelled,
+        "the catalogue must be the modelled value set, got {REPOSITORY_TYPE_VALUES:?}"
     );
-    assert!(
-        REPOSITORY_TYPE_VALUES.contains(&EXPECTED_TIER),
-        "the tier this registry reports must be one of the declared values, got \
-         {REPOSITORY_TYPE_VALUES:?}"
+    for tier in [EXPECTED_TIER, OTHER_TIER] {
+        assert!(
+            modelled.contains(tier),
+            "the tier {tier:?} this suite exercises must be a modelled value, got {modelled:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_request_that_names_no_tier_reads_the_repository_the_default_tier_holds() {
+    // The default is the tier `CreateRepository` inserts into, so a client that never
+    // mentions the member reaches the repository it created — the behaviour every other
+    // suite of this target relies on, pinned here against the documented default.
+    let router = service();
+    let case = "a create and a read, neither naming a tier";
+    repository(&router, "default-tier", case).await;
+    let body = ok(
+        &router,
+        "DescribeRepositories",
+        json!({"repositoryNames": ["default-tier"]}),
+        case,
+    )
+    .await;
+    assert_eq!(
+        body["repositories"][0]["repositoryName"].as_str(),
+        Some("default-tier"),
+        "case {case:?}: expected the created repository to be readable, got {body}"
+    );
+
+    let (status, parsed) = call(
+        &router,
+        "DescribeImages",
+        json!({"repositoryName": "default-tier", "repositoryType": EXPECTED_TIER}),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the default tier to hold the repository, got {status} \
+         with {parsed}"
+    );
+
+    // The declaration order of the two members is nothing a caller can get wrong: an
+    // object carries its members unordered, and the service reads the tier it names.
+    let mut request = Map::new();
+    request.insert("repositoryType".to_string(), json!(EXPECTED_TIER));
+    request.insert("repositoryName".to_string(), json!("default-tier"));
+    let (status, parsed) = call(&router, "DescribeImages", Value::Object(request)).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the same answer whichever order the members arrived in, \
+         got {status} with {parsed}"
     );
 }

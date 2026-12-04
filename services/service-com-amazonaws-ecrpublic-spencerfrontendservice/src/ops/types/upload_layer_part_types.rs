@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct UploadLayerPartInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub upload_id: String,
     pub part_first_byte: i64,
     pub part_last_byte: i64,
@@ -27,6 +28,7 @@ pub struct UploadLayerPartInput {
 pub struct UploadLayerPartOutput {
     pub registry_id: Option<String>,
     pub repository_name: Option<String>,
+    pub repository_type: Option<String>,
     pub upload_id: Option<String>,
     pub last_byte_received: Option<i64>,
 }

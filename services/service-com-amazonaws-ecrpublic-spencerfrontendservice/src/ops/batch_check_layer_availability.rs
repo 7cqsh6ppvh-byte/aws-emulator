@@ -75,8 +75,10 @@
 //!   registry alias, associated with the public registry that contains the image layers to
 //!   check. If you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository that's associated with the image layers to check.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository that's associated with the image layers to check.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //!
 //! ## Output
 //!
@@ -213,8 +215,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // Layers are held by a repository, so the report is about one this registry holds:
         // a name it does not hold is refused rather than answered with every digest
-        // missing.
-        let Some(repository) = store.repositories.get(&input.repository_name) else {
+        // missing. Which repository that is includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref());
+        let Some(repository) = store.repository_in(&input.repository_name, repository_type) else {
             return Err(
                 BatchCheckLayerAvailabilityErrorModeled::RepositoryNotFoundException(
                     RepositoryNotFoundException {

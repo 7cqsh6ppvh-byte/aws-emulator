@@ -4,16 +4,19 @@
 //! driven end to end over the wire through the same front door a client uses.
 //!
 //! The rule under test: a public registry carries exactly ONE `RegistryCatalogData`, whose
-//! `displayName` is whatever the last accepted write stored (absent while no write has
-//! stored one), reported verbatim by every later read and left untouched by a refused
-//! write. The tables below span the class the rule generalises over — every script, width
-//! and length the modelled `RegistryDisplayName` (`length 0..100`, per
+//! members are whatever the last accepted write stored (absent while no write has stored
+//! one), reported verbatim by every later read and left untouched by a refused write. The
+//! tables below span the class the rule generalises over — every script, width and length
+//! the modelled `RegistryDisplayName` (`length 0..100`, per
 //! `smithy_query(query="shape", shape="RegistryDisplayName")`) admits, both published
-//! bounds and one past the upper bound — rather than one recorded display name.
+//! bounds and one past the upper bound, and which of the three members a write supplies —
+//! rather than one recorded display name.
 
 use serde_json::{json, Value};
 
+use crate::harness::error_message;
 use crate::repository_image_lifecycle::{call, ok, refused, service};
+use crate::repository_logo_asset::{blob_member, fetch, gif, png, INVALID_DIMENSIONS, MIN_PIXELS};
 
 /// The modelled upper bound on `RegistryDisplayName`
 /// (`smithy_query(query="shape", shape="RegistryDisplayName")`: `length {min: 0, max: 100}`).
@@ -425,5 +428,206 @@ async fn the_registry_catalog_is_not_a_repository_catalog() {
         json!({}),
         "case {case:?}: a repository's own catalog record carries no registry display \
          name, got {repository_catalog}"
+    );
+}
+
+/// The members one write supplies, and so the members the catalog carries after it.
+struct CatalogWrite {
+    case: &'static str,
+    display_name: Option<&'static str>,
+    description: Option<&'static str>,
+    /// The logo payload, when the write publishes one.
+    logo: Option<Vec<u8>>,
+}
+
+/// The `description` a response reports, `None` when the member is absent.
+fn description(body: &Value, case: &str) -> Option<String> {
+    match &body["registryCatalogData"]["description"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => panic!("case {case:?}: expected description to be a string, got {other}"),
+    }
+}
+
+/// The `logoUrl` a response reports, `None` when the member is absent.
+fn logo_url(body: &Value, case: &str) -> Option<String> {
+    match &body["registryCatalogData"]["logoUrl"] {
+        Value::Null => None,
+        Value::String(url) => Some(url.clone()),
+        other => panic!("case {case:?}: expected logoUrl to be a string, got {other}"),
+    }
+}
+
+#[tokio::test]
+async fn the_registry_catalog_reports_every_member_the_last_write_supplied() {
+    // The rule: `PutRegistryCatalogData` is a PUT of the WHOLE registry catalog, so after
+    // it the registry carries exactly the members that request supplied — the display
+    // name, the description, and the logo it published, which is reported as the URL the
+    // payload is really served at and nowhere as the payload itself (`logoImageBlob` is an
+    // input-only member). Every row differs along which of the three members the write
+    // supplies, so the rule is asserted over the whole combination class rather than over
+    // one request; each row is read back twice, because a read may not change what the
+    // next reader sees.
+    let router = service();
+    let writes = vec![
+        CatalogWrite {
+            case: "every member at once",
+            display_name: Some("ACME Containers"),
+            description: Some("Images published by the ACME platform team."),
+            logo: Some(png(MIN_PIXELS, MIN_PIXELS)),
+        },
+        CatalogWrite {
+            case: "a description alone, over a catalog that had every member",
+            display_name: None,
+            description: Some("Only a description this time."),
+            logo: None,
+        },
+        CatalogWrite {
+            case: "a logo alone",
+            display_name: None,
+            description: None,
+            logo: Some(png(2048, 1024)),
+        },
+        CatalogWrite {
+            case: "a replacement logo beside a display name",
+            display_name: Some("ACME"),
+            description: None,
+            logo: Some(gif(120, 90)),
+        },
+        CatalogWrite {
+            case: "the empty description, which is a statement and not an omission",
+            display_name: None,
+            description: Some(""),
+            logo: None,
+        },
+        CatalogWrite {
+            case: "nothing at all, which leaves an empty catalog",
+            display_name: None,
+            description: None,
+            logo: None,
+        },
+    ];
+
+    let mut published: Vec<String> = Vec::new();
+    for write in &writes {
+        let mut body = json!({});
+        if let Some(name) = write.display_name {
+            body["displayName"] = json!(name);
+        }
+        if let Some(text) = write.description {
+            body["description"] = json!(text);
+        }
+        if let Some(logo) = &write.logo {
+            body["logoImageBlob"] = blob_member(logo);
+        }
+        let written = ok(&router, "PutRegistryCatalogData", body, write.case).await;
+
+        for read in 0..=1 {
+            let reported = match read {
+                0 => written.clone(),
+                _ => ok(&router, "GetRegistryCatalogData", json!({}), write.case).await,
+            };
+            let case = format!("{} (report {read})", write.case);
+            assert_eq!(
+                display_name(&reported, &case).as_deref(),
+                write.display_name,
+                "case {case:?}: expected the display name this write supplied, got {reported}"
+            );
+            assert_eq!(
+                description(&reported, &case).as_deref(),
+                write.description,
+                "case {case:?}: expected the description this write supplied, got {reported}"
+            );
+            let url = logo_url(&reported, &case);
+            assert_eq!(
+                url.is_some(),
+                write.logo.is_some(),
+                "case {case:?}: expected a logoUrl exactly when the write published a \
+                 payload, got {reported}"
+            );
+            if let (Some(url), Some(logo)) = (&url, &write.logo) {
+                let (status, media_type, served) = fetch(&router, url, &case).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the published logo URL {url:?} to serve the \
+                     payload, got {status}"
+                );
+                assert_eq!(
+                    served, *logo,
+                    "case {case:?}: expected the stored bytes back verbatim from {url:?}"
+                );
+                assert!(
+                    media_type.starts_with("image/"),
+                    "case {case:?}: expected the media type the bytes announce, got \
+                     {media_type:?}"
+                );
+                if !published.contains(url) {
+                    published.push(url.clone());
+                }
+            }
+        }
+    }
+
+    // Every asset a superseded write published is gone with the record that named it:
+    // nothing serves it, so a URL this registry no longer reports answers nothing either.
+    for url in &published {
+        let (status, _, served) = fetch(&router, url, "a superseded registry logo").await;
+        assert!(
+            status != 200 || served.is_empty(),
+            "expected the superseded asset {url:?} to be served no longer, got {status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_registry_logo_below_the_pixel_floor_is_refused_and_changes_nothing() {
+    // The same payload rule the repository catalog applies — the service's own per-axis
+    // dimension floor — decides a registry logo too, and a refused write leaves the
+    // catalog exactly as it was.
+    let router = service();
+    let case = "a registry logo under the floor";
+    ok(
+        &router,
+        "PutRegistryCatalogData",
+        json!({"displayName": "before the refusal", "description": "kept"}),
+        case,
+    )
+    .await;
+
+    for (row, blob) in [
+        ("one pixel under in width", png(MIN_PIXELS - 1, MIN_PIXELS)),
+        ("one pixel under in height", png(MIN_PIXELS, MIN_PIXELS - 1)),
+        ("far under in both axes", gif(10, 10)),
+    ] {
+        let refusal = refused(
+            &router,
+            "PutRegistryCatalogData",
+            json!({"displayName": "should not apply", "logoImageBlob": blob_member(&blob)}),
+            "InvalidParameterException",
+            row,
+        )
+        .await;
+        assert_eq!(
+            error_message(&refusal),
+            INVALID_DIMENSIONS,
+            "case {row:?}: expected the dimension clause, got {refusal}"
+        );
+    }
+
+    let got = ok(&router, "GetRegistryCatalogData", json!({}), case).await;
+    assert_eq!(
+        display_name(&got, case).as_deref(),
+        Some("before the refusal"),
+        "case {case:?}: a refused write stores nothing, got {got}"
+    );
+    assert_eq!(
+        description(&got, case).as_deref(),
+        Some("kept"),
+        "case {case:?}: a refused write stores nothing, got {got}"
+    );
+    assert_eq!(
+        logo_url(&got, case),
+        None,
+        "case {case:?}: a refused payload publishes no asset, got {got}"
     );
 }

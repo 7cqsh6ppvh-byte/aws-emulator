@@ -68,8 +68,10 @@
 //!   registry alias, that's associated with the registry that you're uploading layer parts
 //!   to. If you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository that you're uploading layer parts to.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository that you're uploading layer parts to.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //! * `uploadId` (UploadId, pattern
 //!   ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$)
 //!   **required** — The upload ID from a previous InitiateLayerUpload operation to associate
@@ -82,8 +84,9 @@
 //! * `registryId` (RegistryId, pattern ^[0-9]{12}$) — The registry ID that's associated with
 //!   the request.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) — The repository name
-//!   that's associated with the request.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) — The
+//!   repository name that's associated with the request.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
 //! * `uploadId` (UploadId, pattern
 //!   ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$) — The
 //!   upload ID that's associated with the request.
@@ -233,8 +236,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A layer part is uploaded INTO a repository, so there has to be one — a
-        // repository deleted while an upload against it was in flight included.
-        if !store.repositories.contains_key(&input.repository_name) {
+        // repository deleted while an upload against it was in flight included. Which
+        // repository that is includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
+        if store
+            .repository_in(&input.repository_name, &repository_type)
+            .is_none()
+        {
             return Err(UploadLayerPartErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
                     message: Some(format!(
@@ -272,7 +282,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(upload) = store.uploads.get_mut(&input.upload_id) else {
             return Err(upload_not_found().into());
         };
-        if upload.repository_name != input.repository_name {
+        if upload.repository_name != input.repository_name
+            || upload.repository_type != repository_type
+        {
             return Err(upload_not_found().into());
         }
 
@@ -403,6 +415,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(UploadLayerPartOutput {
             registry_id: Some(registry_id),
             repository_name: Some(input.repository_name),
+            // The tier the part was accepted into: the one the request selected, which is
+            // the tier of the repository that now holds the bytes.
+            repository_type: Some(repository_type),
             upload_id: Some(input.upload_id),
             last_byte_received,
         })

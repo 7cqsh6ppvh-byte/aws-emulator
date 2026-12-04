@@ -21,16 +21,15 @@ use super::harness::error_message;
 use crate::repository_image_lifecycle::{call, ok, refused, service};
 
 /// The modelled `RepositoryName` bounds and pattern (`@length(2..205)`,
-/// `@pattern(^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$)`).
+/// `@pattern(^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$)`).
 const REPOSITORY_NAME_MIN: usize = 2;
 const REPOSITORY_NAME_MAX: usize = 205;
 
 /// The expression `RepositoryName`'s `@pattern` fails against, as the refusal reports it:
-/// the registry naming grammar in the form the SERVICE publishes, which is a different
-/// spelling of the same language from the model's non-capturing-group `@pattern` source
+/// the registry naming grammar exactly as the model spells it, anchors aside
 /// (`smithy_query(query="shape", shape="RepositoryName")`).
 const REPOSITORY_NAME_EXPRESSION: &str =
-    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
+    r"[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*";
 
 /// `RepositoryDescription`'s modelled maximum (`@length(0..1024)`), reached through
 /// `CreateRepository.catalogData.description`.

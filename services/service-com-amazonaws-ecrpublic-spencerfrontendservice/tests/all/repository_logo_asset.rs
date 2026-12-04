@@ -125,7 +125,11 @@ pub(crate) fn blob_member(blob: &[u8]) -> Value {
 ///
 /// The URL's own path is what is dispatched: a client of the emulator reaches this process
 /// at the endpoint the URL names, so the path is what identifies the asset.
-async fn fetch(router: &MultiServiceRouter, url: &str, case: &str) -> (u16, String, Vec<u8>) {
+pub(crate) async fn fetch(
+    router: &MultiServiceRouter,
+    url: &str,
+    case: &str,
+) -> (u16, String, Vec<u8>) {
     let path = url
         .split_once("://")
         .and_then(|(_scheme, rest)| rest.find('/').map(|at| rest[at..].to_string()))

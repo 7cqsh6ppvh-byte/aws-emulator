@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct BatchDeleteImageInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub image_ids: Vec<ImageIdentifier>,
 }
 
@@ -32,5 +33,11 @@ pub struct ImageFailure {
     pub image_id: Option<ImageIdentifier>,
     pub failure_code: Option<String>,
     pub failure_reason: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#DeletionNotAllowedException")]
+#[derive(Debug, Clone, Default)]
+pub struct DeletionNotAllowedException {
+    pub message: Option<String>,
 }
 

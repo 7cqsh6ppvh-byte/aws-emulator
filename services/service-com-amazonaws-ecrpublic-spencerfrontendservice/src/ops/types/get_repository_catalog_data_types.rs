@@ -24,9 +24,3 @@ pub struct GetRepositoryCatalogDataOutput {
     pub catalog_data: Option<RepositoryCatalogData>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryCatalogDataNotFoundException")]
-#[derive(Debug, Clone, Default)]
-pub struct RepositoryCatalogDataNotFoundException {
-    pub message: Option<String>,
-}
-

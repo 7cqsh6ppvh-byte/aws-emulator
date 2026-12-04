@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct BatchCheckLayerAvailabilityInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub layer_digests: Vec<String>,
 }
 

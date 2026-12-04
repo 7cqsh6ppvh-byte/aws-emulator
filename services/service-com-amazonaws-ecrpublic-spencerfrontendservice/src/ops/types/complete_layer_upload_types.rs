@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct CompleteLayerUploadInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub upload_id: String,
     pub layer_digests: Vec<String>,
 }
@@ -25,6 +26,7 @@ pub struct CompleteLayerUploadInput {
 pub struct CompleteLayerUploadOutput {
     pub registry_id: Option<String>,
     pub repository_name: Option<String>,
+    pub repository_type: Option<String>,
     pub upload_id: Option<String>,
     pub layer_digest: Option<String>,
 }

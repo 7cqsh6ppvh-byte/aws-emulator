@@ -17,9 +17,9 @@ pub struct InvalidParameterException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RegistryNotFoundException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#LimitExceededException")]
 #[derive(Debug, Clone, Default)]
-pub struct RegistryNotFoundException {
+pub struct LimitExceededException {
     pub message: Option<String>,
 }
 
@@ -38,6 +38,12 @@ pub struct ServerException {
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#UnsupportedCommandException")]
 #[derive(Debug, Clone, Default)]
 pub struct UnsupportedCommandException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RegistryNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct RegistryNotFoundException {
     pub message: Option<String>,
 }
 
@@ -63,6 +69,7 @@ pub struct RepositoryCatalogDataInput {
     pub logo_image_blob: Option<Vec<u8>>,
     pub about_text: Option<String>,
     pub usage_text: Option<String>,
+    pub categories: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#Tag")]
@@ -72,14 +79,24 @@ pub struct Tag {
     pub value: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#Repository")]
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#PremiumRepository")]
 #[derive(Debug, Clone, Default)]
-pub struct Repository {
+pub struct PremiumRepository {
     pub repository_arn: Option<String>,
     pub registry_id: Option<String>,
     pub repository_name: Option<String>,
     pub repository_uri: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub marketplace_products: Option<Vec<String>>,
+    pub associated_repositories: Option<Vec<AssociatedRepository>>,
+    pub state: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#AssociatedRepository")]
+#[derive(Debug, Clone, Default)]
+pub struct AssociatedRepository {
+    pub repository_name: Option<String>,
+    pub repository_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryCatalogData")]
@@ -92,6 +109,9 @@ pub struct RepositoryCatalogData {
     pub about_text: Option<String>,
     pub usage_text: Option<String>,
     pub marketplace_certified: Option<bool>,
+    pub categories: Option<Vec<String>>,
+    pub badges: Option<Vec<String>>,
+    pub artifact_types: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#InvalidTagParameterException")]
@@ -100,9 +120,9 @@ pub struct InvalidTagParameterException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#LimitExceededException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryAlreadyExistsException")]
 #[derive(Debug, Clone, Default)]
-pub struct LimitExceededException {
+pub struct RepositoryAlreadyExistsException {
     pub message: Option<String>,
 }
 
@@ -112,9 +132,62 @@ pub struct TooManyTagsException {
     pub message: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ValidationException")]
+#[derive(Debug, Clone, Default)]
+pub struct ValidationException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#Repository")]
+#[derive(Debug, Clone, Default)]
+pub struct Repository {
+    pub repository_arn: Option<String>,
+    pub registry_id: Option<String>,
+    pub repository_name: Option<String>,
+    pub repository_uri: Option<String>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub associated_repositories: Option<Vec<AssociatedRepository>>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryNotEmptyException")]
+#[derive(Debug, Clone, Default)]
+pub struct RepositoryNotEmptyException {
+    pub message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryPolicyNotFoundException")]
 #[derive(Debug, Clone, Default)]
 pub struct RepositoryPolicyNotFoundException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#EntitlementNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct EntitlementNotFoundException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ImageNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct ImageNotFoundException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ReferencedImageDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct ReferencedImageDetail {
+    pub image_digest: Option<String>,
+    pub image_size_in_bytes: Option<i64>,
+    pub image_pushed_at: Option<::aws_smithy_types::DateTime>,
+    pub image_manifest_media_type: Option<String>,
+    pub artifact_media_type: Option<String>,
+    pub image_status: Option<String>,
+    pub scheduled_deletion_at: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryCatalogDataNotFoundException")]
+#[derive(Debug, Clone, Default)]
+pub struct RepositoryCatalogDataNotFoundException {
     pub message: Option<String>,
 }
 
@@ -122,10 +195,26 @@ pub struct RepositoryPolicyNotFoundException {
 #[derive(Debug, Clone, Default)]
 pub struct RegistryCatalogData {
     pub display_name: Option<String>,
+    pub description: Option<String>,
+    pub logo_url: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ConflictException")]
+#[derive(Debug, Clone, Default)]
+pub struct ConflictException {
+    pub message: Option<String>,
+}
+
+/// The values `FindingSeverity` accepts on the wire.
+pub const FINDING_SEVERITY_VALUES: &[&str] = &["CRITICAL", "HIGH", "INFORMATIONAL", "LOW", "MEDIUM", "UNDEFINED"];
+
+
 /// The values `ImageFailureCode` accepts on the wire.
-pub const IMAGE_FAILURE_CODE_VALUES: &[&str] = &["ImageNotFound", "ImageReferencedByManifestList", "ImageTagDoesNotMatchDigest", "InvalidImageDigest", "InvalidImageTag", "KmsError", "MissingDigestAndTag"];
+pub const IMAGE_FAILURE_CODE_VALUES: &[&str] = &["ImageNotEligibleForDeletion", "ImageNotFound", "ImageReferencedByManifestList", "ImageTagDoesNotMatchDigest", "InvalidImageDigest", "InvalidImageTag", "KmsError", "MissingDigestAndTag"];
+
+
+/// The values `ImageStatus` accepts on the wire.
+pub const IMAGE_STATUS_VALUES: &[&str] = &["ACTIVE", "DEPRECATED"];
 
 
 /// The values `LayerAvailability` accepts on the wire.
@@ -136,7 +225,43 @@ pub const LAYER_AVAILABILITY_VALUES: &[&str] = &["AVAILABLE", "UNAVAILABLE"];
 pub const LAYER_FAILURE_CODE_VALUES: &[&str] = &["InvalidLayerDigest", "MissingLayerDigest"];
 
 
+/// The values `PublisherReportGranularity` accepts on the wire.
+pub const PUBLISHER_REPORT_GRANULARITY_VALUES: &[&str] = &["MONTHLY", "WEEKLY"];
+
+
+/// The values `PublisherReportType` accepts on the wire.
+pub const PUBLISHER_REPORT_TYPE_VALUES: &[&str] = &["SUMMARY", "TRENDS"];
+
+
 /// The values `RegistryAliasStatus` accepts on the wire.
 pub const REGISTRY_ALIAS_STATUS_VALUES: &[&str] = &["ACTIVE", "PENDING", "REJECTED"];
+
+
+/// The values `RegistryPremiumStatus` accepts on the wire.
+pub const REGISTRY_PREMIUM_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `RepositoryArtifactType` accepts on the wire.
+pub const REPOSITORY_ARTIFACT_TYPE_VALUES: &[&str] = &["HELM", "IMAGE"];
+
+
+/// The values `RepositoryBadge` accepts on the wire.
+pub const REPOSITORY_BADGE_VALUES: &[&str] = &["CIS", "FIPS", "SBOM", "SIGNED", "STIG"];
+
+
+/// The values `RepositoryCategory` accepts on the wire.
+pub const REPOSITORY_CATEGORY_VALUES: &[&str] = &["AI_ML", "APPLICATION_RUNTIMES", "BASE_IMAGES", "CI_CD_TOOLS", "DATABASES", "KUBERNETES_EXTENSIONS", "MONITORING", "NETWORKING", "SECURITY", "STREAMING", "WEB_SERVERS"];
+
+
+/// The values `RepositoryState` accepts on the wire.
+pub const REPOSITORY_STATE_VALUES: &[&str] = &["AVAILABLE", "DRAFT", "HIDDEN"];
+
+
+/// The values `RepositoryType` accepts on the wire.
+pub const REPOSITORY_TYPE_VALUES: &[&str] = &["FREE", "PREMIUM"];
+
+
+/// The values `ScanStatus` accepts on the wire.
+pub const SCAN_STATUS_VALUES: &[&str] = &["ACTIVE", "COMPLETE", "FAILED", "FINDINGS_UNAVAILABLE", "PENDING", "SCAN_ELIGIBILITY_EXPIRED", "UNSUPPORTED_IMAGE"];
 
 

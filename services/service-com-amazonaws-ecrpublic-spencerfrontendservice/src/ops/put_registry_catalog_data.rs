@@ -3,10 +3,10 @@
 //! @op PutRegistryCatalogData
 //!
 //! Creates or updates the ONE `RegistryCatalogData` this registry carries, stored in
-//! [`crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_display_name`]
-//! and read back by `GetRegistryCatalogData`. A PUT of the whole catalog: the registry
-//! ends up with exactly the `displayName` the request carried, so a request that names
-//! none leaves the registry with no display name.
+//! [`crate::state::ComAmazonawsEcrpublicSpencerfrontendserviceState::registry_display_name`],
+//! its description and its logo payload, and read back by `GetRegistryCatalogData`. A PUT
+//! of the whole catalog: the registry ends up with exactly the members the request
+//! carried, so a request that names none leaves the registry with an empty catalog.
 //!
 //! ## Shape of an operation
 //!
@@ -54,6 +54,10 @@
 //!   registry. The display name is shown as the repository author in the Amazon ECR Public
 //!   Gallery. The registry display name is only publicly visible in the Amazon ECR Public
 //!   Gallery for verified accounts.
+//! * `description` (RegistryDescription, len 0..1024) — A description of the public
+//!   registry. This description is shown in the Amazon ECR Public Gallery.
+//! * `logoImageBlob` (LogoImageBlob, len 0..512000) — The base64-encoded logo image for the
+//!   public registry. This logo is shown in the Amazon ECR Public Gallery.
 //!
 //! ## Output
 //!
@@ -173,25 +177,61 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(server_error());
         };
 
-        // One catalog per registry, replaced wholesale by this call: the modelled
-        // `RegistryCatalogData` carries `displayName` alone, so the registry ends up
-        // with the name this request carried — and with none when the request named
-        // none. The modelled `RegistryDisplayName` length (0..100) is refused before
-        // this handler runs, so whatever arrives here is storable verbatim: the stored
-        // text is the caller's bytes, never a normalised form of them.
+        // One catalog per registry, replaced wholesale by this call: the registry ends up
+        // with exactly the members this request carried, and with none of the ones it did
+        // not. The modelled lengths (`RegistryDisplayName` 0..100, `RegistryDescription`
+        // 0..1024, `LogoImageBlob` 0..512000) are refused before this handler runs, so
+        // whatever arrives here is storable verbatim: the stored text is the caller's
+        // bytes, never a normalised form of them.
+        //
+        // The payload is an INPUT-only member — the reported `RegistryCatalogData` carries
+        // `logoUrl` instead — so it is kept as an asset of this registry and published at
+        // the address this emulator serves its logo assets at. Awaited BEFORE the store
+        // guard, because a lock held across an await would make this future non-`Send`.
+        let logo = input
+            .logo_image_blob
+            .as_deref()
+            .map(crate::state::StoredLogo::new);
+        if let Some(message) = crate::state::logo_asset::logo_violation(logo.as_ref()) {
+            return Err(
+                PutRegistryCatalogDataErrorModeled::InvalidParameterException(
+                    InvalidParameterException {
+                        message: Some(message.to_string()),
+                    },
+                )
+                .into(),
+            );
+        }
+        let logo_asset_base =
+            crate::state::logo_socket::logo_asset_base(&*self.engine, &state, ctx, logo.is_some())
+                .await;
+
         let mut store = state.lock();
         store.registry_display_name = input.display_name;
+        store.registry_description = input.description;
+        store.registry_logo_url = logo.as_ref().map(|logo| {
+            crate::state::logo_asset::registry_logo_url(
+                &logo_asset_base,
+                &store.registry_id,
+                &logo.asset_id,
+            )
+        });
+        store.registry_logo = logo;
         let registry_catalog_data = store.registry_catalog_data();
         let registry_id = store.registry_id.clone();
-        let outcome = match registry_catalog_data.display_name {
-            Some(_) => "replaced",
-            None => "cleared",
+        let outcome = match registry_catalog_data.display_name.is_some()
+            || registry_catalog_data.description.is_some()
+            || registry_catalog_data.logo_url.is_some()
+        {
+            true => "replaced",
+            false => "cleared",
         };
         drop(store);
 
         // Audit record for a state-changing operation: who asked, what changed, how it
-        // ended. Only wire metadata and the registry identifier — the display name
-        // itself is caller content, so it is not copied into the log.
+        // ended. Only wire metadata and the registry identifier — the display name, the
+        // description and the logo payload are caller content, so none of them is copied
+        // into the log.
         ::tracing::info!(
             target: "emulator::audit",
             audit = true,

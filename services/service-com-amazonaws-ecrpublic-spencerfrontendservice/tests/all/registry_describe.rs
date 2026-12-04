@@ -5,8 +5,9 @@
 //! The rule these cases pin: an account has exactly ONE public registry, and
 //! `DescribeRegistries` reports it from persisted state for every request the modelled
 //! input admits — the same `registryId` (the account id), the same partition-wide,
-//! region-less `registryArn`, the same alias-scoped `registryUri`, and an alias record
-//! whose every modelled member is populated — while changing nothing a later caller sees.
+//! region-less `registryArn`, the same alias-scoped `registryUri`, an alias record
+//! whose every modelled member is populated, and the premium standing that follows the
+//! account's vendor standing — while changing nothing a later caller sees.
 //! Its `@paginated` contract holds over that one-entry list: any page size in the
 //! modelled range serves it with no continuation token, and a token this service did not
 //! mint is an invalid parameter.
@@ -16,7 +17,9 @@
 //! `repository_image_lifecycle`, so nothing reads the state struct directly.
 
 use serde_json::{json, Value};
-use service_com_amazonaws_ecrpublic_spencerfrontendservice::ops::types::REGISTRY_ALIAS_STATUS_VALUES;
+use service_com_amazonaws_ecrpublic_spencerfrontendservice::ops::types::{
+    REGISTRY_ALIAS_STATUS_VALUES, REGISTRY_PREMIUM_STATUS_VALUES,
+};
 // The status the registry's alias carries: one source, shared with the handler rather than
 // restated here.
 use service_com_amazonaws_ecrpublic_spencerfrontendservice::state::REGISTRY_ALIAS_STATUS_ACTIVE;
@@ -142,6 +145,32 @@ fn assert_registry_record(record: &Value, case: &str) -> String {
     assert!(
         !verified,
         "case {case:?}: an emulated account is no Marketplace vendor, got verified={verified}"
+    );
+
+    // `premiumStatus` is "whether the registry is enabled for premium repositories", and a
+    // registry is only enabled for them while it is a verified vendor with an approved
+    // custom alias ("your registry must be verified and have an approved custom registry
+    // alias", `CreatePremiumRepository`) — a standing `verified` above reports this
+    // registry does not have, so the status follows it. `premiumRegistryUri` is "the URI of
+    // the endpoint for the premium repositories in the registry": a registry that is not
+    // enabled for them publishes no such endpoint, so the member is absent rather than
+    // naming an address nothing serves.
+    let premium_status = text(record, &["premiumStatus"], case);
+    assert!(
+        REGISTRY_PREMIUM_STATUS_VALUES.contains(&premium_status.as_str()),
+        "case {case:?}: expected one of {REGISTRY_PREMIUM_STATUS_VALUES:?}, got \
+         {premium_status:?}"
+    );
+    assert_eq!(
+        premium_status == "ENABLED",
+        verified,
+        "case {case:?}: expected the premium status to follow the vendor standing \
+         (verified={verified}), got {premium_status:?}"
+    );
+    assert!(
+        record.get("premiumRegistryUri").is_none(),
+        "case {case:?}: a registry not enabled for premium repositories publishes no \
+         premium endpoint, got {record}"
     );
 
     let aliases = record["aliases"]

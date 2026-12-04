@@ -78,8 +78,8 @@
 //!   that's associated with the public registry the repository is in. If you do not specify a
 //!   registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository to create or update the catalog data for.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository to create or update the catalog data for.
 //!
 //! ## Output
 //!
@@ -272,11 +272,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // is the only reading under which an input-only logo payload survives a write that
         // does not mention it (see `crate::state::CatalogRecord::written_over`).
         let record = written.written_over(&repository.catalog_data, repository.logo.as_ref());
-        let catalog_data = record.catalog_data.clone();
-        repository.catalog_data = catalog_data.clone();
+        repository.catalog_data = record.catalog_data;
         // The asset a document DOES supply replaces the one the repository published before
         // it, which is what mints a URL of the new payload's own.
         repository.logo = record.logo;
+        // What the write ANSWERS with is what a read of this repository now reports, the
+        // derived members included (`crate::state::StoredRepository::reported_catalog_data`).
+        let catalog_data = repository.reported_catalog_data();
         let repository_name = input.repository_name;
         drop(store);
 
@@ -292,6 +294,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             && catalog_data.logo_url.is_none()
             && catalog_data.about_text.is_none()
             && catalog_data.usage_text.is_none()
+            && catalog_data.categories.is_none()
         {
             "empty"
         } else {

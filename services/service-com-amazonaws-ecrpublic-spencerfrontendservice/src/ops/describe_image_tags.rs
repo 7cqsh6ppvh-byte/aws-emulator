@@ -65,8 +65,10 @@
 //!   that's associated with the public registry that contains the repository where images are
 //!   described. If you do not specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository that contains the image tag details to describe.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository that contains the image tag details to describe.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //!
 //! ## Output
 //!
@@ -207,7 +209,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 )));
             }
         }
-        let Some(repository) = store.repositories.get(&input.repository_name) else {
+        // Which repository's tags are reported includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref());
+        let Some(repository) = store.repository_in(&input.repository_name, repository_type) else {
             return Err(DescribeImageTagsErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
                     message: Some(store.repository_not_found_message(&input.repository_name)),

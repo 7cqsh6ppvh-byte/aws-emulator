@@ -301,8 +301,8 @@ pub(crate) fn logo_url_on(origin: &str, repository: &str, blob: &[u8]) -> String
 }
 
 /// Every `repositoryName` form the modelled pattern
-/// `^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$` admits, plus both
-/// published length bounds (`RepositoryName`, len 2..205). Source: the model, via
+/// `^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$` admits, plus
+/// both published length bounds (`RepositoryName`, len 2..205). Source: the model, via
 /// `smithy_query(query="operation", operation="CreateRepository")`.
 fn valid_repository_names() -> Vec<String> {
     vec![
@@ -312,6 +312,9 @@ fn valid_repository_names() -> Vec<String> {
         "nginx-web-app".to_string(),
         "team.app".to_string(),
         "team_app".to_string(),
+        // The separator alternation admits a doubled underscore and a run of hyphens.
+        "team__app".to_string(),
+        "ng--inx".to_string(),
         "project-a/nginx-web-app".to_string(),
         "org/team/app".to_string(),
         "0mixed9/with.0-1_2".to_string(),
@@ -413,14 +416,16 @@ async fn a_repository_name_outside_the_modelled_constraint_is_an_invalid_paramet
 
     // One row per way the modelled `repositoryName` constraint can be broken: each
     // published length bound exceeded by one, and the pattern broken in each position it
-    // constrains (case, leading/trailing separator, doubled separator, empty namespace).
+    // constrains (case, leading/trailing separator, a separator run the alternation does
+    // not admit, empty namespace).
     let cases = [
         ("one character, below the 2..205 minimum", "a".to_string()),
         ("206 characters, above the maximum", "z".repeat(206)),
         ("upper case", "Nginx".to_string()),
         ("leading hyphen", "-nginx".to_string()),
         ("trailing dot", "nginx.".to_string()),
-        ("doubled separator", "ng--inx".to_string()),
+        ("doubled dot", "ng..inx".to_string()),
+        ("tripled underscore", "ng___inx".to_string()),
         ("trailing slash", "team/".to_string()),
         ("empty namespace", "team//app".to_string()),
         ("space", "my app".to_string()),

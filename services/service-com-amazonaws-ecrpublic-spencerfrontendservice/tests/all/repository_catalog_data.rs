@@ -22,8 +22,10 @@
 
 use serde_json::{json, Value};
 
+use crate::harness::{descriptor, given_manifest_blobs, manifest_list};
 use crate::repository_image_lifecycle::{
-    call, logo_asset_path, logo_url_on, ok, published_logo_origin, refused, service, REGISTRY_ID,
+    call, digest_of, logo_asset_path, logo_url_on, ok, published_logo_origin, refused, service,
+    REGISTRY_ID,
 };
 
 /// The repository the rows of the main table are each written to — one of its own per row,
@@ -99,6 +101,29 @@ fn table() -> Vec<Row> {
             expected: json!({
                 "description": "just a description",
             }),
+        },
+        Row {
+            // `CategoryList` is `@length(0..3)` over the `RepositoryCategory` enum, so a
+            // document may name up to three of the declared gallery categories.
+            case: "the three categories a document may name",
+            input: json!({
+                "description": "a categorised repository",
+                "categories": ["BASE_IMAGES", "DATABASES", "STREAMING"],
+            }),
+            expected: json!({
+                "description": "a categorised repository",
+                "categories": ["BASE_IMAGES", "DATABASES", "STREAMING"],
+            }),
+        },
+        Row {
+            case: "one category, from the far end of the declared set",
+            input: json!({ "categories": ["KUBERNETES_EXTENSIONS"] }),
+            expected: json!({ "categories": ["KUBERNETES_EXTENSIONS"] }),
+        },
+        Row {
+            case: "the empty category list, which is a statement and not an omission",
+            input: json!({ "categories": [] }),
+            expected: json!({ "categories": [] }),
         },
         Row {
             case: "an empty document states nothing, so the record stays empty",
@@ -882,5 +907,184 @@ async fn a_put_without_catalog_data_is_refused_before_the_handler() {
         json!({}),
         "case \"no catalogData member\": expected the untouched empty record, got {}",
         body["catalogData"]
+    );
+}
+
+/// An image manifest over a config blob of `config_media_type`, with one layer: the one
+/// thing that tells a Helm chart from a container image in a registry that holds both is
+/// the media type of the config its manifest references, so that is what this varies.
+fn manifest_with_config(name: &str, config_media_type: &str) -> String {
+    json!({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "annotations": {"name": name},
+        "config": descriptor(config_media_type, &format!("{name}-config"), 11),
+        "layers": [descriptor(
+            "application/vnd.oci.image.layer.v1.tar+gzip",
+            &format!("{name}-layer"),
+            22,
+        )],
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn the_artifact_types_of_a_record_are_what_the_repository_holds() {
+    // `RepositoryCatalogData$artifactTypes` is "the types of artifacts that the repository
+    // contains", and `RepositoryCatalogDataInput` declares no such member — no caller
+    // states it — so it follows the repository's CONTENTS: it is absent while the
+    // repository holds nothing, names the type of each artifact pushed into it, and follows
+    // a deletion back. The rows differ along what the repository holds: nothing, a
+    // container image, a Helm chart, both, a manifest list, and what is left after a
+    // delete.
+    //
+    // The Helm chart's config media type is Helm's own registered one for charts in an OCI
+    // registry; `RepositoryArtifactType` declares HELM and IMAGE
+    // (`smithy_query(query="shape", shape="RepositoryArtifactType")`).
+    const HELM_CONFIG: &str = "application/vnd.cncf.helm.config.v1+json";
+    const IMAGE_CONFIG: &str = "application/vnd.oci.image.config.v1+json";
+
+    let router = service();
+    let repository = "team/artifacts";
+    create(&router, repository).await;
+
+    let reported = |body: &Value| body["catalogData"]["artifactTypes"].clone();
+    let read = |case: &'static str| {
+        let router = &router;
+        async move {
+            ok(
+                router,
+                "GetRepositoryCatalogData",
+                json!({ "repositoryName": repository }),
+                case,
+            )
+            .await
+        }
+    };
+
+    // Nothing in the repository: no artifact type to state.
+    let empty = read("an empty repository").await;
+    assert_eq!(
+        reported(&empty),
+        Value::Null,
+        "case \"an empty repository\": expected no artifactTypes at all, got {}",
+        empty["catalogData"]
+    );
+
+    // A container image.
+    let image = manifest_with_config("artifact-image", IMAGE_CONFIG);
+    given_manifest_blobs(&router, repository, &image, "a container image").await;
+    ok(
+        &router,
+        "PutImage",
+        json!({"repositoryName": repository, "imageManifest": image, "imageTag": "image"}),
+        "a container image",
+    )
+    .await;
+    let with_image = read("a container image").await;
+    assert_eq!(
+        reported(&with_image),
+        json!(["IMAGE"]),
+        "case \"a container image\": expected the image artifact type, got {}",
+        with_image["catalogData"]
+    );
+
+    // A Helm chart beside it: both types, each named once however many artifacts carry it.
+    let chart = manifest_with_config("artifact-chart", HELM_CONFIG);
+    given_manifest_blobs(&router, repository, &chart, "a helm chart").await;
+    ok(
+        &router,
+        "PutImage",
+        json!({"repositoryName": repository, "imageManifest": chart, "imageTag": "chart"}),
+        "a helm chart",
+    )
+    .await;
+    let second_image = manifest_with_config("artifact-image-two", IMAGE_CONFIG);
+    given_manifest_blobs(&router, repository, &second_image, "a second image").await;
+    ok(
+        &router,
+        "PutImage",
+        json!({
+            "repositoryName": repository,
+            "imageManifest": second_image,
+            "imageTag": "image-two",
+        }),
+        "a second image",
+    )
+    .await;
+    let with_both = read("a chart beside two images").await;
+    assert_eq!(
+        reported(&with_both),
+        json!(["HELM", "IMAGE"]),
+        "case \"a chart beside two images\": expected both artifact types once each, got {}",
+        with_both["catalogData"]
+    );
+
+    // A catalog WRITE states nothing about the artifact types: it carries no such member,
+    // so the record it answers with reports what the repository holds all the same.
+    let written = ok(
+        &router,
+        "PutRepositoryCatalogData",
+        json!({
+            "repositoryName": repository,
+            "catalogData": {"description": "charts and images"},
+        }),
+        "a catalog write beside the contents",
+    )
+    .await;
+    assert_eq!(
+        reported(&written),
+        json!(["HELM", "IMAGE"]),
+        "case \"a catalog write beside the contents\": expected the contents to decide the \
+         artifact types, got {}",
+        written["catalogData"]
+    );
+
+    // Deleting the chart leaves the images: the member follows the contents back down.
+    ok(
+        &router,
+        "BatchDeleteImage",
+        json!({"repositoryName": repository, "imageIds": [{"imageTag": "chart"}]}),
+        "the chart deleted",
+    )
+    .await;
+    let after_delete = read("the chart deleted").await;
+    assert_eq!(
+        reported(&after_delete),
+        json!(["IMAGE"]),
+        "case \"the chart deleted\": expected only the image artifact type, got {}",
+        after_delete["catalogData"]
+    );
+
+    // A manifest list references other manifests and no config of its own, so what it
+    // holds is images.
+    let children = [digest_of(&image), digest_of(&second_image)];
+    let index = manifest_list(
+        &children
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<&str>>(),
+    );
+    ok(
+        &router,
+        "PutImage",
+        json!({"repositoryName": repository, "imageManifest": index, "imageTag": "index"}),
+        "a manifest list",
+    )
+    .await;
+    let with_index = read("a manifest list").await;
+    assert_eq!(
+        reported(&with_index),
+        json!(["IMAGE"]),
+        "case \"a manifest list\": expected the image artifact type, got {}",
+        with_index["catalogData"]
+    );
+
+    // Nothing above changed what a second read reports.
+    let again = read("a manifest list").await;
+    assert_eq!(
+        again["catalogData"], with_index["catalogData"],
+        "expected two reads to report the same record, got {} after {}",
+        again["catalogData"], with_index["catalogData"]
     );
 }

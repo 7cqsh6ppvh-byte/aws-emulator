@@ -55,10 +55,10 @@
 //! * `catalogData` (RepositoryCatalogDataInput) — The details about the repository that are
 //!   publicly visible in the Amazon ECR Public Gallery.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name to use for the repository. This appears publicly in the Amazon ECR Public Gallery.
-//!   The repository name can be specified on its own (for example nginx-web-app) or prepended
-//!   with a namespace to group the repository into a category (for example
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name to use for the repository. This appears publicly in the Amazon ECR Public
+//!   Gallery. The repository name can be specified on its own (for example nginx-web-app) or
+//!   prepended with a namespace to group the repository into a category (for example
 //!   project-a/nginx-web-app).
 //! * `tags` (TagList, len 0..200) — The metadata that you apply to each repository to help
 //!   categorize and organize your repositories. Each tag consists of a key and an optional
@@ -304,7 +304,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let registry_uri = store.registry_uri(&crate::state::published_gallery_authority(ctx));
         let output = CreateRepositoryOutput {
             repository: Some(repository.as_repository(&registry_uri)),
-            catalog_data: Some(repository.catalog_data.clone()),
+            catalog_data: Some(repository.reported_catalog_data()),
         };
         store
             .repositories

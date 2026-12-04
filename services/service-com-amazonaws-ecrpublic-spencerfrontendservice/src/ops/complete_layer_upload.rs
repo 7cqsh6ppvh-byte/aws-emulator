@@ -77,8 +77,10 @@
 //!   registry alias, associated with the registry where layers are uploaded. If you do not
 //!   specify a registry, the default public registry is assumed.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) **required** — The
-//!   name of the repository in a public registry to associate with the image layer.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) **required** —
+//!   The name of the repository in a public registry to associate with the image layer.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
+//!   If you don't specify a type, Amazon ECR uses FREE.
 //! * `uploadId` (UploadId, pattern
 //!   ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$)
 //!   **required** — The upload ID from a previous InitiateLayerUpload operation to associate
@@ -91,8 +93,9 @@
 //! * `registryId` (RegistryId, pattern ^[0-9]{12}$) — The public registry ID that's
 //!   associated with the request.
 //! * `repositoryName` (RepositoryName, len 2..205, pattern
-//!   ^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$) — The repository name
-//!   that's associated with the request.
+//!   ^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$) — The
+//!   repository name that's associated with the request.
+//! * `repositoryType` (RepositoryType, one of: FREE | PREMIUM) — The type of the repository.
 //! * `uploadId` (UploadId, pattern
 //!   ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$) — The
 //!   upload ID that's associated with the layer.
@@ -239,7 +242,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // A layer is committed INTO a repository, so there has to be one — a repository
-        // deleted while an upload against it was in flight included.
+        // deleted while an upload against it was in flight included. Which repository that
+        // is includes the tier the request selected
+        // (`crate::state::selected_repository_type`).
+        let repository_type =
+            crate::state::selected_repository_type(input.repository_type.as_deref()).to_string();
         let repository_not_found = || {
             CompleteLayerUploadErrorModeled::RepositoryNotFoundException(
                 RepositoryNotFoundException {
@@ -251,7 +258,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
         };
-        if !store.repositories.contains_key(&input.repository_name) {
+        if store
+            .repository_in(&input.repository_name, &repository_type)
+            .is_none()
+        {
             return Err(repository_not_found().into());
         }
 
@@ -276,7 +286,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let Some(upload) = store.uploads.get(&input.upload_id) else {
             return Err(upload_not_found().into());
         };
-        if upload.repository_name != input.repository_name {
+        if upload.repository_name != input.repository_name
+            || upload.repository_type != repository_type
+        {
             return Err(upload_not_found().into());
         }
 
@@ -340,7 +352,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // how many layers one repository records (see
         // `crate::state::MAX_LAYERS_PER_REPOSITORY`), past which the completion is
         // refused with this operation's `ServerException` rather than a client error.
-        let Some(repository) = store.repositories.get(&input.repository_name) else {
+        let Some(repository) = store.repository_in(&input.repository_name, &repository_type) else {
             return Err(repository_not_found().into());
         };
         let already_exists = repository.layers.contains_key(&layer_digest);
@@ -382,7 +394,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // same lock the checks above ran under, so it is still there; a store that
         // answered otherwise would be discarding the write, which must not be reported as
         // a success.
-        let Some(repository) = store.repositories.get_mut(&input.repository_name) else {
+        let Some(repository) = store.repository_in_mut(&input.repository_name, &repository_type)
+        else {
             return Err(server_error());
         };
         repository.layers.insert(layer_digest.clone(), layer_size);
@@ -411,6 +424,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         Ok(CompleteLayerUploadOutput {
             registry_id: Some(registry_id),
             repository_name: Some(input.repository_name),
+            // The tier the layer was committed into: the one the request selected, which
+            // is the tier of the repository that now holds the layer.
+            repository_type: Some(repository_type),
             upload_id: Some(input.upload_id),
             layer_digest: Some(layer_digest),
         })

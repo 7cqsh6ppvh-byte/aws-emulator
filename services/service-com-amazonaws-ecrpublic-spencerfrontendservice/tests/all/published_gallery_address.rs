@@ -197,7 +197,7 @@ fn endpoints() -> Vec<Endpoint> {
 }
 
 /// The repository names the table creates, spanning the forms the modelled `RepositoryName`
-/// pattern `^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$` (length
+/// `^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$` (length
 /// 2..205) admits — a name at the shortest the bound allows, a flat name, one carrying each
 /// separator, and namespaced names of two and three segments. Source: the model, via
 /// `smithy_query(query="shape", shape="Repository")`.

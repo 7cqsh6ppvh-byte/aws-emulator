@@ -102,6 +102,24 @@ impl StoredLogo {
     }
 }
 
+/// The segment that names the REGISTRY's own catalog logo, where a repository's asset path
+/// carries the repository name.
+///
+/// `RegistryCatalogData$logoUrl` is a logo of the registry rather than of any repository,
+/// and one plane serves both ([`LOGO_ASSET_PLANE`]), so the registry's asset needs a
+/// segment of its own that no repository's path can collide with: `RepositoryName` is
+/// admitted only by a pattern whose every segment begins with `[a-z0-9]`
+/// (`smithy_query(query="shape", shape="RepositoryName")`), so a segment that begins with
+/// `_` is a name no repository can have.
+pub const REGISTRY_LOGO_SEGMENT: &str = "_registry";
+
+/// Where a client fetches the logo `asset_id` the catalog of the registry `registry_id`
+/// publishes: `RegistryCatalogData$logoUrl`, on the address this emulator serves its logo
+/// assets at, under the registry's own segment ([`REGISTRY_LOGO_SEGMENT`]).
+pub fn registry_logo_url(endpoint_base: &str, registry_id: &str, asset_id: &str) -> String {
+    logo_url(endpoint_base, registry_id, REGISTRY_LOGO_SEGMENT, asset_id)
+}
+
 /// The payload a `RepositoryCatalogDataInput` publishes, or `None` for a document that
 /// supplies none — which is what leaves a repository with no logo at all.
 pub fn logo_of(input: Option<&RepositoryCatalogDataInput>) -> Option<StoredLogo> {

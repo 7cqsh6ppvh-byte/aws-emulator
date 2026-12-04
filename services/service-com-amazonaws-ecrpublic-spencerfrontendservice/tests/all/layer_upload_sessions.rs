@@ -176,8 +176,8 @@ pub(crate) async fn given_repository(router: &MultiServiceRouter, case: &str, na
 #[tokio::test]
 async fn initiating_an_upload_mints_one_persisted_upload_per_call() {
     // `repositoryName` is `@length(2..205)` with pattern
-    // `^(?:[a-z0-9]+(?:[._-][a-z0-9]+)*/)*[a-z0-9]+(?:[._-][a-z0-9]+)*$`: the rows walk
-    // its lower bound, its separators, its nesting and its upper bound. Source: the
+    // `^[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*(\/[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*)*$`: the rows
+    // walk its lower bound, its separators, its nesting and its upper bound. Source: the
     // model, via `smithy_query(query="operation", operation="InitiateLayerUpload")`.
     let longest = "z".repeat(205);
     let cases: Vec<(&str, &str, usize)> = vec![
@@ -424,6 +424,7 @@ async fn the_upload_past_the_cap_is_refused() {
                 format!("seeded-upload-{index}"),
                 state::LayerUpload {
                     repository_name: "capped".to_string(),
+                    repository_type: state::DEFAULT_REPOSITORY_TYPE.to_string(),
                     part_size: state::REPORTED_LAYER_PART_SIZE,
                     started_at: std::time::SystemTime::now(),
                     received: Vec::new(),

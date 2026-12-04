@@ -25,9 +25,3 @@ pub struct DeleteRepositoryOutput {
     pub repository: Option<Repository>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#RepositoryNotEmptyException")]
-#[derive(Debug, Clone, Default)]
-pub struct RepositoryNotEmptyException {
-    pub message: Option<String>,
-}
-

@@ -16,6 +16,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-ecrpublic-spencerfronte
 pub struct DescribeImageTagsInput {
     pub registry_id: Option<String>,
     pub repository_name: String,
+    pub repository_type: Option<String>,
     pub next_token: Option<String>,
     pub max_results: Option<i32>,
 }
@@ -33,15 +34,5 @@ pub struct ImageTagDetail {
     pub image_tag: Option<String>,
     pub created_at: Option<::aws_smithy_types::DateTime>,
     pub image_detail: Option<ReferencedImageDetail>,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.ecrpublic#ReferencedImageDetail")]
-#[derive(Debug, Clone, Default)]
-pub struct ReferencedImageDetail {
-    pub image_digest: Option<String>,
-    pub image_size_in_bytes: Option<i64>,
-    pub image_pushed_at: Option<::aws_smithy_types::DateTime>,
-    pub image_manifest_media_type: Option<String>,
-    pub artifact_media_type: Option<String>,
 }
 
