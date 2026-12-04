@@ -1151,6 +1151,92 @@ async fn a_database_of_another_account_is_refused_rather_than_answered_empty() {
     }
 }
 
+/// An ARN whose ACCOUNT FIELD is EMPTY names NO account — the form an ARN takes for the
+/// resources of a service that does not scope them to an account (`arn:aws:s3:::my-bucket`) —
+/// so it names no OTHER account either: it is a resource this endpoint holds no database
+/// analysis for, answered with the empty list of projections rather than refused with a
+/// sentence about a permission on a second account the request never named. It is not
+/// resolved to the database of the same identifier this account owns either.
+///
+/// The rows differ along the ARN form the member documents, the service the ARN names,
+/// whether the identifier it carries is one this endpoint analysed, and the statistic asked
+/// for.
+#[tokio::test]
+async fn an_arn_that_names_no_account_reports_no_projection() {
+    let (router, engine) = emulator_with_recorded_corpus();
+    opt_in(&router).await;
+    make_analysis_due(&engine);
+
+    for (form, arn_of) in ARN_FORMS {
+        // A database this endpoint HOLDS an analysis for, and one it holds none for: the
+        // empty account field decides the answer either way.
+        for name in ["orders-writer", "no-such-database"] {
+            for stat in ["Maximum", "Average"] {
+                let arn = arn_of("", name);
+                let case = format!("{form} naming no account for {name:?} under {stat}");
+                // `projected` asserts the call was ANSWERED (200).
+                let response = projected(
+                    &router,
+                    &case,
+                    request_for_arn(&arn, stat, 3_600, WINDOW_START, WINDOW_START + 3_600),
+                )
+                .await;
+                assert_eq!(
+                    response["recommendedOptionProjectedMetrics"],
+                    json!([]),
+                    "case {case:?}: an ARN that names no account names no database of this \
+                     account, got {response}"
+                );
+            }
+        }
+    }
+
+    // Amazon S3 scopes no bucket to an account, so a bucket ARN carries neither a region nor
+    // an account — the ARN grammar's own example of the form.
+    let case = "an Amazon S3 bucket ARN";
+    let response = projected(
+        &router,
+        case,
+        request_for_arn(
+            "arn:aws:s3:::my-bucket",
+            "Maximum",
+            3_600,
+            WINDOW_START,
+            WINDOW_START + 3_600,
+        ),
+    )
+    .await;
+    assert_eq!(
+        response["recommendedOptionProjectedMetrics"],
+        json!([]),
+        "case {case:?}: an ARN that names no account is answered empty, got {response}"
+    );
+
+    // The same window for the ARN that DOES name this account reports the analysed database's
+    // projection, so the empty answers above are the account field's doing and not the
+    // window's or the catalog's.
+    let case = "the analysed database of this account";
+    let response = projected(
+        &router,
+        case,
+        request_for_arn(
+            &db_arn(ACCOUNT, "orders-writer"),
+            "Maximum",
+            3_600,
+            WINDOW_START,
+            WINDOW_START + 3_600,
+        ),
+    )
+    .await;
+    assert!(
+        !response["recommendedOptionProjectedMetrics"]
+            .as_array()
+            .expect("a list of options")
+            .is_empty(),
+        "case {case:?}: this account's analysed database reports its projection, got {response}"
+    );
+}
+
 /// The cross-account refusal is about the REQUEST, not about what the store holds for the
 /// caller: it precedes the opt-in gate and the analysis gate, and it precedes the window
 /// checks, so the same ARN is refused the same way whatever else the request carries.

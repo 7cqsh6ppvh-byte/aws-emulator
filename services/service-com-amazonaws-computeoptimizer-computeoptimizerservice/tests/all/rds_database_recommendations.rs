@@ -972,6 +972,108 @@ async fn another_account_is_refused_and_its_analysed_database_is_reported_to_nob
     }
 }
 
+/// An ARN whose ACCOUNT FIELD is EMPTY names NO account — the form an ARN takes for the
+/// resources of a service that does not scope them to an account (`arn:aws:s3:::my-bucket`) —
+/// so it names no OTHER account either: there is no second account for a permission refusal
+/// to be about. Such a value is a resource this service holds no database recommendation for,
+/// so it SELECTS NOTHING and the request is answered, exactly as a well-formed ARN of this
+/// account that nothing analysed is.
+///
+/// The rows differ along the ARN form the member documents (DB instance, Aurora DB cluster),
+/// the service the ARN names, whether the resource identifier it carries is one this endpoint
+/// analysed, and what else the request carries.
+#[tokio::test]
+async fn an_arn_that_names_no_account_selects_nothing_rather_than_being_refused() {
+    let (router, _engine, corpus) = emulator_with_corpus().await;
+
+    // The databases of the account this service answers for, in catalog order.
+    let mut own_databases = vec![db_arn(own_account(), "orders-primary")];
+    own_databases.extend(corpus.iter().map(|resource| resource.arn_in(REGION)));
+
+    let nameless: Vec<(&str, String)> = vec![
+        (
+            "the DB instance ARN of an analysed database",
+            db_arn("", "orders-primary"),
+        ),
+        (
+            "the Aurora DB cluster ARN of an analysed cluster",
+            cluster_arn("", "ledger-cluster"),
+        ),
+        (
+            "a DB instance ARN no analysis holds a row for",
+            db_arn("", "no-such-database"),
+        ),
+        // Amazon S3 scopes no bucket to an account, so a bucket ARN carries neither a region
+        // nor an account — the ARN grammar's own example of the form
+        // (`arn:<partition>:<service>:<region>:<account>:<resource>` with both empty).
+        ("an Amazon S3 bucket ARN", "arn:aws:s3:::my-bucket".to_string()),
+    ];
+
+    for (row, arn) in &nameless {
+        for (variant, request) in [
+            ("alone", json!({"resourceArns": [arn]})),
+            (
+                "with the caller's own account named",
+                json!({"accountIds": [own_account()], "resourceArns": [arn]}),
+            ),
+            (
+                "with the filter the analysed rows match",
+                json!({
+                    "resourceArns": [arn],
+                    "filters": [{"name": "InstanceFinding", "values": ["Overprovisioned"]}],
+                }),
+            ),
+            (
+                "with a page size",
+                json!({"resourceArns": [arn], "maxResults": 1}),
+            ),
+        ] {
+            let case = format!("{row} {variant}");
+            // `get_rds` asserts the call was ANSWERED (200): an ARN that names no account is
+            // no cross-account request, so it is never refused for a permission on an account
+            // the request never named.
+            let body = get_rds(&router, &case, request).await;
+            assert_eq!(
+                reported_arns(&body),
+                Vec::<String>::new(),
+                "case {case:?}: an ARN that names no account selects nothing, got {body}"
+            );
+            assert_eq!(
+                body["errors"],
+                json!([]),
+                "case {case:?}: a resource with no recommendation is absent, not an error, \
+                 got {body}"
+            );
+        }
+    }
+
+    // Beside a database of the caller's own account, that database still selects its own row:
+    // the empty selections above are the nameless ARN's doing and not the request's.
+    for (row, arn) in &nameless {
+        let case = format!("{row} beside an analysed database of this account");
+        let body = get_rds(
+            &router,
+            &case,
+            json!({"resourceArns": [arn, own_databases[0].clone()]}),
+        )
+        .await;
+        assert_eq!(
+            reported_arns(&body),
+            vec![own_databases[0].clone()],
+            "case {case:?}: only the ARN that names this account selects a row, got {body}"
+        );
+    }
+
+    // And a read that names no ARN at all still reports every analysed database, so none of
+    // the reads above changed what a later caller sees.
+    let body = get_rds(&router, "the whole catalog afterwards", json!({})).await;
+    assert_eq!(
+        reported_arns(&body),
+        own_databases,
+        "the catalog is unchanged by the reads above, got {body}"
+    );
+}
+
 /// `idle` says whether this service also holds an IDLE recommendation for the database — the
 /// record `GetIdleRecommendations` reports — and the `Idle` filter selects on it.
 #[tokio::test]
