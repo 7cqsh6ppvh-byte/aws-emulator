@@ -17,8 +17,10 @@ impl Cluster {
     ///
     /// `region` is the caller's signing region, `suffix` the registry's monotonic
     /// counter (used as the 1-based ordinal `suffix + 1` throughout, so one value
-    /// seeds this cluster's whole identity), `now` the creation instant, and
-    /// `input` the submitted configuration as `CreateCluster` deserialized it.
+    /// seeds this cluster's whole identity), `zone` the DNS zone this emulator announces its
+    /// own names in ([`broker_plane::addressing::announced_zone`], read off where this process
+    /// is served), `now` the creation instant, and `input` the submitted configuration as
+    /// `CreateCluster` deserialized it.
     ///
     /// `input.number_of_broker_nodes` is CLAMPED to
     /// [`MAX_BROKER_NODES_PER_CLUSTER`] (and to at least one), so a request value
@@ -27,12 +29,18 @@ impl Cluster {
     pub fn provisioned(
         region: &str,
         suffix: u64,
+        zone: &str,
         now: SystemTime,
         input: CreateClusterInput,
     ) -> Self {
         let name = input.cluster_name.as_str();
         let ClusterIdentity { arn, dns_suffix } =
             cluster_identity(region, name, suffix, CLUSTER_TYPE_PROVISIONED);
+        // The ONE name every broker node of this cluster is named under, composed under the
+        // zone this emulator answers its own names in: a node's own host is its `b-<id>` label
+        // on it ([`broker_plane::addressing`]).
+        let cluster_dns_name =
+            broker_plane::addressing::cluster_dns_name(region, name, &dns_suffix, zone);
 
         // BOUNDED, not trusted: the model's own 1..15 range already refuses an
         // out-of-range request at the boundary, but this constructor must not let
@@ -41,9 +49,7 @@ impl Cluster {
         let mut brokers = Vec::with_capacity(usize::try_from(broker_count).unwrap_or(0));
         for id in 1..=broker_count {
             brokers.push(BrokerNode::placed(
-                region,
-                name,
-                &dns_suffix,
+                &cluster_dns_name,
                 id,
                 &input.broker_node_group_info.client_subnets,
                 now,
@@ -91,6 +97,11 @@ impl Cluster {
                 PORT_ZOOKEEPER_TLS,
             ),
             dns_suffix,
+            cluster_dns_name,
+            // Nothing has resolved the cluster's placement against Amazon EC2 yet: the create
+            // records the VPC its client subnets are in once it has placed the brokers'
+            // interfaces there ([`crate::state::broker_interfaces`]).
+            client_vpc_id: None,
             brokers,
             operation_arns: Vec::new(),
             // A provisioned cluster comes up with ZooKeeper access on; only
@@ -140,6 +151,7 @@ impl Cluster {
     pub fn serverless(
         region: &str,
         suffix: u64,
+        zone: &str,
         now: SystemTime,
         name: String,
         tags: Option<HashMap<String, String>>,
@@ -149,6 +161,8 @@ impl Cluster {
         // SERVERLESS ARN rather than the provisioned form.
         let ClusterIdentity { arn, dns_suffix } =
             cluster_identity(region, &name, suffix, CLUSTER_TYPE_SERVERLESS);
+        let cluster_dns_name =
+            broker_plane::addressing::cluster_dns_name(region, &name, &dns_suffix, zone);
         let config = ServerlessConfig {
             vpc_configs: request.vpc_configs,
             client_authentication: request.client_authentication,
@@ -197,6 +211,10 @@ impl Cluster {
             zookeeper_connect_string: String::new(),
             zookeeper_connect_string_tls: String::new(),
             dns_suffix,
+            cluster_dns_name,
+            // MSK Serverless runs the brokers itself and this record holds none, so nothing of
+            // this cluster is named inside a client VPC.
+            client_vpc_id: None,
             brokers: Vec::new(),
             operation_arns: Vec::new(),
             // There is no ZooKeeper ensemble to reach.
@@ -598,7 +616,7 @@ impl Cluster {
     /// follows from this one write. A node added later is laid out by the SAME
     /// [`BrokerNode::placed`] the create lays its brokers out with, so it
     /// continues the cluster's own rotation through its client subnets and sits
-    /// under the cluster's own DNS suffix; shrinking the cluster removes the
+    /// under the cluster's own DNS name; shrinking the cluster removes the
     /// highest-numbered nodes, the ones
     /// [`Self::broker_count_change`] reports as deleted.
     pub(super) fn apply_broker_count_change(&mut self, target: i32, joined_at: SystemTime) {
@@ -610,9 +628,7 @@ impl Cluster {
         let mut added = Vec::new();
         for id in highest + 1..=target {
             added.push(BrokerNode::placed(
-                &self.region,
-                &self.name,
-                &self.dns_suffix,
+                &self.cluster_dns_name,
                 id,
                 &self.broker_node_group_info.client_subnets,
                 joined_at,

@@ -116,7 +116,9 @@ async fn one_connection_answers_every_request_in_step() {
         coordinator.error_code
     );
     assert!(
-        coordinator.host.as_str() == LOOPBACK && coordinator.port > 0,
+        ::service_common::data_plane_addressing::names_the_loopback_interface(
+            coordinator.host.as_str()
+        ) && coordinator.port > 0,
         "case {case:?}: the coordinator must be named at an address of this emulator, got \
          {}:{}",
         coordinator.host.as_str(),

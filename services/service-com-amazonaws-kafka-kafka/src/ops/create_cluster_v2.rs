@@ -436,6 +436,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
+        // Everything the registration needs is done under ONE guard.
         let mut state = state.lock();
 
         // Asked again, under the lock the cluster is registered with: a name
@@ -453,18 +454,29 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let suffix = state.next_cluster_suffix;
         state.next_cluster_suffix += 1;
         let now = std::time::SystemTime::now();
+        // The zone this emulator announces its own names in, which is where the cluster's
+        // broker names are composed ([`crate::state::broker_plane::addressing`]): read off
+        // where this process is served, so a published name resolves back to it.
+        let zone = crate::state::broker_plane::addressing::announced_zone(ctx);
         let cluster = match body {
             // A provisioned v2 create and a v1 create submit the same
             // configuration, so both mint through the one provisioned path.
             ClusterBody::Provisioned(request) => crate::state::Cluster::provisioned(
                 &region,
                 suffix,
+                &zone,
                 now,
                 crate::state::provisioned_create_input(cluster_name, tags, *request),
             ),
-            ClusterBody::Serverless(request) => {
-                crate::state::Cluster::serverless(&region, suffix, now, cluster_name, tags, request)
-            }
+            ClusterBody::Serverless(request) => crate::state::Cluster::serverless(
+                &region,
+                suffix,
+                &zone,
+                now,
+                cluster_name,
+                tags,
+                request,
+            ),
         };
 
         let output = CreateClusterV2Output {

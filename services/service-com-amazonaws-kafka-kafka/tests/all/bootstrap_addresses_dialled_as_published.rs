@@ -202,21 +202,34 @@ async fn every_published_bootstrap_address_is_one_a_client_can_reach() {
             );
         }
         // No two access METHODS are published at one address: the port a pair carries is
-        // what says which method a client reached. Within one method the pairs coincide —
-        // one port, shared by every broker node of the cluster — so what is counted here
-        // is the distinct addresses against the distinct methods published.
-        let every_address: BTreeSet<&String> =
-            members.iter().flat_map(|(_, pairs)| pairs).collect();
+        // what says which method a client reached. Within one method the pairs differ in
+        // their host — each names its own broker node, under the `b-<id>` label — so what is
+        // counted here is the distinct PORTS against the distinct methods published, and the
+        // distinct addresses against the pairs each method carries.
+        let every_port: BTreeSet<u16> = members
+            .iter()
+            .flat_map(|(_, pairs)| pairs)
+            .map(|pair| crate::bootstrap_broker_cardinality::split(pair, case).1)
+            .collect();
         let every_method: BTreeSet<&str> = members
             .iter()
             .map(|(member, _)| crate::bootstrap_broker_ports::method_of(member, case))
             .collect();
         assert_eq!(
-            every_address.len(),
+            every_port.len(),
             every_method.len(),
-            "case {case:?}: every access method must be published at an address of its own, \
+            "case {case:?}: every access method must be published on a port of its own, \
              got {members:?}"
         );
+        for (member, pairs) in &members {
+            let distinct: BTreeSet<&String> = pairs.iter().collect();
+            assert_eq!(
+                distinct.len(),
+                pairs.len(),
+                "case {case:?}: every pair of {member} must name a broker node of its own, \
+                 got {pairs:?}"
+            );
+        }
     }
 }
 

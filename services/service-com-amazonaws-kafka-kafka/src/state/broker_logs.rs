@@ -631,6 +631,7 @@ mod tests {
         let mut cluster = Cluster::provisioned(
             "us-west-2",
             0,
+            ::service_common::data_plane_addressing::LOOPBACK_ZONE,
             at(),
             CreateClusterInput {
                 cluster_name: "broker-logs".to_string(),

@@ -189,81 +189,99 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
-        let mut state = state.lock();
+        // Everything read and written on the record is done under ONE guard, in a scope of its
+        // own: the hop below is awaited, and a lock held across an await would make this future
+        // non-`Send`.
+        let released_interfaces = {
+            let mut state = state.lock();
 
-        // Resolved through the settling lookup: the version checked below is
-        // the cluster's own, and a completed update changes it, so the delete
-        // must see the transitions the clock already owed this cluster.
-        let Some(cluster) = state.settled_cluster_in(
-            &region,
-            &input.cluster_arn,
-            std::time::SystemTime::now(),
-        ) else {
-            return Err(
-                DeleteClusterErrorModeled::NotFoundException(NotFoundException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
-                })
-                .into(),
-            );
-        };
+            // Resolved through the settling lookup: the version checked below is
+            // the cluster's own, and a completed update changes it, so the delete
+            // must see the transitions the clock already owed this cluster.
+            let Some(cluster) = state.settled_cluster_in(
+                &region,
+                &input.cluster_arn,
+                std::time::SystemTime::now(),
+            ) else {
+                return Err(
+                    DeleteClusterErrorModeled::NotFoundException(NotFoundException {
+                        invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
+                        message: Some(crate::state::RESOURCE_NOT_FOUND_MESSAGE.to_string()),
+                    })
+                    .into(),
+                );
+            };
 
-        // A supplied `CurrentVersion` is a token the SERVICE mints and the caller
-        // quotes back, so a value outside that shape
-        // ([`crate::state::is_current_version_token`]) names no version of this
-        // cluster or of any other: the PARAMETER is at fault, which is answered
-        // before every refusal about the cluster's own state or version — the
-        // caller has to fix the request rather than read the cluster again and
-        // retry.
-        if input
-            .current_version
-            .as_deref()
-            .is_some_and(|requested| !crate::state::is_current_version_token(requested))
-        {
-            return Err(DeleteClusterErrorModeled::BadRequestException(
-                crate::state::malformed_current_version(),
-            )
-            .into());
-        }
-
-        // A delete is accepted only from a state the cluster is not already
-        // leaving on its own: while it is being provisioned, updated or repaired
-        // the service owns the record, so the destructive call is refused and
-        // nothing is removed.
-        let cluster_state = cluster.state.clone();
-        if !crate::state::is_deletable_cluster_state(&cluster_state) {
-            return Err(
-                DeleteClusterErrorModeled::BadRequestException(BadRequestException {
-                    invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
-                    message: Some(crate::state::cluster_not_deletable_message(
-                        &cluster_state,
-                    )),
-                })
-                .into(),
-            );
-        }
-
-        // A supplied version must be the one the cluster is actually at; a stale
-        // one means the caller is deleting a cluster it has not seen the latest
-        // state of. Answered in the service's one sentence for that condition,
-        // the same one every update of a cluster's version answers it with.
-        if let Some(requested) = input.current_version.as_deref() {
-            if requested != cluster.current_version {
+            // A supplied `CurrentVersion` is a token the SERVICE mints and the caller
+            // quotes back, so a value outside that shape
+            // ([`crate::state::is_current_version_token`]) names no version of this
+            // cluster or of any other: the PARAMETER is at fault, which is answered
+            // before every refusal about the cluster's own state or version — the
+            // caller has to fix the request rather than read the cluster again and
+            // retry.
+            if input
+                .current_version
+                .as_deref()
+                .is_some_and(|requested| !crate::state::is_current_version_token(requested))
+            {
                 return Err(DeleteClusterErrorModeled::BadRequestException(
-                    BadRequestException {
-                        invalid_parameter: Some(
-                            crate::state::CURRENT_VERSION_MEMBER.to_string(),
-                        ),
-                        message: Some(
-                            crate::state::CLUSTER_VERSION_NOT_CURRENT_MESSAGE.to_string(),
-                        ),
-                    },
+                    crate::state::malformed_current_version(),
                 )
                 .into());
             }
-        }
 
-        state.unregister_cluster(&input.cluster_arn);
+            // A delete is accepted only from a state the cluster is not already
+            // leaving on its own: while it is being provisioned, updated or repaired
+            // the service owns the record, so the destructive call is refused and
+            // nothing is removed.
+            let cluster_state = cluster.state.clone();
+            if !crate::state::is_deletable_cluster_state(&cluster_state) {
+                return Err(
+                    DeleteClusterErrorModeled::BadRequestException(BadRequestException {
+                        invalid_parameter: Some(crate::state::CLUSTER_ARN_MEMBER.to_string()),
+                        message: Some(crate::state::cluster_not_deletable_message(
+                            &cluster_state,
+                        )),
+                    })
+                    .into(),
+                );
+            }
+
+            // A supplied version must be the one the cluster is actually at; a stale
+            // one means the caller is deleting a cluster it has not seen the latest
+            // state of. Answered in the service's one sentence for that condition,
+            // the same one every update of a cluster's version answers it with.
+            if let Some(requested) = input.current_version.as_deref() {
+                if requested != cluster.current_version {
+                    return Err(DeleteClusterErrorModeled::BadRequestException(
+                        BadRequestException {
+                            invalid_parameter: Some(
+                                crate::state::CURRENT_VERSION_MEMBER.to_string(),
+                            ),
+                            message: Some(
+                                crate::state::CLUSTER_VERSION_NOT_CURRENT_MESSAGE.to_string(),
+                            ),
+                        },
+                    )
+                    .into());
+                }
+            }
+
+            // The interfaces this service created for the cluster's brokers, read off the
+            // record before it is removed: they exist FOR those nodes and are released in the
+            // service that OWNS them, below, once the store is released
+            // ([`crate::state::broker_interfaces`]).
+            state
+                .unregister_cluster(&input.cluster_arn)
+                .map(|cluster| cluster.provisioned_broker_interface_ids())
+                .unwrap_or_default()
+        };
+        crate::state::broker_interfaces::release_broker_interfaces(
+            ctx,
+            &region,
+            &released_interfaces,
+        )
+        .await;
         Ok(DeleteClusterOutput {
             cluster_arn: Some(input.cluster_arn),
             state: Some("DELETING".to_string()),

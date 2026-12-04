@@ -804,6 +804,7 @@ async fn an_owed_change_lands_exactly_at_its_due_instant() {
     let cluster = Cluster::provisioned(
         REGION,
         0,
+        ::service_common::data_plane_addressing::LOOPBACK_ZONE,
         created,
         CreateClusterInput {
             cluster_name: "clocked".to_string(),

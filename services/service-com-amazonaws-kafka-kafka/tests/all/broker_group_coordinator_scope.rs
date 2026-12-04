@@ -110,7 +110,9 @@ async fn finding_a_groups_coordinator_is_decided_against_the_groups_describe_sco
             0 => {
                 assert!(
                     answered.node_id.0 >= 0
-                        && answered.host.as_str() == LOOPBACK
+                        && ::service_common::data_plane_addressing::names_the_loopback_interface(
+                            answered.host.as_str()
+                        )
                         && answered.port > 0,
                     "case {case:?}: row {row:?}: a served lookup must name a broker of this \
                      cluster, got node {} at {}:{}",

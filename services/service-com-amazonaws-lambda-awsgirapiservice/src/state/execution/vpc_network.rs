@@ -59,6 +59,17 @@
 //! names. Those rules and their targets are the records of the service that owns Resolver rules,
 //! so the outcome is read out of the same register ([`::service_common::vpc_private_dns`]).
 //!
+//! Beside the VPC's own internal zone, the resolver answers the INTERNAL ZONES of the account's
+//! own managed RESOURCES: a resource another service placed in a client subnet of this VPC — a
+//! broker node of a cluster, a node of a replication group — is reached by the name that
+//! service's control plane published for it, and the address behind that name is the one Amazon
+//! EC2 assigned the interface it created. Both facts are the OWNING service's, so they are read
+//! out of the register that service records itself in
+//! ([`::service_common::vpc_resource_names`]) at the instant the query is carried: a name such a
+//! zone holds is answered with one `A` record per address behind it, and a name under one of
+//! those zones the owning service holds nothing under — a resource index the set does not have —
+//! is `NXDOMAIN`, because the zone is the VPC's own and that is what its authority establishes.
+//!
 //! A query the resolver answers is also RECORDED where the account asked for it: the Resolver
 //! query logging configurations associated with the VPC are the records of the service that owns
 //! them, so the record of the query is handed to that service through the same register
@@ -85,6 +96,7 @@ use ::service_common::vpc_private_dns::{
     PrivateZoneAnswer, PrivateZoneCode, PrivateZoneRecord, QueryAdmission, VpcPrivateDnsPlane,
     CLASS_INTERNET, PROTOCOL_UDP, SOURCE_ID_INSTANCE,
 };
+use ::service_common::vpc_resource_names::VpcResourceNameRegister;
 use ::simple_dns::rdata::{RData, A, AAAA, CNAME, MX, NS, PTR};
 use ::simple_dns::{
     Name, Packet, PacketFlag, QCLASS, Question, ResourceRecord, CLASS, QTYPE, RCODE, TYPE,
@@ -248,6 +260,12 @@ pub struct VpcAttachment {
     /// is the resource inside the VPC a query of this run came FROM — the one a record of that
     /// query attributes it to ([`VpcAttachment::recorded`]).
     source_interface_id: Option<String>,
+    /// Where the names the account's own managed RESOURCES answer at inside this VPC are read
+    /// from — a per-resource name a control plane published, and the address that resource holds
+    /// on its interface in a client subnet ([`::service_common::vpc_resource_names`]) — and
+    /// `None` for an engine that vends no such register, which then has no such resource
+    /// anywhere.
+    resource_names: Option<VpcResourceNameRegister>,
 }
 
 /// The attachment of the function whose interfaces are `interface_ids`, read out of the
@@ -347,6 +365,7 @@ pub fn attachment_of<Eng: Send + Sync + 'static>(
         filters: VpcQueryFilters::of(engine),
         groups,
         plane: VpcPrivateDnsPlane::of(engine),
+        resource_names: VpcResourceNameRegister::of(engine),
         vpc_id,
         source_interface_id,
     })
@@ -516,6 +535,16 @@ impl VpcAttachment {
             };
             // A zone of the VPC holds the name, so its answer is authoritative.
             return Answered::of(private_zone_records(&answered), code, true);
+        }
+        // The INTERNAL zones of the account's own managed resources answer next: a resource
+        // placed in a client subnet of this VPC is reached by name there, and which names those
+        // are and which address each one stands for are the OWNING service's records, read out
+        // of the register that owns them ([`::service_common::vpc_resource_names`]). Those zones
+        // are the VPC's own, so what they answer is authoritative — including a name under one
+        // of them the owning service holds nothing under, which is a name that does not exist
+        // rather than one to recurse for.
+        if let Some(answered) = self.resource_name_answer(question) {
+            return answered;
         }
         // A name no zone of the account holds is one the resolver recurses for, and the only
         // names it can be answered out here are those a DNS standard fixes the records of
@@ -925,6 +954,13 @@ impl VpcAttachment {
         }
     }
 
+    /// What the INTERNAL zones of the account's own managed resources hold for one question, and
+    /// `None` when no such zone of this VPC covers the name — a question those zones do not
+    /// answer at all ([`resource_zones::answered_name`], which is where that reading lives).
+    fn resource_name_answer(&self, question: &Question<'_>) -> Option<Answered> {
+        resource_zones::answered_name(self.resource_names.as_ref()?, &self.vpc_id, question)
+    }
+
     /// Whether the autodefined rules for reverse DNS lookups are in force in this VPC, read off
     /// the register at the instant the query is answered — so a configuration the account has
     /// just changed is observed by the next query.
@@ -1161,6 +1197,10 @@ fn reversed_address(labels: &str) -> Option<Ipv4Addr> {
     octets.reverse();
     octets.join(".").parse::<Ipv4Addr>().ok()
 }
+
+/// What the internal zones of the account's own managed RESOURCES answer a query asked inside
+/// this VPC: the reading of the register their owner records them in.
+mod resource_zones;
 
 #[cfg(test)]
 pub(crate) mod tests;

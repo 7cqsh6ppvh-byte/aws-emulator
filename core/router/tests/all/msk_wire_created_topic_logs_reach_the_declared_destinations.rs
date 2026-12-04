@@ -450,15 +450,20 @@ const CREATE_TOPICS_VERSION: i16 = 1;
 const CLIENT_ID: &str = "msk-wire-broker-log-probe";
 const CREATE_TIMEOUT_MS: i32 = 1_000;
 
-/// The PORT of the published `host:port` `address`, with the host asserted to be this
-/// machine's own loopback interface — the only address this emulator opens a broker socket
+/// The PORT of the published `host:port` `address`, with the host asserted to name this
+/// machine's own loopback interface — the only interface this emulator opens a broker socket
 /// on, so a published pair naming anything else is one no client could reach.
+///
+/// A published host is the broker NODE's own DNS name under the zone RFC 6761 reserves for that
+/// interface, so the reading is the one the sibling suite that reads these same addresses states
+/// ([`crate::msk_broker_logs_reach_the_declared_destinations::names_the_loopback_interface`]) —
+/// one reading, so the two suites cannot drift on which hosts name this machine.
 fn loopback_port(case: &str, address: &str) -> u16 {
     let (host, port) = address.rsplit_once(':').unwrap_or_else(|| {
         panic!("case {case:?}: a published broker address is a host:port pair, got {address:?}")
     });
-    assert_eq!(
-        host, LOOPBACK_HOST,
+    assert!(
+        crate::msk_broker_logs_reach_the_declared_destinations::names_the_loopback_interface(host),
         "case {case:?}: a published broker address names this emulator's own loopback \
          interface, got {address:?}"
     );

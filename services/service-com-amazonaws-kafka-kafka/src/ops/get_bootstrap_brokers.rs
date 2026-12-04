@@ -361,6 +361,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the cluster over the method that pair's port names. A method whose
         // socket could not be opened is reported as a server fault rather than announced
         // as an address nothing serves.
+        //
+        // The names in those pairs are the nodes' own, and a node is reached inside the
+        // cluster's VPC at the address of the interface this service created for it there. The
+        // lookup above materialised the transition the clock owed the cluster — the brokers of
+        // a `CREATING` cluster coming up, and the nodes a `BrokerCount` change added — so this
+        // places the interfaces those nodes need in the service that OWNS them, for the nodes
+        // that have none yet and for nothing else ([`crate::state::broker_interfaces`]).
+        crate::state::broker_interfaces::provision_broker_interfaces(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.cluster_arn,
+        )
+        .await;
         type Method = state::broker_plane::AccessPath;
         // Each access method is published exactly when the cluster entitles the member it
         // serves, so a socket is opened for each member a client may use and

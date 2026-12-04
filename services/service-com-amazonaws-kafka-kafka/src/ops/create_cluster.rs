@@ -350,6 +350,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         )
         .await;
 
+        // Everything the registration needs is done under ONE guard.
         let mut state = state.lock();
 
         // Asked again, under the lock the cluster is registered with: a name
@@ -369,6 +370,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let cluster = crate::state::Cluster::provisioned(
             &region,
             suffix,
+            // The zone this emulator announces its own names in, which is where the cluster's
+            // broker names are composed ([`crate::state::broker_plane::addressing`]): read off
+            // where this process is served, so a published name resolves back to it.
+            &crate::state::broker_plane::addressing::announced_zone(ctx),
             std::time::SystemTime::now(),
             input,
         );

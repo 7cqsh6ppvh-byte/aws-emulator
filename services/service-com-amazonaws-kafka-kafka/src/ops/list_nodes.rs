@@ -246,6 +246,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Everything read off the cluster record is read under ONE guard, in a scope of its
         // own: the hand-over below awaits, and a lock held across an await would make this
         // future non-`Send`.
+        //
+        // Before any of it: the transitions the clock already owed this cluster are
+        // materialised, and the interfaces its brokers answer on inside the client VPC are
+        // placed in the service that OWNS network interfaces for the nodes that have none yet
+        // ([`crate::state::broker_interfaces`], which places nothing for a cluster whose
+        // brokers are not in service). So what this listing reports about a node's interface
+        // is what Amazon EC2 holds for it rather than a value of this service's own. Both the
+        // settle and the hop are idempotent, and the lookup in the scope below takes the
+        // settle again.
+        {
+            let mut state = state.lock();
+            state.settled_cluster_in(
+                &region,
+                &input.cluster_arn,
+                std::time::SystemTime::now(),
+            );
+        }
+        crate::state::broker_interfaces::provision_broker_interfaces(
+            &*self.engine,
+            ctx,
+            &region,
+            &input.cluster_arn,
+        )
+        .await;
         let (page, next_token) = {
             let mut state = state.lock();
             // Reporting only: the one write this makes materialises the transitions

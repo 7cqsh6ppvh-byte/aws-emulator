@@ -519,19 +519,34 @@ struct Negotiated {
     api_keys: Vec<i16>,
 }
 
-/// The loopback interface the core binds every data-plane socket on, and therefore the only
-/// host a published broker address names.
-const LOOPBACK_HOST: &str = "127.0.0.1";
+/// Whether `host` names this machine's own loopback interface — the one interface this emulator
+/// opens a broker socket on, so a published pair naming anything else is one no client could
+/// reach.
+///
+/// A published broker host is the NODE's own DNS name under the zone RFC 6761 reserves for that
+/// interface ("the domain name `localhost.` and any names falling within `.localhost.`"), so a
+/// loopback LITERAL and a name under that zone both name it; anything else does not. The
+/// workspace's own reading of the same question is
+/// `service_common::data_plane_addressing::names_the_loopback_interface`, which this test target
+/// cannot call — `service-common` is not one of its dependencies — so it is stated ONCE here and
+/// shared by the suite that reads the same published addresses
+/// (`msk_wire_created_topic_logs_reach_the_declared_destinations`).
+pub(crate) fn names_the_loopback_interface(host: &str) -> bool {
+    let named = host.trim_end_matches('.').to_ascii_lowercase();
+    named
+        .parse::<std::net::IpAddr>()
+        .map(|address| address.is_loopback())
+        .unwrap_or_else(|_| named == "localhost" || named.ends_with(".localhost"))
+}
 
-/// The PORT of the published `host:port` `address`, with the host asserted to be this
-/// machine's own loopback interface — the only address this emulator opens a broker socket
-/// on, so a published pair naming anything else is one no client could reach.
+/// The PORT of the published `host:port` `address`, with the host asserted to name this
+/// machine's own loopback interface ([`names_the_loopback_interface`]).
 fn loopback_port(case: &str, address: &str) -> u16 {
     let (host, port) = address.rsplit_once(':').unwrap_or_else(|| {
         panic!("case {case:?}: a published broker address is a host:port pair, got {address:?}")
     });
-    assert_eq!(
-        host, LOOPBACK_HOST,
+    assert!(
+        names_the_loopback_interface(host),
         "case {case:?}: a published broker address names this emulator's own loopback \
          interface, got {address:?}"
     );

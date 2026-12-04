@@ -201,6 +201,15 @@ pub mod state_gate;
 /// keep, which is what `GetBootstrapBrokers` announces an address for.
 pub mod broker_plane;
 
+/// The elastic network interfaces a cluster's BROKER NODES answer on inside the client VPC,
+/// created in the service that OWNS network interfaces: the hop a create makes once it has laid
+/// the nodes out, and the release the delete makes.
+pub mod broker_interfaces;
+
+/// What the DNS of the client VPC answers for this service's own broker names — the cluster's
+/// shared name and each node's own — read by whatever RESOLVES a query asked inside that VPC.
+pub mod vpc_broker_names;
+
 /// What the cluster's BROKERS write about themselves, and the destinations its own
 /// `LoggingInfo.BrokerLogs` sends those lines to. The lines are held on the cluster
 /// record and handed over by a call that can await, so the write and the delivery sit
@@ -1225,11 +1234,12 @@ const CLUSTER_PAGE_TOKEN_PREFIX: &str = "kafka:clusters:";
 pub struct BrokerNode {
     /// 1-based broker id, as it appears in the `b-<id>` DNS label.
     pub id: i32,
-    /// `b-<id>.<cluster>.<suffix>.kafka.<region>.amazonaws.com`, the name Amazon MSK
-    /// gives this node ([`broker_plane::addressing::broker_endpoint_host`]).
-    /// `GetBootstrapBrokers` publishes the address the core bound this node's access
-    /// method's socket at, for each access method
-    /// ([`broker_plane::addressing::served_broker_host`]).
+    /// `b-<id>.<cluster DNS name>`, the name Amazon MSK gives this node: its own `b-<id>`
+    /// label on the one name the cluster's nodes share
+    /// ([`broker_plane::addressing::broker_endpoint_host`]), composed under the zone this
+    /// emulator ANSWERS its own names in. It is what `ListNodes` reports and the HOST every
+    /// bootstrap pair of this node carries, so a client addresses this node by name and
+    /// resolves that name to the interface the core bound the method's socket on.
     pub endpoint_host: String,
     /// The one subnet of `BrokerNodeGroupInfo$ClientSubnets` this broker's
     /// network interface sits in. Stored rather than recomputed per read, so the
@@ -1242,13 +1252,24 @@ pub struct BrokerNode {
     pub attached_eni_id: String,
     /// The private IPv4 address that interface answers on inside the client VPC.
     pub client_vpc_ip_address: String,
+    /// What this service has been able to place in the account's own network for this node:
+    /// whether Amazon EC2 — the service that OWNS network interfaces — really created the
+    /// interface above and assigned that address ([`broker_interfaces`]).
+    ///
+    /// A node whose interface could not be placed (an emulator with no EC2 to ask, a placement
+    /// EC2 refused) keeps the id and address the record was laid out with, and they name no
+    /// interface of the account's network: so the names of such a node answer with no address
+    /// inside the VPC ([`vpc_broker_names`]) rather than with one nothing holds, and the delete
+    /// releases only the interfaces EC2 minted. The placement is attempted ONCE per node, which
+    /// is what the `Unavailable` state records.
+    pub interface_placement: InterfacePlacement,
     /// When the node joined the cluster: the creation instant for a broker the
     /// create laid out, so a node added later carries its own.
     pub added_to_cluster_time: SystemTime,
 }
 
 impl BrokerNode {
-    /// Lay out broker `id` of a cluster whose endpoints sit under `dns_suffix`:
+    /// Lay out broker `id` of a cluster whose nodes are named under `cluster_dns_name`:
     /// its endpoint host, the client subnet it is placed in, the network
     /// interface created for it there, and the instant it joined.
     ///
@@ -1257,17 +1278,16 @@ impl BrokerNode {
     /// `MSK` cluster's nodes sit across the Availability Zones those subnets
     /// name. The ids are pure functions of the node's endpoint host — unique per
     /// cluster and per broker — so a node keeps them for as long as the record
-    /// holds it.
+    /// holds it; the interface and the address are REPLACED by the ones Amazon EC2 minted
+    /// once the create has placed them there ([`broker_interfaces`]).
     fn placed(
-        region: &str,
-        name: &str,
-        dns_suffix: &str,
+        cluster_dns_name: &str,
         id: i32,
         client_subnets: &[String],
         now: SystemTime,
     ) -> Self {
         let endpoint_host =
-            broker_plane::addressing::broker_endpoint_host(region, name, dns_suffix, id);
+            broker_plane::addressing::broker_endpoint_host(cluster_dns_name, id);
         // The brokers are placed round-robin over the submitted subnets, so
         // broker 1 lands in the first. A cluster whose stored group names none
         // (which the model's `required` `ClientSubnets` does not allow a create
@@ -1279,11 +1299,41 @@ impl BrokerNode {
         Self {
             attached_eni_id: ec2_long_id("eni", &format!("{endpoint_host}#eni")),
             client_vpc_ip_address: private_ipv4(&format!("{endpoint_host}#ip")),
+            // Nothing has been placed in the account's network for this node yet: the first
+            // reader that publishes the node's address makes that hop
+            // ([`broker_interfaces`]).
+            interface_placement: InterfacePlacement::Unplaced,
             client_subnet,
             endpoint_host,
             id,
             added_to_cluster_time: now,
         }
+    }
+}
+
+/// What this service has placed in the account's own network for ONE broker node
+/// ([`BrokerNode::interface_placement`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InterfacePlacement {
+    /// Nothing has been placed for the node yet, and nothing has been asked of the
+    /// service that owns network interfaces about it.
+    Unplaced,
+    /// The placement was asked for and the owner of network interfaces answered with
+    /// nothing, so the node holds no address of the account's network. Asked ONCE: a
+    /// node is not re-attempted on every read.
+    Unavailable,
+    /// Amazon EC2 created the node's interface and assigned its address, both of which
+    /// the record now holds.
+    InClientVpc,
+}
+
+impl BrokerNode {
+    /// Whether this node really answers on an interface of the account's own network —
+    /// one Amazon EC2 created for it — which is what makes its recorded address one a
+    /// resolver may hand back and one the delete releases.
+    #[must_use]
+    pub fn interface_in_client_vpc(&self) -> bool {
+        self.interface_placement == InterfacePlacement::InClientVpc
     }
 }
 
@@ -1334,6 +1384,18 @@ pub struct Cluster {
     /// a broker node added to the cluster after its creation has to be given an
     /// endpoint under the same suffix as the nodes already there.
     pub dns_suffix: String,
+    /// The ONE DNS name every broker node of this cluster is named under:
+    /// `<name>.<dns suffix>.kafka.<region>.<zone>`, composed under the zone this emulator
+    /// announces its own names in ([`broker_plane::addressing::cluster_dns_name`]) when the
+    /// cluster was minted. STORED for the reason [`Self::dns_suffix`] is — a node added later
+    /// is named under the same cluster name as the nodes already there — and read by the
+    /// in-VPC resolution of those names ([`vpc_broker_names`]).
+    pub cluster_dns_name: String,
+    /// The VPC Amazon EC2 reported the cluster's client subnets in, and `None` while nothing
+    /// resolved it — an emulator with no EC2 to ask, or a create whose placement it could not
+    /// resolve. It is what the names of this cluster's brokers are answered INSIDE
+    /// ([`vpc_broker_names`]): a name of this cluster answers nowhere else.
+    pub client_vpc_id: Option<String>,
     pub brokers: Vec<BrokerNode>,
     /// The ARNs of this cluster's recorded operations, oldest first. It is the
     /// cluster's own index into the operation registry, which is what keeps the

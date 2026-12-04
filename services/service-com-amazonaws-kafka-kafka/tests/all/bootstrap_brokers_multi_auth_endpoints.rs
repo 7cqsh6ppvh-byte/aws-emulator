@@ -313,10 +313,31 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
             .find(|(member, _)| member == "bootstrapBrokerString")
             .map(|(_, pairs)| pairs)
             .unwrap_or_else(|| panic!("case {case:?}: the cluster published no plaintext string"));
-        assert!(
-            pairs.iter().all(|pair| *pair == dialled),
-            "case {case:?}: every pair of the plaintext string is the method's one address \
-             {dialled:?}, got {pairs:?}"
+        // Every pair carries the node it names in its host and the METHOD in its port: the
+        // first pair is the first node's, which is the one the wait above read, and the
+        // nodes are told apart by the `b-<id>` label while the port they share names the
+        // method.
+        let port_of = |pair: &str, case: &str| crate::bootstrap_broker_cardinality::split(pair, case).1;
+        let dialled_port = port_of(&dialled, case);
+        let labels: Vec<String> = pairs
+            .iter()
+            .map(|pair| {
+                assert_eq!(
+                    port_of(pair, case),
+                    dialled_port,
+                    "case {case:?}: every pair of the plaintext string carries the method's one \
+                     port {dialled_port}, got {pairs:?}"
+                );
+                pair.split('.').next().unwrap_or_default().to_string()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            (1..=*brokers)
+                .map(|id| format!("b-{id}"))
+                .collect::<Vec<String>>(),
+            "case {case:?}: expected one pair per broker node, each named by its own index \
+             label, got {pairs:?}"
         );
 
         let mut client = Client::plaintext(case, &dialled).await;
@@ -338,8 +359,8 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
             "case {case:?}: expected the cluster's {brokers} broker nodes to be reported, \
              got {reported:?}"
         );
-        // And every one of them is reported AT the published address, which is where the
-        // method's nodes are reached.
+        // And every one of them is reported AT its own published pair, which is where that
+        // node is reached over this method.
         let addresses: BTreeSet<String> = metadata
             .brokers
             .iter()
@@ -347,9 +368,9 @@ async fn the_shared_port_answers_and_reports_every_broker_node() {
             .collect();
         assert_eq!(
             addresses,
-            BTreeSet::from([dialled.clone()]),
-            "case {case:?}: expected every broker node to be reported at {dialled:?}, got \
-             {addresses:?}"
+            pairs.iter().cloned().collect::<BTreeSet<String>>(),
+            "case {case:?}: expected every broker node to be reported at its published pair \
+             {pairs:?}, got {addresses:?}"
         );
     }
 }
