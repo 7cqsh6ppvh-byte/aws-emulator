@@ -980,6 +980,47 @@ impl ComAmazonawsPinpointsmsvoicev2Pinpointsmsvoicev2State {
         )
     }
 
+    /// The protect configuration this account currently holds as its default one, or
+    /// `None` while it holds none.
+    ///
+    /// The flag lives on the record rather than beside the store, so one configuration's
+    /// `AccountDefault` is read from the same place every operation reporting it reads,
+    /// and the invariant below ("only one at a time") is what keeps the answer unique.
+    pub fn account_default_protect_configuration(&self) -> Option<&ProtectConfiguration> {
+        self.protect_configurations
+            .values()
+            .find(|record| record.account_default)
+    }
+
+    /// Make the stored configuration `id` names the account default one, taking the flag
+    /// off whichever configuration held it, and answer the record as it reads afterwards.
+    ///
+    /// An account holds at most one default protect configuration at a time, so setting
+    /// one REPLACES the current one rather than adding to it. `None` means the store holds
+    /// no configuration under that id, and then nothing is written.
+    pub fn set_account_default_protect_configuration(
+        &mut self,
+        id: &str,
+    ) -> Option<ProtectConfiguration> {
+        if !self.protect_configurations.contains_key(id) {
+            return None;
+        }
+        for record in self.protect_configurations.values_mut() {
+            record.account_default = record.id == id;
+        }
+        self.protect_configurations.get(id).cloned()
+    }
+
+    /// Stop holding any protect configuration as the account default, answering the record
+    /// that held it (as it reads with the flag already off) and `None` when the account
+    /// held no default at all.
+    pub fn clear_account_default_protect_configuration(&mut self) -> Option<ProtectConfiguration> {
+        let id = self.account_default_protect_configuration()?.id.clone();
+        let record = self.protect_configurations.get_mut(&id)?;
+        record.account_default = false;
+        Some(record.clone())
+    }
+
     /// Look a stored number up by any of the origination identities that name it: its
     /// `PhoneNumberId`, its `PhoneNumberArn`, or its E.164 `PhoneNumber` (with or
     /// without the leading `+`, both of which `PhoneNumber` accepts).
