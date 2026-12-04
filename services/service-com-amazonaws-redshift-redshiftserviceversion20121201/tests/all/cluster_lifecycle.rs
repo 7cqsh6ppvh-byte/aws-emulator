@@ -1313,6 +1313,12 @@ async fn the_cluster_lifecycle_is_consistent_across_calls() {
         "case snapshot demo-snap: expected 200, got {} with body {}",
         snapshot.status, snapshot.body
     );
+    // `Snapshot$Port` is "the port that the cluster is listening on", so it is
+    // the port the source cluster was CONFIGURED on — the `Port` of the write
+    // that allocated it, or the documented default when it named none — and not
+    // the port the core bound its listener on, which is what the cluster
+    // publishes for a client to dial.
+    let configured_port = state::DEFAULT_PORT.to_string();
     for (member, expected) in [
         ("SnapshotIdentifier", "demo-snap"),
         ("ClusterIdentifier", "demo-cluster"),
@@ -1322,10 +1328,7 @@ async fn the_cluster_lifecycle_is_consistent_across_calls() {
         ("NodeType", "ra3.xlplus"),
         ("MasterUsername", "admin"),
         ("DBName", "dev"),
-        // `Snapshot$Port` is "the port that the cluster is listening on", so it
-        // is the port the source cluster's endpoint publishes — the one its
-        // listener is bound to, read off the cluster above rather than assumed.
-        ("Port", port.to_string().as_str()),
+        ("Port", configured_port.as_str()),
     ] {
         assert_eq!(
             snapshot.text(member).as_deref(),
@@ -2499,18 +2502,38 @@ async fn a_rename_re_keys_the_cluster_and_keeps_its_namespace() {
         "case rename: the namespace ARN identifies the cluster and must survive, got {:?}",
         now.text("ClusterNamespaceArn")
     );
-    // The cluster is SERVED on the socket its listener was opened on, which a
-    // rename does not move: the ADDRESS a client dials stays exactly where it
-    // is, so its sessions survive the rename. The `Port` this call named is a
-    // change to the cluster's configuration, so the endpoint reports it from now
-    // on — and the plane answers there too.
+    // The cluster is SERVED on the socket its listener was opened on, which
+    // neither a rename nor a `Port` change moves: the pair a client dials — the
+    // ADDRESS and the PORT its engine is listening on — stays exactly where it
+    // is, so its sessions survive both. The `Port` this call named is a change
+    // to the cluster's CONFIGURATION, which a snapshot of the cluster records.
     assert_eq!(
         (now.text("Address"), now.text("Port")),
-        (Some(original_address.clone()), Some("5555".to_string())),
-        "case rename: expected the cluster to stay served at {original_address} and to publish \
-         the port this call configured (it was {original_port}), got {:?}:{:?}",
+        (
+            Some(original_address.clone()),
+            Some(original_port.clone())
+        ),
+        "case rename: expected the cluster to stay served at {original_address}:{original_port}, \
+         got {:?}:{:?}",
         now.text("Address"),
         now.text("Port")
+    );
+    let snapshot = emulator
+        .call(
+            "CreateClusterSnapshot",
+            &[
+                ("SnapshotIdentifier", "renamed-port-snap"),
+                ("ClusterIdentifier", "renamed"),
+            ],
+        )
+        .await;
+    assert_eq!(
+        snapshot.text("Port").as_deref(),
+        Some("5555"),
+        "case rename: expected the port this call configured to be recorded on the cluster, got \
+         {:?} with body {}",
+        snapshot.text("Port"),
+        snapshot.body
     );
 
     let unknown = emulator

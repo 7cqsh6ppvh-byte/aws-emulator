@@ -134,6 +134,11 @@ pub mod storage_blocks;
 /// is resolved by a keyed lookup instead of by enumerating their cross product.
 pub mod join_planning;
 
+/// The QUERY PLAN an `EXPLAIN` answers with: the steps the engine states for a
+/// statement, named in the warehouse's plan vocabulary, with each join carrying
+/// how the rows it needs are moved between the slices they are spread over.
+pub mod query_plan;
+
 /// The Amazon Redshift SQL functions the engine does not carry, implemented and
 /// registered on every connection.
 pub mod functions;

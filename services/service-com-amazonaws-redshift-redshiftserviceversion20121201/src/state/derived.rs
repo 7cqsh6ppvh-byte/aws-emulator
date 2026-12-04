@@ -144,27 +144,27 @@ pub fn master_password_secret_arn(cluster_identifier: &str, region: &str) -> Str
     )
 }
 
-/// The connection endpoint a cluster serves on: its DNS address, the port it
-/// listens on and the VPC interface endpoint it is reached through.
+/// The connection endpoint a cluster is CONFIGURED with: the port it was asked
+/// to accept connections on and the VPC interface endpoint it is reached
+/// through.
 ///
 /// The ONE rule for the whole `Endpoint` structure, so the create, the modify
 /// and the restore paths cannot build one differently.
 ///
 /// `port` is the port the cluster is CONFIGURED to accept connections on — the
 /// `Port` the write that allocated it named, or [`DEFAULT_PORT`] when it named
-/// none — which is what `Endpoint$Port` reports, because that is the port a
-/// client puts in its connection string. The core also assigns a port of its own
-/// to the listener this emulator serves the cluster's database on, and the plane
-/// answers at the configured port as well as that one
-/// ([`attach_cluster_endpoint`]), so the pair a read publishes is one a client
-/// can dial.
+/// none. It is the cluster's configuration, which is what a snapshot of the
+/// cluster records and what a managed VPC endpoint of it reports; what a cluster
+/// PUBLISHES in `Cluster$Endpoint` is the pair its data plane is served on
+/// ([`StoredCluster::publish_endpoint`]), because `Endpoint$Port` is "the port
+/// that the database engine is listening on" and a client dials exactly the pair
+/// it reads.
 ///
 /// The ADDRESS is not derived here and not derivable: it is the host of that
 /// listener, which the core picks when the endpoint is opened
-/// ([`attach_cluster_endpoint`]) — so this builds the structure around it and
-/// that call fills it in. Until it has, the cluster publishes no endpoint at all
-/// ([`StoredCluster::publish_endpoint`]), which is what a cluster that is still
-/// being provisioned reports.
+/// ([`attach_cluster_endpoint`]). Until the listener exists the cluster publishes
+/// no endpoint at all ([`StoredCluster::publish_endpoint`]), which is what a
+/// cluster that is still being provisioned reports.
 ///
 /// `vpc_id` is the VPC the cluster's subnet group placed it in, as that group's
 /// stored record reports it — `None` where no subnet group placed the cluster in

@@ -312,17 +312,27 @@ pub fn translate(
 /// holds this connection's temporary relations under, and report the name the
 /// caller gave it.
 ///
+/// The relation is created as a relation OF THE DATABASE under that name rather
+/// than on the engine's own temporary schema: what makes it the connection's is
+/// the name it is held under ([`super::TempRelations`]) — a statement of another
+/// connection cannot address it, and the catalogue views leave it out — while the
+/// database's own schema is where the engine keeps an account of the rows written
+/// to a relation, which is what lets a transaction commit a row this connection
+/// wrote into one ([`::service_common::sql_wire_planes`]).
+///
 /// `None` for every other statement, and for a temporary relation the caller
 /// qualified with a schema of its own, which names something this mapping does
 /// not reach.
 fn create_temp_relation(statement: &mut Statement, temp: &TempRelations<'_>) -> Option<String> {
-    let name = match statement {
-        Statement::CreateTable(create) if create.temporary => &mut create.name,
+    let (name, temporary) = match statement {
+        Statement::CreateTable(create) if create.temporary => {
+            (&mut create.name, &mut create.temporary)
+        }
         Statement::CreateView {
-            temporary: true,
+            temporary: temporary @ true,
             name,
             ..
-        } => name,
+        } => (name, temporary),
         _ => return None,
     };
     let [part] = name.0.as_slice() else {
@@ -335,6 +345,7 @@ fn create_temp_relation(statement: &mut Statement, temp: &TempRelations<'_>) -> 
         '"',
         temp.engine_name(&relation),
     ))];
+    *temporary = false;
     Some(relation)
 }
 
@@ -1329,6 +1340,36 @@ pub fn lock_request(sql: &str, temp: &TempRelations<'_>) -> Option<LockRequest> 
         tables: relations.tables,
         mode,
     })
+}
+
+/// The statement an `EXPLAIN` asks for the plan of, as SQL, or `None` for a
+/// statement that is not an `EXPLAIN` of this dialect.
+///
+/// `EXPLAIN` "shows the execution plan for a query statement without running the
+/// query" (the Amazon Redshift *EXPLAIN* reference): what it names is a
+/// statement of its own, so it is read off the parsed form and handed back for
+/// the caller to plan ([`super::query_plan`]). The `VERBOSE` keyword the
+/// reference admits changes only how much the plan says, so a statement
+/// carrying it names the same inner statement; the reference's syntax is
+/// `EXPLAIN [VERBOSE] query` and carries no `ANALYZE`, so a statement spelling
+/// that form is not an `EXPLAIN` of this dialect and is left to the engine to
+/// refuse.
+#[must_use]
+pub fn explained(sql: &str) -> Option<String> {
+    if !within_readable_length(sql) {
+        return None;
+    }
+    let dialect = RedshiftSqlDialect {};
+    let statements = Parser::parse_sql(&dialect, sql).ok()?;
+    let [Statement::Explain {
+        analyze: false,
+        statement,
+        ..
+    }] = statements.as_slice()
+    else {
+        return None;
+    };
+    Some(statement.to_string())
 }
 
 /// The lock mode running a statement takes on the tables it references.

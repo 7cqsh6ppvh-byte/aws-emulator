@@ -17,7 +17,7 @@
 //! ([`crate::sqlite_confinement`]) plus the few server functions a database
 //! engine answers from the calling session's own view ([`EngineView`]).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -299,6 +299,15 @@ pub struct StatementWrites {
     pub wrote: bool,
     /// The rows it changed, in the order the engine reported them.
     pub rows: Vec<ChangedRowRecord>,
+    /// How many rows it changed OUTSIDE the database's own schema, which is the
+    /// session's own temporary schema: relations only the connection that made
+    /// them can read, which no commit of the database carries over.
+    ///
+    /// Those rows are deliberately left out of [`Self::rows`] — a relation of
+    /// the session is not a row of the database — so this is what tells a
+    /// transaction how much of what a statement changed was never the
+    /// database's to account for.
+    pub elsewhere_rows: u64,
 }
 
 /// The names [`DatabaseEngine`] registers on each database's connection, which
@@ -415,9 +424,16 @@ impl DatabaseEngine {
         let outgrew = Arc::new(AtomicBool::new(false));
         let noted = Arc::clone(&reported);
         let noted_overflow = Arc::clone(&outgrew);
+        // How many rows the statement changed outside the database's own
+        // schema, which is the only thing kept about such a row: WHICH row it
+        // was is the session's and no commit carries it
+        // ([`StatementWrites::elsewhere_rows`]).
+        let outside = Arc::new(AtomicU64::new(0));
+        let noted_outside = Arc::clone(&outside);
         let _ = connection.update_hook(Some(
             move |action, schema: &str, table: &str, rowid: i64| {
                 if schema != MAIN_SCHEMA {
+                    noted_outside.fetch_add(1, Ordering::Relaxed);
                     return;
                 }
                 let mut held = noted.lock().unwrap_or_else(PoisonError::into_inner);
@@ -456,7 +472,14 @@ impl DatabaseEngine {
                 .unwrap_or_else(PoisonError::into_inner),
         )
         .rows;
-        Ok((result, StatementWrites { wrote, rows }))
+        Ok((
+            result,
+            StatementWrites {
+                wrote,
+                rows,
+                elsewhere_rows: outside.load(Ordering::Relaxed),
+            },
+        ))
     }
 
     /// A COPY of this database: a second engine, bounded and confined exactly as

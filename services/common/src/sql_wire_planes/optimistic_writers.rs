@@ -69,7 +69,10 @@
 //! declares a relation and FILLS it in one go, whose rows the engine writes
 //! without reporting them; and a change to the DEFINITION of a relation the
 //! database already held, which the catalog records as the definition it has now
-//! and not as the change that got it there.
+//! and not as the change that got it there. The rows a statement wrote OUTSIDE
+//! the database's own schema are taken off what the account has to hold: they
+//! belong to the session's own temporary relations, which no commit carries over
+//! ([`super::sql_engine::StatementWrites::elsewhere_rows`]).
 //!
 //! Services still carrying their own copy of this reading: this module postdates
 //! the Amazon RDS engine endpoint, whose
@@ -640,7 +643,14 @@ impl OpenTransaction {
         // that DECLARES a relation and fills it in one go, whose rows the engine
         // writes without reporting them either. It is refused rather than
         // committed as the rows nobody accounted for.
-        if result.affected > 0 && writes.rows.is_empty() {
+        //
+        // The rows that went OUTSIDE the database's own schema are not among
+        // them: those belong to a relation of the SESSION rather than of the
+        // database, which no commit carries over, so they are taken off what the
+        // account has to hold ([`StatementWrites::elsewhere_rows`]) and only a
+        // change to the database itself that the engine reported nothing of is
+        // refused.
+        if result.affected > writes.elsewhere_rows && writes.rows.is_empty() {
             self.outgrew_its_bounds = true;
             return Err(unaccounted_change());
         }

@@ -792,19 +792,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> ModifyCluster<Eng
             stored.available_at = now + st::PROVISIONING_SPAN;
             stored.master_user_password = Some(password);
         }
-        // A new PORT moves the endpoint the cluster publishes: "the option to
-        // change the port of an Amazon Redshift cluster", and `Endpoint$Port` is
-        // the port a client's connection string names. The socket the core bound
-        // for the cluster stays exactly where it is — the plane answers at the
-        // newly published port as well ([`st::attach_cluster_endpoint`]) — and a
+        // A new PORT is a change to the cluster's CONFIGURATION: "the option to
+        // change the port of an Amazon Redshift cluster". The socket the core
+        // bound for the cluster stays exactly where it is, and the endpoint a
+        // cluster publishes is the pair that socket answers at
+        // ([`st::StoredCluster::publish_endpoint`]), so the configured value is
+        // recorded on the record — where a snapshot of the cluster and a managed
+        // VPC endpoint of it read it — and the published pair does not move. A
         // rename likewise leaves the cluster's sessions and its address where
         // they are, because the namespace a session is served under is the
         // cluster's identity and not its name.
         if let Some(port) = input.port {
             stored.endpoint.port = Some(port);
-            if let Some(plane) = stored.endpoint_plane.as_ref() {
-                plane.publish_on(u16::try_from(port).ok());
-            }
         }
         if let Some(new_identifier) = input.new_cluster_identifier.clone() {
             // The namespace ARN is the cluster's identity and is left exactly as

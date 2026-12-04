@@ -13,12 +13,14 @@
 //! socket this emulator serves that cluster's database on, which
 //! [`crate::cluster_engine_endpoint`] opens a session against.
 //!
-//! The address is the LISTENER's own — the core owns the interface and the port
-//! range its listeners are bound in — while the PORT is the one the cluster was
-//! configured with: the `Port` the create named, or the documented default when
-//! it named none. The plane answers at the pair the cluster publishes as well as
-//! at the one the core assigned, so the endpoint is proved by dialling what was
-//! published, not by recomputing it.
+//! The address AND the port are the LISTENER's own — the core owns the
+//! interface and the port range its listeners are bound in — because
+//! `Endpoint$Port` is "the port that the database engine is listening on" and a
+//! client dials exactly the pair it reads: so the endpoint is proved by dialling
+//! what was published, not by recomputing it. The port the cluster was
+//! CONFIGURED with (the `Port` the create named, or the documented default) is
+//! the cluster's configuration and is checked where the service reports it, in
+//! [`crate::cluster_configured_port`].
 //!
 //! Every row drives a real HTTP request through the same `MultiServiceRouter` the
 //! production router builds (the harness is shared with
@@ -164,10 +166,10 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
             row.case,
             serving.text("ClusterStatus")
         );
-        // The address a cluster publishes is the one this emulator SERVES its
-        // database on — the core binds that listener and chooses its interface —
-        // and the port is the one the cluster was CONFIGURED with, which is what
-        // a client puts in its connection string.
+        // The address and the port a cluster publishes are the ones this
+        // emulator SERVES its database on — the core binds that listener, owns
+        // its interface and assigns its port — so the pair a client reads is
+        // the pair it can dial.
         assert_eq!(
             serving.text("Address").as_deref(),
             Some("127.0.0.1"),
@@ -184,22 +186,27 @@ async fn a_cluster_publishes_its_endpoint_only_once_it_is_serving() {
                     row.case, serving.body
                 )
             });
-        let configured = row
-            .params
-            .iter()
-            .find(|(member, _)| *member == "Port")
-            .and_then(|(_, value)| value.parse::<u16>().ok())
-            .unwrap_or_else(|| {
-                u16::try_from(state::DEFAULT_PORT).expect("the documented default fits")
-            });
+        let (served_address, served_port) =
+            crate::cluster_engine_endpoint::served_endpoint(&emulator, row.identifier);
         assert_eq!(
-            port, configured,
-            "case {}: expected the port the cluster was configured on, got {port}",
-            row.case
+            (serving.text("Address"), port),
+            (Some(served_address.clone()), served_port),
+            "case {}: expected the cluster to publish the pair its listener is bound on \
+             ({served_address}:{served_port}), got {:?}:{port}",
+            row.case,
+            serving.text("Address")
         );
         // A client of this emulator can open a connection there, which is what
         // publishing an endpoint promises; what the engine answers on it is
         // [`crate::cluster_engine_endpoint`]'s subject.
+        let connected = ::tokio::net::TcpStream::connect(("127.0.0.1", port)).await;
+        assert!(
+            connected.is_ok(),
+            "case {}: expected the published endpoint 127.0.0.1:{port} to accept a connection, \
+             got {:?}",
+            row.case,
+            connected.err()
+        );
         let dialled = crate::cluster_engine_endpoint::published_plane(&emulator, "127.0.0.1", port);
         assert!(
             dialled.is_some(),

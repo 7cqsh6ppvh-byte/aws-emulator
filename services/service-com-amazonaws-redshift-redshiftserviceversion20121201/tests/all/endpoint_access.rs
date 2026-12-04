@@ -456,14 +456,16 @@ async fn a_created_endpoint_is_reported_exactly_as_stored_and_round_trips() {
     assert_served("seed subnet group", &group);
 
     // The cluster's own connection port, which the endpoint reports rather than
-    // choosing one.
+    // choosing one: `EndpointAccess$Port` is "the port number on which the
+    // cluster accepts incoming connections", which is the port the cluster is
+    // CONFIGURED on — the seed create names none, so it is the documented
+    // default — and not the port the core bound the cluster's engine listener
+    // on, which is what `Cluster$Endpoint` publishes for a client to dial.
     let cluster = emulator
         .call("DescribeClusters", &[("ClusterIdentifier", "round-trip-host")])
         .await;
     assert_served("read the host cluster", &cluster);
-    let cluster_port = cluster
-        .text("Port")
-        .expect("the available cluster publishes its endpoint port");
+    let cluster_port = state::DEFAULT_PORT.to_string();
 
     // (case, endpoint name, subnet group as REQUESTED, the group's STORED name,
     //  security group ids)

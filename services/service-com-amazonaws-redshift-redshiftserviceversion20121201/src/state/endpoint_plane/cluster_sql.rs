@@ -60,12 +60,12 @@ use ::service_com_amazonaws_redshiftdata_redshiftdata::state::warehouse_statemen
     self, StorageAttributes,
 };
 use ::service_com_amazonaws_redshiftdata_redshiftdata::state::{
-    database_principals, join_planning, redshift_sql, table_distribution, TempRelations,
+    database_principals, join_planning, query_plan, redshift_sql, table_distribution, TempRelations,
 };
 use ::service_common::sql_wire_planes::catalog_views;
 use ::service_common::sql_wire_planes::session::Answer;
 use ::service_common::sql_wire_planes::sql_engine::{
-    Cell, DatabaseEngine, EngineError, EngineErrorKind, EngineView, ResultSet,
+    Cell, Column, DatabaseEngine, EngineError, EngineErrorKind, EngineView, ResultSet,
 };
 use ::service_common::sql_wire_planes::{DialectReading, LoginRefusal, Refusal, SqlDialect};
 
@@ -410,6 +410,121 @@ impl ClusterSql {
         }
         None
     }
+
+    /// The `QUERY PLAN` this endpoint answers an `EXPLAIN` of `statement` with:
+    /// the steps its engine STATES for that statement, named in the warehouse's
+    /// plan vocabulary, with each join carrying how the rows it needs are moved
+    /// between the slices the relations are spread over
+    /// ([`query_plan`]).
+    ///
+    /// Nothing of the statement is run — "EXPLAIN … shows the execution plan for
+    /// a query statement without running the query" — so the plan is read off
+    /// the engine's own statement of what it will do and the warehouse's record
+    /// of how each relation is stored ([`Catalogue::storage`]), which is what
+    /// decides the redistribution a cluster's planner reports.
+    ///
+    /// A statement this endpoint's engine does not RUN has no plan to state, so
+    /// the `EXPLAIN` of one is refused rather than answered with a plan nothing
+    /// stands behind, and so is one whose plan would pass the bounds a plan of
+    /// this endpoint is held to ([`query_plan::MAX_PLAN_STEPS`]).
+    ///
+    /// The catalogue's lock is NOT held while the plan is built: the statement is
+    /// translated under it and the storage of the relations the plan names is
+    /// read back under it, each a bounded step, so one session's `EXPLAIN`
+    /// cannot stall the statements of the endpoint's other sessions.
+    fn explain(
+        &self,
+        statement: &str,
+        translated: Translated,
+        engine: &DatabaseEngine,
+        view: &mut EngineView,
+    ) -> DialectReading {
+        let Translated::Run(sql) = translated else {
+            return DialectReading::Refused(EngineError::new(
+                EngineErrorKind::FeatureNotSupported,
+                format!(
+                    "the plan of \"{statement}\" cannot be shown: EXPLAIN shows the plan of a \
+                     statement this endpoint's engine runs"
+                ),
+            ));
+        };
+        let stated = match engine.execute_as(view, &format!("EXPLAIN QUERY PLAN {sql}")) {
+            Ok(stated) => stated,
+            Err(error) => return DialectReading::Refused(error),
+        };
+        // The engine reports one row per step, the last column of which says
+        // what that step does.
+        let details: Vec<String> = stated
+            .rows
+            .iter()
+            .filter_map(|row| match row.last() {
+                Some(Cell::Text(detail)) => Some(detail.clone()),
+                _ => None,
+            })
+            .collect();
+        let steps = query_plan::steps(&details);
+        let joins = query_plan::StatementJoins::of(&sql);
+        // How each relation the plan scans is SPREAD, read off the catalogue in
+        // one short step: at most one entry per step the plan reports, which is
+        // bounded.
+        let spreads = self.spreads_of(&query_plan::scanned_relations(&steps, &joins));
+        let Some(mut lines) = query_plan::query_plan(&steps, &joins, &|relation| {
+            spreads
+                .get(relation)
+                .cloned()
+                .unwrap_or(query_plan::Spread::Auto)
+        }) else {
+            return DialectReading::Refused(EngineError::new(
+                EngineErrorKind::LimitExceeded,
+                format!(
+                    "the plan of a statement reading more than {} relations is not shown on a \
+                     session of this endpoint",
+                    query_plan::MAX_PLAN_STEPS
+                ),
+            ));
+        };
+        // A statement that reads no relation produces its rows without
+        // scanning anything, which is the one node such a plan has.
+        if lines.is_empty() {
+            lines.push("XN Result".to_string());
+        }
+        DialectReading::Answered(Answer {
+            verb: "EXPLAIN".to_string(),
+            result: ResultSet {
+                columns: vec![Column {
+                    name: query_plan::PLAN_COLUMN.to_string(),
+                    declared_type: Some("text".to_string()),
+                }],
+                rows: lines.into_iter().map(|line| vec![Cell::Text(line)]).collect(),
+                affected: 0,
+                last_insert_id: 0,
+            },
+        })
+    }
+
+    /// How each of `relations` is SPREAD, as the warehouse's record of their
+    /// declared storage has it ([`Catalogue::storage`]).
+    ///
+    /// One short critical section over a bounded list of relations, so nothing
+    /// of the plan's own work is done while the catalogue is held.
+    fn spreads_of(&self, relations: &[String]) -> BTreeMap<String, query_plan::Spread> {
+        let held = self.catalogue.lock().unwrap_or_else(PoisonError::into_inner);
+        relations
+            .iter()
+            .map(|relation| {
+                let (schema, table) = relation
+                    .split_once('.')
+                    .unwrap_or((DEFAULT_SCHEMA, relation.as_str()));
+                (
+                    relation.clone(),
+                    query_plan::Spread::of(
+                        held.storage
+                            .get(&table_distribution::relation_key(schema, table)),
+                    ),
+                )
+            })
+            .collect()
+    }
 }
 
 impl SqlDialect for ClusterSql {
@@ -428,6 +543,23 @@ impl SqlDialect for ClusterSql {
         }
         if let Err(error) = prepare_catalogue(statement, engine, view, &held.storage) {
             return DialectReading::Refused(error);
+        }
+        // `EXPLAIN` asks what the engine WILL do rather than for it to be done,
+        // so the statement it names is planned and the plan answered — nothing
+        // of it is run. The statement is translated under the catalogue's lock,
+        // like every other, and the lock is RELEASED before the plan is built.
+        if let Some(explained) = redshift_sql::explained(statement) {
+            let translated = {
+                let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);
+                redshift_sql::translate(
+                    &explained,
+                    &held.schemas,
+                    &temporary,
+                    &EndpointColumns::of(engine, view),
+                )
+            };
+            drop(held);
+            return self.explain(&explained, translated, engine, view);
         }
         let translated = {
             let temporary = TempRelations::held_by(TEMPORARY_PREFIX, &held.temporary);

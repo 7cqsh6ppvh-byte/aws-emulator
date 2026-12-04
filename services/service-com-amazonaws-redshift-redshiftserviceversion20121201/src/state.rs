@@ -2680,14 +2680,18 @@ pub struct StoredCluster {
     /// create or a modify asked for, and the `adding` / `removing` IAM role
     /// associations a `ModifyClusterIamRoles` reported as in progress.
     pub available_at: Instant,
-    /// The connection endpoint this cluster serves on once it is up: its
-    /// address, its port and its VPC interface endpoint ([`cluster_endpoint`]).
+    /// The connection endpoint this cluster is CONFIGURED with: the port the
+    /// write that allocated or last changed it named and its VPC interface
+    /// endpoint ([`cluster_endpoint`]).
     ///
-    /// Decided when the cluster is allocated and kept here from then on, because
-    /// a cluster that is still being provisioned HAS no published endpoint:
-    /// `Cluster$Endpoint` is reported only once the cluster is serving, so
-    /// [`StoredCluster::cluster`] carries it only from the moment this record's
-    /// provisioning completed (see [`StoredCluster::publish_endpoint`]).
+    /// Decided when the cluster is allocated and kept here from then on. It is
+    /// the cluster's configuration, which is what a snapshot of the cluster
+    /// records (`Snapshot$Port`) and what a managed VPC endpoint of it reports
+    /// (`EndpointAccess$Port`) — not what the cluster PUBLISHES: the pair
+    /// `Cluster$Endpoint` carries is the one its open data plane is served on
+    /// and is reported only once the cluster is serving (see
+    /// [`StoredCluster::publish_endpoint`]), because a cluster that is still
+    /// being provisioned has no published endpoint at all.
     pub endpoint: Endpoint,
     /// The users of this cluster's DATABASE, each with the database groups it
     /// belongs to.
@@ -2782,21 +2786,43 @@ impl StoredCluster {
     /// not serving yet.
     ///
     /// A cluster whose endpoint is not OPEN yet publishes none either: the
-    /// address a cluster announces is the one its listener answers at, so there
-    /// is nothing to announce until that listener exists.
+    /// address AND the port a cluster announces are the ones its listener
+    /// answers at, so there is nothing to announce until that listener exists.
+    ///
+    /// `Endpoint$Address` is "the DNS address of the cluster" and `Endpoint$Port`
+    /// "the port that the database engine is listening on", and a client dials
+    /// exactly that pair: so the pair published here is the one the open data
+    /// plane is SERVED on ([`ClusterEndpointPlane`]) and never a value nothing is
+    /// bound on. The port the cluster is CONFIGURED to accept connections on —
+    /// the `Port` of the write that allocated or last changed it — stays on
+    /// [`StoredCluster::endpoint`], which is what a snapshot of the cluster and a
+    /// managed VPC endpoint of it report; the core owns the port range its
+    /// listeners are bound in and assigns one per cluster, and every cluster of
+    /// this emulator is served on one host, so two clusters can never answer on
+    /// one configured port.
     pub fn publish_endpoint(&mut self) {
-        if self.endpoint_plane.is_none() {
+        let Some(plane) = self.endpoint_plane.as_ref() else {
             return;
-        }
-        self.cluster.endpoint = Some(self.endpoint.clone());
+        };
+        let served = plane.endpoint();
+        self.cluster.endpoint = Some(Endpoint {
+            address: Some(served.address.clone()),
+            port: Some(served.port),
+            // The VPC interface endpoint the cluster is reached through is the
+            // cluster's own ([`cluster_endpoint`]) and not the listener's.
+            vpc_endpoints: self.endpoint.vpc_endpoints.clone(),
+        });
     }
 
-    /// Re-report an endpoint that is ALREADY published, after a change moved it
-    /// (a new port, or the new hostname a rename moves the cluster to).
+    /// Re-report an endpoint that is ALREADY published, after a change
+    /// re-derived part of it (the VPC interface endpoint a change of placement
+    /// moves).
     ///
-    /// A cluster that has not finished provisioning still publishes none, so a
-    /// change applied while it is coming up moves the endpoint it will serve on
-    /// without making it visible early.
+    /// The ADDRESS and the PORT are the open listener's and a change never moves
+    /// that socket, so what this re-reports is the rest of the structure; a
+    /// cluster that has not finished provisioning still publishes none, so a
+    /// change applied while it is coming up does not make its endpoint visible
+    /// early.
     pub fn refresh_endpoint(&mut self) {
         if self.cluster.endpoint.is_some() {
             self.publish_endpoint();

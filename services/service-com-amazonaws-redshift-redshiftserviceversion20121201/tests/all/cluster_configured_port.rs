@@ -1,18 +1,26 @@
 // SPDX-License-Identifier: CC0-1.0
 
-//! The PORT a cluster's connection endpoint reports, end to end over the awsQuery
-//! wire.
+//! The PORT a cluster is CONFIGURED to accept connections on, and the pair it
+//! PUBLISHES, end to end over the awsQuery wire.
 //!
-//! The rule under test: **`Cluster$Endpoint.Port` is the port the cluster was
-//! CONFIGURED to accept connections on — the `Port` member of the write that
-//! allocated or last changed it, and the documented default when no write ever
-//! named one — so it is a property of the cluster's own configuration, stable
-//! across every read of the same cluster, and never a port the emulator happened
-//! to allocate for itself.** A client builds its JDBC/ODBC connection string from
-//! `Endpoint.Address` plus `Endpoint.Port`, so the pair it reads has to be the
-//! pair it asked for — and one this emulator answers at, which is checked here
-//! through the register a client of this emulator resolves a published address
-//! against ([`::service_common::dialable_data_planes`]).
+//! Two rules, which are about two different values:
+//!
+//! 1. **The port a cluster is configured on is the `Port` member of the write
+//!    that allocated or last changed it, and the documented default when no
+//!    write ever named one — a property of the cluster's own configuration,
+//!    refused outside the published range, and reported wherever the service
+//!    reports that configuration: the port a snapshot of the cluster records
+//!    (`Snapshot$Port`) and the port a managed VPC endpoint of it answers on
+//!    (`EndpointAccess$Port`).**
+//! 2. **What the cluster publishes in `Cluster$Endpoint` is the pair its
+//!    database listener is BOUND on — `Endpoint$Address` is "the DNS address of
+//!    the Cluster" and `Endpoint$Port` "the port that the database engine is
+//!    listening on", and a client dials exactly the pair it reads, so the pair
+//!    published is one this emulator accepts a connection on and never a value
+//!    nothing is bound on.** The core owns the interface and the port range its
+//!    listeners are bound in and assigns one per cluster, and every cluster of
+//!    this emulator is served on one host, so two clusters can never answer on
+//!    one configured port.
 //!
 //! Sources for the values: `smithy_query(query="doc",
 //! shape="CreateClusterMessage", member="Port")` — "Default: 5439", "For clusters
@@ -20,49 +28,126 @@
 //! 8191-8215. … For clusters with dc2 nodes - Select a port within the range
 //! 1150-65535" — `smithy_query(query="doc", shape="ModifyClusterMessage",
 //! member="Port")` ("the option to change the port of an Amazon Redshift
-//! cluster") and `smithy_query(query="doc",
+//! cluster"), `smithy_query(query="doc",
 //! shape="RestoreFromClusterSnapshotMessage", member="Port")` ("Default: The same
-//! port as the original cluster").
+//! port as the original cluster") and `smithy_query(query="doc", shape="Snapshot",
+//! member="Port")` ("the port that the cluster is listening on").
 //!
-//! The rows span what the rule generalises over: a create that names no port, one
+//! The rows span what the rules generalise over: a create that names no port, one
 //! at each published band's lower and upper bound, one past the widest bound in
 //! both directions, a modify that moves the port, a restore that takes the
-//! source's port and one that names its own, and the port a snapshot records.
+//! source's port and one that names its own.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use service_com_amazonaws_redshift_redshiftserviceversion20121201::state;
+use tokio::net::TcpStream;
 
 use crate::cluster_engine_endpoint::{
-    available_cluster, published_plane, MASTER_PASSWORD, MASTER_USER,
+    available_cluster, published_plane, served_endpoint, MASTER_PASSWORD, MASTER_USER,
 };
-use crate::cluster_lifecycle::{all_text, Answer, Emulator};
+use crate::cluster_lifecycle::{Answer, Emulator};
 
 /// The address every endpoint of this emulator carries: the loopback interface
 /// the core binds its listeners on.
 const LOOPBACK: &str = "127.0.0.1";
 
-/// The `Port` of the endpoint one answer reports, as a client reads it.
+/// The `Port` one answer reports, as a client reads it.
 fn reported_port(case: &str, answer: &Answer) -> u16 {
     answer
         .text("Port")
         .and_then(|port| port.parse::<u16>().ok())
         .unwrap_or_else(|| {
             panic!(
-                "case {case}: expected the endpoint to report a port, got body {}",
+                "case {case}: expected the answer to report a port, got body {}",
                 answer.body
             )
         })
 }
 
-/// One create case: the port the request names, and the port the cluster must
-/// report from then on.
+/// The port the cluster `identifier` is CONFIGURED on, as a client observes it:
+/// the port a snapshot of that cluster records.
+async fn configured_port(case: &str, emulator: &Emulator, identifier: &str) -> u16 {
+    // One snapshot per observation, under an identifier no other observation
+    // takes, because a snapshot identifier is unique per account.
+    let taken = SNAPSHOTS_TAKEN.fetch_add(1, Ordering::Relaxed);
+    let snapshot_identifier = format!("{identifier}-configured-{taken}");
+    let snapshot = emulator
+        .call(
+            "CreateClusterSnapshot",
+            &[
+                ("SnapshotIdentifier", snapshot_identifier.as_str()),
+                ("ClusterIdentifier", identifier),
+            ],
+        )
+        .await;
+    assert_eq!(
+        snapshot.status, 200,
+        "case {case}: expected the snapshot that reads the cluster's configured port to be \
+         taken, got {} with body {}",
+        snapshot.status, snapshot.body
+    );
+    reported_port(case, &snapshot)
+}
+
+/// How many snapshots the observations above have taken, so each takes one under
+/// an identifier of its own.
+static SNAPSHOTS_TAKEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Assert that the endpoint `described` publishes is the pair the cluster
+/// `identifier`'s listener is bound on, and that a client can open a connection
+/// there.
+async fn assert_published_pair_is_bound(
+    case: &str,
+    emulator: &Emulator,
+    identifier: &str,
+    described: &Answer,
+) -> u16 {
+    let address = described.text("Address").unwrap_or_else(|| {
+        panic!(
+            "case {case}: expected a serving cluster to publish an endpoint address, got body {}",
+            described.body
+        )
+    });
+    let port = reported_port(case, described);
+    let (served_address, served_port) = served_endpoint(emulator, identifier);
+    assert_eq!(
+        (address.as_str(), port),
+        (served_address.as_str(), served_port),
+        "case {case}: expected the cluster to publish the pair its database listener is bound on \
+         ({served_address}:{served_port}), got {address}:{port}"
+    );
+    assert_eq!(
+        address, LOOPBACK,
+        "case {case}: expected the address this emulator serves the cluster on, got {address:?}"
+    );
+    // The published pair answers both ways a client of this emulator reaches it:
+    // the socket a client in another process dials, and the register a client
+    // running inside this emulator resolves.
+    let connected = TcpStream::connect(("127.0.0.1", port)).await; // this emulator's own loopback
+    assert!(
+        connected.is_ok(),
+        "case {case}: expected the published endpoint {LOOPBACK}:{port} to accept a connection, \
+         got {:?}",
+        connected.err()
+    );
+    assert!(
+        published_plane(emulator, LOOPBACK, port).is_some(),
+        "case {case}: expected {LOOPBACK}:{port} to be an address that answers"
+    );
+    port
+}
+
+/// One create case: the port the request names, and the port the cluster must be
+/// configured on from then on.
 struct Row {
     case: &'static str,
     identifier: &'static str,
     /// The `Port` member the create carries, or `None` for a create that names
     /// none.
     port: Option<&'static str>,
-    /// The port the endpoint must report: the request's own value, or the
-    /// documented default.
+    /// The port the cluster must be configured on: the request's own value, or
+    /// the documented default.
     expected: u16,
 }
 
@@ -123,12 +208,12 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// RULE: the endpoint a cluster publishes carries the port its configuration
-/// names — the request's own `Port`, or the documented default — every read
-/// reports that same port, and a client of this emulator reaches the cluster at
-/// the pair it published.
+/// RULE: a cluster is configured on the port its request names — or the
+/// documented default — and carries that configuration from then on, while the
+/// endpoint it publishes is the pair its database listener is bound on, which a
+/// client can dial.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_cluster_publishes_the_port_its_configuration_names() {
+async fn a_cluster_records_its_configured_port_and_publishes_the_pair_it_is_served_on() {
     let emulator = Emulator::new();
     for row in rows() {
         let case = row.case;
@@ -137,21 +222,18 @@ async fn a_cluster_publishes_the_port_its_configuration_names() {
             params.push(("Port", port));
         }
         let described = available_cluster(&emulator, row.identifier, &params).await;
-        let port = reported_port(case, &described);
+        let configured = configured_port(case, &emulator, row.identifier).await;
         assert_eq!(
-            port, row.expected,
-            "case {case}: expected the endpoint to report the configured port {}, got {port}",
+            configured, row.expected,
+            "case {case}: expected the cluster to be configured on port {}, got {configured}",
             row.expected
         );
-        assert_eq!(
-            described.text("Address").as_deref(),
-            Some(LOOPBACK),
-            "case {case}: expected the address this emulator serves the cluster on, got {:?}",
-            described.text("Address")
-        );
 
-        // STABLE: a second read of the same cluster reports the same port, and so
-        // does every other answer that carries the cluster.
+        let port = assert_published_pair_is_bound(case, &emulator, row.identifier, &described)
+            .await;
+
+        // STABLE: a second read of the same cluster publishes the same pair, and
+        // so does every other answer that carries the cluster.
         let again = emulator
             .call(
                 "DescribeClusters",
@@ -160,17 +242,9 @@ async fn a_cluster_publishes_the_port_its_configuration_names() {
             .await;
         assert_eq!(
             reported_port(case, &again),
-            row.expected,
-            "case {case}: expected two reads to report one port, got {:?}",
+            port,
+            "case {case}: expected two reads to publish one port, got {:?}",
             again.text("Port")
-        );
-
-        // The published pair is one a client of this emulator reaches: the
-        // cluster's own wire answers there, whatever port the core bound its
-        // listener on.
-        assert!(
-            published_plane(&emulator, LOOPBACK, port).is_some(),
-            "case {case}: expected {LOOPBACK}:{port} to be an address that answers"
         );
     }
 }
@@ -285,36 +359,35 @@ async fn a_port_outside_the_published_range_is_refused() {
         restored.body
     );
 
-    // The cluster that was there is untouched by either refusal: it still reports
-    // the port it was configured with.
-    let read = emulator
-        .call(
-            "DescribeClusters",
-            &[("ClusterIdentifier", "port-range-cluster")],
-        )
-        .await;
+    // The cluster that was there is untouched by either refusal: it is still
+    // configured on the port it was created with.
+    let configured =
+        configured_port("the cluster the refusals left alone", &emulator, "port-range-cluster")
+            .await;
     assert_eq!(
-        reported_port("the cluster the refusals left alone", &read),
+        configured,
         u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
-        "case the cluster the refusals left alone: expected the default port, got {:?}",
-        read.text("Port")
+        "case the cluster the refusals left alone: expected the default port, got {configured}"
     );
 }
 
-/// RULE: a `ModifyCluster` that names a `Port` moves the port the cluster
-/// publishes — every later read reports it, the address stays where it is, and
-/// the cluster's own wire answers at the new pair.
+/// RULE: a `ModifyCluster` that names a `Port` moves the port the cluster is
+/// CONFIGURED on, while the socket its engine is served on does not move — so
+/// the pair the cluster publishes stays exactly where it is and keeps answering.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_modify_moves_the_port_the_cluster_publishes() {
+async fn a_modify_moves_the_configured_port_and_leaves_the_served_socket_alone() {
     let emulator = Emulator::new();
     let described =
         available_cluster(&emulator, "port-modified", &[("ClusterType", "single-node")]).await;
-    let before = reported_port("before the modify", &described);
+    let before = configured_port("before the modify", &emulator, "port-modified").await;
     assert_eq!(
         before,
         u16::try_from(state::DEFAULT_PORT).expect("the documented default fits"),
         "case before the modify: expected the documented default, got {before}"
     );
+    let published =
+        assert_published_pair_is_bound("before the modify", &emulator, "port-modified", &described)
+            .await;
 
     // Each row moves the port again, so the rule holds of a cluster that has
     // already been moved once, and across both published bands.
@@ -338,11 +411,11 @@ async fn a_modify_moves_the_port_the_cluster_publishes() {
             "case {case}: expected the modify to be served, got {} with body {}",
             modified.status, modified.body
         );
+        let configured = configured_port(case, &emulator, "port-modified").await;
         assert_eq!(
-            reported_port(case, &modified),
-            port,
-            "case {case}: expected the answer to report the port it moved to, got {:?}",
-            modified.text("Port")
+            configured, port,
+            "case {case}: expected the cluster to be configured on the port it moved to, got \
+             {configured}"
         );
         let read = emulator
             .call(
@@ -350,29 +423,20 @@ async fn a_modify_moves_the_port_the_cluster_publishes() {
                 &[("ClusterIdentifier", "port-modified")],
             )
             .await;
+        let after =
+            assert_published_pair_is_bound(case, &emulator, "port-modified", &read).await;
         assert_eq!(
-            reported_port(case, &read),
-            port,
-            "case {case}: expected a later read to report the moved port, got {:?}",
-            read.text("Port")
-        );
-        assert_eq!(
-            read.text("Address").as_deref(),
-            Some(LOOPBACK),
-            "case {case}: expected the cluster to stay served at the same address, got {:?}",
-            read.text("Address")
-        );
-        assert!(
-            published_plane(&emulator, LOOPBACK, port).is_some(),
-            "case {case}: expected {LOOPBACK}:{port} to be an address that answers"
+            after, published,
+            "case {case}: expected the cluster to stay served on the socket its listener is bound \
+             on ({published}), got {after}"
         );
     }
 }
 
 /// RULE: a restore takes the port the request names, and the SOURCE's port when
-/// it names none — "Default: The same port as the original cluster" — and the
-/// snapshot a cluster is restored from records the port that cluster was serving
-/// on.
+/// it names none — "Default: The same port as the original cluster" — and
+/// whatever it was configured with, the restored cluster publishes the pair its
+/// own listener is bound on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restore_takes_the_requests_port_or_the_sources() {
     let emulator = Emulator::new();
@@ -399,7 +463,7 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
     assert_eq!(
         snapshot.text("Port").as_deref(),
         Some("8192"),
-        "case the snapshot: expected it to record the port its cluster serves on, got {:?}",
+        "case the snapshot: expected it to record the port its cluster is configured on, got {:?}",
         snapshot.text("Port")
     );
     // A restore reads a snapshot that has finished being taken, so the case waits
@@ -413,7 +477,8 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
         )
         .await;
 
-    // (case, the Port the restore names, the port the restored cluster reports)
+    // (case, the Port the restore names, the port the restored cluster is
+    // configured on)
     for (case, named, expected) in [
         (
             "a restore naming no port, which takes the source's",
@@ -449,30 +514,31 @@ async fn a_restore_takes_the_requests_port_or_the_sources() {
                 },
             )
             .await;
+        let configured = configured_port(case, &emulator, identifier).await;
         assert_eq!(
-            reported_port(case, &read),
-            expected,
-            "case {case}: expected the restored cluster on port {expected}, got {:?}",
-            read.text("Port")
+            configured, expected,
+            "case {case}: expected the restored cluster to be configured on port {expected}, got \
+             {configured}"
         );
-        assert!(
-            published_plane(&emulator, LOOPBACK, expected).is_some(),
-            "case {case}: expected {LOOPBACK}:{expected} to be an address that answers"
-        );
+        assert_published_pair_is_bound(case, &emulator, identifier, &read).await;
     }
 
-    // The source is untouched: a restore creates a cluster of its own, and the
-    // account holds both on their own ports.
+    // The source is untouched: a restore creates a cluster of its own, and each
+    // of them is served on a socket of its own.
     let all = emulator.call("DescribeClusters", &[]).await;
-    let mut ports = all_text(&all.body, "Port");
-    ports.sort();
+    let mut published = crate::cluster_lifecycle::all_text(&all.body, "Port");
+    published.sort();
+    published.dedup();
     assert_eq!(
-        ports,
-        vec![
-            "5433".to_string(),
-            "8192".to_string(),
-            "8192".to_string(),
-        ],
-        "case every cluster: expected the source's port and the two restores', got {ports:?}"
+        published.len(),
+        3,
+        "case every cluster: expected the three clusters to publish three distinct ports, got \
+         {published:?}"
+    );
+    let source_port =
+        configured_port("the source after the restores", &emulator, "port-source").await;
+    assert_eq!(
+        source_port, 8192,
+        "case the source after the restores: expected its own configured port, got {source_port}"
     );
 }
