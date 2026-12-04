@@ -22,7 +22,10 @@
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
 //!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   generated routing table. This service returns `Some(op)` for every modelled
+//!   operation, serving each through the `validation::ModelledValidation` front so a
+//!   request refused on its input constraints is stated in the modelled
+//!   `ValidationException` — see that module and the note below.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. This service rewords every input-constraint refusal
 //!   through the one formatter in `service/validation.rs`; see that module for the
@@ -75,8 +78,18 @@
 //! to the RESPONSE rather than to any modelled shape — no error shape of this model declares
 //! it — and it is what the framework's `restJson1` renderers already write for every failure
 //! this service answers, so no seam below rewrites it.
+//!
+//! ## How this service refuses a request on its input constraints
+//!
+//! Every modelled operation is served through the [`validation::ModelledValidation`]
+//! front, so a member outside a modelled constraint is answered in this service's own
+//! `ValidationException` — the `message`, the `@required` `reason` and the `fieldList` of
+//! blamed members together — rather than in the framework's generic refusal body, which
+//! can carry only a message. The wording is the same either way; see the `validation`
+//! module for why the SHAPE has to be answered in front of the generated walk.
 
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// How this service names, in `x-amzn-errortype`, the error shape a failure is refused with.
@@ -98,6 +111,10 @@ use service_common::no_content_responses::without_content;
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// One [`validation::ModelledValidation`] per operation this service's model binds,
+    /// keyed by the routing key the model names that operation by, so a refused input is
+    /// answered in the modelled `ValidationException` whichever operation it was sent to.
+    validation_front: HashMap<&'static str, Box<dyn ErasedOperation>>,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -107,6 +124,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            validation_front: validation::boundary_front::<Eng>(),
         }
     }
 }
@@ -223,12 +241,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Every modelled operation is served through its `ModelledValidation` front, so a
+        // request whose input violates a modelled constraint is refused in this service's
+        // own `ValidationException` — with the `reason` the model marks @required and the
+        // `fieldList` naming each member at fault — instead of the framework's generic
+        // refusal body, which carries neither. A request with no violation falls through
+        // the front to the generated walk unchanged; a routing key this service does not
+        // model resolves here to `None`, as it must, so the routing error is still the
+        // entry's.
+        let routing_key = self.entry.protocol().routing_key(req).ok()?;
+        self.validation_front
+            .get(routing_key)
+            .map(::std::convert::AsRef::as_ref)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -239,6 +263,13 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // service cannot word one constraint differently from another service. What
         // `validation::refused` chooses is which of those renderings this service's
         // recordings show.
+        //
+        // This is the second line of defence, not the main one: a refusal of a request the
+        // model names an operation for is answered by `validation::ModelledValidation` in
+        // the modelled shape before the walk gets here, because `Refused` is a code and a
+        // message and so cannot carry the `reason` the model requires. What still reaches
+        // here is a refusal that front declined — a request whose routing key names no
+        // modelled operation, say — so the wording stays single-homed either way.
         validation::refused(refusal)
     }
 

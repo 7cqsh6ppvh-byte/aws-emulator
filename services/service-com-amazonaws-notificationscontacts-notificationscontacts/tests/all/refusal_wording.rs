@@ -19,6 +19,11 @@
 //! * the tag plane states a FIXED sentence for a resource it holds no record of, naming
 //!   neither the ARN the request asked about nor the kind of resource it looked for, under
 //!   the error shape the shared tagging frontend in front of this service answers with;
+//! * every `ValidationException` this service answers carries the members the model
+//!   declares on that shape — the `@required` `reason`, and a `fieldList` entry naming
+//!   each member the refusal blames and the requirement that member broke — whichever
+//!   LAYER refused the request: the framework's pre-handler constraint walk, the schema
+//!   layer's property-count finding, or a handler applying a constraint itself;
 //! * every failure names its error shape in the error-type response header by that shape's
 //!   NAME and nothing else, whichever operation answered and whichever layer rendered the
 //!   failure, while the body names the same shape and a success names none at all.
@@ -32,7 +37,8 @@ use serde_json::{json, Value};
 use service_com_amazonaws_notificationscontacts_notificationscontacts::service::error_type_locator::header_shape_named;
 
 use crate::email_contacts::{
-    activate, call, create, create_ok, delete, emulator, error_code, label, unknown_arn,
+    activate, call, create, create_ok, delete, emulator, error_code, issued_code, label, list,
+    send_code, unknown_arn, Emulator,
 };
 use crate::resource_tag_writes::{tag, untag, TAG_MUTATION_SUCCESS_STATUS};
 use crate::resource_tags::{
@@ -640,6 +646,378 @@ async fn every_failure_names_its_shape_by_name_alone() {
             parsed.get("__type").and_then(Value::as_str),
             Some(case.shape),
             "case {what:?}: the body must name the same shape, got {parsed:?}"
+        );
+    }
+}
+
+/// The value `ValidationExceptionReason` carries for a request a named field made invalid
+/// (`smithy_query(query="shape",shape="ValidationExceptionReason")`), transcribed so the
+/// suite states it independently of the constant the implementation holds.
+const FIELD_VALIDATION_FAILED: &str = "fieldValidationFailed";
+
+/// The modelled bounds the rows below sit one step outside of, from
+/// `smithy_query(query="shape",shape="EmailContactName,EmailContactAddress,TagValue")` and
+/// `smithy_query(query="operation",operation="ListEmailContacts")`.
+const MAX_NAME_LEN: usize = 64;
+const MIN_ADDRESS_LEN: usize = 6;
+const MAX_TAG_VALUE_LEN: usize = 256;
+const MIN_PAGE_SIZE: u32 = 1;
+const MAX_PAGE_SIZE: u32 = 100;
+
+/// The expression a refusal of a tag KEY advertises: the modelled `TagKey` pattern
+/// `^(?!aws:).{1,128}$` without its whole-value anchors. Transcribed, like every other
+/// expectation here.
+const PUBLISHED_TAG_KEY_PATTERN: &str = "(?!aws:).{1,128}";
+
+/// The `reason` an answer states.
+fn reason(body: &Value) -> &str {
+    body.get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| panic!("a ValidationException states a reason, got {body:?}"))
+}
+
+/// The members an answer blames, read off its `fieldList` in the order it lists them: each
+/// entry's member path and the requirement that member broke.
+fn blamed_members(body: &Value) -> Vec<(String, String)> {
+    let listed = body
+        .get("fieldList")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("a ValidationException lists the fields it blames, got {body:?}"));
+    listed
+        .iter()
+        .map(|field| {
+            let name = field
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("a blamed field names its member, got {field:?}"));
+            let stated = field
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("a blamed field states its requirement, got {field:?}"));
+            (name.to_string(), stated.to_string())
+        })
+        .collect()
+}
+
+/// The whole sentence a refusal blaming each `(member path, requirement)` in `clauses`
+/// states: one clause per entry, under the envelope that counts them.
+fn envelope_blaming(clauses: &[(&str, String)]) -> String {
+    let stated: Vec<String> = clauses
+        .iter()
+        .map(|(path, requirement)| format!("Value at '{path}'{CONSTRAINT_SEPARATOR}{requirement}"))
+        .collect();
+    let count = match stated.len() {
+        1 => "1 validation error detected".to_string(),
+        n => format!("{n} validation errors detected"),
+    };
+    format!("{count}{ENVELOPE_SEPARATOR}{}", stated.join("; "))
+}
+
+/// How one refused request reaches the service.
+enum Offending {
+    /// `CreateEmailContact` with this body.
+    Create(Value),
+    /// `ActivateEmailContact` on a freshly created contact, with this code.
+    Activate(&'static str),
+    /// `ListEmailContacts` with this query string.
+    List(&'static str),
+    /// `TagResource` on a freshly created contact, with this tag map.
+    Tag(BTreeMap<String, String>),
+    /// `UntagResource` on a freshly created contact, naming these keys.
+    Untag(Vec<String>),
+}
+
+/// One refused request, the sentence it is refused with, and the members its answer must
+/// blame — in the `fieldList` order.
+struct ModelledRefusal {
+    /// What this row varies, named in every assertion.
+    what: &'static str,
+    request: Offending,
+    stated: String,
+    blamed: Vec<(&'static str, String)>,
+}
+
+/// A row whose sentence is the envelope over the members it blames.
+fn stated_as_envelope(
+    what: &'static str,
+    request: Offending,
+    blamed: Vec<(&'static str, String)>,
+) -> ModelledRefusal {
+    ModelledRefusal {
+        what,
+        stated: envelope_blaming(&blamed),
+        request,
+        blamed,
+    }
+}
+
+/// The requirement a tag-key `@pattern` clause states.
+fn tag_key_requirement() -> String {
+    format!("Member must satisfy regular expression pattern: {PUBLISHED_TAG_KEY_PATTERN}")
+}
+
+/// Every row is one request this service refuses with its modelled `ValidationException`,
+/// the rows differing along what the rule generalises over: WHICH layer refused it (the
+/// framework's pre-handler constraint walk, the schema layer's property-count finding, and
+/// a handler applying a modelled `@pattern` itself), which constraint class the value broke
+/// (a length bound on either side, a value range on either side, an expression, a map's
+/// entry count), where the value travelled (a body member, a nested map entry, a path
+/// label, a query parameter, a list element), which operation carried it, and how many
+/// members one request blames.
+fn modelled_refusal_table() -> Vec<ModelledRefusal> {
+    let long_name = "n".repeat(MAX_NAME_LEN + 1);
+    let long_value = "v".repeat(MAX_TAG_VALUE_LEN + 1);
+    let over_full = generated(MAX_TAGS + 1);
+    vec![
+        stated_as_envelope(
+            "a code one character short of the modelled length, by the walk",
+            Offending::Activate("abc123"),
+            vec![
+                (
+                    "code",
+                    format!("Member must have length greater than or equal to {CODE_LEN}"),
+                ),
+                ("code", code_pattern_requirement()),
+            ],
+        ),
+        stated_as_envelope(
+            "a code outside the modelled expression, by the walk",
+            Offending::Activate("ABC1234"),
+            vec![("code", code_pattern_requirement())],
+        ),
+        stated_as_envelope(
+            "a name past the modelled length, by the walk",
+            Offending::Create(json!({ "name": long_name, "emailAddress": "oncall@example.com" })),
+            vec![(
+                "name",
+                format!("Member must have length less than or equal to {MAX_NAME_LEN}"),
+            )],
+        ),
+        stated_as_envelope(
+            "an address outside the modelled expression, by the walk",
+            Offending::Create(json!({ "name": "oncall", "emailAddress": "not-an-address" })),
+            vec![(
+                "emailAddress",
+                "Member must satisfy regular expression pattern: (.+)@(.+)".to_string(),
+            )],
+        ),
+        stated_as_envelope(
+            "two offending members of one request, by the walk",
+            Offending::Create(json!({ "name": "n".repeat(MAX_NAME_LEN + 1), "emailAddress": "a@b.c" })),
+            vec![
+                (
+                    "name",
+                    format!("Member must have length less than or equal to {MAX_NAME_LEN}"),
+                ),
+                (
+                    "emailAddress",
+                    format!("Member must have length greater than or equal to {MIN_ADDRESS_LEN}"),
+                ),
+            ],
+        ),
+        stated_as_envelope(
+            "a tag value past the modelled length, by the walk",
+            Offending::Create(json!({
+                "name": "oncall",
+                "emailAddress": "oncall@example.com",
+                "tags": { "long": long_value },
+            })),
+            vec![(
+                "tags.long",
+                format!("Member must have length less than or equal to {MAX_TAG_VALUE_LEN}"),
+            )],
+        ),
+        stated_as_envelope(
+            "a page size below the modelled range, by the walk",
+            Offending::List("maxResults=0"),
+            vec![(
+                "maxResults",
+                format!("Member must have value greater than or equal to {MIN_PAGE_SIZE}"),
+            )],
+        ),
+        stated_as_envelope(
+            "a page size past the modelled range, by the walk",
+            Offending::List("maxResults=101"),
+            vec![(
+                "maxResults",
+                format!("Member must have value less than or equal to {MAX_PAGE_SIZE}"),
+            )],
+        ),
+        ModelledRefusal {
+            what: "a tag map past the modelled entry maximum, by the schema layer",
+            stated: too_many_properties(MAX_TAGS + 1, MAX_TAGS),
+            request: Offending::Tag(over_full),
+            blamed: vec![(
+                "tags",
+                format!("Member must have length less than or equal to {MAX_TAGS}"),
+            )],
+        },
+        stated_as_envelope(
+            "a reserved tag key, by the handler that applies that expression",
+            Offending::Tag(tag_map([pair("aws:owner", "infra")])),
+            vec![("tags", tag_key_requirement())],
+        ),
+        stated_as_envelope(
+            "a reserved key in a tagKeys list, by the same handler-applied expression",
+            Offending::Untag(vec![
+                "team".to_string(),
+                "aws:owner".to_string(),
+                "env".to_string(),
+            ]),
+            vec![("tagKeys.2.member", tag_key_requirement())],
+        ),
+    ]
+}
+
+/// Drive one row and return its status and body.
+async fn drive_offending(em: &Emulator, index: usize, request: &Offending) -> (u16, Value) {
+    match request {
+        Offending::Create(body) => create(em, body).await,
+        Offending::Activate(code) => {
+            let arn = create_ok(
+                em,
+                &format!("contact-{index}"),
+                &format!("contact-{index}@example.com"),
+            )
+            .await;
+            activate(em, &arn, code).await
+        }
+        Offending::List(query) => list(em, query).await,
+        Offending::Tag(tags) => {
+            let arn = create_tagged(em, &format!("contact-{index}"), None).await;
+            tag(em, &arn, tags).await
+        }
+        Offending::Untag(keys) => {
+            let arn = create_tagged(em, &format!("contact-{index}"), None).await;
+            untag(em, &arn, keys).await
+        }
+    }
+}
+
+/// Every `ValidationException` this service answers carries what the model declares on that
+/// shape: the `@required` `reason`, and a `fieldList` naming each blamed member with the
+/// requirement it broke — whichever layer refused the request, and without changing the
+/// sentence that refusal states.
+#[tokio::test]
+async fn every_modelled_refusal_states_its_reason_and_blames_every_member() {
+    let table = modelled_refusal_table();
+    assert!(
+        table.len() >= 8,
+        "the table must span the class, got {} rows",
+        table.len()
+    );
+
+    for (index, case) in table.iter().enumerate() {
+        // One account per row: the published per-account email-contact quota bounds how
+        // many contacts one account may hold, and these rows are about the answer's shape.
+        let em = emulator();
+        let (status, body) = drive_offending(&em, index, &case.request).await;
+
+        assert_eq!(
+            status, 400,
+            "case {:?}: a request outside the model must be refused, got {status} / {body:?}",
+            case.what
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {:?}: expected ValidationException, got {body:?}",
+            case.what
+        );
+
+        // The sentence is the one this service already stated: carrying the modelled
+        // members adds to the answer and rewords nothing.
+        let stated = message(&body);
+        assert_eq!(
+            stated, case.stated,
+            "case {:?}: expected {:?}, got {stated:?}",
+            case.what, case.stated
+        );
+
+        assert_eq!(
+            reason(&body),
+            FIELD_VALIDATION_FAILED,
+            "case {:?}: expected the reason {FIELD_VALIDATION_FAILED:?}, got {body:?}",
+            case.what
+        );
+
+        let actual = blamed_members(&body);
+        let expected: Vec<(String, String)> = case
+            .blamed
+            .iter()
+            .map(|(path, requirement)| ((*path).to_string(), requirement.clone()))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "case {:?}: expected the blamed members {expected:?}, got {actual:?}",
+            case.what
+        );
+
+        // The modelled members carry no more of the caller's input than the sentence does.
+        assert!(
+            !body.to_string().contains("Value '"),
+            "case {:?}: the answer must quote no submitted value, got {body:?}",
+            case.what
+        );
+    }
+}
+
+/// The same shape for the refusal a handler raises about a well-formed value it compared
+/// against stored state: the member it blames is the one the request carried it in, and the
+/// requirement it states is that comparison's own sentence.
+///
+/// This is the second answer `ActivateEmailContact` has for ONE member — the first is the
+/// walk's, in the table above — so the two are pinned to carry the same modelled members.
+#[tokio::test]
+async fn a_refusal_raised_against_stored_state_blames_its_member_in_the_same_shape() {
+    let em = emulator();
+    let arn = create_ok(&em, "mismatch", "mismatch@example.com").await;
+    let (status, body) = send_code(&em, &arn).await;
+    assert_eq!(
+        status, 200,
+        "sending the activation code must succeed, got {status} / {body:?}"
+    );
+    let issued = issued_code(&em, &arn).expect("the send must leave a token outstanding");
+
+    // The sentence this refusal states, transcribed: its fixed text, and the ARN of the
+    // contact whose stored token the submitted code disagreed with.
+    let expected = format!("Input token did not match stored Activation Token for arn {arn}");
+
+    // Two well-formed codes of the modelled length, neither of them the issued one: the
+    // rule is about the comparison failing, not about which value failed it.
+    for wrong in ["0".repeat(CODE_LEN), "z".repeat(CODE_LEN)] {
+        assert_ne!(
+            wrong, issued,
+            "the case needs a code the store did not issue, got the issued one"
+        );
+        let case = format!("the well-formed code {wrong:?}");
+        let (status, body) = activate(&em, &arn, &wrong).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: a code that is not the stored one must be refused, got {status} / \
+             {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ValidationException",
+            "case {case:?}: expected ValidationException, got {body:?}"
+        );
+        assert_eq!(
+            reason(&body),
+            FIELD_VALIDATION_FAILED,
+            "case {case:?}: expected the reason {FIELD_VALIDATION_FAILED:?}, got {body:?}"
+        );
+        let stated = message(&body);
+        assert_eq!(
+            stated, expected,
+            "case {case:?}: expected {expected:?}, got {stated:?}"
+        );
+        let actual = blamed_members(&body);
+        assert_eq!(
+            actual,
+            vec![("code".to_string(), expected.clone())],
+            "case {case:?}: the blamed member must be the one the code arrived through, got \
+             {actual:?}"
         );
     }
 }
