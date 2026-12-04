@@ -301,7 +301,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .then_with(|| right.similarity.total_cmp(&left.similarity))
         });
 
-        // The page the token named, and a token of its own only while this method has
+        // What one search of this method HAS as results, however many records its ranking
+        // put in order: the operation's own doc bounds a search by a TOTAL across every
+        // page of it — "Returns at most 1000 results across all pages when `searchType` is
+        // `KEYWORD`, and at most 20 results when it is `HYBRID` or `SEMANTIC`" — so the
+        // records past that total are no results of this search and are reachable through
+        // no page of it: "[t]o retrieve more records, refine the query or filters, or use
+        // `ListDiscoverableRegistryRecords` to list every record."
+        ranked.truncate(search_type.total_results(max_results));
+
+        // The page the token named, and a token of its own only while this search has
         // results it has not served: "[t]his field is absent when there are no more
         // results, or when the search has returned the maximum number of results for its
         // search type."
@@ -313,7 +322,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .map(|ranked| ranked.record)
             .collect();
         let served = page.served.saturating_add(registry_records.len());
-        let next_token = (search_type.pages_beyond_the_first() && served < matched)
+        let next_token = (served < matched)
             .then(|| search_page::token(&token_key, &page, served, &fingerprint));
 
         Ok(SearchDiscoverableRegistryRecordsOutput {
@@ -335,6 +344,15 @@ const MAX_MAX_RESULTS_KEYWORD: usize = 50;
 const MAX_MAX_RESULTS_SEMANTIC: usize = 20;
 const DEFAULT_MAX_RESULTS: usize = 10;
 
+/// How many results ONE search answers with across every page of it, by ranking method:
+/// `SearchDiscoverableRegistryRecords`'s own doc — "Returns at most 1000 results across all
+/// pages when `searchType` is `KEYWORD`, and at most 20 results when it is `HYBRID` or
+/// `SEMANTIC`." A TOTAL rather than a page size: `maxResults` bounds one page on top of it,
+/// and "[t]o retrieve more records, refine the query or filters, or use
+/// `ListDiscoverableRegistryRecords` to list every record."
+const TOTAL_RESULTS_KEYWORD: usize = 1000;
+const TOTAL_RESULTS_SEMANTIC: usize = 20;
+
 /// The ranking method this read applies to a request that names no `searchType`:
 /// `searchType`'s own doc — "If you omit this parameter, the service uses `HYBRID` in
 /// Amazon Web Services Regions that support semantic search and `KEYWORD` in Regions that
@@ -355,15 +373,17 @@ const SEARCH_TYPE_HYBRID: &str = "HYBRID";
 /// The three methods differ in what the model's own member docs say they differ in:
 ///
 /// * `KEYWORD` "[r]anks records by keyword match between the query terms and the record"
-///   text, so a record the query's terms do not match is no result at all, and every
-///   record that matches is reachable a page at a time.
+///   text, so a record the query's terms do not match is no result at all, and a record
+///   that matches is reachable a page at a time, as far as the total this operation answers
+///   one search with ([`SearchMode::total_results`]).
 /// * `SEMANTIC` "[r]anks records by semantic similarity to the query and returns the most
 ///   similar records, up to `maxResults`, even when none of them closely matches the
 ///   query" — one ranking of the whole registry, cut at the page size, so there is no
 ///   further page to walk to: the answer already carries "the maximum number of results for
 ///   its search type".
 /// * `HYBRID` "[c]ombines keyword ranking and semantic ranking": the records the query's
-///   terms match, ordered by the keyword ranking first and by similarity within it.
+///   terms match, ordered by the keyword ranking first and by similarity within it, walked
+///   a page at a time as far as its own total, which is the one `SEMANTIC` carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SearchMode {
     Keyword,
@@ -405,12 +425,20 @@ impl SearchMode {
         }
     }
 
-    /// Whether a result of this method sits past the first page: a keyword-matched result
-    /// set is enumerable, so every record that matches is reachable, while a similarity
-    /// ranking of the whole registry answers with its most similar records "up to
-    /// `maxResults`" and nothing beyond them.
-    fn pages_beyond_the_first(self) -> bool {
-        !matches!(self, Self::Semantic)
+    /// How many results one search ranked by this method HAS, across every page of it: the
+    /// total the operation documents for the method ([`TOTAL_RESULTS_KEYWORD`],
+    /// [`TOTAL_RESULTS_SEMANTIC`]) — and, for the similarity ranking, no more than the
+    /// `max_results` its own member doc bounds the ranking by, because that method "returns
+    /// the most similar records, up to `maxResults`" and nothing beyond them, so its one
+    /// page already carries "the maximum number of results for its search type" and no
+    /// token follows it. The two methods whose result set the query's terms decide are
+    /// walked a page at a time, as far as that total.
+    fn total_results(self, max_results: usize) -> usize {
+        match self {
+            Self::Keyword => TOTAL_RESULTS_KEYWORD,
+            Self::Hybrid => TOTAL_RESULTS_SEMANTIC,
+            Self::Semantic => TOTAL_RESULTS_SEMANTIC.min(max_results),
+        }
     }
 
     /// Where `record` sits in this method's ranking of the query, or `None` when this

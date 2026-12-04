@@ -2379,6 +2379,216 @@ async fn a_keyword_ranked_search_pages_through_every_matching_record_exactly_onc
     }
 }
 
+// ---------------------------------------------------------------------------
+// The TOTAL one search answers with, across every page of it.
+//
+// The numbers below are the operation's own
+// (`smithy_query(query="doc", shape="SearchDiscoverableRegistryRecords")`): "Returns at
+// most 1000 results across all pages when `searchType` is `KEYWORD`, and at most 20 results
+// when it is `HYBRID` or `SEMANTIC`. To retrieve more records, refine the query or filters,
+// or use `ListDiscoverableRegistryRecords` to list every record."
+// ---------------------------------------------------------------------------
+
+/// The total a `KEYWORD`-ranked search answers with across all its pages.
+const TOTAL_RESULTS_KEYWORD: usize = 1000;
+/// The total a `HYBRID`- or `SEMANTIC`-ranked search answers with across all its pages.
+const TOTAL_RESULTS_RANKED: usize = 20;
+
+/// The term every record the total-bound cases seed carries in its name, so what a search
+/// of one of their registries matches is the whole registry.
+const TOTAL_QUERY: &str = "total";
+
+/// How many pages one search of these cases may be walked over before the walk is read as
+/// never ending: one page per result the widest total admits, and room to spare — a search
+/// that honours its total reaches its last page well inside this, whatever page size a case
+/// walks it at.
+const MAX_PAGES_WALKED: usize = TOTAL_RESULTS_KEYWORD + 2;
+
+/// The registry a case over `records` discoverable records reads, as `RegistryIdentifier`
+/// admits one (`^…[a-zA-Z0-9]{12,16}$`).
+fn total_registry(records: usize) -> String {
+    format!("totalreg{records:04}")
+}
+
+/// Seed [`total_registry`] with `records` `APPROVED` records whose names all carry
+/// [`TOTAL_QUERY`], so every one of them is a result of a search for that term.
+fn seed_total_registry(engine: &Arc<engine::InMemoryEngine>, records: usize) {
+    let created_at = DateTime::from_secs(CREATED_AT_SECS);
+    let registry_id = total_registry(records);
+    for index in 1..=records {
+        seed_record(
+            engine,
+            &registry_id,
+            Seeded::new(
+                format!("tot{index:09}"),
+                format!("total-service-{index}"),
+                "CUSTOM",
+                "1.0",
+                "APPROVED",
+                created_at,
+            ),
+        );
+    }
+}
+
+/// Walk every page of one search, asserting each page is served and the walk ends, and
+/// returning the record ids PAGE BY PAGE — so a case reads both the total the pages served
+/// between them and the size of the page a total cut short.
+async fn search_pages(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+) -> Vec<Vec<String>> {
+    let mut pages: Vec<Vec<String>> = Vec::new();
+    let mut next_token: Option<String> = None;
+    for page in 0..MAX_PAGES_WALKED {
+        let mut body = body.clone();
+        if let Some(token) = &next_token {
+            body["nextToken"] = json!(token);
+        }
+        let (status, response) = post(router, SEARCH_PATH, &body).await;
+        assert_eq!(
+            status, 200,
+            "case {case:?}: page {page} must be 200, got {status}: {response}"
+        );
+        pages.push(record_ids(case, &response));
+        next_token = response["nextToken"].as_str().map(str::to_string);
+        if next_token.is_none() {
+            return pages;
+        }
+    }
+    panic!(
+        "case {case:?}: the search never reached a final page, it served {} pages",
+        pages.len()
+    );
+}
+
+/// Assert that walking `body` serves `expected` results between its pages — each page
+/// carrying what is left of that total up to the page size, none of them repeating a
+/// record, and the last of them carrying no `nextToken` ([`search_pages`]) — and return the
+/// results in page order.
+async fn served_within_the_total(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+    page_size: usize,
+    expected: usize,
+) -> Vec<String> {
+    let pages = search_pages(router, case, body).await;
+    let served: Vec<String> = pages.iter().flatten().cloned().collect();
+    assert_eq!(
+        served.len(),
+        expected,
+        "case {case:?}: the pages of one search must serve {expected} results between them, \
+         got {} over {} pages",
+        served.len(),
+        pages.len()
+    );
+    let mut remaining = expected;
+    for (index, page) in pages.iter().enumerate() {
+        let wanted = remaining.min(page_size);
+        assert_eq!(
+            page.len(),
+            wanted,
+            "case {case:?}: page {index} must carry {wanted} results, got {}",
+            page.len()
+        );
+        remaining -= page.len();
+    }
+    let mut distinct = served.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(
+        distinct.len(),
+        served.len(),
+        "case {case:?}: no record may be served twice across the pages of one search, got \
+         {} distinct of {} served",
+        distinct.len(),
+        served.len()
+    );
+    served
+}
+
+/// A `HYBRID`-ranked search — the method a request naming no `searchType` is ranked by —
+/// answers with "at most 20 results" between all of its pages, so a registry holding more
+/// matching records than that is served that many and no token follows them, while a result
+/// set inside the total is walked to its end. The rows span the sizes the rule generalises
+/// over: a result set below the documented total, one exactly at it, one past it and one
+/// well past it; each walked at a page that divides the total, one that does not and one at
+/// the method's own documented maximum.
+#[tokio::test]
+async fn a_hybrid_ranked_search_answers_with_no_more_than_the_total_results_it_documents() {
+    let (router, engine) = seeded_router_with_engine();
+    let rows: [usize; 4] = [
+        TOTAL_RESULTS_RANKED - 1,
+        TOTAL_RESULTS_RANKED,
+        TOTAL_RESULTS_RANKED + 1,
+        TOTAL_RESULTS_RANKED + 5,
+    ];
+    for records in rows {
+        seed_total_registry(&engine, records);
+    }
+    for records in rows {
+        let registry = total_registry(records);
+        let expected = records.min(TOTAL_RESULTS_RANKED);
+        for search_type in [Some(HYBRID), None] {
+            // The same total is the same ranking, however many pages it took: the records
+            // one page size served are the records every other page size served.
+            let mut served_before: Option<Vec<String>> = None;
+            for page_size in [1_usize, 7, 20] {
+                let case = format!(
+                    "searchType={search_type:?} over {records} matching records, walked at \
+                     maxResults={page_size}"
+                );
+                let mut body = search_body(&registry, TOTAL_QUERY, search_type);
+                body["maxResults"] = json!(page_size);
+                let mut served =
+                    served_within_the_total(&router, &case, &body, page_size, expected).await;
+                served.sort();
+                if let Some(before) = &served_before {
+                    assert_eq!(
+                        &served, before,
+                        "case {case:?}: the total must carry the same results whatever the \
+                         page size, got {served:?} against {before:?}"
+                    );
+                }
+                served_before = Some(served);
+            }
+        }
+    }
+}
+
+/// A `KEYWORD`-ranked search answers with "at most 1000 results across all pages", so a
+/// result set past that total is walked to the total and no further — the one rule the
+/// similarity-ranked methods apply at their own, smaller total. The rows span a result set
+/// below the documented total, one exactly at it and one past it, each walked at the
+/// method's own documented maximum page and at a page size that divides neither.
+#[tokio::test]
+async fn a_keyword_ranked_search_answers_with_no_more_than_the_total_results_it_documents() {
+    let (router, engine) = seeded_router_with_engine();
+    let rows: [usize; 3] = [
+        TOTAL_RESULTS_KEYWORD - 1,
+        TOTAL_RESULTS_KEYWORD,
+        TOTAL_RESULTS_KEYWORD + 5,
+    ];
+    for records in rows {
+        seed_total_registry(&engine, records);
+    }
+    for records in rows {
+        let registry = total_registry(records);
+        let expected = records.min(TOTAL_RESULTS_KEYWORD);
+        for page_size in [50_usize, 37] {
+            let case = format!(
+                "searchType=KEYWORD over {records} matching records, walked at \
+                 maxResults={page_size}"
+            );
+            let mut body = search_body(&registry, TOTAL_QUERY, Some(KEYWORD));
+            body["maxResults"] = json!(page_size);
+            served_within_the_total(&router, &case, &body, page_size, expected).await;
+        }
+    }
+}
+
 /// A `SEMANTIC` search "[r]anks records by semantic similarity to the query and returns the
 /// most similar records, up to `maxResults`, even when none of them closely matches the
 /// query", so a query whose terms no record carries still answers with a ranking — while
