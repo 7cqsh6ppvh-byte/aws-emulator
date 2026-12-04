@@ -139,8 +139,9 @@ pub struct DisassociateSourceViews<Eng> {
 }
 
 /// The modeled `ResourceNotFoundException` (HTTP 404) for an `arn` no billing
-/// view of this account is stored under, in this service's one form for the view
-/// a request identifies by `arn` (`state::unresolved_billing_view_arn`).
+/// view of this account answers to — neither one this service stores nor one it
+/// derives from another service's resource — in this service's one form for the
+/// view a request identifies by `arn` (`state::unresolved_billing_view_arn`).
 fn not_found(arn: &str) -> DisassociateSourceViewsError {
     DisassociateSourceViewsErrorModeled::ResourceNotFoundException(
         crate::state::unresolved_billing_view_arn(arn),
@@ -149,7 +150,8 @@ fn not_found(arn: &str) -> DisassociateSourceViewsError {
 }
 
 /// The modeled `ValidationException` (HTTP 400) for an `arn` that names a
-/// billing view this account holds but which is not `CUSTOM`.
+/// billing view this account holds — stored or derived — but which is not
+/// `CUSTOM`.
 /// The sentence is this operation's own and is entirely FIXED for the error
 /// class: it interpolates no ARN, name, account or source view from the request,
 /// because the refusal is about the KIND of view rather than about any value the
@@ -253,6 +255,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // off that service's store BEFORE this one is locked, so serving this
         // request never holds two services' stores at once.
         let management_account = crate::state::organization_management_account_id(&*self.engine);
+        // The `BILLING_GROUP` views this account has are Billing Conductor's
+        // billing groups seen from this plane, read off that service's store
+        // before this one is locked: an ARN naming one resolves to the view
+        // every read of this plane reports, and is then refused by the
+        // non-`CUSTOM` gate below rather than as a view that does not exist —
+        // the resolution `AssociateSourceViews` makes at the other end of the
+        // same association.
+        let billing_group_views = crate::state::billing_group_views(&*self.engine);
         let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
             DisassociateSourceViewsErrorModeled::InternalServerException(InternalServerException {
                 message: "the billing view store is unavailable".to_string(),
@@ -260,7 +270,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
         let mut state = state.lock();
 
-        if !state.billing_views.contains_key(&input.arn) {
+        // Existence is decided against every view a read of this plane reports —
+        // the stored ones and the derived ones — resolved in the same order and
+        // with the same expression as at the other end of this association
+        // (`AssociateSourceViews`), so only an ARN no view of this account
+        // answers to reaches the not-found refusal.
+        if state
+            .billing_views
+            .get(&input.arn)
+            .or_else(|| billing_group_views.get(&input.arn))
+            .is_none()
+        {
             return Err(not_found(&input.arn));
         }
         // Only a `CUSTOM` view has a source-view association the customer owns:

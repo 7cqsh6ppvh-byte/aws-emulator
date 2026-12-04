@@ -46,7 +46,7 @@ fn source_arn(id: &str) -> String {
 
 /// Every `BillingViewType` the model declares except `CUSTOM` — the views the
 /// service maintains on the account's behalf.
-fn managed_types() -> Vec<&'static str> {
+pub(crate) fn managed_types() -> Vec<&'static str> {
     let managed: Vec<&'static str> = BILLING_VIEW_TYPE_VALUES
         .iter()
         .copied()

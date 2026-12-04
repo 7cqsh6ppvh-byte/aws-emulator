@@ -63,19 +63,19 @@ const MARCH_END: i64 = 1_743_379_200; // 2025-03-31T00:00:00Z
 /// name `[a-zA-Z0-9_\+=\.\-@]+` of 1..128 characters
 /// (`smithy_query(query="operation", operation="CreateBillingGroup")`).
 #[derive(Debug, Clone)]
-struct Group {
-    id: &'static str,
-    name: &'static str,
-    description: Option<&'static str>,
-    primary_account_id: Option<&'static str>,
-    created_secs: i64,
+pub(crate) struct Group {
+    pub(crate) id: &'static str,
+    pub(crate) name: &'static str,
+    pub(crate) description: Option<&'static str>,
+    pub(crate) primary_account_id: Option<&'static str>,
+    pub(crate) created_secs: i64,
 }
 
 /// The billing groups the multi-group worlds below hold: three groups whose ids
 /// are 10, 11 and 12 characters long, one of them alphanumeric rather than
 /// numeric, with and without a description and with and without a primary
 /// account, created at three different instants.
-fn groups() -> Vec<Group> {
+pub(crate) fn groups() -> Vec<Group> {
     vec![
         Group {
             id: "1000000001",
@@ -104,7 +104,7 @@ fn groups() -> Vec<Group> {
 /// Record `group` in Billing Conductor's own store, as its `CreateBillingGroup`
 /// records one: the group under its ARN, with the name, description, primary
 /// account and creation instant that call persisted.
-fn record_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
+pub(crate) fn record_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
     let state =
         engine.state::<billing_conductor::ComAmazonawsBillingconductorAwsbillingconductorState>();
     let mut state = state.lock();
@@ -125,7 +125,7 @@ fn record_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
 
 /// Take `group` out of Billing Conductor's store, as a `DeleteBillingGroup`
 /// takes it: the group is no resource of that service any more.
-fn forget_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
+pub(crate) fn forget_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
     let state =
         engine.state::<billing_conductor::ComAmazonawsBillingconductorAwsbillingconductorState>();
     let mut state = state.lock();
@@ -136,7 +136,7 @@ fn forget_group(engine: &Arc<engine::InMemoryEngine>, group: &Group) {
 
 /// The ARN of the billing view a billing group with id `group_id` has: the
 /// modelled `BillingViewArn` form, with the group's id in the resource id.
-fn group_view_arn(group_id: &str) -> String {
+pub(crate) fn group_view_arn(group_id: &str) -> String {
     format!("arn:aws:billing::{ACCOUNT_ID}:billingview/billing-group-{group_id}")
 }
 
