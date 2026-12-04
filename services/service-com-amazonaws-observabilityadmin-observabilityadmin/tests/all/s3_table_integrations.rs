@@ -32,6 +32,10 @@
 //! 5. a create past the emulator's store cap is refused with the modelled 402 before
 //!    a record is allocated.
 //!
+//! The S3 Table integration is the account's ONE per regional endpoint, so each case
+//! above drives a create against a region that holds none; the conflict a second create
+//! is refused with is asserted by [`crate::refusal_contract`].
+//!
 //! For the dataset integration:
 //!
 //! 6. `CreateDatasetIntegration` stores ONE record in the region the request was signed
@@ -42,8 +46,9 @@
 //!    the ARN, the role, and the created and updated instants — comes from that one
 //!    record, for every request the model admits;
 //! 7. the integration is the account's ONE at the regional endpoint it was created at,
-//!    so a second create there is the modelled 409 naming the integration already
-//!    stored, and the same create at another endpoint is a different integration;
+//!    so a second create there is the modelled 409 carrying AWS's already-exists
+//!    sentence and naming the integration already stored, while the same create at
+//!    another endpoint establishes that endpoint's own integration;
 //! 8. a listing reports a summary of every dataset integration the store holds in the
 //!    region the request was signed for and of no other region's, always carries the
 //!    required summary list, and changes nothing a later caller sees; `MaxResults`
@@ -51,12 +56,16 @@
 //!    stopped, each published bound of `MaxResults` is served and a value past either
 //!    bound is refused with the modelled 400, and a `NextToken` this operation could not
 //!    have issued is refused rather than read as a position;
-//! 9. an `Arn` that names no dataset integration in the caller's region is the modelled
-//!    404.
-//!
-//! The integration is also the account's ONE per regional endpoint, so each case
-//! below drives a create against a region that holds none; the conflict a second
-//! create is refused with is asserted by [`crate::refusal_contract`].
+//! 9. an `Arn` that is not the dataset integration ARN of the caller's own region, or
+//!    that names a region holding none, is the modelled 404 carrying AWS's not-found
+//!    sentence and the requested ARN as `ResourceId`;
+//! 10. an update moves the role the record carries and leaves its ARN and its
+//!     `CreatedAt` alone, and the read and the listing report what it left; an `Arn` no
+//!     record answers is the same 404 and writes nothing;
+//! 11. a delete retires the account's integration at one endpoint and only that one: the
+//!     read is the 404 afterwards, the listing reports it no more, a create is served
+//!     again under the same fixed ARN, and a delete that retires nothing — a repeat, or
+//!     an `Arn` no record answers — is the modelled 404.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_observabilityadmin_observabilityadmin::ops::types::INTEGRATION_STATUS_VALUES;
@@ -64,9 +73,8 @@ use service_com_amazonaws_observabilityadmin_observabilityadmin::state::{
     dataset_integration_arn, is_minted_resource_id, new_resource_id, s3_table_integration_arn,
     singleton_dataset_integration_arn, table_bucket_arn,
     ComAmazonawsObservabilityadminObservabilityadminState, StoredDatasetIntegration,
-    StoredS3TableIntegration, DATASET_INTEGRATION_NOT_FOUND_MESSAGE, INTEGRATION_STATUS_ACTIVE,
-    MAX_STORED_S3_TABLE_INTEGRATION_RECORDS, ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE,
-    TABLE_BUCKET_NAME_PREFIX,
+    StoredS3TableIntegration, INTEGRATION_STATUS_ACTIVE,
+    MAX_STORED_S3_TABLE_INTEGRATION_RECORDS, TABLE_BUCKET_NAME_PREFIX,
 };
 
 use crate::telemetry_rules::{call, emulator, error_code, Emulator, ACCOUNT};
@@ -528,6 +536,22 @@ async fn a_create_past_the_store_cap_is_refused_and_stores_nothing() {
 /// satisfies it.
 const DATASET_ROLE_ARN: &str = "arn:aws:iam::000000000000:role/CloudWatchDatasetIntegration";
 
+/// The whole sentence a read of a dataset integration no record answers carries, period
+/// included. The requested ARN is NOT in it: it travels as `ResourceId`.
+const DATASET_NOT_FOUND_MESSAGE: &str = "Dataset integration not found.";
+
+/// The whole sentence a create carries when the account already holds its one dataset
+/// integration at the regional endpoint the request was signed for.
+const DATASET_ALREADY_EXISTS_MESSAGE: &str = "Dataset integration already exists for this account.";
+
+/// The ARN the dataset integration of this account in `region` has: the hyphenated
+/// resource type and the fixed id of the account's single integration, spelled out here
+/// rather than read from the service, so these cases pin the form rather than agree
+/// with whatever the service builds.
+fn canonical_dataset_arn(region: &str) -> String {
+    format!("arn:aws:observabilityadmin:{region}:{ACCOUNT}:dataset-integration/default")
+}
+
 async fn create_dataset(emulator: &Emulator, region: &str, body: &Value) -> (u16, Value) {
     call(emulator, region, "/CreateDatasetIntegration", body).await
 }
@@ -537,6 +561,16 @@ async fn get_dataset(emulator: &Emulator, region: &str, arn: &str) -> (u16, Valu
         emulator,
         region,
         "/GetDatasetIntegration",
+        &json!({ "Arn": arn }),
+    )
+    .await
+}
+
+async fn delete_dataset(emulator: &Emulator, region: &str, arn: &str) -> (u16, Value) {
+    call(
+        emulator,
+        region,
+        "/DeleteDatasetIntegration",
         &json!({ "Arn": arn }),
     )
     .await
@@ -558,6 +592,20 @@ fn instant(response: &Value, name: &str, case: &str) -> f64 {
     response.get(name).and_then(Value::as_f64).unwrap_or_else(|| {
         panic!("case {case:?}: expected the timestamp {name}, got {response:?}")
     })
+}
+
+/// Create the account's one dataset integration in `region` through the wire — the real
+/// create path, so what the reads below report is what a create actually stored — and
+/// answer the ARN the create reported.
+async fn create_one_dataset(emulator: &Emulator, region: &str, case: &str) -> String {
+    let (status, response) =
+        create_dataset(emulator, region, &json!({ "RoleArn": DATASET_ROLE_ARN })).await;
+    assert_eq!(
+        status, 201,
+        "case {case:?}: expected the create in {region} to answer the modelled 201, got \
+         {status} {response:?}"
+    );
+    created_arn(&response)
 }
 
 /// Store one more dataset integration in `region` directly through the shared engine,
@@ -587,26 +635,29 @@ fn store_one_more_dataset(emulator: &Emulator, region: &str) -> String {
     arn
 }
 
-/// Put `count` dataset integrations in `region` and answer their ARNs: the first through
-/// the wire create, so the real create path is what a listing reads back, and any
-/// further ones through [`store_one_more_dataset`].
-async fn fill_datasets(emulator: &Emulator, region: &str, count: usize, case: &str) -> Vec<String> {
-    let mut arns: Vec<String> = Vec::new();
-    for index in 0..count {
-        if index == 0 {
-            let (status, response) =
-                create_dataset(emulator, region, &json!({ "RoleArn": DATASET_ROLE_ARN })).await;
-            assert_eq!(
-                status, 201,
-                "case {case:?}: expected the create in {region} to answer the modelled 201, got \
-                 {status} {response:?}"
-            );
-            arns.push(created_arn(&response));
-        } else {
-            arns.push(store_one_more_dataset(emulator, region));
-        }
-    }
-    arns
+/// Assert that a read of `arn` signed for `region` is the modelled 404: AWS's own
+/// sentence, and the requested ARN reported as `ResourceId`.
+async fn assert_dataset_not_found(emulator: &Emulator, region: &str, arn: &str, row: &str) {
+    let (status, read) = get_dataset(emulator, region, arn).await;
+    assert_eq!(
+        status, 404,
+        "case {row:?} ({arn}): expected 404, got {status} {read:?}"
+    );
+    assert_eq!(
+        error_code(&read),
+        "ResourceNotFoundException",
+        "case {row:?}: expected ResourceNotFoundException, got {read:?}"
+    );
+    assert_eq!(
+        read.get("Message").and_then(Value::as_str),
+        Some(DATASET_NOT_FOUND_MESSAGE),
+        "case {row:?}: expected the not-found sentence, got {read:?}"
+    );
+    assert_eq!(
+        read.get("ResourceId").and_then(Value::as_str),
+        Some(arn),
+        "case {row:?}: expected the refusal to report the requested ARN, got {read:?}"
+    );
 }
 
 /// One listing page: its summaries and the `NextToken` beside them.
@@ -639,6 +690,21 @@ async fn list_datasets(
         .and_then(Value::as_str)
         .map(str::to_string);
     (summaries, next)
+}
+
+/// Put `count` dataset integrations in `region` and answer their ARNs: the first through
+/// the wire create, so the real create path is what a listing reads back, and any
+/// further ones through [`store_one_more_dataset`].
+async fn fill_datasets(emulator: &Emulator, region: &str, count: usize, case: &str) -> Vec<String> {
+    let mut arns: Vec<String> = Vec::new();
+    for index in 0..count {
+        if index == 0 {
+            arns.push(create_one_dataset(emulator, region, case).await);
+        } else {
+            arns.push(store_one_more_dataset(emulator, region));
+        }
+    }
+    arns
 }
 
 /// The ARNs a page of summaries reports, in the order the page reported them.
@@ -704,8 +770,9 @@ async fn walk_datasets(
     (seen, pages)
 }
 
-/// A create answers the ARN of the one record it stored, and every member the read and
-/// the listing report comes from that record — for every request the model admits.
+/// A create answers the FIXED ARN its account and region give the integration, stores
+/// the one record behind it, and every member the read and the listing report comes from
+/// that record — for every request the model admits.
 #[tokio::test]
 async fn a_dataset_integration_create_persists_what_the_reads_report() {
     // The rows differ along what the rule generalises over: the form the role ARN takes
@@ -732,6 +799,7 @@ async fn a_dataset_integration_create_persists_what_the_reads_report() {
         ),
     ];
 
+    let mut answered: Vec<String> = Vec::new();
     for (case, request) in rows {
         // One emulator per case: the account holds one dataset integration per regional
         // endpoint, so each create needs a region that holds none.
@@ -755,6 +823,21 @@ async fn a_dataset_integration_create_persists_what_the_reads_report() {
              arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/default, got \
              {arn:?}"
         );
+        // And that constructor's string is the published one, spelled out here rather
+        // than read from the service, so the form is pinned and not merely agreed with —
+        // and it is the same string for every create of this account and region.
+        assert_eq!(
+            arn,
+            canonical_dataset_arn(HOME_REGION),
+            "case {case:?}: expected the published ARN of the account's one integration in \
+             {HOME_REGION}, got {arn:?}"
+        );
+        assert!(
+            answered.iter().all(|earlier| *earlier == arn),
+            "case {case:?}: expected every create of this account and region to answer the one \
+             ARN {arn:?}, got {answered:?}"
+        );
+        answered.push(arn.clone());
 
         assert_eq!(
             member(&response, "RoleArn"),
@@ -818,12 +901,12 @@ async fn a_dataset_integration_create_persists_what_the_reads_report() {
 
 /// The integration is the account's ONE at the regional endpoint it was created at: a
 /// second create there is the modelled 409 naming the integration already stored, and
-/// the same create at another endpoint is a different integration.
+/// the same create at another endpoint establishes that endpoint's own integration.
 #[tokio::test]
 async fn a_second_dataset_integration_create_at_one_endpoint_is_a_conflict() {
     let case = "a second create at the same endpoint";
     let emulator = emulator();
-    let first = fill_datasets(&emulator, HOME_REGION, 1, case).await[0].clone();
+    let first = create_one_dataset(&emulator, HOME_REGION, case).await;
 
     // The rows differ along what the second create carries: the same role, another role,
     // and tags the first did not — none of them is a new integration.
@@ -851,8 +934,8 @@ async fn a_second_dataset_integration_create_at_one_endpoint_is_a_conflict() {
         );
         assert_eq!(
             response.get("Message").and_then(Value::as_str),
-            Some(ONE_DATASET_INTEGRATION_PER_ACCOUNT_MESSAGE),
-            "case {row:?}: expected the service's own sentence, got {response:?}"
+            Some(DATASET_ALREADY_EXISTS_MESSAGE),
+            "case {row:?}: expected the already-exists sentence, got {response:?}"
         );
         assert_eq!(
             response.get("ResourceId").and_then(Value::as_str),
@@ -874,7 +957,13 @@ async fn a_second_dataset_integration_create_at_one_endpoint_is_a_conflict() {
         status, 200,
         "case {case:?}: expected the stored integration to still read back, got {status} {read:?}"
     );
-    let elsewhere = fill_datasets(&emulator, OTHER_REGION, 1, case).await[0].clone();
+    let elsewhere = create_one_dataset(&emulator, OTHER_REGION, case).await;
+    assert_eq!(
+        elsewhere,
+        canonical_dataset_arn(OTHER_REGION),
+        "case {case:?}: expected the integration in {OTHER_REGION} to carry the ARN its own \
+         account and region give it, got {elsewhere}"
+    );
     assert_ne!(
         elsewhere, first,
         "case {case:?}: expected the create in {OTHER_REGION} to be its own integration, got \
@@ -895,7 +984,8 @@ async fn a_second_dataset_integration_create_at_one_endpoint_is_a_conflict() {
 async fn a_dataset_integration_listing_reports_this_regions_integrations_and_changes_nothing() {
     // The rows differ along what the rule generalises over: how many integrations the
     // caller's region holds (none, one, several) and how many another region holds
-    // beside them.
+    // beside them. Only the first of each is reachable through the wire — the account is
+    // served one per endpoint — so the rest are pre-filled directly.
     for (case, home, other) in [
         ("no integration at all", 0usize, 0usize),
         ("one integration, nothing elsewhere", 1, 0),
@@ -1097,20 +1187,20 @@ async fn a_dataset_integration_next_token_this_operation_did_not_issue_is_refuse
     let (_, issued) = list_datasets(&emulator, HOME_REGION, &json!({ "MaxResults": 1 }), case).await;
     let issued = issued.expect("a page that stopped short of the store issues a NextToken");
 
-    // The rows differ along the ways a token can fail to carry an id this service mints:
-    // not hex at all, hex that is not UTF-8, hex of free text, hex of an ARN rather than
-    // the id inside it, an id one digit short, an id in upper case, and the issued token
-    // with one hex digit dropped.
+    // The rows differ along the ways a token can fail to carry a resource id this
+    // operation hands out: not hex at all, hex that is not UTF-8, hex of free text, hex
+    // of an ARN rather than the id inside it, an id one digit short of the minted form,
+    // an id in upper case, and the issued token with one hex digit dropped.
     let rows: Vec<(&str, String)> = vec![
         ("not hex at all", "not-a-token".to_string()),
         ("hex that is not UTF-8", "ff".to_string()),
         (
-            "hex of a value no minted id can take",
+            "hex of a value no resource id can take",
             hex::encode("Not An Id"),
         ),
         (
             "hex of an ARN rather than an id",
-            hex::encode(dataset_integration_arn(HOME_REGION, "abc")),
+            hex::encode(canonical_dataset_arn(HOME_REGION)),
         ),
         ("hex of an id one digit short", hex::encode("f".repeat(31))),
         ("hex of an id in upper case", hex::encode("F".repeat(32))),
@@ -1153,7 +1243,7 @@ async fn a_dataset_integration_next_token_this_operation_did_not_issue_is_refuse
         "the issued token"
     );
 
-    // And a token of the form this operation mints whose id the store does not hold is a
+    // And a token of a form this operation issues whose id the store does not hold is a
     // POSITION, not a forgery: the page resumes AT it. This id sorts past every stored
     // one, so nothing is left beyond it and the page is empty and final.
     let row = "a well-formed id the store does not hold";
@@ -1171,15 +1261,18 @@ async fn a_dataset_integration_next_token_this_operation_did_not_issue_is_refuse
     );
 }
 
-/// The ARN is the only handle on a dataset integration, and it resolves only in the
-/// region the integration was created in: anything else is the modelled 404.
+/// The ARN is the only handle on a dataset integration, and the only one that resolves
+/// in a region is that region's own: anything else, and a region that holds none, is the
+/// modelled 404.
 #[tokio::test]
 async fn an_arn_that_names_no_dataset_integration_is_a_404() {
     let case = "unresolvable read";
+    // A second emulator, whose account has created nothing: the state a caller is in
+    // before any create. Bound before the one below shadows the constructor.
+    let empty = emulator();
     let emulator = emulator();
-    let home = fill_datasets(&emulator, HOME_REGION, 1, case).await[0].clone();
-    let elsewhere = fill_datasets(&emulator, OTHER_REGION, 1, case).await[0].clone();
-    let id = home.rsplit('/').next().unwrap_or_default().to_string();
+    let home = create_one_dataset(&emulator, HOME_REGION, case).await;
+    let elsewhere = create_one_dataset(&emulator, OTHER_REGION, case).await;
 
     // The rows differ along which field of the ARN fails to resolve, and along the region
     // the request is signed for.
@@ -1195,57 +1288,58 @@ async fn an_arn_that_names_no_dataset_integration_is_a_404() {
             OTHER_REGION,
         ),
         (
-            "an ARN naming the id in another region",
-            dataset_integration_arn(OTHER_REGION, &id),
+            "an ARN of a region holding none",
+            canonical_dataset_arn("ap-south-1"),
             HOME_REGION,
         ),
         (
             "an ARN of another account",
             format!(
-                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:dataset-integration/{id}"
+                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:dataset-integration/default"
             ),
             HOME_REGION,
         ),
         (
             "an ARN of another partition",
             format!(
-                "arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/{id}"
+                "arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/default"
             ),
             HOME_REGION,
         ),
         (
             "an ARN of another resource type",
-            format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:telemetry-rule/{id}"),
+            format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:telemetry-rule/default"),
             HOME_REGION,
         ),
         (
-            "an id nothing was created under",
-            dataset_integration_arn(HOME_REGION, &"f".repeat(32)),
+            "an ARN whose resource type token is unseparated",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:datasetintegration/default"
+            ),
+            HOME_REGION,
+        ),
+        (
+            "an ARN naming another id of this resource type",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/\
+                 d72d562ff8ab470da7fe2feb36bb8ed3"
+            ),
             HOME_REGION,
         ),
     ];
     for (row, candidate, region) in rows {
-        let (status, read) = get_dataset(&emulator, region, &candidate).await;
-        assert_eq!(
-            status, 404,
-            "case {row:?} ({candidate}): expected 404, got {status} {read:?}"
-        );
-        assert_eq!(
-            error_code(&read),
-            "ResourceNotFoundException",
-            "case {row:?}: expected ResourceNotFoundException, got {read:?}"
-        );
-        assert_eq!(
-            read.get("Message").and_then(Value::as_str),
-            Some(DATASET_INTEGRATION_NOT_FOUND_MESSAGE),
-            "case {row:?}: expected the service's own sentence, got {read:?}"
-        );
-        assert_eq!(
-            read.get("ResourceId").and_then(Value::as_str),
-            Some(candidate.as_str()),
-            "case {row:?}: expected the refusal to report the requested ARN, got {read:?}"
-        );
+        assert_dataset_not_found(&emulator, region, &candidate, row).await;
     }
+
+    // A region whose account holds no integration at all answers the same 404 for its
+    // own canonical ARN — which is what a caller holds before any create.
+    assert_dataset_not_found(
+        &empty,
+        HOME_REGION,
+        &canonical_dataset_arn(HOME_REGION),
+        "no integration created yet",
+    )
+    .await;
 
     // Each integration still resolves from its own region, so none of the refusals above
     // touched the store.
@@ -1256,6 +1350,263 @@ async fn an_arn_that_names_no_dataset_integration_is_a_404() {
             "case {case:?}: expected {arn} to still read back in {region}, got {status} {read:?}"
         );
     }
+}
+
+/// An update moves the role the record carries, leaves its ARN and its `CreatedAt`
+/// alone, and is what the read and the listing report afterwards — for every role the
+/// model admits.
+#[tokio::test]
+async fn a_dataset_integration_update_moves_the_role_the_reads_report() {
+    let case = "update the role";
+    let emulator = emulator();
+    let arn = create_one_dataset(&emulator, HOME_REGION, case).await;
+    let (_, created_read) = get_dataset(&emulator, HOME_REGION, &arn).await;
+    let created = instant(&created_read, "CreatedAt", case);
+
+    // The rows differ along the form the new role ARN takes — every one the member's own
+    // pattern admits — and include the role the record already carries, since the same
+    // update submitted again leaves the same role on it.
+    let rows: Vec<(&str, &str)> = vec![
+        (
+            "another plain role",
+            "arn:aws:iam::000000000000:role/OtherCloudWatchDataset",
+        ),
+        (
+            "a role under a path",
+            "arn:aws:iam::000000000000:role/service-role/CloudWatchDataset",
+        ),
+        (
+            "a role of another partition",
+            "arn:aws-us-gov:iam::000000000000:role/CloudWatchDataset",
+        ),
+        ("the role it already carries", DATASET_ROLE_ARN),
+        ("that same role once more", DATASET_ROLE_ARN),
+    ];
+    for (row, role) in rows {
+        let (status, response) = call(
+            &emulator,
+            HOME_REGION,
+            "/UpdateDatasetIntegration",
+            &json!({ "Arn": arn, "RoleArn": role }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected the modelled 200, got {status} {response:?}"
+        );
+        assert_eq!(
+            member(&response, "Arn").and_then(Value::as_str),
+            Some(arn.as_str()),
+            "case {row:?}: expected the update to answer the integration's own ARN, got \
+             {response:?}"
+        );
+        assert_eq!(
+            member(&response, "RoleArn").and_then(Value::as_str),
+            Some(role),
+            "case {row:?}: expected the update to answer the role it stored, got {response:?}"
+        );
+        assert_eq!(
+            instant(&response, "CreatedAt", row),
+            created,
+            "case {row:?}: expected CreatedAt to stay the create's instant {created}, got \
+             {response:?}"
+        );
+        let updated = instant(&response, "UpdatedAt", row);
+        assert!(
+            updated >= created,
+            "case {row:?}: expected UpdatedAt at or after CreatedAt {created}, got {updated}"
+        );
+
+        // The read and the listing report the record the update left.
+        let (status, read) = get_dataset(&emulator, HOME_REGION, &arn).await;
+        assert_eq!(
+            status, 200,
+            "case {row:?}: expected the updated integration to read back, got {status} {read:?}"
+        );
+        let (summaries, _) = list_datasets(&emulator, HOME_REGION, &json!({}), row).await;
+        assert_eq!(
+            summaries.len(),
+            1,
+            "case {row:?}: expected the one integration, got {summaries:?}"
+        );
+        for name in ["Arn", "RoleArn", "CreatedAt", "UpdatedAt"] {
+            assert_eq!(
+                member(&read, name),
+                member(&response, name),
+                "case {row:?}: expected the read's {name} to be the update's, got {read:?}"
+            );
+            assert_eq!(
+                member(&summaries[0], name),
+                member(&response, name),
+                "case {row:?}: expected the summary's {name} to be the update's, got {:?}",
+                summaries[0]
+            );
+        }
+        assert_eq!(
+            stored_dataset_count(&emulator),
+            1,
+            "case {row:?}: expected the update to store no second record, got {}",
+            stored_dataset_count(&emulator)
+        );
+    }
+
+    // An ARN that names no dataset integration of this caller is the same 404 a read of
+    // it answers, and it writes nothing.
+    let (_, before) = get_dataset(&emulator, HOME_REGION, &arn).await;
+    for (row, candidate) in [
+        ("another region's integration", canonical_dataset_arn(OTHER_REGION)),
+        (
+            "an ARN of another account",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:dataset-integration/default"
+            ),
+        ),
+        (
+            "an ARN whose resource type token is unseparated",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:datasetintegration/default"
+            ),
+        ),
+    ] {
+        let (status, response) = call(
+            &emulator,
+            HOME_REGION,
+            "/UpdateDatasetIntegration",
+            &json!({ "Arn": candidate, "RoleArn": DATASET_ROLE_ARN }),
+        )
+        .await;
+        assert_eq!(
+            status, 404,
+            "case {row:?} ({candidate}): expected 404, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ResourceNotFoundException",
+            "case {row:?}: expected ResourceNotFoundException, got {response:?}"
+        );
+        assert_eq!(
+            response.get("Message").and_then(Value::as_str),
+            Some(DATASET_NOT_FOUND_MESSAGE),
+            "case {row:?}: expected the not-found sentence, got {response:?}"
+        );
+        assert_eq!(
+            response.get("ResourceId").and_then(Value::as_str),
+            Some(candidate.as_str()),
+            "case {row:?}: expected the refusal to report the requested ARN, got {response:?}"
+        );
+    }
+    let (_, after) = get_dataset(&emulator, HOME_REGION, &arn).await;
+    assert_eq!(
+        after, before,
+        "case {case:?}: expected the refused updates to leave the record alone, got {after:?}"
+    );
+}
+
+/// A delete retires the account's integration at one endpoint: the read is the 404
+/// afterwards, the listing reports it no more, a create is served again under the same
+/// fixed ARN, and a delete that retires nothing is the modelled 404.
+#[tokio::test]
+async fn a_dataset_integration_delete_retires_it_and_frees_the_endpoint() {
+    let case = "delete and recreate";
+    let emulator = emulator();
+    let home = create_one_dataset(&emulator, HOME_REGION, case).await;
+    let elsewhere = create_one_dataset(&emulator, OTHER_REGION, case).await;
+
+    // An ARN that names no dataset integration of this caller retires nothing: the rows
+    // differ along which field of the ARN fails to resolve.
+    for (row, candidate) in [
+        ("another region's integration", elsewhere.clone()),
+        (
+            "an ARN of another account",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:000000000001:dataset-integration/default"
+            ),
+        ),
+        (
+            "an ARN of another partition",
+            format!(
+                "arn:aws-us-gov:observabilityadmin:{HOME_REGION}:{ACCOUNT}:dataset-integration/default"
+            ),
+        ),
+        (
+            "an ARN of another resource type",
+            format!("arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:telemetry-rule/default"),
+        ),
+        (
+            "an ARN whose resource type token is unseparated",
+            format!(
+                "arn:aws:observabilityadmin:{HOME_REGION}:{ACCOUNT}:datasetintegration/default"
+            ),
+        ),
+    ] {
+        let (status, response) = delete_dataset(&emulator, HOME_REGION, &candidate).await;
+        assert_eq!(
+            status, 404,
+            "case {row:?} ({candidate}): expected 404, got {status} {response:?}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ResourceNotFoundException",
+            "case {row:?}: expected ResourceNotFoundException, got {response:?}"
+        );
+        assert_eq!(
+            response.get("Message").and_then(Value::as_str),
+            Some(DATASET_NOT_FOUND_MESSAGE),
+            "case {row:?}: expected the not-found sentence, got {response:?}"
+        );
+    }
+    assert_eq!(
+        stored_dataset_count(&emulator),
+        2,
+        "case {case:?}: expected the refused deletes to retire nothing, got {} records",
+        stored_dataset_count(&emulator)
+    );
+
+    // The delete of the account's own integration retires it, and only that endpoint's.
+    let (status, response) = delete_dataset(&emulator, HOME_REGION, &home).await;
+    assert_eq!(
+        status, 204,
+        "case {case:?}: expected the modelled 204, got {status} {response:?}"
+    );
+    assert_dataset_not_found(&emulator, HOME_REGION, &home, "the retired integration").await;
+    let (summaries, next) = list_datasets(&emulator, HOME_REGION, &json!({}), case).await;
+    assert!(
+        summaries.is_empty() && next.is_none(),
+        "case {case:?}: expected {HOME_REGION}'s listing to report nothing, got {summaries:?} \
+         with {next:?}"
+    );
+    let (status, read) = get_dataset(&emulator, OTHER_REGION, &elsewhere).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {OTHER_REGION}'s integration to be untouched, got {status} \
+         {read:?}"
+    );
+
+    // A repeat retires nothing, so it reports the resource is not there.
+    let (status, response) = delete_dataset(&emulator, HOME_REGION, &home).await;
+    assert_eq!(
+        status, 404,
+        "case {case:?}: expected a repeat of the delete to answer 404, got {status} {response:?}"
+    );
+    assert_eq!(
+        error_code(&response),
+        "ResourceNotFoundException",
+        "case {case:?}: expected ResourceNotFoundException, got {response:?}"
+    );
+
+    // The endpoint is free again, and the integration created there carries the same
+    // fixed ARN as the one that was retired.
+    let again = create_one_dataset(&emulator, HOME_REGION, case).await;
+    assert_eq!(
+        again, home,
+        "case {case:?}: expected the re-created integration to carry the ARN its account and \
+         region give it, got {again}"
+    );
+    let (status, read) = get_dataset(&emulator, HOME_REGION, &again).await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected the re-created integration to read back, got {status} {read:?}"
+    );
 }
 
 /// The dataset integration's handle is a CONSTANT of the caller's identity: the create

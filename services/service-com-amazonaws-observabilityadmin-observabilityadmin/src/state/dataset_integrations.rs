@@ -23,6 +23,13 @@
 //! (`GetDatasetIntegration`, `UpdateDatasetIntegration`, `DeleteDatasetIntegration`, and
 //! an IAM condition on it) without ever having read a create's response back.
 //!
+//! That one ARN is also the whole of the resource's identity, so every operation that
+//! takes it resolves it the same way — a read, an update and a delete reach the record it
+//! names or none of them does ([`ComAmazonawsObservabilityadminObservabilityadminState::dataset_integration`],
+//! [`ComAmazonawsObservabilityadminObservabilityadminState::dataset_integration_mut`],
+//! [`ComAmazonawsObservabilityadminObservabilityadminState::remove_dataset_integration`])
+//! — and they report the one refusal shape [`dataset_integration_not_found`] builds.
+//!
 //! No instant is stored beyond the two the model reports: the integration carries no
 //! status at all — neither `CreateDatasetIntegration` nor `GetDatasetIntegration`
 //! reports one — so it is in service from the instant the create returns and the clock
@@ -32,7 +39,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::ops::types::DatasetIntegrationSummary;
+use crate::ops::types::{DatasetIntegrationSummary, ResourceNotFoundException};
 
 /// The resource portion a dataset integration's ARN carries before its resource id, so
 /// the ARN reads
@@ -59,10 +66,9 @@ pub const DATASET_INTEGRATION_RESOURCE_ID: &str = "default";
 pub const DATASET_INTEGRATION_RESOURCE_TYPE: &str = "DatasetIntegration";
 
 /// The `ResourceNotFoundException` message for a request naming a dataset integration
-/// no record answers: fixed text, with the requested ARN NOT interpolated — it travels
-/// as `ResourceId`, the member modelled for it, in the form this service's other read
-/// refusals take ([`INTEGRATION_NOT_FOUND_MESSAGE`], [`PIPELINE_NOT_FOUND_MESSAGE`]).
-pub const DATASET_INTEGRATION_NOT_FOUND_MESSAGE: &str = "Dataset integration not found";
+/// no record answers: the whole sentence is fixed text, with the requested ARN NOT
+/// interpolated — it travels as `ResourceId`, the member modelled for it.
+pub const DATASET_INTEGRATION_NOT_FOUND_MESSAGE: &str = "Dataset integration not found.";
 
 /// The `ConflictException` message for a create while the account already holds a
 /// dataset integration at the regional endpoint the request was signed for: the
@@ -156,6 +162,22 @@ pub fn singleton_dataset_integration_arn(region: &str) -> String {
     dataset_integration_arn(region, DATASET_INTEGRATION_RESOURCE_ID)
 }
 
+/// The `ResourceNotFoundException` a dataset integration operation answers for an `Arn`
+/// no record answers: the fixed sentence ([`DATASET_INTEGRATION_NOT_FOUND_MESSAGE`]),
+/// the requested ARN as `ResourceId` — the member modelled for it — and the resource's
+/// own API name as `ResourceType`.
+///
+/// It is built here so the read, the update and the delete cannot word one refusal of
+/// the same resource differently from another; each lifts it into its own operation's
+/// error enum.
+pub fn dataset_integration_not_found(arn: String) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(DATASET_INTEGRATION_NOT_FOUND_MESSAGE.to_string()),
+        resource_id: Some(arn),
+        resource_type: Some(DATASET_INTEGRATION_RESOURCE_TYPE.to_string()),
+    }
+}
+
 impl ComAmazonawsObservabilityadminObservabilityadminState {
     /// The key of the dataset integration `arn` names for a caller signed for `region`.
     ///
@@ -183,6 +205,20 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
         self.dataset_integrations.get(&key)
     }
 
+    /// The dataset integration `arn` names in `region`, for a caller that is about to
+    /// change it.
+    ///
+    /// It resolves exactly as [`Self::dataset_integration`] does, so an update and a
+    /// read of one ARN reach the same record or neither reaches one.
+    pub fn dataset_integration_mut(
+        &mut self,
+        region: &str,
+        arn: &str,
+    ) -> Option<&mut StoredDatasetIntegration> {
+        let key = self.resolve_dataset_integration_key(region, arn)?;
+        self.dataset_integrations.get_mut(&key)
+    }
+
     /// How many dataset integrations `region` holds.
     ///
     /// The create path reads this to enforce the singleton the integration is (see
@@ -204,5 +240,20 @@ impl ComAmazonawsObservabilityadminObservabilityadminState {
         self.dataset_integration_arn_index
             .insert(record.arn.clone(), record.key());
         self.dataset_integrations.insert(record.key(), record);
+    }
+
+    /// Retire the dataset integration `arn` names in `region` — the record and the ARN
+    /// index entry that resolves to it — and answer the record it removed, or `None`
+    /// when `arn` names no dataset integration there: an ARN of another partition,
+    /// region, account or resource type, or the account's own once no create has
+    /// established the integration or a delete already retired it.
+    pub fn remove_dataset_integration(
+        &mut self,
+        region: &str,
+        arn: &str,
+    ) -> Option<StoredDatasetIntegration> {
+        let key = self.resolve_dataset_integration_key(region, arn)?;
+        self.dataset_integration_arn_index.remove(arn);
+        self.dataset_integrations.remove(&key)
     }
 }

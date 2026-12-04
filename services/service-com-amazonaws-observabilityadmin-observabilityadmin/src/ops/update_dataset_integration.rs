@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op UpdateDatasetIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `UpdateDatasetIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: moves the `RoleArn` of the dataset integration record [`crate::state`]
+//! holds for the region the request was signed for onto the role the request names, and
+//! answers the record as it now stands.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`UpdateDatasetIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The handle resolves exactly as a read's does — the only ARN that names a dataset
+//! integration in a region is that region's own, and a record must be there — so an
+//! `Arn` no record answers is the modelled 404 and nothing is written. `CreatedAt` stays
+//! the create's instant; `UpdatedAt` moves to this update's, which is what makes the two
+//! differ on a record a caller has changed. The update is idempotent in the state it
+//! leaves: the same role submitted again leaves the same role on the record.
 //!
 //! ## Shape of an operation
 //!
@@ -167,18 +168,74 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `UpdateDatasetIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(UpdateDatasetIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
+        // `Arn`'s and `RoleArn`'s presence, their 1..1011 length and their `^arn:aws…`
+        // pattern are modelled, so the centralized walk has already refused anything
+        // outside them before this body runs.
         //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("UpdateDatasetIntegration"))
+        // `RoleArn` is stored verbatim and reported back: this operation RESOLVES no
+        // role, so there is nothing here that could tell a role this emulator would
+        // assume from one it would not — the same boundary the create sits behind.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            UpdateDatasetIntegrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the dataset integration store is unavailable".to_string()),
+                    ..Default::default()
+                },
+            )
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The presented access-key id is an identifier, never a secret: it is what the
+        // audit record below attributes this state-changing call to.
+        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+        let updated_at_ms = crate::state::now_epoch_millis();
+
+        let mut store = state.lock();
+        let Some(record) = store.dataset_integration_mut(&region, &input.arn) else {
+            drop(store);
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-unknown-resource",
+                principal = %principal,
+                region = %region,
+                "refused a dataset integration update"
+            );
+            // The requested ARN travels as `ResourceId`, the member modelled for it,
+            // and not spliced into the message — the shape every dataset-integration
+            // refusal reports.
+            return Err(
+                UpdateDatasetIntegrationErrorModeled::ResourceNotFoundException(
+                    crate::state::dataset_integration_not_found(input.arn),
+                )
+                .into(),
+            );
+        };
+
+        record.role_arn = input.role_arn;
+        record.updated_at_ms = updated_at_ms;
+        // Every member the response carries is read off the record as it now stands, so
+        // the update answers exactly what a later read will.
+        let output = UpdateDatasetIntegrationOutput {
+            arn: record.arn.clone(),
+            role_arn: record.role_arn.clone(),
+            created_at: record.created_at(),
+            updated_at: record.updated_at(),
+        };
+        drop(store);
+
+        // Audit record for a state-changing call: who asked, what changed, and how it
+        // ended. The role is deliberately not in it.
+        ::tracing::info!(
+            target: "audit",
+            operation = Self::NAME,
+            outcome = "updated",
+            principal = %principal,
+            region = %region,
+            resource_arn = %output.arn,
+            "updated a dataset integration"
+        );
+
+        Ok(output)
     }
 }

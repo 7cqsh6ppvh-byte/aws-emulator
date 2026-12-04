@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op DeleteDatasetIntegration
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `DeleteDatasetIntegration`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED: retires the dataset integration record [`crate::state`] holds for the
+//! region the request was signed for, when the `Arn` the request names resolves to it,
+//! and answers the modelled 204 with no body.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`DeleteDatasetIntegration::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The handle resolves exactly as a read's does: the only ARN that names a dataset
+//! integration in a region is that region's own, and a record must be there. So an
+//! `Arn` of another region, account, partition or resource type — and the account's own
+//! ARN once an earlier delete retired the integration — is the modelled 404, the same
+//! refusal a `GetDatasetIntegration` of it answers; `@idempotent` is about the state a
+//! repeat leaves, which is the one this delete already reached. After a delete, a read
+//! of that ARN is the 404, a `ListDatasetIntegrations` reports the region's integration
+//! no more, and a `CreateDatasetIntegration` is served again rather than refused as a
+//! conflict.
 //!
 //! ## Shape of an operation
 //!
@@ -137,6 +141,17 @@ impl From<DeleteDatasetIntegrationErrorModeled> for DeleteDatasetIntegrationErro
     }
 }
 
+/// The modelled 404 for an `Arn` that names no dataset integration of this caller,
+/// lifted into this operation's error channel. Its shape is the one every
+/// dataset-integration refusal reports
+/// ([`crate::state::dataset_integration_not_found`]).
+fn not_found(arn: String) -> DeleteDatasetIntegrationError {
+    DeleteDatasetIntegrationErrorModeled::ResourceNotFoundException(
+        crate::state::dataset_integration_not_found(arn),
+    )
+    .into()
+}
+
 /// The `DeleteDatasetIntegration` operation.
 ///
 /// Owns the shared engine (the constructor seam) and implements
@@ -173,18 +188,59 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `DeleteDatasetIntegration` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(DeleteDatasetIntegrationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("DeleteDatasetIntegration"))
+        // `Arn`'s presence, its 1..1011 length and its `^arn:aws…` pattern are
+        // modelled, so the centralized walk has already refused anything outside them
+        // before this body runs. What is left is this operation's own rule: the handle
+        // names the account's one integration at the endpoint it calls, or nothing.
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            DeleteDatasetIntegrationErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: Some("the dataset integration store is unavailable".to_string()),
+                    ..Default::default()
+                },
+            )
+        })?;
+
+        let region = crate::state::request_region(ctx.parts());
+        // The presented access-key id is an identifier, never a secret: it is what the
+        // audit record below attributes this state-changing call to.
+        let principal = ::emulator_server::extract_akid(&ctx.parts().headers);
+
+        let mut store = state.lock();
+        let removed = store.remove_dataset_integration(&region, &input.arn);
+        drop(store);
+
+        if removed.is_none() {
+            ::tracing::info!(
+                target: "audit",
+                operation = Self::NAME,
+                outcome = "rejected-unknown-resource",
+                principal = %principal,
+                region = %region,
+                "refused a dataset integration delete"
+            );
+            // Nothing was retired: the `Arn` is not this region's dataset integration
+            // ARN — another region's, another account's or another resource's — or it is
+            // and no record answers it, because no create established the integration or
+            // an earlier delete already retired it. Either way the resource the request
+            // names is not there, which is the refusal a read of that ARN answers too;
+            // the state a repeat leaves is the state the first delete reached, which is
+            // what `@idempotent` asks of it.
+            return Err(not_found(input.arn));
+        }
+
+        // Audit record for a state-changing call: who asked, what changed, and how it
+        // ended.
+        ::tracing::info!(
+            target: "audit",
+            operation = Self::NAME,
+            outcome = "deleted",
+            principal = %principal,
+            region = %region,
+            resource_arn = %input.arn,
+            "deleted a dataset integration"
+        );
+
+        Ok(DeleteDatasetIntegrationOutput)
     }
 }

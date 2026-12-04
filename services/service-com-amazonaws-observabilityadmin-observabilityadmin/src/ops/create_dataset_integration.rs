@@ -11,10 +11,10 @@
 //! [`crate::state::singleton_dataset_integration_arn`], a constant of the caller's
 //! partition, region and account.
 //!
-//! The integration is the account's ONE at that regional endpoint, so a create while a
-//! record is already there is refused with the modelled `ConflictException` and stores
-//! nothing; a `GetDatasetIntegration` or a `ListDatasetIntegrations` afterwards reports
-//! this same record, so the create and the reads cannot disagree.
+//! A create while a record is already there is refused with the modelled
+//! `ConflictException` and stores nothing; a `GetDatasetIntegration` or a
+//! `ListDatasetIntegrations` afterwards reports this same record under that same ARN,
+//! so the create and the reads cannot disagree.
 //!
 //! ## Shape of an operation
 //!
@@ -207,7 +207,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "If a dataset integration already exists for the account, this operation fails
         // with a ConflictException": the occupied slot is a conflict with the resource's
         // current state, not a quota, and the integration already there is what the
-        // refusal names. Nothing is minted and nothing is stored.
+        // refusal names. Nothing is stored.
         let occupant = store
             .dataset_integrations
             .range((region.clone(), String::new())..)

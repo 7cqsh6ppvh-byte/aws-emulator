@@ -172,19 +172,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         let Some(record) = store.dataset_integration(&region, &input.arn) else {
-            // The refusal is the service's own fixed sentence: the requested ARN is
-            // reported as `ResourceId`, the member modelled for it, and not spliced
-            // into the message.
+            // The refusal is the one every dataset-integration read reports: the fixed
+            // sentence, with the requested ARN as `ResourceId`, the member modelled for
+            // it, and not spliced into the message.
             return Err(GetDatasetIntegrationErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(
-                        crate::state::DATASET_INTEGRATION_NOT_FOUND_MESSAGE.to_string(),
-                    ),
-                    resource_id: Some(input.arn),
-                    resource_type: Some(
-                        crate::state::DATASET_INTEGRATION_RESOURCE_TYPE.to_string(),
-                    ),
-                },
+                crate::state::dataset_integration_not_found(input.arn),
             )
             .into());
         };
