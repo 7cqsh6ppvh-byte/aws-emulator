@@ -230,14 +230,6 @@ async fn every_client_error_answers_http_400_with_its_own_type() {
             412,
         ),
         (
-            "encrypt with a value that is not a grant token",
-            "Encrypt",
-            json!({"KeyId": enabled_id, "Plaintext": b64(b"hello kms"),
-                   "GrantTokens": ["not a token"]}),
-            "InvalidGrantTokenException",
-            400,
-        ),
-        (
             "encrypt with an algorithm the key spec does not support",
             "Encrypt",
             json!({"KeyId": enabled_id, "Plaintext": b64(b"hello kms"),

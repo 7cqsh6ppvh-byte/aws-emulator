@@ -25,8 +25,8 @@ use serde_json::json;
 use spki::der::Decode;
 
 use super::harness::{
-    b64, call, contains, create_key, describe, error_code, ok, one_violation, principal, refused,
-    router, text, unb64, REGION,
+    b64, call_as, contains, create_key, describe, error_code, iam_user, ok, one_violation,
+    principal, refused, router, router_with_identity_services, text, unb64, REGION,
 };
 
 /// One ML-KEM key spec as this suite drives it.
@@ -831,10 +831,16 @@ async fn both_directions_refuse_an_identifier_that_names_no_key() {
 /// one is enough.
 #[tokio::test]
 async fn a_grant_permits_only_the_direction_it_names() {
-    let router = router();
+    let router = router_with_identity_services();
     let spec = &ML_KEM_SPECS[1];
     let (key_id, _) = encapsulation_key(&router, spec.key_spec).await;
     let grantee = principal("user/Alice");
+    // The caller every row below judges: an IAM user carrying no identity policy, which
+    // the key's default policy delegates to and therefore does not allow on its own — so
+    // the grant the request's token names is the only permission it can draw on. A grant
+    // token ADDS permission, so a caller the key policy already allows is served whichever
+    // direction its token names.
+    let (caller_key, _) = iam_user(&router, "EncapsulationGrantee", None).await;
 
     let mut grants: Vec<(Vec<&str>, String)> = Vec::new();
     for operations in [
@@ -872,7 +878,7 @@ async fn a_grant_permits_only_the_direction_it_names() {
             };
             body["GrantTokens"] = json!([token]);
 
-            let (status, payload) = call(&router, REGION, operation, &body).await;
+            let (status, payload) = call_as(&router, REGION, &caller_key, operation, &body).await;
             if operations.contains(&operation) {
                 assert_eq!(
                     status, 200,

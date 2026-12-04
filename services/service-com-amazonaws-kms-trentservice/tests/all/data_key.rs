@@ -34,7 +34,17 @@ const KEY_MATERIAL_ID_LEN: usize = 64;
 /// (`smithy_query(query="operation",operation="GenerateDataKey")`).
 /// `CiphertextForRecipient` belongs to a `Recipient` request alone, so a plain request
 /// must not see it.
-const RESPONSE_MEMBERS: [&str; 4] = ["CiphertextBlob", "Plaintext", "KeyId", "KeyMaterialId"];
+///
+/// `KeyOrigin` is the one member beside them: this model snapshot does not declare it for
+/// this operation while AWS answers it — see `crypto_key_origin.rs`, which is where the
+/// member itself is under test.
+const RESPONSE_MEMBERS: [&str; 5] = [
+    "CiphertextBlob",
+    "Plaintext",
+    "KeyId",
+    "KeyMaterialId",
+    "KeyOrigin",
+];
 
 /// The shortest data key for which two consecutive draws can be required to
 /// differ.

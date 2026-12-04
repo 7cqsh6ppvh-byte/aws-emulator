@@ -37,8 +37,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    assert_empty, b64, create_alias, create_key, describe, enabled_key, failure, is_lower_hex, ok,
-    principal, router, text,
+    assert_empty, b64, create_alias, create_key, describe, enabled_key, failure, iam_user,
+    is_lower_hex, ok, ok_as, principal, refused_as, router, router_with_identity_services, text,
 };
 
 /// The length of a grant id: KMS gives a grant 64 lowercase hexadecimal characters.
@@ -951,12 +951,12 @@ async fn the_grant_principals_must_hold_together() {
     }
 }
 
-/// Rule 7: a value that is not a grant token at all is refused as the invalid token it
-/// is, while a grant token this endpoint resolves to no grant it holds carries no
+/// Rule 7: a grant token this endpoint resolves to no grant it holds carries no
 /// permission and refuses nothing — a grant token ADDS to the permission already in
-/// force, so a request the key policy allows is served whatever the token names.
+/// force, so a request the key policy allows is served whatever the token names, and
+/// whether or not the value is even written in the form this endpoint mints tokens in.
 #[tokio::test]
-async fn a_value_that_is_not_a_grant_token_is_refused_and_an_unresolvable_one_is_ignored() {
+async fn a_token_this_endpoint_resolves_to_no_grant_is_ignored() {
     let router = router();
     let key_id = text("setup", &enabled_key(&router).await, "KeyId");
     let request = json!({
@@ -970,7 +970,8 @@ async fn a_value_that_is_not_a_grant_token_is_refused_and_an_unresolvable_one_is
     // The rows differ along what the rule generalises over: whether each value has the
     // form of a grant token, whether it names a grant this endpoint holds, and how many
     // of each the request carries. `7465` is a well-formed token this endpoint minted no
-    // grant for; `not a grant token` and `a token?` carry characters no base64 value has.
+    // grant for; `not a grant token` and `a token?` carry characters no base64 value has,
+    // which a reader cannot tell from a token another endpoint minted.
     let rows: Vec<(&str, Vec<String>, Option<&str>)> = vec![
         ("no tokens", vec![], None),
         ("a token this service minted", vec![minted.clone()], None),
@@ -982,12 +983,12 @@ async fn a_value_that_is_not_a_grant_token_is_refused_and_an_unresolvable_one_is
         (
             "a value carrying a character no grant token has",
             vec!["not a grant token".to_string()],
-            Some("InvalidGrantTokenException"),
+            None,
         ),
         (
             "a value carrying a space and a question mark",
             vec!["a token?".to_string()],
-            Some("InvalidGrantTokenException"),
+            None,
         ),
         (
             "a grant token naming no grant this endpoint holds",
@@ -1002,7 +1003,7 @@ async fn a_value_that_is_not_a_grant_token_is_refused_and_an_unresolvable_one_is
         (
             "a minted token beside a value that is not a token",
             vec![minted, "not a grant token".to_string()],
-            Some("InvalidGrantTokenException"),
+            None,
         ),
     ];
 
@@ -1706,10 +1707,12 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
             "case {case}: expected the plaintext back, got {opened}"
         );
 
-        // While the grant is held, the token draws on it and on nothing else: an
-        // operation the grant does not permit is refused even though this caller's key
-        // policy allows it.
-        let (status, actual) = failure(
+        // A grant token ADDS to the permission already in force and takes none away: an
+        // operation the grant does not permit is served all the same, because this
+        // caller's key policy allows it without any grant. What a grant carries ON ITS
+        // OWN is judged where it is the only authority
+        // ([`super::grant_tokens_add_permission`]).
+        let generated = ok(
             &router,
             "GenerateDataKey",
             &json!({
@@ -1719,11 +1722,10 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
             }),
         )
         .await;
-        assert_eq!(
-            (status, actual.as_str()),
-            (400, "AccessDeniedException"),
-            "case {case}: expected the held grant to permit only what it lists, got \
-             {status} {actual}"
+        assert!(
+            generated["CiphertextBlob"].is_string(),
+            "case {case}: expected the token to add to the key policy rather than narrow \
+             it, got {generated}"
         );
 
         // Deleting the grant takes its permission with it.
@@ -1781,11 +1783,16 @@ async fn a_grant_token_carries_only_its_grant_s_permission() {
 
 /// Rule 7: a grant token authorizes a cryptographic operation only on the grant's own
 /// key, only for the operations the grant permits, and only where the request's
-/// encryption context satisfies the grant's constraints.
+/// encryption context satisfies the grant's constraints — judged where the grant is the
+/// ONLY authority the caller has, since a grant token ADDS permission and a caller the
+/// key policy already allows is served whatever its token names.
 #[tokio::test]
 async fn a_grant_token_is_scoped_to_its_grant_s_key_operations_and_context() {
-    let router = router();
+    let router = router_with_identity_services();
     let grantee = principal("role/Scoped");
+    // The caller every row judges: an IAM user carrying no identity policy, which the
+    // keys' default policies delegate to and therefore do not allow on their own.
+    let (caller_key, _) = iam_user(&router, "ScopedGrantee", None).await;
 
     // Two keys, so a grant on one is shown not to authorize the other.
     let key_a = text("setup", &enabled_key(&router).await, "KeyId");
@@ -1942,9 +1949,9 @@ async fn a_grant_token_is_scoped_to_its_grant_s_key_operations_and_context() {
         }
 
         if authorized {
-            ok(&router, "Encrypt", &request).await;
+            ok_as(&router, &caller_key, "Encrypt", &request).await;
         } else {
-            let (status, actual) = failure(&router, "Encrypt", &request).await;
+            let (status, actual, _) = refused_as(&router, &caller_key, "Encrypt", &request).await;
             assert_eq!(
                 (status, actual.as_str()),
                 (400, "AccessDeniedException"),
@@ -1954,11 +1961,27 @@ async fn a_grant_token_is_scoped_to_its_grant_s_key_operations_and_context() {
     }
 
     // A request that presents no grant token is not asking to be authorized by a
-    // grant, so a constraint on some grant of the key does not narrow it.
+    // grant, so a constraint on some grant of the key does not narrow it: the caller the
+    // key policy allows is served without one.
     ok(
         &router,
         "Encrypt",
         &json!({"KeyId": key_a, "Plaintext": b64(b"no token")}),
+    )
+    .await;
+
+    // And it does not narrow the request that DOES present one: the same constrained
+    // token, with a context its grant forbids, is served for that caller all the same,
+    // because the token adds to the key policy instead of replacing it.
+    ok(
+        &router,
+        "Encrypt",
+        &json!({
+            "KeyId": key_a,
+            "Plaintext": b64(b"a token beside the key policy"),
+            "EncryptionContext": {"Department": "finance"},
+            "GrantTokens": [&equals_constrained],
+        }),
     )
     .await;
 }

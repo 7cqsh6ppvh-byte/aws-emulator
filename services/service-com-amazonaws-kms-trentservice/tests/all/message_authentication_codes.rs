@@ -441,16 +441,6 @@ const REFUSAL_CASES: &[RefusalCase] = &[
         expected: "KMSInvalidStateException",
     },
     RefusalCase {
-        case: "a value that is not a grant token",
-        key: Some(("HMAC_256", "GENERATE_VERIFY_MAC")),
-        before: None,
-        names: None,
-        mac_algorithm: "HMAC_SHA_256",
-        grant_token: Some("not a grant token"),
-        dry_run: false,
-        expected: "InvalidGrantTokenException",
-    },
-    RefusalCase {
         case: "a dry run",
         key: Some(("HMAC_256", "GENERATE_VERIFY_MAC")),
         before: None,

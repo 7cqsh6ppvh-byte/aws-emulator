@@ -40,11 +40,11 @@
 //! identity-based policies and the grants on that key issued to that principal, and is
 //! refused when none of them allows it.
 //!
-//! One deliberate divergence, the same one `Encrypt` carries and which
+//! A request that DOES present `GrantTokens` is judged the same way with the grants those
+//! tokens name ADDED to that list, as
 //! [`crate::state::authorization::authorize`] states once for every handler that shares
-//! it: a request that DOES present a grant token draws its permission from the grants
-//! those tokens name, so an otherwise-permitted call carrying an unrelated or stale token
-//! is refused here, where the real service treats a grant token as additive.
+//! it: a token is an additional source of permission, so one naming an unrelated, stale or
+//! unknown grant leaves the request exactly where a token-free one stands.
 //!
 //! A request that presents NO grant token draws its permission from the policy of the key
 //! that sealed the ciphertext, and the one thing that policy decides without a caller
@@ -542,31 +542,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A grant token is handed out by `CreateGrant` and names the grant it was
-        // minted for. A value that is not a grant token at all names no grant at
-        // all, so the TOKEN "is not valid".
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
         //
-        // Everything else about permission is the service's one authorization decision
+        // Everything about permission is the service's one authorization decision
         // (`crate::state::authorization`): the key's own key policy, the calling
         // principal's identity policies, and the grants on this key the caller holds or
         // presented a token for, judged together. A request presenting no token is
         // judged too — a grant propagates to its grantee principal without one, and a
         // caller the key policy does not reach has no permission whether or not it
         // presents a token.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(DecryptErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         if let Err(message) = crate::state::authorization::authorize(
             &caller,

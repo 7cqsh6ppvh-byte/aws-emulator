@@ -22,8 +22,9 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    b64, call, contains, create_alias, create_key, describe, error_code, failure, is_lower_hex, ok,
-    rotate_on_demand, router, text, unb64, REGION,
+    b64, call, contains, create_alias, create_key, describe, error_code, failure, iam_user,
+    is_lower_hex, ok, ok_as, refused_as, rotate_on_demand, router, router_with_identity_services,
+    text, unb64, REGION,
 };
 
 /// The operation under test.
@@ -710,14 +711,6 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
             "InvalidKeyUsageException",
         ),
         (
-            "a value that is not a grant token",
-            json!({"CiphertextBlob": blob, "DestinationKeyId": other_id,
-                   "GrantTokens": ["not a grant token"],
-                   "SourceEncryptionContext": context(&[("k", "v")])}),
-            400,
-            "InvalidGrantTokenException",
-        ),
-        (
             "DryRun on a request that would otherwise have succeeded",
             json!({"CiphertextBlob": blob, "DestinationKeyId": other_id, "DryRun": true,
                    "SourceEncryptionContext": context(&[("k", "v")])}),
@@ -822,10 +815,15 @@ async fn a_request_re_encrypt_cannot_serve_is_refused_and_produces_nothing() {
 /// A request whose only permission comes from grant tokens needs a grant for EACH half:
 /// `ReEncryptFrom` on the source key and `ReEncryptTo` on the destination key.
 ///
-/// The rows differ in which of the two permissions the presented tokens carry.
+/// The rows differ in which of the two permissions the presented tokens carry. The caller
+/// is an IAM user carrying no identity policy, which the keys' default policies delegate to
+/// and therefore do not allow on their own, so the presented grants are its ONLY permission
+/// — a grant token adds to the authorities in force and withholds nothing, so a caller the
+/// key policies already allow is served however little its tokens name.
 #[tokio::test]
 async fn each_half_of_a_re_encrypt_draws_on_its_own_grant_permission() {
-    let router = router();
+    let router = router_with_identity_services();
+    let (caller_key, _) = iam_user(&router, "ReEncryptGrantee", None).await;
 
     let source = create_key(&router, &json!({"Description": "grant source"})).await;
     let destination = create_key(&router, &json!({"Description": "grant destination"})).await;
@@ -872,7 +870,7 @@ async fn each_half_of_a_re_encrypt_draws_on_its_own_grant_permission() {
     let case = "grants for both halves";
     let mut request = re_encrypt_request(&sealed, &destination_id, None, &[], &[]);
     request["GrantTokens"] = json!([from, to]);
-    let answer = ok(&router, OPERATION, &request).await;
+    let answer = ok_as(&router, &caller_key, OPERATION, &request).await;
     let rewrapped = unb64(case, &answer, "CiphertextBlob");
     let (opened, _) = decrypt(&router, case, &rewrapped, &[]).await;
     assert_eq!(
@@ -889,7 +887,7 @@ async fn each_half_of_a_re_encrypt_draws_on_its_own_grant_permission() {
     for (case, tokens) in refusals {
         let mut request = re_encrypt_request(&sealed, &destination_id, None, &[], &[]);
         request["GrantTokens"] = tokens;
-        let (status, code) = failure(&router, OPERATION, &request).await;
+        let (status, code, _) = refused_as(&router, &caller_key, OPERATION, &request).await;
         assert_eq!(
             status, 400,
             "case {case:?}: expected HTTP 400, got {status} ({code})"

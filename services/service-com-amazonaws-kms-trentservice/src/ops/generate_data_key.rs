@@ -18,8 +18,8 @@
 //!
 //! Permission is the service's one authorization decision
 //! ([`crate::state::authorization`]), judged here the way `Encrypt` judges it — the key
-//! policy, the calling principal's identity policies and the grants in force, with the
-//! presented-token divergence [`crate::state::authorization::authorize`] records.
+//! policy, the calling principal's identity policies and the grants in force, to which a
+//! presented grant token ADDS as [`crate::state::authorization::authorize`] records.
 //!
 //! ## Shape of an operation
 //!
@@ -167,6 +167,13 @@
 //!   from memory as soon as possible. If the response includes the CiphertextForRecipient
 //!   field, the Plaintext field is null or empty.
 //!
+//! Beside those, the response carries `KeyOrigin` (OriginType), which this model snapshot
+//! does not declare for `GenerateDataKey` while AWS answers it: "the source of the key
+//! material for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the KMS key that
+//! sealed the data key — the same value `DescribeKey` reports as `KeyMetadata.Origin`.
+//!
 //! ## Errors
 //!
 //! * `DependencyTimeoutException` (HTTP 503) — The system timed out while trying to fulfill
@@ -216,6 +223,57 @@ const MAX_DATA_KEY_BYTES: usize = 1024;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `GenerateDataKeyError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `KeyOrigin` response member: "The source of the key material for the specified
+/// KMS key. When this value is `AWS_KMS`, KMS created the key material. When this
+/// value is `EXTERNAL`, the key material was imported or the KMS key doesn't have any
+/// key material."
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` —
+/// the one shape this snapshot declares the member on).
+///
+/// It is declared here because the snapshot does not declare it on
+/// `GenerateDataKeyResponse` while AWS answers this operation with it. The member schema
+/// carries the wire name, which is what the JSON codec emits the key from; the index
+/// follows the five modelled members of `GenerateDataKeyResponse`.
+static KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.kms#GenerateDataKeyResponse$KeyOrigin",
+        "com.amazonaws.kms",
+        "KeyOrigin",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "KeyOrigin",
+    5,
+);
+
+/// What `GenerateDataKey` answers: every modelled member of `GenerateDataKeyResponse`,
+/// plus `KeyOrigin`.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the one member the snapshot lacks.
+pub struct GenerateDataKeyResponse {
+    modelled: GenerateDataKeyOutput,
+    /// The `OriginType` of the KMS key that sealed the data key — the same value
+    /// `DescribeKey` reports as `KeyMetadata.Origin`.
+    key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GenerateDataKeyResponse {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(key_origin) = &self.key_origin {
+            serializer.write_string(&KEY_ORIGIN_MEMBER, key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -274,7 +332,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GenerateDataKey<Eng>
 {
     type Input = GenerateDataKeyInput;
-    type Output = GenerateDataKeyOutput;
+    type Output = GenerateDataKeyResponse;
     type Error = GenerateDataKeyError;
 
     const NAME: &'static str = "GenerateDataKey";
@@ -346,26 +404,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A value that is not a grant token at all names no grant at all, so the
-        // TOKEN "is not valid". Everything else about permission is the service's one
-        // authorization decision (`crate::state::authorization`): the key's own key
-        // policy, the calling principal's identity policies, and the grants on this key
-        // the caller holds or presented a token for, judged together — see this file's
-        // module doc.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(GenerateDataKeyErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+        // Everything about permission is the service's one authorization decision
+        // (`crate::state::authorization`): the key's own key policy, the calling
+        // principal's identity policies, and the grants on this key the caller holds or
+        // presented a token for, judged together — see this file's module doc.
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         if let Err(message) = crate::state::authorization::authorize(
             &caller,
@@ -483,19 +530,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key_arn = key.arn.clone();
         let key_material_id = key.reported_key_material_id();
         let key_id = key.key_id.clone();
+        let key_origin = key.origin.clone();
 
         // The key was just used in a successful cryptographic operation, which is what
         // `GetKeyLastUsage` reports once the tracking has produced the record.
         state.record_last_usage(&region, &key_id, Self::NAME);
 
-        Ok(GenerateDataKeyOutput {
-            ciphertext_blob: Some(ciphertext_blob),
-            plaintext: Some(data_key),
-            key_id: Some(key_arn),
-            key_material_id,
-            // Only a `Recipient` request has a ciphertext for one, and those are
-            // refused above.
-            ciphertext_for_recipient: None,
+        Ok(GenerateDataKeyResponse {
+            modelled: GenerateDataKeyOutput {
+                ciphertext_blob: Some(ciphertext_blob),
+                plaintext: Some(data_key),
+                key_id: Some(key_arn),
+                key_material_id,
+                // Only a `Recipient` request has a ciphertext for one, and those are
+                // refused above.
+                ciphertext_for_recipient: None,
+            },
+            // Where that key's material comes from — the same field `DescribeKey` reports
+            // as `KeyMetadata.Origin`, read from the one key record so the two answers can
+            // never disagree.
+            key_origin: Some(key_origin),
         })
     }
 }

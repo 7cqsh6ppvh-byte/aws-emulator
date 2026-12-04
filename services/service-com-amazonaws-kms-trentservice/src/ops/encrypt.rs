@@ -19,15 +19,15 @@
 //! the grants on this key issued to that principal, and is refused when none of them
 //! allows it.
 //!
-//! One deliberate divergence, which [`crate::state::authorization::authorize`] states
-//! once for every handler that shares it: a request that presents a grant token naming a
-//! grant this endpoint HOLDS is treated as drawing its permission from that grant, so the
-//! grant must be on this key, permit this operation and have its encryption-context
-//! constraints met. In the real service a grant token is ADDITIVE — a caller the key
-//! policy already permits succeeds whatever the token grants — so the effect here is
-//! narrower than AWS for a token that resolves to a grant. A token that resolves to NO
-//! grant (retired, revoked, or minted elsewhere) is additive as AWS has it: it carries no
-//! permission, and the request is judged by everything else in force.
+//! A request that DOES present a grant token is judged the same way with the grants those
+//! tokens name ADDED to that list, as
+//! [`crate::state::authorization::authorize`] states once for every handler that shares
+//! it: "use a grant token when your permission to call this operation comes from a new
+//! grant that has not yet achieved eventual consistency"
+//! (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`), so a
+//! token naming a grant that does not cover the request — and one naming no grant at all,
+//! because it was retired, revoked or minted elsewhere — carries no permission and takes
+//! none away.
 //!
 //! A request that presents NO grant token draws its permission from the key's own policy,
 //! and the one thing that policy decides without a caller identity is judged:
@@ -326,31 +326,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A grant token is handed out by `CreateGrant` and names the grant it was
-        // minted for. A value that is not a grant token at all names no grant at
-        // all, so the TOKEN "is not valid".
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
         //
-        // Everything else about permission is the service's one authorization decision
+        // Everything about permission is the service's one authorization decision
         // (`crate::state::authorization`): the key's own key policy, the calling
         // principal's identity policies, and the grants on this key the caller holds or
         // presented a token for, judged together. A request presenting no token is
         // judged too — a grant propagates to its grantee principal without one, and a
         // caller the key policy does not reach has no permission whether or not it
         // presents a token.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(EncryptErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         if let Err(message) = crate::state::authorization::authorize(
             &caller,

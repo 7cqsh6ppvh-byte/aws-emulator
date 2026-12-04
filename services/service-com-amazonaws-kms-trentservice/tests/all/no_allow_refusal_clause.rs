@@ -522,16 +522,22 @@ async fn removing_the_gating_condition_re_allows_the_direct_call() {
     }
 }
 
-/// A request whose grant token names no grant that permits the operation is refused the
-/// same way, naming the document class the key policy left missing: the key's own policy
-/// when it allows the operation to neither the caller nor its account, and the identity
-/// policies when it delegates to the account.
+/// A request whose grant token names no grant that permits the operation draws nothing
+/// from that token — a grant token ADDS permission and withholds none — so a caller the
+/// remaining authorities do not reach is refused exactly as it would be carrying no token,
+/// naming the document class the key policy left missing: the key's own policy when it
+/// allows the operation to neither the caller nor its account, and the identity policies
+/// when it delegates to the account.
 #[tokio::test]
 async fn a_grant_token_that_permits_nothing_is_refused_under_the_same_rule() {
-    let router = router();
+    let router = router_with_identity_services();
     let account = engine::emulator_account_id();
     let root = format!("arn:aws:iam::{account}:root");
-    let caller_arn = state::caller_identity_arn();
+    // The caller every row judges: an IAM user carrying no identity policy at all, so
+    // neither the delegation nor a token naming an unrelated grant reaches it. The
+    // ambient account credential could not be judged here, because the account's own
+    // credential is bounded by no identity policy and the delegating row would serve it.
+    let (bare_key, caller_arn) = iam_user(&router, "GrantTokenBare", None).await;
 
     // A grant token this service really minted, for an operation the request below does not
     // ask for, so the grants it names permit nothing here.
@@ -594,7 +600,7 @@ async fn a_grant_token_that_permits_nothing_is_refused_under_the_same_rule() {
         .await;
         let (status, code, message) = refused_as(
             &router,
-            ACCOUNT_KEY,
+            &bare_key,
             "GenerateDataKey",
             &json!({"KeyId": &key_id, "KeySpec": "AES_256", "GrantTokens": [&token]}),
         )

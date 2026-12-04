@@ -16,10 +16,14 @@
 //!    alternative to key policies" and they are withdrawn by `RetireGrant` /
 //!    `RevokeGrant`, so the authority disappears from the very next request.
 //!
-//! One divergence from the real service is deliberate and is the one the handlers'
-//! module docs record: a request that PRESENTS a grant token is treated as drawing its
-//! permission from the grants those tokens name, rather than additively beside the two
-//! policies. See [`authorize`].
+//! A grant token a request PRESENTS is an ADDITIONAL source of permission and never a
+//! restriction of the ones already in force: "use a grant token when your permission to
+//! call this operation comes from a new grant that has not yet achieved eventual
+//! consistency"
+//! (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`), so the
+//! grants its tokens name are judged BESIDE the three authorities above rather than in
+//! place of them, and a token naming a grant that does not cover the request takes none of
+//! the permission already in force away. See [`authorize`].
 //!
 //! An operation that names NO key has no key policy to ask, so only the second authority
 //! is in force: its permission comes from the calling principal's identity-based policies
@@ -323,14 +327,15 @@ impl Caller {
 /// the refusal message when they do not.
 ///
 /// `presented` is `Some` of the grants the request's own grant tokens name — the handler
-/// resolves them, because a value that is not a grant token at all is a different, modelled
-/// refusal — and `None` for a request that presents no grant token at all. A request that
-/// presents tokens naming grants this endpoint holds is treated as drawing its permission
-/// from those grants, which is narrower than the real service, where a grant token is
-/// additive: that is this emulator's one documented divergence here, and each handler's
-/// module doc records it. A request whose tokens name NO grant this endpoint holds presents
-/// an EMPTY set, and is judged exactly as one that presented no token: such a token carries
-/// no permission and takes none away.
+/// resolves them out of the store
+/// ([`super::ComAmazonawsKmsTrentserviceState::grants_for_tokens`]) — and `None` for a
+/// request that presents no grant token at all. Those grants ADD
+/// to the permission in force: they are judged beside the key's own policy, the caller's
+/// identity-based policies and the grants issued to the caller, so a token naming a grant
+/// that does not cover this request leaves it exactly where a request carrying no token
+/// stands, and a request whose tokens name NO grant this endpoint holds presents an EMPTY
+/// set and is judged the same way. A grant token carries no permission away: nothing about
+/// presenting one can refuse a request the remaining authorities allow.
 ///
 /// `context` is the request's encryption context, which a grant's
 /// `EncryptionContextEquals` / `EncryptionContextSubset` constraint is judged against, which
@@ -481,8 +486,9 @@ pub fn authorize_by_policy(
 
 /// Which GRANTS a decision may draw permission from.
 enum GrantAuthority<'a> {
-    /// The grants the REQUEST brings: those its own grant tokens name, or — for a request
-    /// that presents none — every grant on the key the caller holds.
+    /// The grants in force for the REQUEST: every grant on the key issued to the caller,
+    /// plus the ones its own grant tokens name (`None` for a request that presents no
+    /// token), each an additional source of permission.
     OfTheRequest(Option<&'a [&'a super::Grant]>),
     /// None at all: the asker judged the one grant its operation is about
     /// ([`authorize_by_policy`]).
@@ -578,26 +584,27 @@ fn decide(
     };
 
     // A grant permits exactly the operations it lists, on the one key it covers, under
-    // its own encryption-context constraints. The grants in force are those the request's
-    // tokens name — and, for a request that presents none, those ISSUED to the caller:
-    // "the grantee principal" holds the grant's permissions without presenting anything,
-    // which is why `RetireGrant` and `RevokeGrant` withdraw its access.
+    // its own encryption-context constraints. Two sets of grants are in force at once: the
+    // ones the request's own tokens name, and the ones ISSUED to the caller — "the grantee
+    // principal" holds a grant's permissions without presenting anything, which is why
+    // `RetireGrant` and `RevokeGrant` withdraw its access.
     //
-    // A request whose tokens name NO grant this endpoint holds presents an EMPTY set, and
-    // is in exactly the position of one that presented no token at all: "use a grant token
-    // when your permission to call this operation comes from a new grant that has not yet
-    // achieved eventual consistency"
+    // "Use a grant token when your permission to call this operation comes from a new grant
+    // that has not yet achieved eventual consistency"
     // (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) makes a
-    // token an ADDITIONAL source of permission, so a token that names nothing takes none of
-    // the permission already in force away.
+    // presented token an ADDITIONAL source of permission: it is consulted beside everything
+    // else in force, so a token naming a grant that does not cover this request — and a
+    // token naming no grant this endpoint holds at all, which presents an EMPTY set — takes
+    // none of the permission already in force away, and the decision carries on to the
+    // caller's own grants and the two policies.
     match grants {
         GrantAuthority::OfTheRequest(presented) => {
-            if let Some(presented) = presented.filter(|presented| !presented.is_empty()) {
-                return presented
-                    .iter()
-                    .any(|grant| grant.permits(&key.key_id, operation, context))
-                    .then_some(())
-                    .ok_or_else(|| no_allow_message(delegates_to_account()));
+            let by_presented_grant = presented
+                .unwrap_or_default()
+                .iter()
+                .any(|grant| grant.permits(&key.key_id, operation, context));
+            if by_presented_grant {
+                return Ok(());
             }
             let by_grant = state
                 .grants_for_key(region, &key.key_id)

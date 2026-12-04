@@ -7,27 +7,28 @@
 //! grant token when your permission to call this operation comes from a new grant that
 //! has not yet achieved eventual consistency"
 //! (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) — so a
-//! token this endpoint can resolve to no grant it holds (one minted elsewhere, or one
-//! whose grant has been retired or revoked) carries no permission and takes none away:
-//! the request is judged by the authorities already in force, exactly as a request
-//! carrying no token at all is. What `InvalidGrantTokenException` reports is a value that
-//! is not a grant token at all — one outside the base64 alphabet a grant token is written
-//! in — except on `RetireGrant`, where the token IDENTIFIES the grant the call is about
-//! rather than adding permission, so every value that resolves to no held grant is the
-//! invalid token.
+//! value this endpoint can resolve to no grant it holds (one minted elsewhere, one whose
+//! grant has been retired or revoked, or one outside the alphabet this endpoint's own
+//! tokens are written in) carries no permission and takes none away: the request is judged
+//! by the authorities already in force, exactly as a request carrying no token at all is.
+//! A grant token is opaque, so a value this endpoint cannot decode is indistinguishable
+//! from one another endpoint minted and cannot be refused as "not valid" — except on
+//! `RetireGrant`, where the token IDENTIFIES the grant the call is about rather than
+//! adding permission, so every value that resolves to no held grant is the invalid token
+//! there.
 //!
 //! The rows span what the rule generalises over: the FORM of the value (both base64
-//! alphabets, padded and not, short and long), how many of them one request carries (up
-//! to the modelled `@length(0..10)` ceiling), whether the token ever named a grant, and
-//! the operation that carries it — one of each shape in this service: sealing,
-//! opening, data-key generation, signing, a public-key report and a grant management
-//! call.
+//! alphabets, padded and not, short and long, and values no base64 encoding could be),
+//! how many of them one request carries (up to the modelled `@length(0..10)` ceiling),
+//! whether the token ever named a grant, and the operation that carries it — one of each
+//! shape in this service: sealing, opening, data-key generation, signing, a public-key
+//! report and a grant management call.
 
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    b64, call, create_key, error_code, error_message, ok, principal, refused, router, text, REGION,
+    b64, call, create_key, ok, principal, refused, router, text, REGION,
 };
 
 /// The whole of the message KMS words this refusal with
@@ -59,7 +60,9 @@ fn tokens_naming_no_grant() -> Vec<(&'static str, String)> {
     ]
 }
 
-/// Values that are NOT grant tokens: each carries a character no base64 encoding has.
+/// Values that are not written in the alphabet this endpoint's own grant tokens use:
+/// each carries a character no base64 encoding has. A reader cannot tell such a value
+/// from a token another endpoint minted, so it names no grant HERE and nothing more.
 fn values_that_are_not_tokens() -> Vec<(&'static str, String)> {
     vec![
         ("a value carrying a space", "not a token".to_string()),
@@ -150,13 +153,18 @@ fn requests(subjects: &Subjects, tokens: &[String]) -> Vec<(&'static str, Value)
 
 /// Rule: a grant token this endpoint resolves to no grant it holds leaves the request to
 /// the authorities already in force, so a caller the key policy allows is served exactly
-/// as it is without the token.
+/// as it is without the token — whichever of the two reasons the token names nothing: it
+/// has the form of a token this endpoint never minted a grant for, or it is not written in
+/// that form at all.
 #[tokio::test]
 async fn a_token_naming_no_grant_takes_no_permission_away() {
     let router = router();
     let subjects = subjects(&router).await;
 
-    for (described, token) in tokens_naming_no_grant() {
+    for (described, token) in tokens_naming_no_grant()
+        .into_iter()
+        .chain(values_that_are_not_tokens())
+    {
         for (operation, request) in requests(&subjects, std::slice::from_ref(&token)) {
             let case = format!("{operation} carrying {described}");
             let (status, payload) = call(&router, REGION, operation, &request).await;
@@ -171,6 +179,7 @@ async fn a_token_naming_no_grant_takes_no_permission_away() {
     // naming no grant are ten times nothing, not a refusal.
     let ten: Vec<String> = tokens_naming_no_grant()
         .into_iter()
+        .chain(values_that_are_not_tokens())
         .map(|(_, token)| token)
         .cycle()
         .take(10)
@@ -185,37 +194,14 @@ async fn a_token_naming_no_grant_takes_no_permission_away() {
     }
 }
 
-/// Rule, continued: a value that is not a grant token at all is refused as the invalid
-/// token it is, by every operation that takes one, with the one sentence KMS words that
-/// refusal with.
+/// Rule, continued: nothing about the FORM of a presented value refuses the request
+/// either — a value beside a well-formed token is judged entry by entry, and every entry
+/// that names no grant simply carries nothing.
 #[tokio::test]
-async fn a_value_that_is_not_a_grant_token_is_refused_as_one() {
+async fn a_value_that_is_not_a_grant_token_refuses_nothing_beside_one_that_is() {
     let router = router();
     let subjects = subjects(&router).await;
 
-    for (described, value) in values_that_are_not_tokens() {
-        for (operation, request) in requests(&subjects, std::slice::from_ref(&value)) {
-            let case = format!("{operation} carrying {described}");
-            let (status, payload) = call(&router, REGION, operation, &request).await;
-            assert_eq!(
-                status, 400,
-                "case {case}: expected HTTP 400, got {status} with {payload}"
-            );
-            assert_eq!(
-                error_code(&payload),
-                "InvalidGrantTokenException",
-                "case {case}: expected the invalid-token refusal, got {payload}"
-            );
-            assert_eq!(
-                error_message(&payload),
-                INVALID_TOKEN_MESSAGE,
-                "case {case}: expected the fixed refusal text, got {payload}"
-            );
-        }
-    }
-
-    // One value that is not a token refuses the request whatever it travels beside: the
-    // list is judged entry by entry.
     let beside = vec!["7465".to_string(), "not a token".to_string()];
     let (status, payload) = call(
         &router,
@@ -226,10 +212,13 @@ async fn a_value_that_is_not_a_grant_token_is_refused_as_one() {
     )
     .await;
     assert_eq!(
-        (status, error_code(&payload).as_str()),
-        (400, "InvalidGrantTokenException"),
-        "case a token beside a value that is not one: expected the invalid-token refusal, \
-         got {status} with {payload}"
+        status, 200,
+        "case a token beside a value that is not one: expected the request to be served, got \
+         {status} with {payload}"
+    );
+    assert!(
+        payload["CiphertextBlob"].is_string(),
+        "case a token beside a value that is not one: expected a ciphertext, got {payload}"
     );
 }
 

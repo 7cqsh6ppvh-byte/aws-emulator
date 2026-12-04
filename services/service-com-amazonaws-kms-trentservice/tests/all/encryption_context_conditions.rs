@@ -55,9 +55,11 @@ enum Expected {
     ExplicitDeny,
     /// No statement that applies allows it, on a key whose policy does not delegate the
     /// action to the account's identity policies.
+    ///
+    /// This suite's caller is the account's own credential, which no identity policy
+    /// bounds, so a key policy that DOES delegate the action allows it: the refusal every
+    /// row here can see is the key policy's own.
     NoResourcePolicy,
-    /// No statement that applies allows it, on a key whose policy DOES delegate it.
-    NoIdentityPolicy,
 }
 
 /// One row of the tables below: the case, the `Condition` block the conditioned statement
@@ -199,11 +201,6 @@ async fn assert_decision(
         Expected::NoResourcePolicy => Some(format!(
             "User: {} is not authorized to perform: {action} on resource: {key_arn} because no \
              resource-based policy allows the {action} action",
-            caller()
-        )),
-        Expected::NoIdentityPolicy => Some(format!(
-            "User: {} is not authorized to perform: {action} on resource: {key_arn} because no \
-             identity-based policy allows the {action} action",
             caller()
         )),
     };
@@ -635,14 +632,17 @@ async fn the_refusal_of_a_key_scoped_action_names_the_document_that_withholds_it
 
     // (case, which key, which of that key's grant tokens the request presents, expected).
     // `None` presents no token at all; `Some(0)` presents the token of the grant that
-    // covers `Encrypt` only, and `Some(1)` the one that covers `Decrypt`.
+    // covers `Encrypt` only, and `Some(1)` the one that covers `Decrypt`. A grant token
+    // ADDS permission, so presenting one never moves a row from served to refused: the
+    // token rows differ from their tokenless row only where the grant they name carries
+    // the action the remaining authorities withheld.
     let rows: Vec<(&str, usize, Option<usize>, Expected)> = vec![
         ("the key policy delegates, no token", 0, None, Expected::Served),
         (
             "the key policy delegates, a token whose grant does not cover Decrypt",
             0,
             Some(0),
-            Expected::NoIdentityPolicy,
+            Expected::Served,
         ),
         (
             "the key policy delegates, a token whose grant covers Decrypt",

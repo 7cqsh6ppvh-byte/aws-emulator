@@ -21,8 +21,8 @@ use serde_json::{json, Map, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use super::harness::{
-    call, contains, create_alias, create_key, describe, error_code, is_lower_hex, ok, router, text,
-    unb64, REGION,
+    call, call_as, contains, create_alias, create_key, describe, error_code, iam_user,
+    is_lower_hex, ok, router, router_with_identity_services, text, unb64, REGION,
 };
 
 /// The operation under test.
@@ -54,7 +54,11 @@ const SHORT_KEY_DRAWS: usize = 24;
 /// (`smithy_query(query="operation",operation="GenerateDataKeyWithoutPlaintext")`).
 /// The set has no plaintext member at all, which is what distinguishes this operation
 /// from `GenerateDataKey`.
-const RESPONSE_MEMBERS: [&str; 3] = ["CiphertextBlob", "KeyId", "KeyMaterialId"];
+///
+/// `KeyOrigin` is the one member beside them: this model snapshot does not declare it for
+/// this operation while AWS answers it — see `crypto_key_origin.rs`, which is where the
+/// member itself is under test.
+const RESPONSE_MEMBERS: [&str; 4] = ["CiphertextBlob", "KeyId", "KeyMaterialId", "KeyOrigin"];
 
 /// How a row states the length of the data key it asks for.
 #[derive(Clone, Copy)]
@@ -511,12 +515,6 @@ async fn a_request_that_cannot_be_served_is_refused_with_its_own_error() {
             json!({"KeyId": enabled_id, "KeySpec": "AES_256", "DryRun": true}),
             "DryRunOperationException",
         ),
-        (
-            "a value that is not a grant token",
-            json!({"KeyId": enabled_id, "KeySpec": "AES_256",
-                   "GrantTokens": ["not a grant token"]}),
-            "InvalidGrantTokenException",
-        ),
     ];
 
     for (case, body, expected) in cases {
@@ -530,17 +528,24 @@ async fn a_request_that_cannot_be_served_is_refused_with_its_own_error() {
     }
 }
 
-/// A request whose permission comes from a grant token is served exactly when that
-/// grant covers it: the right operation on the right key, with the request's encryption
-/// context satisfying the grant's constraints.
+/// A request whose permission comes from a grant token — the caller holding no other
+/// authority on the key — is served exactly when that grant covers it: the right operation
+/// on the right key, with the request's encryption context satisfying the grant's
+/// constraints.
 #[tokio::test]
 async fn a_grant_token_is_honoured_only_for_what_the_grant_permits() {
-    let router = router();
+    let router = router_with_identity_services();
     let key_id = text(
         "setup",
         &create_key(&router, &json!({"Description": "granted"})).await,
         "KeyId",
     );
+    // The caller every row below judges: an IAM user carrying no identity policy, which
+    // the key's default policy delegates to and therefore does not allow on its own — so
+    // the grants the request's token names are the only permission it can draw on. A
+    // grant token ADDS permission, so a caller the key policy already allows is served
+    // whatever its token names and could not tell the rows apart.
+    let (caller_key, _) = iam_user(&router, "DataKeyWithoutPlaintextGrantee", None).await;
     let grantee = format!(
         "arn:aws:iam::{account}:user/Alice",
         account = engine::emulator_account_id()
@@ -619,7 +624,7 @@ async fn a_grant_token_is_honoured_only_for_what_the_grant_permits() {
     for (case, token, encryption_context, expected) in cases {
         let mut body = request(Length::Spec("AES_256"), &key_id, encryption_context.as_ref());
         body["GrantTokens"] = json!([token]);
-        let (status, payload) = call(&router, REGION, OPERATION, &body).await;
+        let (status, payload) = call_as(&router, REGION, &caller_key, OPERATION, &body).await;
         match expected {
             None => {
                 assert_eq!(

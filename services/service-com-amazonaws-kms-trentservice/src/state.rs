@@ -526,41 +526,32 @@ impl ComAmazonawsKmsTrentserviceState {
         self.grant(region, &decode_grant_token(token)?)
     }
 
-    /// The grants the grant tokens a request presents name.
+    /// The grants the grant tokens a request presents name — the ones this endpoint
+    /// holds a grant for, in the order the request listed them.
     ///
-    /// An empty `tokens` answers an empty list: a request that presents none is not
-    /// asking to be authorized by a grant.
+    /// A value this endpoint resolves to NO grant it holds carries no permission and no
+    /// refusal: it is dropped, and the request is judged by everything else in force.
+    /// "Use a grant token when your permission to call this operation comes from a new
+    /// grant that has not yet achieved eventual consistency"
+    /// (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) makes
+    /// a token an ADDITIONAL source of permission, so presenting one can never take away
+    /// the permission the key policy, the caller's identity policies or the caller's own
+    /// grants already carry.
     ///
-    /// [`GrantRefusal::MalformedToken`] when a value is not a grant token at all
-    /// ([`names_a_grant_token`]). [`GrantRefusal::NotAuthorized`] when every value is a
-    /// grant token but none names a grant this endpoint holds — it was retired or
-    /// revoked, or minted somewhere else — which carries no permission and no refusal:
-    /// a grant token ADDS permission, so a request presenting one names everything else
-    /// in force as well.
-    pub fn grants_for_tokens(
-        &self,
-        region: &str,
-        tokens: &[String],
-    ) -> Result<Vec<&Grant>, GrantRefusal> {
-        if tokens.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut named = Vec::with_capacity(tokens.len());
-        for token in tokens {
-            if !names_a_grant_token(token) {
-                return Err(GrantRefusal::MalformedToken);
-            }
-            let Some(grant_id) = decode_grant_token(token) else {
-                continue;
-            };
-            if let Some(grant) = self.grant(region, &grant_id) {
-                named.push(grant);
-            }
-        }
-        if named.is_empty() {
-            return Err(GrantRefusal::NotAuthorized);
-        }
-        Ok(named)
+    /// Nothing here judges the FORM of a value either. A grant token is opaque — "the
+    /// grant token" `CreateGrant` hands back is a value whose encoding is the minting
+    /// endpoint's business — so a value this endpoint cannot decode is indistinguishable
+    /// from one another endpoint minted, and refusing it would refuse requests the real
+    /// service serves. The one call that reads a token as the IDENTIFIER of the grant it
+    /// is about, rather than as added permission, is `RetireGrant`, and it resolves the
+    /// token itself ([`Self::grant_for_token`]) so that it can refuse a token that
+    /// identifies nothing.
+    pub fn grants_for_tokens(&self, region: &str, tokens: &[String]) -> Vec<&Grant> {
+        tokens
+            .iter()
+            .filter_map(|token| decode_grant_token(token))
+            .filter_map(|grant_id| self.grant(region, &grant_id))
+            .collect()
     }
 
     /// Forget the grant `grant_id`, answering the record that was dropped (`None`

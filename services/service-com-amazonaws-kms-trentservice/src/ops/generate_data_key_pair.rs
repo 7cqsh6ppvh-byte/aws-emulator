@@ -38,7 +38,7 @@
 //!
 //! Permission is judged through the service's one authorization decision
 //! ([`crate::state::authorization`]): the key policy, the calling principal's identity
-//! policies and the grants in force, with the presented-token divergence
+//! policies and the grants in force, to which a presented grant token ADDS as
 //! [`crate::state::authorization::authorize`] records.
 //!
 //! ## Shape of an operation
@@ -391,27 +391,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let state = state.lock();
             let key = sealing_key(&state, &region, &input.key_id)?;
 
-            // A value that is not a grant token at all names no grant at all, so
-            // the TOKEN "is not valid". Everything else about permission is the
-            // service's one authorization decision (`crate::state::authorization`):
-            // the key's own key policy, the calling principal's identity policies, and
-            // the grants on this key the caller holds or presented a token for, judged
-            // together — see this file's module doc.
-            let named = match state.grants_for_tokens(&region, &tokens) {
-                Ok(named) => named,
-                Err(crate::state::GrantRefusal::MalformedToken) => {
-                    return Err(GenerateDataKeyPairErrorModeled::InvalidGrantTokenException(
-                        InvalidGrantTokenException {
-                            message: Some("The specified grant token is not valid.".to_string()),
-                        },
-                    )
-                    .into());
-                }
-                // Every token is well formed but names a grant the store no longer
-                // holds, which carries no permission; what else the caller holds is
-                // judged below.
-                Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-            };
+            // The grants the request's own tokens name, which ADD to the permission
+            // already in force: a token this endpoint resolves to no grant it holds
+            // carries none and takes none away, whatever its form
+            // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+            // Everything about permission is the service's one authorization decision
+            // (`crate::state::authorization`): the key's own key policy, the calling
+            // principal's identity policies, and the grants on this key the caller holds
+            // or presented a token for, judged together — see this file's module doc.
+            let named = state.grants_for_tokens(&region, &tokens);
             let presented = (!tokens.is_empty()).then_some(named.as_slice());
             if let Err(message) = crate::state::authorization::authorize(
                 &caller,

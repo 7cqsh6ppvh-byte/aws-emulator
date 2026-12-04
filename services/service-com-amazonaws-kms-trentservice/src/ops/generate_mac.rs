@@ -112,6 +112,13 @@
 //! * `MacAlgorithm` (MacAlgorithmSpec, one of: HMAC_SHA_224 | HMAC_SHA_256 | HMAC_SHA_384 |
 //!   HMAC_SHA_512) — The MAC algorithm that was used to generate the HMAC.
 //!
+//! Beside those, the response carries `KeyOrigin` (OriginType), which this model snapshot
+//! does not declare for `GenerateMac` while AWS answers it: "the source of the key material
+//! for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the HMAC KMS key
+//! that computed the tag — the same value `DescribeKey` reports as `KeyMetadata.Origin`.
+//!
 //! ## Errors
 //!
 //! * `DisabledException` (HTTP 409) — The request was rejected because the specified KMS key
@@ -152,6 +159,57 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `GenerateMacError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `KeyOrigin` response member: "The source of the key material for the specified
+/// KMS key. When this value is `AWS_KMS`, KMS created the key material. When this
+/// value is `EXTERNAL`, the key material was imported or the KMS key doesn't have any
+/// key material."
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` —
+/// the one shape this snapshot declares the member on).
+///
+/// It is declared here because the snapshot does not declare it on `GenerateMacResponse`
+/// while AWS answers this operation with it. The member schema carries the wire name,
+/// which is what the JSON codec emits the key from; the index follows the three modelled
+/// members of that shape.
+static KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.kms#GenerateMacResponse$KeyOrigin",
+        "com.amazonaws.kms",
+        "KeyOrigin",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "KeyOrigin",
+    3,
+);
+
+/// What `GenerateMac` answers: every modelled member of `GenerateMacResponse`, plus
+/// `KeyOrigin`.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the one member the snapshot lacks.
+pub struct GenerateMacResponse {
+    modelled: GenerateMacOutput,
+    /// The `OriginType` of the HMAC KMS key used in the operation — the same value
+    /// `DescribeKey` reports as `KeyMetadata.Origin`.
+    key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GenerateMacResponse {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(key_origin) = &self.key_origin {
+            serializer.write_string(&KEY_ORIGIN_MEMBER, key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -209,7 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GenerateMac<Eng>
 {
     type Input = GenerateMacInput;
-    type Output = GenerateMacOutput;
+    type Output = GenerateMacResponse;
     type Error = GenerateMacError;
 
     const NAME: &'static str = "GenerateMac";
@@ -273,28 +331,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A grant token is handed out by `CreateGrant` and names the grant it was
-        // minted for. A value that is not a grant token at all names no grant at
-        // all, so the TOKEN "is not valid".
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
         //
-        // Everything else about permission is the service's one authorization decision
+        // Everything about permission is the service's one authorization decision
         // (`crate::state::authorization`): the key's own key policy, the calling
         // principal's identity policies, and the grants on this key the caller holds or
         // presented a token for, judged together.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(GenerateMacErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         // `GenerateMac` takes no `EncryptionContext`, so no encryption-context grant
         // constraint applies to it.
@@ -365,6 +411,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // not with the identifier the request used.
         let key_arn = key.arn.clone();
         let key_id = key.key_id.clone();
+        let key_origin = key.origin.clone();
 
         // The key was just used in a successful cryptographic operation, and
         // `GenerateMac` is one of the operations that use is recorded for
@@ -372,10 +419,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // `GetKeyLastUsage` reports the record once the tracking has produced it.
         state.record_last_usage(&region, &key_id, Self::NAME);
 
-        Ok(GenerateMacOutput {
-            key_id: Some(key_arn),
-            mac: Some(mac),
-            mac_algorithm: Some(input.mac_algorithm),
+        Ok(GenerateMacResponse {
+            modelled: GenerateMacOutput {
+                key_id: Some(key_arn),
+                mac: Some(mac),
+                mac_algorithm: Some(input.mac_algorithm),
+            },
+            // Where that key's material comes from — the same field `DescribeKey` reports
+            // as `KeyMetadata.Origin`, read from the one key record so the two answers can
+            // never disagree.
+            key_origin: Some(key_origin),
         })
     }
 }

@@ -304,20 +304,6 @@ impl Grant {
     }
 }
 
-/// Why a request's grant tokens do not authorize it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GrantRefusal {
-    /// A token is not a grant token at all ([`names_a_grant_token`]) — which is what
-    /// makes the GRANT TOKEN the thing that "is not valid".
-    MalformedToken,
-    /// Every token is a grant token, but none of them names a grant this endpoint holds:
-    /// the grant was retired or revoked, or the token was minted somewhere else. Such a
-    /// token carries no permission, and carries no refusal either — a grant token is an
-    /// ADDITIONAL source of permission, so what else authorizes the request is judged
-    /// without it.
-    NotAuthorized,
-}
-
 /// Whether a grant's encryption-context constraints allow a request carrying
 /// `context`.
 ///
@@ -489,30 +475,13 @@ pub fn mint_grant_token(grant_id: &str) -> Option<String> {
     )))
 }
 
-/// Whether `token` has the FORM a grant token takes: a non-empty base64-encoded string,
-/// which is the form of the opaque value `CreateGrant` hands back ("the grant token",
-/// `smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) and of
-/// every grant token a request presents.
-///
-/// `GrantTokenType`'s modelled 1..8192 length accepts far more than a grant token can be,
-/// so the form is what identifies a value that is not a grant token at all — the one thing
-/// `InvalidGrantTokenException` reports. A value that IS one and names no grant this
-/// endpoint holds is a grant token all the same: it simply carries no permission (see
-/// [`GrantRefusal::NotAuthorized`]).
-///
-/// The form is judged by the ALPHABET — of base64 and of its URL-safe variant, since
-/// either encodes the same bytes — rather than by decoding, because a grant token is
-/// opaque: how many bytes it carries, whether it is padded, and which of the two
-/// alphabets it is written in are the minting endpoint's business, not a reader's.
-pub fn names_a_grant_token(token: &str) -> bool {
-    !token.is_empty()
-        && token.chars().all(|character| {
-            character.is_ascii_alphanumeric() || matches!(character, '+' | '/' | '-' | '_' | '=')
-        })
-}
-
 /// The grant id a grant token names, or `None` when the token names no grant this service
 /// minted — a token of another endpoint, or one whose grant is gone.
+///
+/// A grant token is OPAQUE: "the grant token"
+/// (`smithy_query(query="doc",shape="CreateGrantResponse",member="GrantToken")`) is a value
+/// whose encoding belongs to the endpoint that minted it, so a value this one cannot
+/// decode names no grant HERE and nothing more can be concluded about it.
 pub fn decode_grant_token(token: &str) -> Option<String> {
     let decoded = hex::decode(token).ok()?;
     let text = String::from_utf8(decoded).ok()?;

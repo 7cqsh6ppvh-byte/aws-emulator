@@ -34,8 +34,8 @@
 //!
 //! Permission is judged exactly as `GenerateDataKeyWithoutPlaintext` judges it, through
 //! the service's one authorization decision ([`crate::state::authorization`]): the key
-//! policy, the calling principal's identity policies and the grants in force, with the
-//! presented-token divergence [`crate::state::authorization::authorize`] records.
+//! policy, the calling principal's identity policies and the grants in force, to which a
+//! presented grant token ADDS as [`crate::state::authorization::authorize`] records.
 //!
 //! ## Shape of an operation
 //!
@@ -160,6 +160,13 @@
 //!   the HTTP API or the Amazon Web Services CLI, the value is Base64-encoded. Otherwise, it
 //!   is not Base64-encoded.
 //!
+//! Beside those, the response carries `KeyOrigin` (OriginType), which this model snapshot
+//! does not declare for `GenerateDataKeyPairWithoutPlaintext` while AWS answers it: "the
+//! source of the key material for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the KMS key that
+//! sealed the private key — the same value `DescribeKey` reports as `KeyMetadata.Origin`.
+//!
 //! ## Errors
 //!
 //! * `DependencyTimeoutException` (HTTP 503) — The system timed out while trying to fulfill
@@ -206,6 +213,59 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `GenerateDataKeyPairWithoutPlaintextError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `KeyOrigin` response member: "The source of the key material for the specified
+/// KMS key. When this value is `AWS_KMS`, KMS created the key material. When this
+/// value is `EXTERNAL`, the key material was imported or the KMS key doesn't have any
+/// key material."
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` —
+/// the one shape this snapshot declares the member on).
+///
+/// It is declared here because the snapshot does not declare it on
+/// `GenerateDataKeyPairWithoutPlaintextResponse` while AWS answers this operation with it.
+/// The member schema carries the wire name, which is what the JSON codec emits the key
+/// from; the index follows the five modelled members of that shape.
+static KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.kms#GenerateDataKeyPairWithoutPlaintextResponse$KeyOrigin",
+        "com.amazonaws.kms",
+        "KeyOrigin",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "KeyOrigin",
+    5,
+);
+
+/// What `GenerateDataKeyPairWithoutPlaintext` answers: every modelled member of
+/// `GenerateDataKeyPairWithoutPlaintextResponse`, plus `KeyOrigin`.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the one member the snapshot lacks.
+pub struct GenerateDataKeyPairWithoutPlaintextResponse {
+    modelled: GenerateDataKeyPairWithoutPlaintextOutput,
+    /// The `OriginType` of the KMS key that sealed the private key — the same value
+    /// `DescribeKey` reports as `KeyMetadata.Origin`.
+    key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct
+    for GenerateDataKeyPairWithoutPlaintextResponse
+{
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(key_origin) = &self.key_origin {
+            serializer.write_string(&KEY_ORIGIN_MEMBER, key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -265,7 +325,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GenerateDataKeyPairWithoutPlaintext<Eng>
 {
     type Input = GenerateDataKeyPairWithoutPlaintextInput;
-    type Output = GenerateDataKeyPairWithoutPlaintextOutput;
+    type Output = GenerateDataKeyPairWithoutPlaintextResponse;
     type Error = GenerateDataKeyPairWithoutPlaintextError;
 
     const NAME: &'static str = "GenerateDataKeyPairWithoutPlaintext";
@@ -305,31 +365,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let state = state.lock();
             let key = sealing_key(&state, &region, &input.key_id)?;
 
-            // A value that is not a grant token at all names no grant at all, so
-            // the TOKEN "is not valid". Everything else about permission is the
-            // service's one authorization decision (`crate::state::authorization`):
-            // the key's own key policy, the calling principal's identity policies, and
-            // the grants on this key the caller holds or presented a token for, judged
-            // together — see this file's module doc.
-            let named = match state.grants_for_tokens(&region, &tokens) {
-                Ok(named) => named,
-                Err(crate::state::GrantRefusal::MalformedToken) => {
-                    return Err(
-                        GenerateDataKeyPairWithoutPlaintextErrorModeled::InvalidGrantTokenException(
-                            InvalidGrantTokenException {
-                                message: Some(
-                                    "The specified grant token is not valid.".to_string(),
-                                ),
-                            },
-                        )
-                        .into(),
-                    );
-                }
-                // Every token is well formed but names a grant the store no longer
-                // holds, which carries no permission; what else the caller holds is
-                // judged below.
-                Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-            };
+            // The grants the request's own tokens name, which ADD to the permission
+            // already in force: a token this endpoint resolves to no grant it holds
+            // carries none and takes none away, whatever its form
+            // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+            // Everything about permission is the service's one authorization decision
+            // (`crate::state::authorization`): the key's own key policy, the calling
+            // principal's identity policies, and the grants on this key the caller holds
+            // or presented a token for, judged together — see this file's module doc.
+            let named = state.grants_for_tokens(&region, &tokens);
             let presented = (!tokens.is_empty()).then_some(named.as_slice());
             if let Err(message) = crate::state::authorization::authorize(
                 &caller,
@@ -428,19 +472,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let key_arn = key.arn.clone();
         let key_material_id = key.reported_key_material_id();
         let key_id = key.key_id.clone();
+        let key_origin = key.origin.clone();
 
         // The key was just used in a successful cryptographic operation, which is what
         // `GetKeyLastUsage` reports once the tracking has produced the record.
         state.record_last_usage(&region, &key_id, Self::NAME);
 
-        Ok(GenerateDataKeyPairWithoutPlaintextOutput {
-            private_key_ciphertext_blob: Some(private_key_ciphertext_blob),
-            public_key: Some(pair.public_key_spki),
-            key_id: Some(key_arn),
-            // "The type of data key pair that was generated", which is the type the
-            // request asked for.
-            key_pair_spec: Some(input.key_pair_spec.clone()),
-            key_material_id,
+        Ok(GenerateDataKeyPairWithoutPlaintextResponse {
+            modelled: GenerateDataKeyPairWithoutPlaintextOutput {
+                private_key_ciphertext_blob: Some(private_key_ciphertext_blob),
+                public_key: Some(pair.public_key_spki),
+                key_id: Some(key_arn),
+                // "The type of data key pair that was generated", which is the type the
+                // request asked for.
+                key_pair_spec: Some(input.key_pair_spec.clone()),
+                key_material_id,
+            },
+            // Where that key's material comes from — the same field `DescribeKey` reports
+            // as `KeyMetadata.Origin`, read from the one key record so the two answers can
+            // never disagree.
+            key_origin: Some(key_origin),
         })
     }
 }

@@ -1195,21 +1195,6 @@ async fn cryptographic_operations_refuse_what_they_cannot_honour() {
 
     let cases: Vec<(&str, &str, Value, u16, &str)> = vec![
         (
-            "encrypt with a value that is not a grant token",
-            "Encrypt",
-            json!({"KeyId": arn, "Plaintext": b64(&plaintext),
-                   "GrantTokens": ["not a token"]}),
-            400,
-            "InvalidGrantTokenException",
-        ),
-        (
-            "decrypt with a value that is not a grant token",
-            "Decrypt",
-            json!({"CiphertextBlob": blob, "GrantTokens": ["not a token"]}),
-            400,
-            "InvalidGrantTokenException",
-        ),
-        (
             "encrypt with an asymmetric algorithm",
             "Encrypt",
             json!({"KeyId": arn, "Plaintext": b64(&plaintext),

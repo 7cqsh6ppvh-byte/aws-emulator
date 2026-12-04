@@ -497,23 +497,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         // "Use a grant token when your permission to call this operation comes from a
         // new grant that has not yet achieved eventual consistency"
-        // (`smithy_query(query="doc",shape="CreateGrantRequest",member="GrantTokens")`).
-        // A value that is not a grant token at all names no grant at all, so the
-        // TOKEN "is not valid".
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(CreateGrantErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // so the permission that came from them is gone.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        // (`smithy_query(query="doc",shape="CreateGrantRequest",member="GrantTokens")`):
+        // the grants the request's tokens name ADD to the permission already in force, and
+        // a token this endpoint resolves to no grant it holds carries none and takes none
+        // away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+        let named = state.grants_for_tokens(&region, &tokens);
 
         // Issuing a grant is itself an authorized operation — "to create a grant, you
         // must have `kms:CreateGrant` permission", granted by the key policy, by an

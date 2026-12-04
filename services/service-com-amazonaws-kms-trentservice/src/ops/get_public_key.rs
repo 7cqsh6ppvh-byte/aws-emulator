@@ -23,7 +23,7 @@
 //! Permission is judged as it is for every other cryptographic operation in this
 //! service, through the service's one authorization decision
 //! ([`crate::state::authorization`]): the key policy, the calling principal's identity
-//! policies and the grants in force, with the presented-token divergence
+//! policies and the grants in force, to which a presented grant token ADDS as
 //! [`crate::state::authorization::authorize`] records.
 //!
 //! ## Shape of an operation
@@ -147,6 +147,14 @@
 //!   supports for this key. This field appears in the response only when the KeyUsage of the
 //!   public key is SIGN_VERIFY.
 //!
+//! Beside those, the response carries `KeyOrigin` (OriginType), which this model snapshot
+//! does not declare for `GetPublicKey` while AWS answers it: "the source of the key
+//! material for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the KMS key the
+//! public key was downloaded from — the same value `DescribeKey` reports as
+//! `KeyMetadata.Origin`.
+//!
 //! ## Errors
 //!
 //! * `DependencyTimeoutException` (HTTP 503) — The system timed out while trying to fulfill
@@ -192,6 +200,57 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `GetPublicKeyError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `KeyOrigin` response member: "The source of the key material for the specified
+/// KMS key. When this value is `AWS_KMS`, KMS created the key material. When this
+/// value is `EXTERNAL`, the key material was imported or the KMS key doesn't have any
+/// key material."
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` —
+/// the one shape this snapshot declares the member on).
+///
+/// It is declared here because the snapshot does not declare it on `GetPublicKeyResponse`
+/// while AWS answers this operation with it. The member schema carries the wire name,
+/// which is what the JSON codec emits the key from; the index follows the nine modelled
+/// members of that shape.
+static KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+    ::aws_smithy_schema::ShapeId::from_static(
+        "com.amazonaws.kms#GetPublicKeyResponse$KeyOrigin",
+        "com.amazonaws.kms",
+        "KeyOrigin",
+    ),
+    ::aws_smithy_schema::ShapeType::String,
+    "KeyOrigin",
+    9,
+);
+
+/// What `GetPublicKey` answers: every modelled member of `GetPublicKeyResponse`, plus
+/// `KeyOrigin`.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the one member the snapshot lacks.
+pub struct GetPublicKeyResponse {
+    modelled: GetPublicKeyOutput,
+    /// The `OriginType` of the KMS key the public key was downloaded from — the same
+    /// value `DescribeKey` reports as `KeyMetadata.Origin`.
+    key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for GetPublicKeyResponse {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(key_origin) = &self.key_origin {
+            serializer.write_string(&KEY_ORIGIN_MEMBER, key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -251,7 +310,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for GetPublicKey<Eng>
 {
     type Input = GetPublicKeyInput;
-    type Output = GetPublicKeyOutput;
+    type Output = GetPublicKeyResponse;
     type Error = GetPublicKeyError;
 
     const NAME: &'static str = "GetPublicKey";
@@ -328,27 +387,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A value that is not a grant token at all names no grant at all, so the
-        // TOKEN "is not valid". Everything else about permission is the service's one
-        // authorization decision (`crate::state::authorization`): the key's own key
-        // policy, the calling principal's identity policies, and the grants on this key
-        // the caller holds or presented a token for, judged together. `GetPublicKey`
-        // takes no `EncryptionContext`, so no encryption-context grant constraint
-        // applies to it.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(GetPublicKeyErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+        // Everything about permission is the service's one authorization decision
+        // (`crate::state::authorization`): the key's own key policy, the calling
+        // principal's identity policies, and the grants on this key the caller holds or
+        // presented a token for, judged together. `GetPublicKey` takes no
+        // `EncryptionContext`, so no encryption-context grant constraint applies to it.
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         if let Err(message) = crate::state::authorization::authorize(
             &caller,
@@ -408,31 +456,39 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(internal("the public key could not be encoded"));
         };
 
-        Ok(GetPublicKeyOutput {
-            // KMS answers with "the Amazon Resource Name (key ARN) of the asymmetric
-            // KMS key from which the public key was downloaded", not the identifier
-            // the request used.
-            key_id: Some(key.arn.clone()),
-            public_key: Some(public_key),
-            // "The KeySpec and CustomerMasterKeySpec fields have the same value" — for
-            // every spec the DEPRECATED enum can express, which was frozen before the
-            // newer specs were added, so a key whose spec it cannot name reports the
-            // spec through `KeySpec` alone rather than putting an unmodelled value on
-            // the wire. Exactly as `KeyMetadata` reports the pair.
-            customer_master_key_spec: CUSTOMER_MASTER_KEY_SPEC_VALUES
-                .contains(&key.key_spec.as_str())
-                .then(|| key.key_spec.clone()),
-            key_spec: Some(key.key_spec.clone()),
-            key_usage: Some(key.key_usage.clone()),
-            // Each list "appears in the response only when the KeyUsage of the public
-            // key is" the matching one (the output members documented above), and
-            // which algorithms it names follows from the key's spec — the same
-            // projection `KeyMetadata` carries.
-            encryption_algorithms: key.algorithms_under(crate::state::KEY_USAGE_ENCRYPT_DECRYPT),
-            signing_algorithms: key.algorithms_under(crate::state::KEY_USAGE_SIGN_VERIFY),
-            key_agreement_algorithms: key.algorithms_under(crate::state::KEY_USAGE_KEY_AGREEMENT),
-            encapsulation_algorithms: key
-                .algorithms_under(crate::state::KEY_USAGE_ENCAPSULATE_DECAPSULATE),
+        Ok(GetPublicKeyResponse {
+            modelled: GetPublicKeyOutput {
+                // KMS answers with "the Amazon Resource Name (key ARN) of the asymmetric
+                // KMS key from which the public key was downloaded", not the identifier
+                // the request used.
+                key_id: Some(key.arn.clone()),
+                public_key: Some(public_key),
+                // "The KeySpec and CustomerMasterKeySpec fields have the same value" — for
+                // every spec the DEPRECATED enum can express, which was frozen before the
+                // newer specs were added, so a key whose spec it cannot name reports the
+                // spec through `KeySpec` alone rather than putting an unmodelled value on
+                // the wire. Exactly as `KeyMetadata` reports the pair.
+                customer_master_key_spec: CUSTOMER_MASTER_KEY_SPEC_VALUES
+                    .contains(&key.key_spec.as_str())
+                    .then(|| key.key_spec.clone()),
+                key_spec: Some(key.key_spec.clone()),
+                key_usage: Some(key.key_usage.clone()),
+                // Each list "appears in the response only when the KeyUsage of the public
+                // key is" the matching one (the output members documented above), and
+                // which algorithms it names follows from the key's spec — the same
+                // projection `KeyMetadata` carries.
+                encryption_algorithms: key
+                    .algorithms_under(crate::state::KEY_USAGE_ENCRYPT_DECRYPT),
+                signing_algorithms: key.algorithms_under(crate::state::KEY_USAGE_SIGN_VERIFY),
+                key_agreement_algorithms: key
+                    .algorithms_under(crate::state::KEY_USAGE_KEY_AGREEMENT),
+                encapsulation_algorithms: key
+                    .algorithms_under(crate::state::KEY_USAGE_ENCAPSULATE_DECAPSULATE),
+            },
+            // Where that key's material comes from — the same field `DescribeKey` reports
+            // as `KeyMetadata.Origin`, read from the one key record so the two answers can
+            // never disagree.
+            key_origin: Some(key.origin.clone()),
         })
     }
 }

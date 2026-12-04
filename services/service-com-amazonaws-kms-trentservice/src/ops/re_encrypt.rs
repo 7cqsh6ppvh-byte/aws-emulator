@@ -25,7 +25,8 @@
 //! ([`crate::state::authorization`]), taken SEPARATELY for the two halves — the source
 //! key under `ReEncryptFrom` and the destination key under `ReEncryptTo`, each with its
 //! own encryption context — from the key's own key policy, the calling principal's
-//! identity policies and the grants in force, with the presented-token divergence
+//! identity policies and the grants in force — those issued to the caller and the ones the
+//! request's own tokens name, which ADD to them as
 //! [`crate::state::authorization::authorize`] records.
 //!
 //! ## Shape of an operation
@@ -192,6 +193,14 @@
 //!   identifier of the key material used to originally encrypt the data. This field is
 //!   present only when the original encryption used a symmetric encryption KMS key.
 //!
+//! Beside those, the response carries `SourceKeyOrigin` and `DestinationKeyOrigin`
+//! (OriginType), which this model snapshot does not declare for `ReEncrypt` while AWS
+//! answers both: "the source of the key material for the specified KMS key"
+//! (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")`, the
+//! one shape this snapshot declares the member on), here the Origin of the key that opened
+//! the ciphertext and of the key that re-wrapped it — the same values `DescribeKey` reports
+//! as `KeyMetadata.Origin` for each.
+//!
 //! ## Errors
 //!
 //! * `DependencyTimeoutException` (HTTP 503) — The system timed out while trying to fulfill
@@ -243,6 +252,76 @@ use super::types::*;
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
 // `ReEncryptError` enum is never produced.
 smithy_macros::smithy_model!("smithy-model/com-amazonaws-kms-trentservice.json");
+
+/// The `SourceKeyOrigin` response member: the "source of the key material for the
+/// specified KMS key"
+/// (`smithy_query(query="doc",shape="DeriveSharedSecretResponse",member="KeyOrigin")` — the
+/// one shape this snapshot declares an origin member on) for the key that OPENED the
+/// ciphertext.
+///
+/// It is declared here because the snapshot does not declare it on `ReEncryptResponse`
+/// while AWS answers this operation with it. The member schema carries the wire name,
+/// which is what the JSON codec emits the key from; the index follows the seven modelled
+/// members of that shape.
+static SOURCE_KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema =
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.kms#ReEncryptResponse$SourceKeyOrigin",
+            "com.amazonaws.kms",
+            "SourceKeyOrigin",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "SourceKeyOrigin",
+        7,
+    );
+
+/// The `DestinationKeyOrigin` response member: [`SOURCE_KEY_ORIGIN_MEMBER`] for the key
+/// that RE-WRAPPED the data, which is the other half of this operation.
+static DESTINATION_KEY_ORIGIN_MEMBER: ::aws_smithy_schema::Schema =
+    ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.kms#ReEncryptResponse$DestinationKeyOrigin",
+            "com.amazonaws.kms",
+            "DestinationKeyOrigin",
+        ),
+        ::aws_smithy_schema::ShapeType::String,
+        "DestinationKeyOrigin",
+        8,
+    );
+
+/// What `ReEncrypt` answers: every modelled member of `ReEncryptResponse`, plus the two
+/// origin members — one per half of the hop.
+///
+/// The modelled half IS the generated shape, serialized by its own generated
+/// implementation against the generated schema, so no modelled member is re-described
+/// here; this type only adds the members the snapshot lacks.
+pub struct ReEncryptResponse {
+    modelled: ReEncryptOutput,
+    /// The `OriginType` of the key that opened the ciphertext — the same value
+    /// `DescribeKey` reports as `KeyMetadata.Origin`.
+    source_key_origin: Option<String>,
+    /// The `OriginType` of the key that re-wrapped the data.
+    destination_key_origin: Option<String>,
+}
+
+impl ::aws_smithy_schema::serde::SerializableStruct for ReEncryptResponse {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        ::aws_smithy_schema::serde::SerializableStruct::serialize_members(
+            &self.modelled,
+            serializer,
+        )?;
+        if let Some(source_key_origin) = &self.source_key_origin {
+            serializer.write_string(&SOURCE_KEY_ORIGIN_MEMBER, source_key_origin)?;
+        }
+        if let Some(destination_key_origin) = &self.destination_key_origin {
+            serializer.write_string(&DESTINATION_KEY_ORIGIN_MEMBER, destination_key_origin)?;
+        }
+        Ok(())
+    }
+}
 
 // The operation's MODELED errors. `#[operation_error]` accepts only variants the
 // model declares for this operation, so the scaffold's `NotImplemented` cannot live
@@ -303,7 +382,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
     for ReEncrypt<Eng>
 {
     type Input = ReEncryptInput;
-    type Output = ReEncryptOutput;
+    type Output = ReEncryptResponse;
     type Error = ReEncryptError;
 
     const NAME: &'static str = "ReEncrypt";
@@ -395,18 +474,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Every read of the store happens inside this block, so the shared borrow it
         // takes is over before the key usage below is recorded.
         let rewrapped = {
-            let grants = match state.grants_for_tokens(&region, &tokens) {
-                Ok(grants) => grants,
-                Err(crate::state::GrantRefusal::MalformedToken) => {
-                    return Err(ReEncryptErrorModeled::InvalidGrantTokenException(
-                        InvalidGrantTokenException {
-                            message: Some("The specified grant token is not valid.".to_string()),
-                        },
-                    )
-                    .into());
-                }
-                Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-            };
+            // The grants the request's own tokens name, which ADD to the permission
+            // already in force on each half: a token this endpoint resolves to no grant
+            // it holds carries none and takes none away, whatever its form
+            // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+            let grants = state.grants_for_tokens(&region, &tokens);
             // `None` once the request presents no grant token at all, which is what
             // makes the caller's own authorities decide instead.
             let presented = (!tokens.is_empty()).then_some(grants.as_slice());
@@ -729,12 +801,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // asymmetric key reports none of.
                 source_key_material_id,
                 source_algorithm,
+                source_origin: source_key.origin.clone(),
                 destination_key_id: destination_key.key_id.clone(),
                 destination_arn: destination_key.arn.clone(),
                 // The material that sealed the new ciphertext, which is the destination
                 // key's current one — reported for a symmetric encryption key alone.
                 destination_key_material_id: destination_key.reported_key_material_id(),
                 destination_algorithm,
+                destination_origin: destination_key.origin.clone(),
             }
         };
 
@@ -747,14 +821,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // KMS answers with each key's ARN, not the identifier the request used.
-        Ok(ReEncryptOutput {
-            ciphertext_blob: Some(rewrapped.ciphertext_blob),
-            source_key_id: Some(rewrapped.source_arn),
-            key_id: Some(rewrapped.destination_arn),
-            source_encryption_algorithm: Some(rewrapped.source_algorithm),
-            destination_encryption_algorithm: Some(rewrapped.destination_algorithm),
-            source_key_material_id: rewrapped.source_key_material_id,
-            destination_key_material_id: rewrapped.destination_key_material_id,
+        Ok(ReEncryptResponse {
+            modelled: ReEncryptOutput {
+                ciphertext_blob: Some(rewrapped.ciphertext_blob),
+                source_key_id: Some(rewrapped.source_arn),
+                key_id: Some(rewrapped.destination_arn),
+                source_encryption_algorithm: Some(rewrapped.source_algorithm),
+                destination_encryption_algorithm: Some(rewrapped.destination_algorithm),
+                source_key_material_id: rewrapped.source_key_material_id,
+                destination_key_material_id: rewrapped.destination_key_material_id,
+            },
+            // Where each key's material comes from — the same field `DescribeKey` reports
+            // as `KeyMetadata.Origin` for that key, read from the one key record so the
+            // two answers can never disagree. Both halves are reported, because a
+            // re-encrypt names two keys and either of them may hold customer-supplied
+            // material.
+            source_key_origin: Some(rewrapped.source_origin),
+            destination_key_origin: Some(rewrapped.destination_origin),
         })
     }
 }
@@ -779,10 +862,12 @@ struct Rewrapped {
     source_arn: String,
     source_key_material_id: Option<String>,
     source_algorithm: String,
+    source_origin: String,
     destination_key_id: String,
     destination_arn: String,
     destination_key_material_id: Option<String>,
     destination_algorithm: String,
+    destination_origin: String,
 }
 
 /// Refuse a key whose key state is not one a cryptographic operation can run under: a

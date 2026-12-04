@@ -406,9 +406,18 @@ async fn execution_data_is_served_only_to_a_caller_that_may_decrypt_it() {
     let running_name = "exec-caller-decrypt-running";
     let running_arn = start_execution(&emulator.engine, name, running_name, br#"{"amount":7}"#);
     let running_encoded = running_arn.replace('/', "%2F");
-    let token = current_token(&emulator.engine, name, running_name).unwrap_or_else(|| {
+    // The token goes into a QUERY field, where `+` decodes as a space: the characters a
+    // base64 token carries that a query field would read as something else are
+    // percent-encoded, exactly as `super::durable_execution_nested_operations` and
+    // `super::durable_execution_replay_state` encode the same token, and as the ARN's
+    // slashes are encoded above.
+    let minted = current_token(&emulator.engine, name, running_name).unwrap_or_else(|| {
         panic!("setup: a running execution must hold a current checkpoint token")
     });
+    let token = minted
+        .replace('+', "%2B")
+        .replace('/', "%2F")
+        .replace('=', "%3D");
 
     // Two callers differing in ONE permission: both may read durable executions through
     // Lambda, and only one may decrypt under the key.

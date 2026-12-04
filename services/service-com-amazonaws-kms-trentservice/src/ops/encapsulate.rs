@@ -163,24 +163,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        // A value that is not a grant token at all names no grant at all, so the
-        // TOKEN "is not valid". Everything else about permission is the service's one
-        // authorization decision (`crate::state::authorization`). `Encapsulate` takes no
-        // `EncryptionContext`, so no encryption-context grant constraint applies to it.
-        let named = match state.grants_for_tokens(&region, &tokens) {
-            Ok(named) => named,
-            Err(crate::state::GrantRefusal::MalformedToken) => {
-                return Err(EncapsulateErrorModeled::InvalidGrantTokenException(
-                    InvalidGrantTokenException {
-                        message: Some("The specified grant token is not valid.".to_string()),
-                    },
-                )
-                .into());
-            }
-            // Every token is well formed but names a grant the store no longer holds,
-            // which carries no permission; what else the caller holds is judged below.
-            Err(crate::state::GrantRefusal::NotAuthorized) => Vec::new(),
-        };
+        // The grants the request's own tokens name, which ADD to the permission already
+        // in force: a token this endpoint resolves to no grant it holds carries none and
+        // takes none away, whatever its form
+        // (`crate::state::ComAmazonawsKmsTrentserviceState::grants_for_tokens`).
+        // Everything about permission is the service's one authorization decision
+        // (`crate::state::authorization`). `Encapsulate` takes no `EncryptionContext`, so
+        // no encryption-context grant constraint applies to it.
+        let named = state.grants_for_tokens(&region, &tokens);
         let presented = (!tokens.is_empty()).then_some(named.as_slice());
         if let Err(message) = crate::state::authorization::authorize(
             &caller,
