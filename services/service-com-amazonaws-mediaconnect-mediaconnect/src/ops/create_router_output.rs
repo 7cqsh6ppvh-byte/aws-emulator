@@ -284,14 +284,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // holds answers with the output that token minted instead of minting a second one —
         // the record as it stands, whatever has happened to what it points at since.
         if let Some(token) = input.client_token.as_deref().filter(|t| !t.is_empty()) {
-            if let Some(existing) = store
+            let minted = store
                 .router_outputs
                 .values()
                 .find(|output| output.client_token.as_deref() == Some(token))
-            {
-                return Ok(CreateRouterOutputOutput {
-                    router_output: existing.to_router_output(),
-                });
+                .map(|output| output.arn.clone());
+            if let Some(arn) = minted {
+                if let Some(router_output) = store.router_output_report(&arn) {
+                    return Ok(CreateRouterOutputOutput { router_output });
+                }
             }
         }
 
@@ -324,6 +325,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // The Region the ARN of this output — and the ARN of the source endpoint a MANAGED
+        // configuration has this call register for it — is minted in, kept here because the
+        // record below takes ownership of `region`.
+        let arn_region = region.clone();
         let suffix = store.next_suffix();
         let id = crate::state::router_resource_id(suffix);
         let arn = ::engine::emulator_arn(
@@ -357,8 +362,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     FabricConfiguration {
                         recovery_latency_mode: crate::state::FABRIC_LATENCY_MODE_BALANCED
                             .to_string(),
+                        // `SwitchingMode` and `SwitchingConfiguration` are optional on the
+                        // shape: an output whose create configured no switching behaviour
+                        // reports neither, rather than one this service picked for it.
+                        switching_mode: None,
+                        switching_configuration: None,
                     },
                 ),
+                // "The processor settings for the router output": stored as the request set
+                // them, and absent for a create that configured none.
+                processors: input.processors.clone(),
                 tags: requested_tags
                     .iter()
                     .map(|(key, value)| (key.clone(), value.clone()))
@@ -390,14 +403,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
-        // The response is the STORED record, read back out of the store, not the request.
-        let router_output = store
-            .router_outputs
-            .get(&arn)
-            .map(StoredRouterOutput::to_router_output)
-            .ok_or_else(|| {
-                store_unavailable("the router output could not be read back after it was stored")
-            })?;
+        // A router output whose configuration says MediaConnect MANAGES the source endpoint it
+        // sends through is what brings that endpoint into existence — the router output side of
+        // the rule CreateRouterInput applies to its own destination endpoint. See
+        // `crate::state::ComAmazonawsMediaconnectMediaconnectState::register_managed_source_endpoint`.
+        store.register_managed_source_endpoint(&arn, &arn_region, now);
+
+        // The response is the STORED record, read back out of the store, not the request —
+        // through the one projection every router output response is computed by.
+        let router_output = store.router_output_report(&arn).ok_or_else(|| {
+            store_unavailable("the router output could not be read back after it was stored")
+        })?;
         Ok(CreateRouterOutputOutput { router_output })
     }
 }

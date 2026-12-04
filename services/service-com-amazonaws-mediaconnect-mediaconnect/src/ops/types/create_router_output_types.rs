@@ -25,6 +25,7 @@ pub struct CreateRouterOutputInput {
     pub tags: Option<std::collections::HashMap<String, String>>,
     pub fabric_configuration: Option<FabricConfiguration>,
     pub client_token: Option<String>,
+    pub processors: Option<RouterOutputProcessors>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#CreateRouterOutputResponse")]

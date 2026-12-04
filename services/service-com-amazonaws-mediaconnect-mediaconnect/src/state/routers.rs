@@ -20,6 +20,11 @@ pub const ROUTER_INPUT_TYPE_MERGE: &str = "MERGE";
 pub const ROUTER_INPUT_TYPE_MEDIACONNECT_FLOW: &str = "MEDIACONNECT_FLOW";
 /// See [`ROUTER_INPUT_TYPE_STANDARD`].
 pub const ROUTER_INPUT_TYPE_MEDIALIVE_CHANNEL: &str = "MEDIALIVE_CHANNEL";
+/// See [`ROUTER_INPUT_TYPE_STANDARD`]. The input kind the model added beside the four above:
+/// an input whose content arrives through a DESTINATION ENDPOINT
+/// (`smithy_query(query="shape",shape="DestinationEndpointRouterInputConfiguration")`), which
+/// is the endpoint resource `crate::state::StoredDestinationEndpoint` holds.
+pub const ROUTER_INPUT_TYPE_DESTINATION_ENDPOINT: &str = "DESTINATION_ENDPOINT";
 
 /// The `RouterOutputState` enum the model declares for a router output
 /// (`smithy_query(query="shape",shape="RouterOutputState")`: CREATING | STANDBY | STARTING
@@ -97,6 +102,10 @@ pub const ROUTER_OUTPUT_TYPE_STANDARD: &str = "STANDARD";
 pub const ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW: &str = "MEDIACONNECT_FLOW";
 /// See [`ROUTER_OUTPUT_TYPE_STANDARD`].
 pub const ROUTER_OUTPUT_TYPE_MEDIALIVE_INPUT: &str = "MEDIALIVE_INPUT";
+/// See [`ROUTER_OUTPUT_TYPE_STANDARD`]. The output kind the model added beside the three
+/// above: an output whose content leaves through a SOURCE ENDPOINT
+/// (`smithy_query(query="shape",shape="SourceEndpointRouterOutputConfiguration")`).
+pub const ROUTER_OUTPUT_TYPE_SOURCE_ENDPOINT: &str = "SOURCE_ENDPOINT";
 
 /// The `RouterNetworkInterfaceState` enum the model declares for a router network
 /// interface (`smithy_query(query="shape",shape="RouterNetworkInterfaceState")`: CREATING |
@@ -171,6 +180,9 @@ pub fn router_input_type(configuration: &RouterInputConfiguration) -> &'static s
         RouterInputConfiguration::Merge(_) => ROUTER_INPUT_TYPE_MERGE,
         RouterInputConfiguration::MediaConnectFlow(_) => ROUTER_INPUT_TYPE_MEDIACONNECT_FLOW,
         RouterInputConfiguration::MediaLiveChannel(_) => ROUTER_INPUT_TYPE_MEDIALIVE_CHANNEL,
+        RouterInputConfiguration::DestinationEndpoint(_) => {
+            ROUTER_INPUT_TYPE_DESTINATION_ENDPOINT
+        }
     }
 }
 
@@ -624,13 +636,30 @@ pub trait RouterInputProtocolVariant {
     fn protocol(&self) -> &'static str;
 }
 
+/// The `RouterInputProtocol` enum the model declares
+/// (`smithy_query(query="shape",shape="RouterInputProtocol")`: RTP | RIST | SRT_CALLER |
+/// SRT_LISTENER | RTMP_PUSH) — the value each protocol configuration variant configures, as
+/// [`RouterInputProtocolVariant`] maps it.
+pub const ROUTER_INPUT_PROTOCOL_RTP: &str = "RTP";
+/// See [`ROUTER_INPUT_PROTOCOL_RTP`].
+pub const ROUTER_INPUT_PROTOCOL_RIST: &str = "RIST";
+/// See [`ROUTER_INPUT_PROTOCOL_RTP`].
+pub const ROUTER_INPUT_PROTOCOL_SRT_CALLER: &str = "SRT_CALLER";
+/// See [`ROUTER_INPUT_PROTOCOL_RTP`].
+pub const ROUTER_INPUT_PROTOCOL_SRT_LISTENER: &str = "SRT_LISTENER";
+/// See [`ROUTER_INPUT_PROTOCOL_RTP`]. The protocol the model added beside the four above, on
+/// the STANDARD and FAILOVER configurations only — `MergeRouterInputProtocolConfiguration`
+/// declares no RTMP member, so a merge input cannot be configured with it.
+pub const ROUTER_INPUT_PROTOCOL_RTMP_PUSH: &str = "RTMP_PUSH";
+
 impl RouterInputProtocolVariant for RouterInputProtocolConfiguration {
     fn protocol(&self) -> &'static str {
         match self {
-            Self::Rtp(_) => "RTP",
-            Self::Rist(_) => "RIST",
-            Self::SrtCaller(_) => "SRT_CALLER",
-            Self::SrtListener(_) => "SRT_LISTENER",
+            Self::Rtp(_) => ROUTER_INPUT_PROTOCOL_RTP,
+            Self::Rist(_) => ROUTER_INPUT_PROTOCOL_RIST,
+            Self::SrtCaller(_) => ROUTER_INPUT_PROTOCOL_SRT_CALLER,
+            Self::SrtListener(_) => ROUTER_INPUT_PROTOCOL_SRT_LISTENER,
+            Self::RtmpPush(_) => ROUTER_INPUT_PROTOCOL_RTMP_PUSH,
         }
     }
 }
@@ -638,10 +667,11 @@ impl RouterInputProtocolVariant for RouterInputProtocolConfiguration {
 impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
     fn protocol(&self) -> &'static str {
         match self {
-            Self::Rtp(_) => "RTP",
-            Self::Rist(_) => "RIST",
-            Self::SrtCaller(_) => "SRT_CALLER",
-            Self::SrtListener(_) => "SRT_LISTENER",
+            Self::Rtp(_) => ROUTER_INPUT_PROTOCOL_RTP,
+            Self::Rist(_) => ROUTER_INPUT_PROTOCOL_RIST,
+            Self::SrtCaller(_) => ROUTER_INPUT_PROTOCOL_SRT_CALLER,
+            Self::SrtListener(_) => ROUTER_INPUT_PROTOCOL_SRT_LISTENER,
+            Self::RtmpPush(_) => ROUTER_INPUT_PROTOCOL_RTMP_PUSH,
         }
     }
 }
@@ -649,8 +679,10 @@ impl RouterInputProtocolVariant for FailoverRouterInputProtocolConfiguration {
 impl RouterInputProtocolVariant for MergeRouterInputProtocolConfiguration {
     fn protocol(&self) -> &'static str {
         match self {
-            Self::Rtp(_) => "RTP",
-            Self::Rist(_) => "RIST",
+            Self::Rtp(_) => ROUTER_INPUT_PROTOCOL_RTP,
+            Self::Rist(_) => ROUTER_INPUT_PROTOCOL_RIST,
+            Self::SrtCaller(_) => ROUTER_INPUT_PROTOCOL_SRT_CALLER,
+            Self::SrtListener(_) => ROUTER_INPUT_PROTOCOL_SRT_LISTENER,
         }
     }
 }
@@ -774,6 +806,7 @@ pub fn initial_router_input_stream_details(
         RouterInputConfiguration::Standard(_) => {
             RouterInputStreamDetails::Standard(StandardRouterInputStreamDetails {
                 source_ip_address: None,
+                rtmp_push: None,
             })
         }
         RouterInputConfiguration::Failover(_) => {
@@ -781,10 +814,12 @@ pub fn initial_router_input_stream_details(
                 source_index_zero_stream_details: FailoverRouterInputIndexedStreamDetails {
                     source_index: 0,
                     source_ip_address: None,
+                    rtmp_push: None,
                 },
                 source_index_one_stream_details: FailoverRouterInputIndexedStreamDetails {
                     source_index: 1,
                     source_ip_address: None,
+                    rtmp_push: None,
                 },
             })
         }
@@ -805,6 +840,11 @@ pub fn initial_router_input_stream_details(
         }
         RouterInputConfiguration::MediaLiveChannel(_) => {
             RouterInputStreamDetails::MediaLiveChannel(MediaLiveChannelRouterInputStreamDetails {})
+        }
+        RouterInputConfiguration::DestinationEndpoint(_) => {
+            RouterInputStreamDetails::DestinationEndpoint(
+                DestinationEndpointRouterInputStreamDetails {},
+            )
         }
     }
 }
@@ -830,7 +870,8 @@ pub fn router_input_network_interface_arn(
         }
         RouterInputConfiguration::Merge(merge) => Some(merge.network_interface_arn.as_str()),
         RouterInputConfiguration::MediaConnectFlow(_)
-        | RouterInputConfiguration::MediaLiveChannel(_) => None,
+        | RouterInputConfiguration::MediaLiveChannel(_)
+        | RouterInputConfiguration::DestinationEndpoint(_) => None,
     }
 }
 
@@ -849,7 +890,8 @@ pub fn router_output_network_interface_arn(
             Some(standard.network_interface_arn.as_str())
         }
         RouterOutputConfiguration::MediaConnectFlow(_)
-        | RouterOutputConfiguration::MediaLiveInput(_) => None,
+        | RouterOutputConfiguration::MediaLiveInput(_)
+        | RouterOutputConfiguration::SourceEndpoint(_) => None,
     }
 }
 
@@ -894,7 +936,8 @@ pub fn router_input_connected_source(
         .then_some("a MediaLive channel output"),
         RouterInputConfiguration::Standard(_)
         | RouterInputConfiguration::Failover(_)
-        | RouterInputConfiguration::Merge(_) => None,
+        | RouterInputConfiguration::Merge(_)
+        | RouterInputConfiguration::DestinationEndpoint(_) => None,
     }
 }
 
@@ -1001,6 +1044,7 @@ pub fn router_output_connected_destination(
             && media_live.media_live_pipeline_id.is_some())
         .then_some("a MediaLive input"),
         RouterOutputConfiguration::Standard(_) => None,
+        RouterOutputConfiguration::SourceEndpoint(_) => None,
     }
 }
 
@@ -1202,7 +1246,11 @@ impl StoredRouterInput {
     /// on the OUTPUT records rather than here
     /// ([`ComAmazonawsMediaconnectMediaconnectState::routed_output_count`] counts them), so
     /// it is passed in by the caller that holds the store.
-    pub fn to_router_input(&self, routed_outputs: i32) -> RouterInput {
+    pub fn to_router_input(
+        &self,
+        routed_outputs: i32,
+        associated_destination_endpoint_arns: Option<Vec<String>>,
+    ) -> RouterInput {
         RouterInput {
             name: self.name.clone(),
             arn: self.arn.clone(),
@@ -1252,6 +1300,12 @@ impl StoredRouterInput {
             content_quality_analysis_configuration: self
                 .content_quality_analysis_configuration
                 .clone(),
+            // `AssociatedDestinationEndpointArns` is "the ARNs of one or more destination
+            // endpoints that are associated with this router input": the relation lives on
+            // the ENDPOINT records, so it is gathered by the caller that holds the store
+            // ([`ComAmazonawsMediaconnectMediaconnectState::destination_endpoint_arns_of_router_input`]),
+            // exactly as `routed_outputs` is.
+            associated_destination_endpoint_arns,
         }
     }
 
@@ -1394,6 +1448,7 @@ pub fn router_output_type(configuration: &RouterOutputConfiguration) -> &'static
         RouterOutputConfiguration::Standard(_) => ROUTER_OUTPUT_TYPE_STANDARD,
         RouterOutputConfiguration::MediaConnectFlow(_) => ROUTER_OUTPUT_TYPE_MEDIACONNECT_FLOW,
         RouterOutputConfiguration::MediaLiveInput(_) => ROUTER_OUTPUT_TYPE_MEDIALIVE_INPUT,
+        RouterOutputConfiguration::SourceEndpoint(_) => ROUTER_OUTPUT_TYPE_SOURCE_ENDPOINT,
     }
 }
 
@@ -1622,6 +1677,10 @@ pub struct StoredRouterOutput {
     pub ip_address: Option<String>,
     pub maintenance_configuration: MaintenanceConfiguration,
     pub fabric_configuration: FabricConfiguration,
+    /// `RouterOutput$Processors`: "the processor settings for the router output", as the
+    /// create or the last update that named them set them, or `None` for an output nothing has
+    /// configured a processor on — which is what the optional member says about one.
+    pub processors: Option<RouterOutputProcessors>,
     /// `RouterOutput$Tags`, as the create set them. Ordered, so the record has one stable
     /// reading.
     pub tags: BTreeMap<String, String>,
@@ -1853,11 +1912,25 @@ impl StoredRouterOutput {
             RouterOutputConfiguration::MediaLiveInput(_) => {
                 RouterOutputStreamDetails::MediaLiveInput(MediaLiveInputRouterOutputStreamDetails {})
             }
+            RouterOutputConfiguration::SourceEndpoint(_) => {
+                RouterOutputStreamDetails::SourceEndpoint(
+                    SourceEndpointRouterOutputStreamDetails {},
+                )
+            }
         }
     }
 
     /// The modelled `RouterOutput` for this record.
-    pub fn to_router_output(&self) -> RouterOutput {
+    ///
+    /// `associated_source_endpoint_arns` is the set of source endpoints that project this
+    /// output, which lives on the ENDPOINT records rather than here
+    /// ([`ComAmazonawsMediaconnectMediaconnectState::source_endpoint_arns_of_router_output`]
+    /// gathers them), so it is passed in by the caller that holds the store — the same way
+    /// [`StoredRouterInput::to_router_input`] takes its routed-output count.
+    pub fn to_router_output(
+        &self,
+        associated_source_endpoint_arns: Option<Vec<String>>,
+    ) -> RouterOutput {
         RouterOutput {
             name: self.name.clone(),
             arn: self.arn.clone(),
@@ -1895,6 +1968,8 @@ impl StoredRouterOutput {
                 .map(|_| MAINTENANCE_SCHEDULE_TYPE_WINDOW.to_string()),
             maintenance_schedule: self.maintenance_schedule.clone(),
             fabric_configuration: self.fabric_configuration.clone(),
+            processors: self.processors.clone(),
+            associated_source_endpoint_arns,
         }
     }
 

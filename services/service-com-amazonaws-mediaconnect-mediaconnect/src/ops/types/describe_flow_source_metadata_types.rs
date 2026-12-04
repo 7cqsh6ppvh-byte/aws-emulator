@@ -25,6 +25,7 @@ pub struct DescribeFlowSourceMetadataOutput {
     pub timestamp: Option<::aws_smithy_types::DateTime>,
     pub transport_media_info: Option<TransportMediaInfo>,
     pub ndi_info: Option<NdiSourceMetadataInfo>,
+    pub rtmp_info: Option<RtmpSourceMetadataInfo>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#NdiSourceMetadataInfo")]

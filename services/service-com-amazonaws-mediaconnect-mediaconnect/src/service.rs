@@ -115,12 +115,13 @@ fn violation_detail(violation: &Violation) -> String {
 /// string, each paired with the generated input schema that carries its `@httpQuery`
 /// bindings.
 ///
-/// Source: the five such operations this model declares — `BatchGetRouterInput`,
-/// `BatchGetRouterNetworkInterface` and `BatchGetRouterOutput` (each binding `Arns` to
-/// `arns`), and `UntagResource` and `UntagGlobalResource` (each binding `TagKeys` to
-/// `tagKeys`), per
-/// `smithy_query(query="operation",operation="BatchGetRouterInput,BatchGetRouterNetworkInterface,\
-/// BatchGetRouterOutput,UntagResource,UntagGlobalResource",\
+/// Source: the seven such operations this model declares — `BatchGetDestinationEndpoint`,
+/// `BatchGetRouterInput`, `BatchGetRouterNetworkInterface`, `BatchGetRouterOutput` and
+/// `BatchGetSourceEndpoint` (each binding `Arns` to `arns`), and `UntagResource` and
+/// `UntagGlobalResource` (each binding `TagKeys` to `tagKeys`), per
+/// `smithy_query(query="operation",operation="BatchGetDestinationEndpoint,BatchGetRouterInput,\
+/// BatchGetRouterNetworkInterface,BatchGetRouterOutput,BatchGetSourceEndpoint,UntagResource,\
+/// UntagGlobalResource",\
 /// model_path="services/service-com-amazonaws-mediaconnect-mediaconnect/smithy-model/\
 /// com-amazonaws-mediaconnect-mediaconnect.json")`. The model binds no member to a header
 /// at all, so the query string is the whole of this class here.
@@ -136,6 +137,10 @@ fn violation_detail(violation: &Violation) -> String {
 /// operation it finds.
 const REQUIRED_QUERY_OPERATION_INPUTS: &[(&str, &::aws_smithy_schema::Schema)] = &[
     (
+        "BatchGetDestinationEndpoint",
+        crate::ops::types::BATCH_GET_DESTINATION_ENDPOINT_INPUT_SCHEMA,
+    ),
+    (
         "BatchGetRouterInput",
         crate::ops::types::BATCH_GET_ROUTER_INPUT_INPUT_SCHEMA,
     ),
@@ -146,6 +151,10 @@ const REQUIRED_QUERY_OPERATION_INPUTS: &[(&str, &::aws_smithy_schema::Schema)] =
     (
         "BatchGetRouterOutput",
         crate::ops::types::BATCH_GET_ROUTER_OUTPUT_INPUT_SCHEMA,
+    ),
+    (
+        "BatchGetSourceEndpoint",
+        crate::ops::types::BATCH_GET_SOURCE_ENDPOINT_INPUT_SCHEMA,
     ),
     (
         "UntagGlobalResource",

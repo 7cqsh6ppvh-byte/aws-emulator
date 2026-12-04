@@ -22,6 +22,7 @@ pub struct UpdateRouterOutputInput {
     pub tier: Option<String>,
     pub maintenance_configuration: Option<MaintenanceConfiguration>,
     pub fabric_configuration: Option<FabricConfiguration>,
+    pub processors: Option<RouterOutputProcessors>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#UpdateRouterOutputResponse")]

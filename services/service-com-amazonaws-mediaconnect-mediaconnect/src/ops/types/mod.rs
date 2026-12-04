@@ -20,9 +20,12 @@ pub mod add_flow_media_streams_types;
 pub mod add_flow_outputs_types;
 pub mod add_flow_sources_types;
 pub mod add_flow_vpc_interfaces_types;
+pub mod batch_get_destination_endpoint_types;
 pub mod batch_get_router_input_types;
 pub mod batch_get_router_network_interface_types;
 pub mod batch_get_router_output_types;
+pub mod batch_get_source_endpoint_types;
+pub mod connect_endpoints_types;
 pub mod create_bridge_types;
 pub mod create_flow_types;
 pub mod create_gateway_types;
@@ -35,7 +38,9 @@ pub mod delete_gateway_types;
 pub mod delete_router_input_types;
 pub mod delete_router_network_interface_types;
 pub mod delete_router_output_types;
+pub mod deregister_destination_endpoint_types;
 pub mod deregister_gateway_instance_types;
+pub mod deregister_source_endpoint_types;
 pub mod describe_bridge_types;
 pub mod describe_flow_source_metadata_types;
 pub mod describe_flow_source_thumbnail_types;
@@ -44,13 +49,17 @@ pub mod describe_gateway_instance_types;
 pub mod describe_gateway_types;
 pub mod describe_offering_types;
 pub mod describe_reservation_types;
+pub mod disconnect_endpoints_types;
+pub mod get_destination_endpoint_types;
 pub mod get_router_input_source_metadata_types;
 pub mod get_router_input_thumbnail_types;
 pub mod get_router_input_types;
 pub mod get_router_network_interface_types;
 pub mod get_router_output_types;
+pub mod get_source_endpoint_types;
 pub mod grant_flow_entitlements_types;
 pub mod list_bridges_types;
+pub mod list_destination_endpoints_types;
 pub mod list_entitlements_types;
 pub mod list_flows_types;
 pub mod list_gateway_instances_types;
@@ -60,9 +69,12 @@ pub mod list_reservations_types;
 pub mod list_router_inputs_types;
 pub mod list_router_network_interfaces_types;
 pub mod list_router_outputs_types;
+pub mod list_source_endpoints_types;
 pub mod list_tags_for_global_resource_types;
 pub mod list_tags_for_resource_types;
 pub mod purchase_offering_types;
+pub mod register_destination_endpoint_types;
+pub mod register_source_endpoint_types;
 pub mod remove_bridge_output_types;
 pub mod remove_bridge_source_types;
 pub mod remove_flow_media_stream_types;
@@ -88,6 +100,7 @@ pub mod update_bridge_output_types;
 pub mod update_bridge_source_types;
 pub mod update_bridge_state_types;
 pub mod update_bridge_types;
+pub mod update_destination_endpoint_types;
 pub mod update_flow_entitlement_types;
 pub mod update_flow_media_stream_types;
 pub mod update_flow_output_types;
@@ -97,6 +110,7 @@ pub mod update_gateway_instance_types;
 pub mod update_router_input_types;
 pub mod update_router_network_interface_types;
 pub mod update_router_output_types;
+pub mod update_source_endpoint_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_bridge_outputs_types::*;
@@ -111,11 +125,17 @@ pub use add_flow_sources_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use add_flow_vpc_interfaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_destination_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_router_input_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_router_network_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use batch_get_router_output_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_source_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use connect_endpoints_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_bridge_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -141,7 +161,11 @@ pub use delete_router_network_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_router_output_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use deregister_destination_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use deregister_gateway_instance_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use deregister_source_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_bridge_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -159,6 +183,10 @@ pub use describe_offering_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_reservation_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disconnect_endpoints_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_destination_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_router_input_source_metadata_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_router_input_thumbnail_types::*;
@@ -169,9 +197,13 @@ pub use get_router_network_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_router_output_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_source_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use grant_flow_entitlements_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_bridges_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_destination_endpoints_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_entitlements_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -191,11 +223,17 @@ pub use list_router_network_interfaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_router_outputs_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_source_endpoints_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_global_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_tags_for_resource_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use purchase_offering_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use register_destination_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use register_source_endpoint_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use remove_bridge_output_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -247,6 +285,8 @@ pub use update_bridge_state_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_bridge_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_destination_endpoint_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_flow_entitlement_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_flow_media_stream_types::*;
@@ -264,4 +304,6 @@ pub use update_router_input_types::*;
 pub use update_router_network_interface_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_router_output_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_source_endpoint_types::*;
 

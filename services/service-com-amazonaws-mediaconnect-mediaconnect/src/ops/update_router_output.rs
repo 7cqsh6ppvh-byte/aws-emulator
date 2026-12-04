@@ -444,6 +444,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if let Some(fabric_configuration) = input.fabric_configuration.clone() {
             output.fabric_configuration = fabric_configuration;
         }
+        // `Processors` is "the processor settings for the router output": a request that
+        // carries them replaces what the output had, and one that omits them leaves it alone,
+        // like every other member of this request shape.
+        if let Some(processors) = input.processors.clone() {
+            output.processors = Some(processors);
+        }
         // The update changed the resource, so the record's `UpdatedAt` moves with it.
         //
         // DELIBERATELY unconditional: `UpdatedAt` records when this resource was last
@@ -463,9 +469,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let settling = output.settling_state();
         output.begin_transition(crate::state::ROUTER_OUTPUT_STATE_UPDATING, &settling, now);
 
-        // The response is the STORED record, read back out of the store, never the request.
-        Ok(UpdateRouterOutputOutput {
-            router_output: output.to_router_output(),
-        })
+        // The response is the STORED record, read back out of the store, never the request —
+        // through the one projection every router output response is computed by
+        // (`crate::state::ComAmazonawsMediaconnectMediaconnectState::router_output_report`),
+        // which resolves the source endpoints that project this output off their own records.
+        let Some(router_output) = store.router_output_report(&input.arn) else {
+            return Err(store_unavailable(
+                "the router output could not be read back after it was updated",
+            ));
+        };
+        Ok(UpdateRouterOutputOutput { router_output })
     }
 }

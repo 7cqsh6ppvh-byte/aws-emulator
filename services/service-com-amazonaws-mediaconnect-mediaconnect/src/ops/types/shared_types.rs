@@ -223,6 +223,236 @@ pub struct UpdateFailoverConfig {
     pub state: Option<String>,
 }
 
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#DestinationEndpointConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum DestinationEndpointConfiguration {
+    Standard(StandardDestinationEndpointConfiguration),
+    RouterInput(RouterInputDestinationEndpointConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardDestinationEndpointConfiguration")]
+#[derive(Debug, Clone)]
+pub struct StandardDestinationEndpointConfiguration {
+    pub name: String,
+    pub destination_networking_configuration: StandardDestinationEndpointNetworkingConfiguration,
+    pub protocol_configuration: StandardDestinationEndpointProtocolConfiguration,
+    pub destination_networking_type: Option<String>,
+    pub protocol: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#StandardDestinationEndpointNetworkingConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum StandardDestinationEndpointNetworkingConfiguration {
+    Public(PublicDestinationEndpointNetworkingConfiguration),
+    Vpc(VpcDestinationEndpointNetworkingConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicDestinationEndpointNetworkingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct PublicDestinationEndpointNetworkingConfiguration {
+    pub destination_allow_rules: Vec<PublicDestinationEndpointNetworkingConfigurationAllowRule>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicDestinationEndpointNetworkingConfigurationAllowRule")]
+#[derive(Debug, Clone, Default)]
+pub struct PublicDestinationEndpointNetworkingConfigurationAllowRule {
+    pub cidr: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#VpcDestinationEndpointNetworkingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct VpcDestinationEndpointNetworkingConfiguration {
+    pub security_group_ids: Vec<String>,
+    pub subnet_id: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#StandardDestinationEndpointProtocolConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum StandardDestinationEndpointProtocolConfiguration {
+    Rist(RistStandardDestinationEndpointConfiguration),
+    SrtListener(SrtListenerStandardDestinationEndpointConfiguration),
+    SrtCaller(SrtCallerStandardDestinationEndpointConfiguration),
+    Rtp(RtpStandardDestinationEndpointConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RistStandardDestinationEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RistStandardDestinationEndpointConfiguration {
+    pub destination_address: String,
+    pub destination_ingest_port: i32,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtListenerStandardDestinationEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SrtListenerStandardDestinationEndpointConfiguration {
+    pub destination_address: String,
+    pub destination_ingest_port: i32,
+    pub minimum_latency_milliseconds: i64,
+    pub stream_id: Option<String>,
+    pub encryption_passphrase: Option<EndpointEncryptionSecretConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#EndpointEncryptionSecretConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct EndpointEncryptionSecretConfiguration {
+    pub secret_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtCallerStandardDestinationEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SrtCallerStandardDestinationEndpointConfiguration {
+    pub source_listener_port: i32,
+    pub minimum_latency_milliseconds: i64,
+    pub encryption_passphrase: Option<EndpointEncryptionSecretConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtpStandardDestinationEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RtpStandardDestinationEndpointConfiguration {
+    pub destination_address: String,
+    pub destination_ingest_port: i32,
+    pub forward_error_correction_state: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputDestinationEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterInputDestinationEndpointConfiguration {
+    pub router_input_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#DestinationEndpoint")]
+#[derive(Debug, Clone)]
+pub struct DestinationEndpoint {
+    pub name: String,
+    pub arn: String,
+    pub id: String,
+    pub description: String,
+    pub region_name: String,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: ::aws_smithy_types::DateTime,
+    pub lifecycle_management: String,
+    pub messages: Vec<DestinationEndpointMessage>,
+    pub destination_type: String,
+    pub configuration: DestinationEndpointConfiguration,
+    pub resource_share_ownership: String,
+    pub resource_share_details: ResourceShareDetails,
+    pub registration_state: String,
+    pub connection_details: Option<DestinationEndpointConnectionDetails>,
+    pub connection_state: String,
+    pub connected_source: Option<String>,
+    pub decryption_type: Option<String>,
+    pub decryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub associated_resource_details: DestinationEndpointAssociatedResourceDetails,
+    pub tags: std::collections::HashMap<String, String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#DestinationEndpointMessage")]
+#[derive(Debug, Clone, Default)]
+pub struct DestinationEndpointMessage {
+    pub code: String,
+    pub message: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#ResourceShareDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ResourceShareDetails {
+    Owned(OwnedResourceShareDetails),
+    Consumed(ConsumedResourceShareDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#OwnedResourceShareDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct OwnedResourceShareDetails {
+    pub share_state: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#ConsumedResourceShareDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct ConsumedResourceShareDetails {
+    pub owner_account_id: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#DestinationEndpointConnectionDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum DestinationEndpointConnectionDetails {
+    Standard(StandardDestinationEndpointConnectionDetails),
+    RouterInput(RouterInputDestinationEndpointConnectionDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardDestinationEndpointConnectionDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct StandardDestinationEndpointConnectionDetails {
+    pub source_ip_address: Option<String>,
+    pub source_listener_port: Option<i32>,
+    pub source_encryption_type: Option<String>,
+    pub source_encryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub source_endpoint_type: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#EndpointEncryptionConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum EndpointEncryptionConfiguration {
+    SecretsManager(SecretsManagerEndpointEncryptionConfiguration),
+    Automatic(AutomaticEndpointEncryptionConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SecretsManagerEndpointEncryptionConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SecretsManagerEndpointEncryptionConfiguration {
+    pub encryption_secret_type: Option<String>,
+    pub encryption_secret: EndpointEncryptionSecretConfiguration,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#AutomaticEndpointEncryptionConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AutomaticEndpointEncryptionConfiguration {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputDestinationEndpointConnectionDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterInputDestinationEndpointConnectionDetails {
+    pub source_encryption_type: Option<String>,
+    pub source_encryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub source_endpoint_type: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#DestinationEndpointAssociatedResourceDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum DestinationEndpointAssociatedResourceDetails {
+    Standard(StandardDestinationEndpointAssociatedResourceDetails),
+    RouterInput(RouterInputDestinationEndpointAssociatedResourceDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardDestinationEndpointAssociatedResourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct StandardDestinationEndpointAssociatedResourceDetails {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputDestinationEndpointAssociatedResourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterInputDestinationEndpointAssociatedResourceDetails {
+    pub name: String,
+    pub maximum_bitrate: i64,
+    pub state: String,
+    pub messages: Vec<RouterInputMessage>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputMessage")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterInputMessage {
+    pub code: String,
+    pub message: String,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#GrantEntitlementRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct GrantEntitlementRequest {
@@ -307,6 +537,7 @@ pub struct AddOutputRequest {
     pub router_integration_transit_encryption: Option<FlowTransitEncryption>,
     pub ndi_output_timecode_source: Option<String>,
     pub ndi_audio_reference_level: Option<i32>,
+    pub rtmp_push_settings: Option<RtmpPushOutputSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#MediaStreamOutputConfigurationRequest")]
@@ -366,6 +597,33 @@ pub struct SecretsManagerEncryptionKeyConfiguration {
 pub struct AutomaticEncryptionKeyConfiguration {
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpPushOutputSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpPushOutputSettings {
+    pub application_name: String,
+    pub stream_name: String,
+    pub tls_encryption: Option<TlsEncryption>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#TlsEncryption")]
+#[derive(Debug, Clone)]
+pub struct TlsEncryption {
+    pub encryption_type: Option<String>,
+    pub encryption_configuration: TlsEncryptionConfiguration,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#TlsEncryptionConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum TlsEncryptionConfiguration {
+    Public(PublicTlsEncryptionConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicTlsEncryptionConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct PublicTlsEncryptionConfiguration {
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SetSourceRequest")]
 #[derive(Debug, Clone, Default)]
 pub struct SetSourceRequest {
@@ -392,6 +650,7 @@ pub struct SetSourceRequest {
     pub source_tags: Option<std::collections::HashMap<String, String>>,
     pub router_integration_state: Option<String>,
     pub router_integration_transit_decryption: Option<FlowTransitEncryption>,
+    pub rtmp_push_settings: Option<SetRtmpPushSourceSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#MediaStreamSourceConfigurationRequest")]
@@ -421,6 +680,32 @@ pub struct SetGatewayBridgeSourceRequest {
 pub struct NdiSourceSettings {
     pub source_name: Option<String>,
     pub audio_reference_level: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SetRtmpPushSourceSettings")]
+#[derive(Debug, Clone)]
+pub struct SetRtmpPushSourceSettings {
+    pub naming_configuration: RtmpPushNamingConfiguration,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#RtmpPushNamingConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum RtmpPushNamingConfiguration {
+    Manual(ManualRtmpPushNamingConfiguration),
+    Automatic(AutomaticRtmpPushNamingConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#ManualRtmpPushNamingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ManualRtmpPushNamingConfiguration {
+    pub application_name: String,
+    pub stream_name: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#AutomaticRtmpPushNamingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AutomaticRtmpPushNamingConfiguration {
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#VpcInterfaceRequest")]
@@ -644,6 +929,16 @@ pub struct Transport {
     pub ndi_source_settings: Option<NdiSourceSettings>,
     pub ndi_output_timecode_source: Option<String>,
     pub ndi_audio_reference_level: Option<i32>,
+    pub rtmp_push_source_settings: Option<RtmpPushSourceSettings>,
+    pub rtmp_push_output_settings: Option<RtmpPushOutputSettings>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpPushSourceSettings")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpPushSourceSettings {
+    pub application_name: String,
+    pub stream_name: String,
+    pub naming_type: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#Source")]
@@ -741,7 +1036,9 @@ pub struct TransportStream {
     pub pid: i32,
     pub sample_rate: Option<i32>,
     pub sample_size: Option<i32>,
+    pub scan_mode: Option<String>,
     pub stream_type: String,
+    pub language: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#ColorInformation")]
@@ -757,6 +1054,36 @@ pub struct ColorInformation {
 pub struct FrameResolution {
     pub frame_height: i32,
     pub frame_width: i32,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpSourceMetadataInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpSourceMetadataInfo {
+    pub application_name: Option<String>,
+    pub stream_name: Option<String>,
+    pub media_info: RtmpMediaInfo,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpMediaInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpMediaInfo {
+    pub streams: Vec<RtmpMediaStreamInfo>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpMediaStreamInfo")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpMediaStreamInfo {
+    pub stream_id: i32,
+    pub stream_type: String,
+    pub codec: String,
+    pub frame_rate: Option<String>,
+    pub frame_resolution: Option<FrameResolution>,
+    pub scan_mode: Option<String>,
+    pub color: Option<ColorInformation>,
+    pub channels: Option<i32>,
+    pub sample_rate: Option<i32>,
+    pub sample_size: Option<i32>,
+    pub language: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#UpdateEncryption")]
@@ -833,11 +1160,20 @@ pub struct Reservation {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum RouterInputConfiguration {
+    DestinationEndpoint(DestinationEndpointRouterInputConfiguration),
     Standard(StandardRouterInputConfiguration),
     MediaLiveChannel(MediaLiveChannelRouterInputConfiguration),
     Failover(FailoverRouterInputConfiguration),
     MediaConnectFlow(MediaConnectFlowRouterInputConfiguration),
     Merge(MergeRouterInputConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#DestinationEndpointRouterInputConfiguration")]
+#[derive(Debug, Clone)]
+pub struct DestinationEndpointRouterInputConfiguration {
+    pub endpoint_lifecycle_management: String,
+    pub source_transit_decryption_type: Option<String>,
+    pub source_transit_decryption: EndpointEncryptionConfiguration,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardRouterInputConfiguration")]
@@ -854,6 +1190,7 @@ pub struct StandardRouterInputConfiguration {
 pub enum RouterInputProtocolConfiguration {
     Rist(RistRouterInputConfiguration),
     SrtListener(SrtListenerRouterInputConfiguration),
+    RtmpPush(RtmpPushRouterInputConfiguration),
     SrtCaller(SrtCallerRouterInputConfiguration),
     Rtp(RtpRouterInputConfiguration),
 }
@@ -877,6 +1214,14 @@ pub struct SrtListenerRouterInputConfiguration {
 #[derive(Debug, Clone, Default)]
 pub struct SrtDecryptionConfiguration {
     pub encryption_key: SecretsManagerEncryptionKeyConfiguration,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpPushRouterInputConfiguration")]
+#[derive(Debug, Clone)]
+pub struct RtmpPushRouterInputConfiguration {
+    pub port: i32,
+    pub naming_type: Option<String>,
+    pub naming_configuration: RtmpPushNamingConfiguration,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtCallerRouterInputConfiguration")]
@@ -935,6 +1280,7 @@ pub struct FailoverRouterInputConfiguration {
 pub enum FailoverRouterInputProtocolConfiguration {
     Rist(RistRouterInputConfiguration),
     SrtListener(SrtListenerRouterInputConfiguration),
+    RtmpPush(RtmpPushRouterInputConfiguration),
     SrtCaller(SrtCallerRouterInputConfiguration),
     Rtp(RtpRouterInputConfiguration),
 }
@@ -961,6 +1307,8 @@ pub struct MergeRouterInputConfiguration {
 pub enum MergeRouterInputProtocolConfiguration {
     Rtp(RtpRouterInputConfiguration),
     Rist(RistRouterInputConfiguration),
+    SrtListener(SrtListenerRouterInputConfiguration),
+    SrtCaller(SrtCallerRouterInputConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputTransitEncryption")]
@@ -1063,19 +1411,14 @@ pub struct RouterInput {
     pub maintenance_schedule: Option<MaintenanceSchedule>,
     pub content_quality_analysis_type: String,
     pub content_quality_analysis_configuration: RouterContentQualityAnalysisConfiguration,
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterInputMessage")]
-#[derive(Debug, Clone, Default)]
-pub struct RouterInputMessage {
-    pub code: String,
-    pub message: String,
+    pub associated_destination_endpoint_arns: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#RouterInputStreamDetails")]
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum RouterInputStreamDetails {
+    DestinationEndpoint(DestinationEndpointRouterInputStreamDetails),
     Standard(StandardRouterInputStreamDetails),
     MediaLiveChannel(MediaLiveChannelRouterInputStreamDetails),
     Failover(FailoverRouterInputStreamDetails),
@@ -1083,10 +1426,23 @@ pub enum RouterInputStreamDetails {
     Merge(MergeRouterInputStreamDetails),
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#DestinationEndpointRouterInputStreamDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct DestinationEndpointRouterInputStreamDetails {
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardRouterInputStreamDetails")]
 #[derive(Debug, Clone, Default)]
 pub struct StandardRouterInputStreamDetails {
     pub source_ip_address: Option<String>,
+    pub rtmp_push: Option<RtmpPushStreamDetails>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtmpPushStreamDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RtmpPushStreamDetails {
+    pub application_name: String,
+    pub stream_name: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#MediaLiveChannelRouterInputStreamDetails")]
@@ -1106,6 +1462,7 @@ pub struct FailoverRouterInputStreamDetails {
 pub struct FailoverRouterInputIndexedStreamDetails {
     pub source_index: i32,
     pub source_ip_address: Option<String>,
+    pub rtmp_push: Option<RtmpPushStreamDetails>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#MediaConnectFlowRouterInputStreamDetails")]
@@ -1193,6 +1550,7 @@ pub enum RouterOutputConfiguration {
     Standard(StandardRouterOutputConfiguration),
     MediaConnectFlow(MediaConnectFlowRouterOutputConfiguration),
     MediaLiveInput(MediaLiveInputRouterOutputConfiguration),
+    SourceEndpoint(SourceEndpointRouterOutputConfiguration),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardRouterOutputConfiguration")]
@@ -1245,25 +1603,6 @@ pub struct RtmpPushRouterOutputConfiguration {
     pub tls_encryption: Option<TlsEncryption>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#TlsEncryption")]
-#[derive(Debug, Clone)]
-pub struct TlsEncryption {
-    pub encryption_type: Option<String>,
-    pub encryption_configuration: TlsEncryptionConfiguration,
-}
-
-#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#TlsEncryptionConfiguration")]
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone)]
-pub enum TlsEncryptionConfiguration {
-    Public(PublicTlsEncryptionConfiguration),
-}
-
-#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicTlsEncryptionConfiguration")]
-#[derive(Debug, Clone, Default)]
-pub struct PublicTlsEncryptionConfiguration {
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtCallerRouterOutputConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct SrtCallerRouterOutputConfiguration {
@@ -1298,10 +1637,108 @@ pub struct MediaLiveInputRouterOutputConfiguration {
     pub destination_transit_encryption: MediaLiveTransitEncryption,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SourceEndpointRouterOutputConfiguration")]
+#[derive(Debug, Clone)]
+pub struct SourceEndpointRouterOutputConfiguration {
+    pub endpoint_lifecycle_management: String,
+    pub destination_transit_encryption_type: Option<String>,
+    pub destination_transit_encryption: EndpointEncryptionConfiguration,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#FabricConfiguration")]
 #[derive(Debug, Clone, Default)]
 pub struct FabricConfiguration {
     pub recovery_latency_mode: String,
+    pub switching_mode: Option<String>,
+    pub switching_configuration: Option<FabricSwitchingConfiguration>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#FabricSwitchingConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum FabricSwitchingConfiguration {
+    Immediate(ImmediateFabricSwitchingConfiguration),
+    KeyFrame(KeyFrameFabricSwitchingConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#ImmediateFabricSwitchingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct ImmediateFabricSwitchingConfiguration {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#KeyFrameFabricSwitchingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct KeyFrameFabricSwitchingConfiguration {
+    pub key_frame_wait_milliseconds: Option<i64>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutputProcessors")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterOutputProcessors {
+    pub single_program_transport_stream_pid_map: Option<SingleProgramTransportStreamPidMapConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SingleProgramTransportStreamPidMapConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SingleProgramTransportStreamPidMapConfiguration {
+    pub rules: Vec<PidMapRule>,
+    pub default_action: String,
+    pub transport_stream_id: Option<TransportStreamIdConfiguration>,
+    pub program_number: Option<ProgramNumberConfiguration>,
+    pub program_map_table_pid: Option<ProgramMapTablePidConfiguration>,
+    pub program_clock_reference_pid: Option<ProgramClockReferencePidConfiguration>,
+    pub auto: Option<AutoPidMapConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PidMapRule")]
+#[derive(Debug, Clone, Default)]
+pub struct PidMapRule {
+    pub match_expression: String,
+    pub action: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#TransportStreamIdConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum TransportStreamIdConfiguration {
+    Passthrough(Passthrough),
+    Set(i32),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#Passthrough")]
+#[derive(Debug, Clone, Default)]
+pub struct Passthrough {
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#ProgramNumberConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ProgramNumberConfiguration {
+    Passthrough(Passthrough),
+    Set(i32),
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#ProgramMapTablePidConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ProgramMapTablePidConfiguration {
+    Passthrough(Passthrough),
+    Set(i32),
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#ProgramClockReferencePidConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum ProgramClockReferencePidConfiguration {
+    Passthrough(Passthrough),
+    Set(i32),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#AutoPidMapConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct AutoPidMapConfiguration {
+    pub start_pid: i32,
+    pub pids_per_program: i32,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutput")]
@@ -1331,6 +1768,8 @@ pub struct RouterOutput {
     pub maintenance_schedule_type: Option<String>,
     pub maintenance_schedule: Option<MaintenanceSchedule>,
     pub fabric_configuration: FabricConfiguration,
+    pub processors: Option<RouterOutputProcessors>,
+    pub associated_source_endpoint_arns: Option<Vec<String>>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutputMessage")]
@@ -1347,6 +1786,7 @@ pub enum RouterOutputStreamDetails {
     Standard(StandardRouterOutputStreamDetails),
     MediaConnectFlow(MediaConnectFlowRouterOutputStreamDetails),
     MediaLiveInput(MediaLiveInputRouterOutputStreamDetails),
+    SourceEndpoint(SourceEndpointRouterOutputStreamDetails),
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardRouterOutputStreamDetails")]
@@ -1363,6 +1803,187 @@ pub struct MediaConnectFlowRouterOutputStreamDetails {
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#MediaLiveInputRouterOutputStreamDetails")]
 #[derive(Debug, Clone, Default)]
 pub struct MediaLiveInputRouterOutputStreamDetails {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SourceEndpointRouterOutputStreamDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct SourceEndpointRouterOutputStreamDetails {
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#SourceEndpointConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SourceEndpointConfiguration {
+    Standard(StandardSourceEndpointConfiguration),
+    RouterOutput(RouterOutputSourceEndpointConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardSourceEndpointConfiguration")]
+#[derive(Debug, Clone)]
+pub struct StandardSourceEndpointConfiguration {
+    pub name: String,
+    pub source_networking_configuration: StandardSourceEndpointNetworkingConfiguration,
+    pub protocol_configuration: StandardSourceEndpointProtocolConfiguration,
+    pub source_networking_type: Option<String>,
+    pub protocol: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#StandardSourceEndpointNetworkingConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum StandardSourceEndpointNetworkingConfiguration {
+    Public(PublicSourceEndpointNetworkingConfiguration),
+    Vpc(VpcSourceEndpointNetworkingConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicSourceEndpointNetworkingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct PublicSourceEndpointNetworkingConfiguration {
+    pub source_allow_rules: Vec<PublicSourceEndpointNetworkingConfigurationAllowRule>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#PublicSourceEndpointNetworkingConfigurationAllowRule")]
+#[derive(Debug, Clone, Default)]
+pub struct PublicSourceEndpointNetworkingConfigurationAllowRule {
+    pub cidr: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#VpcSourceEndpointNetworkingConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct VpcSourceEndpointNetworkingConfiguration {
+    pub security_group_ids: Vec<String>,
+    pub subnet_id: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#StandardSourceEndpointProtocolConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum StandardSourceEndpointProtocolConfiguration {
+    Rist(RistStandardSourceEndpointConfiguration),
+    SrtListener(SrtListenerStandardSourceEndpointConfiguration),
+    SrtCaller(SrtCallerStandardSourceEndpointConfiguration),
+    Rtp(RtpStandardSourceEndpointConfiguration),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RistStandardSourceEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RistStandardSourceEndpointConfiguration {
+    pub destination_ingest_port: i32,
+    pub recovery_latency_milliseconds: i64,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtListenerStandardSourceEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SrtListenerStandardSourceEndpointConfiguration {
+    pub source_listener_port: i32,
+    pub source_address: String,
+    pub minimum_latency_milliseconds: i64,
+    pub stream_id: Option<String>,
+    pub encryption_passphrase: Option<EndpointEncryptionSecretConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SrtCallerStandardSourceEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct SrtCallerStandardSourceEndpointConfiguration {
+    pub destination_ingest_port: i32,
+    pub minimum_latency_milliseconds: i64,
+    pub encryption_passphrase: Option<EndpointEncryptionSecretConfiguration>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RtpStandardSourceEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RtpStandardSourceEndpointConfiguration {
+    pub destination_ingest_port: i32,
+    pub forward_error_correction_state: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutputSourceEndpointConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterOutputSourceEndpointConfiguration {
+    pub router_output_arn: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SourceEndpoint")]
+#[derive(Debug, Clone)]
+pub struct SourceEndpoint {
+    pub name: String,
+    pub arn: String,
+    pub id: String,
+    pub description: String,
+    pub region_name: String,
+    pub availability_zone: Option<String>,
+    pub availability_zone_id: Option<String>,
+    pub created_at: ::aws_smithy_types::DateTime,
+    pub updated_at: ::aws_smithy_types::DateTime,
+    pub lifecycle_management: String,
+    pub messages: Vec<SourceEndpointMessage>,
+    pub source_type: String,
+    pub configuration: SourceEndpointConfiguration,
+    pub resource_share_ownership: String,
+    pub resource_share_details: ResourceShareDetails,
+    pub registration_state: String,
+    pub connection_state: String,
+    pub connection_details: Option<SourceEndpointConnectionDetails>,
+    pub connected_destinations: Vec<String>,
+    pub encryption_type: Option<String>,
+    pub encryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub associated_resource_details: SourceEndpointAssociatedResourceDetails,
+    pub tags: std::collections::HashMap<String, String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#SourceEndpointMessage")]
+#[derive(Debug, Clone, Default)]
+pub struct SourceEndpointMessage {
+    pub code: String,
+    pub message: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#SourceEndpointConnectionDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SourceEndpointConnectionDetails {
+    Standard(StandardSourceEndpointConnectionDetails),
+    RouterOutput(RouterOutputSourceEndpointConnectionDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardSourceEndpointConnectionDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct StandardSourceEndpointConnectionDetails {
+    pub destination_ip_address: Option<String>,
+    pub destination_ingest_port: Option<i32>,
+    pub destination_decryption_type: Option<String>,
+    pub destination_decryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub destination_endpoint_type: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutputSourceEndpointConnectionDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterOutputSourceEndpointConnectionDetails {
+    pub destination_decryption_type: Option<String>,
+    pub destination_decryption_configuration: Option<EndpointEncryptionConfiguration>,
+    pub destination_endpoint_type: Option<String>,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.mediaconnect#SourceEndpointAssociatedResourceDetails")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum SourceEndpointAssociatedResourceDetails {
+    Standard(StandardSourceEndpointAssociatedResourceDetails),
+    RouterOutput(RouterOutputSourceEndpointAssociatedResourceDetails),
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#StandardSourceEndpointAssociatedResourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct StandardSourceEndpointAssociatedResourceDetails {
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#RouterOutputSourceEndpointAssociatedResourceDetails")]
+#[derive(Debug, Clone, Default)]
+pub struct RouterOutputSourceEndpointAssociatedResourceDetails {
+    pub name: String,
+    pub maximum_bitrate: i64,
+    pub state: String,
+    pub messages: Vec<RouterOutputMessage>,
 }
 
 /// The values `Algorithm` accepts on the wire.
@@ -1397,6 +2018,26 @@ pub const DAY_VALUES: &[&str] = &["FRIDAY", "MONDAY", "SATURDAY", "SUNDAY", "THU
 pub const DESIRED_STATE_VALUES: &[&str] = &["ACTIVE", "DELETED", "STANDBY"];
 
 
+/// The values `DestinationEndpointConnectionState` accepts on the wire.
+pub const DESTINATION_ENDPOINT_CONNECTION_STATE_VALUES: &[&str] = &["CONNECTED", "CONNECTING", "DISCONNECTED", "DISCONNECTING"];
+
+
+/// The values `DestinationEndpointNetworkingType` accepts on the wire.
+pub const DESTINATION_ENDPOINT_NETWORKING_TYPE_VALUES: &[&str] = &["PUBLIC", "VPC"];
+
+
+/// The values `DestinationEndpointProtocol` accepts on the wire.
+pub const DESTINATION_ENDPOINT_PROTOCOL_VALUES: &[&str] = &["RIST", "RTP", "SRT_CALLER", "SRT_LISTENER"];
+
+
+/// The values `DestinationEndpointRegistrationState` accepts on the wire.
+pub const DESTINATION_ENDPOINT_REGISTRATION_STATE_VALUES: &[&str] = &["DEREGISTERING", "REGISTERED", "REGISTERING", "REGISTRATION_FAILED"];
+
+
+/// The values `DestinationEndpointType` accepts on the wire.
+pub const DESTINATION_ENDPOINT_TYPE_VALUES: &[&str] = &["ROUTER_INPUT", "STANDARD"];
+
+
 /// The values `DurationUnits` accepts on the wire.
 pub const DURATION_UNITS_VALUES: &[&str] = &["MONTHS"];
 
@@ -1413,12 +2054,28 @@ pub const ENCODING_NAME_VALUES: &[&str] = &["jxsv", "pcm", "raw", "smpte291"];
 pub const ENCODING_PROFILE_VALUES: &[&str] = &["CONTRIBUTION_H264_DEFAULT", "DISTRIBUTION_H264_DEFAULT"];
 
 
+/// The values `EndpointEncryptionSecretType` accepts on the wire.
+pub const ENDPOINT_ENCRYPTION_SECRET_TYPE_VALUES: &[&str] = &["AES_128_KEY", "AES_192_KEY", "AES_256_KEY", "SRT_PASSPHRASE"];
+
+
+/// The values `EndpointEncryptionType` accepts on the wire.
+pub const ENDPOINT_ENCRYPTION_TYPE_VALUES: &[&str] = &["AUTOMATIC", "SECRETS_MANAGER"];
+
+
+/// The values `EndpointLifecycle` accepts on the wire.
+pub const ENDPOINT_LIFECYCLE_VALUES: &[&str] = &["MANAGED", "UNMANAGED"];
+
+
 /// The values `EntitlementStatus` accepts on the wire.
 pub const ENTITLEMENT_STATUS_VALUES: &[&str] = &["DISABLED", "ENABLED"];
 
 
 /// The values `FabricLatencyMode` accepts on the wire.
 pub const FABRIC_LATENCY_MODE_VALUES: &[&str] = &["BALANCED", "LOW_LATENCY"];
+
+
+/// The values `FabricSwitchingMode` accepts on the wire.
+pub const FABRIC_SWITCHING_MODE_VALUES: &[&str] = &["IMMEDIATE", "KEY_FRAME"];
 
 
 /// The values `FailoverInputSourcePriorityMode` accepts on the wire.
@@ -1502,7 +2159,7 @@ pub const PRICE_UNITS_VALUES: &[&str] = &["HOURLY"];
 
 
 /// The values `Protocol` accepts on the wire.
-pub const PROTOCOL_VALUES: &[&str] = &["cdi", "fujitsu-qos", "ndi-speed-hq", "rist", "rtp", "rtp-fec", "srt-caller", "srt-listener", "st2110-jpegxs", "udp", "zixi-pull", "zixi-push"];
+pub const PROTOCOL_VALUES: &[&str] = &["cdi", "fujitsu-qos", "ndi-speed-hq", "rist", "rtmp-push", "rtp", "rtp-fec", "srt-caller", "srt-listener", "st2110-jpegxs", "udp", "zixi-pull", "zixi-push"];
 
 
 /// The values `Range` accepts on the wire.
@@ -1511,6 +2168,14 @@ pub const RANGE_VALUES: &[&str] = &["FULL", "FULLPROTECT", "NARROW"];
 
 /// The values `ReservationState` accepts on the wire.
 pub const RESERVATION_STATE_VALUES: &[&str] = &["ACTIVE", "CANCELED", "EXPIRED", "PROCESSING"];
+
+
+/// The values `ResourceShareOwnership` accepts on the wire.
+pub const RESOURCE_SHARE_OWNERSHIP_VALUES: &[&str] = &["CONSUMED", "OWNED"];
+
+
+/// The values `ResourceShareState` accepts on the wire.
+pub const RESOURCE_SHARE_STATE_VALUES: &[&str] = &["SHARED", "UNSHARED"];
 
 
 /// The values `ResourceType` accepts on the wire.
@@ -1522,7 +2187,7 @@ pub const ROUTER_CONTENT_QUALITY_ANALYSIS_TYPE_VALUES: &[&str] = &["CONTENT_LEVE
 
 
 /// The values `RouterInputProtocol` accepts on the wire.
-pub const ROUTER_INPUT_PROTOCOL_VALUES: &[&str] = &["RIST", "RTP", "SRT_CALLER", "SRT_LISTENER"];
+pub const ROUTER_INPUT_PROTOCOL_VALUES: &[&str] = &["RIST", "RTMP_PUSH", "RTP", "SRT_CALLER", "SRT_LISTENER"];
 
 
 /// The values `RouterInputState` accepts on the wire.
@@ -1538,7 +2203,7 @@ pub const ROUTER_INPUT_TRANSIT_ENCRYPTION_KEY_TYPE_VALUES: &[&str] = &["AUTOMATI
 
 
 /// The values `RouterInputType` accepts on the wire.
-pub const ROUTER_INPUT_TYPE_VALUES: &[&str] = &["FAILOVER", "MEDIACONNECT_FLOW", "MEDIALIVE_CHANNEL", "MERGE", "STANDARD"];
+pub const ROUTER_INPUT_TYPE_VALUES: &[&str] = &["DESTINATION_ENDPOINT", "FAILOVER", "MEDIACONNECT_FLOW", "MEDIALIVE_CHANNEL", "MERGE", "STANDARD"];
 
 
 /// The values `RouterNetworkInterfaceState` accepts on the wire.
@@ -1566,15 +2231,43 @@ pub const ROUTER_OUTPUT_TIER_VALUES: &[&str] = &["OUTPUT_100", "OUTPUT_20", "OUT
 
 
 /// The values `RouterOutputType` accepts on the wire.
-pub const ROUTER_OUTPUT_TYPE_VALUES: &[&str] = &["MEDIACONNECT_FLOW", "MEDIALIVE_INPUT", "STANDARD"];
+pub const ROUTER_OUTPUT_TYPE_VALUES: &[&str] = &["MEDIACONNECT_FLOW", "MEDIALIVE_INPUT", "SOURCE_ENDPOINT", "STANDARD"];
 
 
 /// The values `RoutingScope` accepts on the wire.
 pub const ROUTING_SCOPE_VALUES: &[&str] = &["GLOBAL", "REGIONAL"];
 
 
+/// The values `RtmpPushNamingType` accepts on the wire.
+pub const RTMP_PUSH_NAMING_TYPE_VALUES: &[&str] = &["AUTOMATIC", "MANUAL"];
+
+
 /// The values `ScanMode` accepts on the wire.
 pub const SCAN_MODE_VALUES: &[&str] = &["interlace", "progressive", "progressive-segmented-frame"];
+
+
+/// The values `SourceEndpointConnectionState` accepts on the wire.
+pub const SOURCE_ENDPOINT_CONNECTION_STATE_VALUES: &[&str] = &["CONNECTED", "CONNECTING", "DISCONNECTED", "DISCONNECTING"];
+
+
+/// The values `SourceEndpointNetworkingType` accepts on the wire.
+pub const SOURCE_ENDPOINT_NETWORKING_TYPE_VALUES: &[&str] = &["PUBLIC", "VPC"];
+
+
+/// The values `SourceEndpointProtocol` accepts on the wire.
+pub const SOURCE_ENDPOINT_PROTOCOL_VALUES: &[&str] = &["RIST", "RTP", "SRT_CALLER", "SRT_LISTENER"];
+
+
+/// The values `SourceEndpointRegistrationState` accepts on the wire.
+pub const SOURCE_ENDPOINT_REGISTRATION_STATE_VALUES: &[&str] = &["DEREGISTERING", "REGISTERED", "REGISTERING", "REGISTRATION_FAILED"];
+
+
+/// The values `SourceEndpointType` accepts on the wire.
+pub const SOURCE_ENDPOINT_TYPE_VALUES: &[&str] = &["ROUTER_OUTPUT", "STANDARD"];
+
+
+/// The values `SourceMediaStreamType` accepts on the wire.
+pub const SOURCE_MEDIA_STREAM_TYPE_VALUES: &[&str] = &["AUDIO", "DATA", "UNKNOWN", "VIDEO"];
 
 
 /// The values `SourceType` accepts on the wire.

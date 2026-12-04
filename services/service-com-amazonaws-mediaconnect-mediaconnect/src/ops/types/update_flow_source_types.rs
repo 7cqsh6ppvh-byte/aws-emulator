@@ -13,9 +13,8 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-mediaconnect-mediaconne
 
 // `skip_validation = ["FlowArn"]`: this member declares its own, wider, `@pattern` than
 // the `FlowArn` shape it targets, and a flow ARN is an identifier the store resolves — see
-// the note on `DescribeFlowInput` in `describe_flow_types.rs`. Every other member —
-// `SourceArn`'s and `EntitlementArn`'s patterns, the enums — keeps everything the model
-// declares for it.
+// the note on `DescribeFlowInput` in `describe_flow_types.rs`. Every other member keeps
+// everything the model declares for it.
 #[smithy_macros::smithy(
     shape = "com.amazonaws.mediaconnect#UpdateFlowSourceRequest",
     skip_validation = ["FlowArn"]
@@ -45,6 +44,7 @@ pub struct UpdateFlowSourceInput {
     pub ndi_source_settings: Option<NdiSourceSettings>,
     pub router_integration_state: Option<String>,
     pub router_integration_transit_decryption: Option<FlowTransitEncryption>,
+    pub rtmp_push_settings: Option<SetRtmpPushSourceSettings>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.mediaconnect#UpdateGatewayBridgeSourceRequest")]

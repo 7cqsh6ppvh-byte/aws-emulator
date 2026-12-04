@@ -267,6 +267,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )),
             transport_media_info: Some(observed_transport_media_info()),
             ndi_info: ndi_source_metadata_info(flow),
+            rtmp_info: rtmp_source_metadata_info(flow),
         })
     }
 }
@@ -358,5 +359,39 @@ fn ndi_source_metadata_info(flow: &crate::state::StoredFlow) -> Option<NdiSource
                 .to_string(),
             resource_name: Some(flow.name.clone()),
         }],
+    })
+}
+
+/// `RtmpInfo`: "the RTMP specific information about the flow's source — the application
+/// name, the stream name, and the associated audio and video streams", reported only for a
+/// flow whose source arrives over RTMP.
+///
+/// Which flow that is follows from the source's own transport: the protocol it was set with
+/// is [`crate::state::PROTOCOL_RTMP_PUSH`], the one value of the modelled `Protocol` enum
+/// that names RTMP. For every other flow RTMP is no part of the source, so the member is
+/// absent.
+///
+/// For a flow it does apply to, the block reports the application and stream names the
+/// source's RTMP settings hold — the names the naming configuration asked for, or the ones
+/// this service generated for it
+/// (`crate::state::resolved_rtmp_push_source_settings`) — and an EMPTY media info: this
+/// emulator ingests no media, so no RTMP audio or video stream has been observed
+/// (`RtmpMediaInfo$Streams` empty), which is the same reading
+/// [`observed_transport_media_info`] reports for the transport stream.
+fn rtmp_source_metadata_info(flow: &crate::state::StoredFlow) -> Option<RtmpSourceMetadataInfo> {
+    let source = flow
+        .sources
+        .iter()
+        .find(|source| crate::state::stored_source_uses_rtmp_push(source))?;
+    let settings = source
+        .transport
+        .as_ref()
+        .and_then(|transport| transport.rtmp_push_source_settings.as_ref());
+    Some(RtmpSourceMetadataInfo {
+        application_name: settings.map(|settings| settings.application_name.clone()),
+        stream_name: settings.map(|settings| settings.stream_name.clone()),
+        media_info: RtmpMediaInfo {
+            streams: Vec::new(),
+        },
     })
 }

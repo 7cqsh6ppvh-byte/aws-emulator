@@ -38,5 +38,6 @@ pub struct RouterInputSourceMetadataDetails {
 #[derive(Debug, Clone)]
 pub enum RouterInputMetadata {
     TransportStreamMediaInfo(TransportMediaInfo),
+    RtmpInfo(RtmpSourceMetadataInfo),
 }
 

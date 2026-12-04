@@ -19,7 +19,11 @@ use crate::ops::types::{
     Bridge, BridgeFlowOutput, BridgeFlowSource, BridgeNetworkOutput, BridgeNetworkSource,
     BridgeOutput, BridgeSource,
     ContentQualityAnalysisFeatureConfiguration,
-    DestinationConfiguration, EgressGatewayBridge, EncodingConfig, EncodingParameters, Encryption,
+    DestinationConfiguration, DestinationEndpoint, DestinationEndpointAssociatedResourceDetails,
+    DestinationEndpointConfiguration, DestinationEndpointConnectionDetails,
+    DestinationEndpointMessage, DestinationEndpointRouterInputStreamDetails,
+    EgressGatewayBridge, EncodingConfig, EncodingParameters, Encryption,
+    EndpointEncryptionConfiguration, EndpointEncryptionSecretConfiguration,
     Entitlement, FabricConfiguration, FailoverConfig, FailoverRouterInputIndexedStreamDetails,
     FailoverRouterInputProtocolConfiguration,
     FailoverRouterInputStreamDetails, Flow, FlowTransitEncryption,
@@ -27,12 +31,14 @@ use crate::ops::types::{
     GatewayInstance,
     GatewayNetwork,
     GatewayBridgeSource, GrantEntitlementRequest, IngressGatewayBridge, InputConfiguration,
-    Interface, ListedBridge, ListedEntitlement, ListedFlow,
+    Interface, ListedBridge, ListedDestinationEndpoint, ListedEntitlement, ListedFlow,
     ListedGateway,
     ListedGatewayInstance,
     ListedRouterInput,
     ListedRouterNetworkInterface,
     ListedRouterOutput,
+    ListedSourceEndpoint,
+    OwnedResourceShareDetails, ResourceShareDetails,
     Maintenance, MaintenanceConfiguration, MaintenanceSchedule,
     MediaConnectFlowRouterInputStreamDetails,
     MediaConnectFlowRouterOutputStreamDetails, MediaStream,
@@ -47,22 +53,44 @@ use crate::ops::types::{
     MergeRouterInputStreamDetails, MonitoringConfig,
     NdiConfig, Offering, Output, Reservation, ResourceSpecification,
     RouterContentQualityAnalysisConfiguration, RouterInput,
-    RouterInputConfiguration, RouterInputMessage, RouterInputProtocolConfiguration,
+    RtmpPushNamingConfiguration, RtmpPushSourceSettings, SetRtmpPushSourceSettings,
+    RouterInputConfiguration, RouterInputDestinationEndpointConfiguration, RouterInputMessage,
+    RouterInputProtocolConfiguration,
     RouterInputStreamDetails,
     RouterInputTransitEncryption,
     RouterInputTransitEncryptionKeyConfiguration,
     RouterNetworkInterface, RouterNetworkInterfaceConfiguration,
     RouterOutput, RouterOutputConfiguration, RouterOutputMessage,
-    RouterOutputProtocolConfiguration, RouterOutputStreamDetails, SetSourceRequest, Source,
+    RouterOutputProcessors,
+    RouterOutputProtocolConfiguration, RouterOutputStreamDetails,
+    RouterInputDestinationEndpointAssociatedResourceDetails,
+    RouterInputDestinationEndpointConnectionDetails,
+    RouterOutputSourceEndpointAssociatedResourceDetails,
+    RouterOutputSourceEndpointConfiguration,
+    RouterOutputSourceEndpointConnectionDetails,
+    SecretsManagerEndpointEncryptionConfiguration,
+    SetSourceRequest, Source,
+    SourceEndpoint, SourceEndpointAssociatedResourceDetails, SourceEndpointConfiguration,
+    SourceEndpointConnectionDetails, SourceEndpointMessage,
+    SourceEndpointRouterOutputStreamDetails,
     SourcePriority,
+    StandardDestinationEndpointAssociatedResourceDetails,
+    StandardDestinationEndpointConfiguration, StandardDestinationEndpointConnectionDetails,
+    StandardDestinationEndpointNetworkingConfiguration,
+    StandardDestinationEndpointProtocolConfiguration,
     StandardRouterInputConfiguration,
     StandardRouterInputStreamDetails, StandardRouterOutputConfiguration,
-    StandardRouterOutputStreamDetails, Transport, UpdateEncryption,
+    StandardRouterOutputStreamDetails,
+    StandardSourceEndpointAssociatedResourceDetails, StandardSourceEndpointConfiguration,
+    StandardSourceEndpointConnectionDetails, StandardSourceEndpointNetworkingConfiguration,
+    StandardSourceEndpointProtocolConfiguration,
+    Transport, UpdateEncryption,
     UpdateFailoverConfig, VpcInterface,
     VpcInterfaceAttachment, VpcInterfaceRequest, WindowMaintenanceSchedule,
 };
 mod arns;
 mod cidr_blocks;
+mod endpoints;
 mod flow_events;
 mod offerings;
 mod router_filters;
@@ -73,6 +101,7 @@ mod source_report_preconditions;
 mod vpc_interface_role;
 mod vpc_placement;
 pub use cidr_blocks::*;
+pub use endpoints::*;
 pub use flow_events::*;
 pub use flows::*;
 pub use source_report_preconditions::*;
@@ -503,6 +532,24 @@ pub const BAD_REQUEST_PREFIX: &str = "Bad request: ";
 /// adds to the response is bounded by the request line that carried it.
 pub fn not_found_message(identifier: &str) -> String {
     format!("{NOT_FOUND_PREFIX}{identifier}")
+}
+
+/// The detail a request is refused with when the member `member` named the identifier
+/// `identifier` and the account holds no `resource` for it.
+///
+/// The ONE wording of that refusal: a reference a write path resolves against the store
+/// reads the same whichever kind of resource it named — the flow, flow source, flow output,
+/// bridge, gateway and router network interface references
+/// ([`ComAmazonawsMediaconnectMediaconnectState::unknown_flow_rejection`] and its siblings)
+/// and the router input / router output an ENDPOINT configuration projects
+/// ([`ComAmazonawsMediaconnectMediaconnectState::source_endpoint_configuration_rejection`])
+/// all state it here, so the sentence cannot drift between them.
+///
+/// The caller carries the detail into its own modelled `BadRequestException`
+/// ([`validation_failed_message`]), because the error channel is per operation while this
+/// wording is not.
+pub fn unknown_resource_detail(member: &str, identifier: &str, resource: &str) -> String {
+    format!("{member} {identifier:?} does not name a {resource} this account holds.")
 }
 
 /// MediaConnect's `BadRequestException` message for a request refused as unacceptable:
@@ -1198,6 +1245,25 @@ pub fn transport_uses_ndi(transport: Option<&Transport>) -> bool {
 /// Whether a stored source is an NDI® source — see [`transport_uses_ndi`].
 pub fn stored_source_uses_ndi(source: &StoredSource) -> bool {
     transport_uses_ndi(source.transport.as_ref())
+}
+
+/// The `Protocol` value that names RTMP (`smithy_query(query="shape",shape="Protocol")`
+/// declares `rtmp-push` beside the twelve others): the one protocol of that enum that
+/// carries an RTMP stream, so a source whose transport uses it is an RTMP source.
+pub const PROTOCOL_RTMP_PUSH: &str = "rtmp-push";
+
+/// Whether a stored source is an RTMP source: its transport's protocol is
+/// [`PROTOCOL_RTMP_PUSH`].
+///
+/// The one marker of RTMP on a source, read here once — the RTMP counterpart of
+/// [`stored_source_uses_ndi`]. The settings beside it (`RtmpPushSourceSettings`) only
+/// NAME the application and the stream of such a source; they are optional on the request,
+/// so they cannot be what decides whether the source is one.
+pub fn stored_source_uses_rtmp_push(source: &StoredSource) -> bool {
+    source
+        .transport
+        .as_ref()
+        .is_some_and(|transport| transport.protocol == PROTOCOL_RTMP_PUSH)
 }
 
 /// Whether a `SetSourceRequest` describes an NDI® source: the same two markers
@@ -1975,6 +2041,22 @@ pub struct ComAmazonawsMediaconnectMediaconnectState {
     /// not part of the ARN at all, which the modelled `RouterNetworkInterfaceArn` pattern
     /// fixes to the id alone.
     pub router_network_interfaces: BTreeMap<String, StoredRouterNetworkInterface>,
+    /// Every source endpoint the store holds, keyed by its ARN — the identity every source
+    /// endpoint operation addresses one by (`@httpLabel Arn`, and the `Arns`
+    /// BatchGetSourceEndpoint reads them by). Ordered, so ListSourceEndpoints pages stably.
+    ///
+    /// A deregistered endpoint leaves this map one [`TRANSITION_SPAN`] after the call (see
+    /// [`StoredSourceEndpoint::removal_due_at`]), and so does one whose router output the
+    /// clock has taken away, because the endpoint is a projection of that record (see
+    /// [`ComAmazonawsMediaconnectMediaconnectState::settle_due_endpoint_transitions`]).
+    ///
+    /// There is no index by name beside it, for the same reason as [`Self::router_outputs`]:
+    /// the model puts no uniqueness rule on `SourceEndpoint$Name`, and the generated endpoint
+    /// id in the ARN is what keeps two same-named endpoints apart.
+    pub source_endpoints: BTreeMap<String, StoredSourceEndpoint>,
+    /// Every destination endpoint the store holds, keyed by its ARN — the destination-side
+    /// counterpart of [`Self::source_endpoints`], which documents the map.
+    pub destination_endpoints: BTreeMap<String, StoredDestinationEndpoint>,
     /// Every reservation this account holds, keyed by its ARN — the identity
     /// DescribeReservation addresses one by (`@httpLabel ReservationArn`). Ordered, so
     /// ListReservations pages stably.
@@ -2234,6 +2316,11 @@ impl ComAmazonawsMediaconnectMediaconnectState {
                 router_output.routing_due_at = None;
             }
         }
+        // The endpoints are settled LAST, because a source endpoint projects a router output
+        // and a destination endpoint projects a router input: an endpoint whose router record
+        // the clock has just taken away above goes with it. See
+        // [`Self::settle_due_endpoint_transitions`].
+        self.settle_due_endpoint_transitions(now);
     }
 
     /// Whether this account holds an ACTIVE reservation at `now` — the condition
@@ -2375,9 +2462,34 @@ impl ComAmazonawsMediaconnectMediaconnectState {
     pub fn router_input_projection(&mut self, arn: &str, now: SystemTime) -> Option<RouterInput> {
         self.settle_due_transitions(now);
         let routed_outputs = self.routed_output_count(arn);
-        self.router_inputs
+        let associated_destination_endpoint_arns =
+            self.destination_endpoint_arns_of_router_input(arn);
+        self.router_inputs.get(arn).map(|router_input| {
+            router_input.to_router_input(routed_outputs, associated_destination_endpoint_arns)
+        })
+    }
+
+    /// The modelled `RouterOutput` the store holds for `arn`, with everything the clock
+    /// already made due materialised first and
+    /// [`Self::source_endpoint_arns_of_router_output`] resolved — the router output
+    /// counterpart of [`Self::router_input_projection`], and the one projection every router
+    /// output operation answers from.
+    pub fn router_output_projection(&mut self, arn: &str, now: SystemTime) -> Option<RouterOutput> {
+        self.settle_due_transitions(now);
+        self.router_output_report(arn)
+    }
+
+    /// The modelled `RouterOutput` the store holds for `arn`, from the store AS IT STANDS.
+    ///
+    /// What [`Self::router_output_projection`] answers with once it has settled the clock's
+    /// due work, and what a caller that has ALREADY settled it — a batch read answering
+    /// several ARNs at one instant, a write that has just stored the record — projects
+    /// through, so every router output response is computed by one function.
+    pub fn router_output_report(&self, arn: &str) -> Option<RouterOutput> {
+        let associated_source_endpoint_arns = self.source_endpoint_arns_of_router_output(arn);
+        self.router_outputs
             .get(arn)
-            .map(|router_input| router_input.to_router_input(routed_outputs))
+            .map(|router_output| router_output.to_router_output(associated_source_endpoint_arns))
     }
 
     /// How many router inputs ingest on the router network interface `interface_arn` —
@@ -2473,8 +2585,10 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a router network interface this account holds."
+        Some(unknown_resource_detail(
+            member,
+            arn,
+            "router network interface",
         ))
     }
 
@@ -2494,9 +2608,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         if self.holds_flow_source(flow_arn, arn) {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a flow source this account holds."
-        ))
+        Some(unknown_resource_detail(member, arn, "flow source"))
     }
 
     /// Whether the store holds the flow SOURCE `arn`: on the flow `flow_arn` when a caller
@@ -2536,9 +2648,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         if self.holds_flow_output(flow_arn, arn) {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a flow output this account holds."
-        ))
+        Some(unknown_resource_detail(member, arn, "flow output"))
     }
 
     /// Whether the store holds the flow OUTPUT `arn`: on the flow `flow_arn` when a caller
@@ -2565,9 +2675,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         if self.holds_flow(arn) {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a flow this account holds."
-        ))
+        Some(unknown_resource_detail(member, arn, "flow"))
     }
 
     /// Whether the store holds the flow `arn` — the flow-level counterpart of
@@ -2587,9 +2695,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         if self.holds_bridge(arn) {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a bridge this account holds."
-        ))
+        Some(unknown_resource_detail(member, arn, "bridge"))
     }
 
     /// Whether the store holds a LIVE bridge for `arn` — the bridge-level counterpart of
@@ -2626,9 +2732,7 @@ impl ComAmazonawsMediaconnectMediaconnectState {
         if self.holds_gateway(arn) {
             return None;
         }
-        Some(format!(
-            "{member} {arn:?} does not name a gateway this account holds."
-        ))
+        Some(unknown_resource_detail(member, arn, "gateway"))
     }
 
     /// Whether the store holds a LIVE gateway for `arn` — the gateway-level counterpart of
@@ -2838,6 +2942,12 @@ impl ComAmazonawsMediaconnectMediaconnectState {
                 )
             }
             RouterInputConfiguration::MediaLiveChannel(_) => None,
+            // A DESTINATION ENDPOINT configuration names no resource of this service: the
+            // endpoint that feeds such an input carries the ARN of the INPUT
+            // (`RouterInputDestinationEndpointConfiguration$RouterInputArn`), which is the
+            // reference `Self::destination_endpoint_configuration_rejection` resolves, so
+            // there is nothing here to resolve in the other direction.
+            RouterInputConfiguration::DestinationEndpoint(_) => None,
         }
     }
 
@@ -2888,6 +2998,10 @@ impl ComAmazonawsMediaconnectMediaconnectState {
                 )
             }
             RouterOutputConfiguration::MediaLiveInput(_) => None,
+            // A SOURCE ENDPOINT configuration names no resource of this service, for the same
+            // reason as the destination-endpoint member of a router input's configuration: the
+            // endpoint carries the ARN of the OUTPUT.
+            RouterOutputConfiguration::SourceEndpoint(_) => None,
         }
     }
 

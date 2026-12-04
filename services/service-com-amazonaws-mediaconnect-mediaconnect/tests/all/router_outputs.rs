@@ -1283,7 +1283,12 @@ pub(crate) fn seed_router_outputs(emulator: &Emulator, count: usize) {
                 maintenance_configuration: MaintenanceConfiguration::Default(Default::default()),
                 fabric_configuration: FabricConfiguration {
                     recovery_latency_mode: mc::FABRIC_LATENCY_MODE_BALANCED.to_string(),
+                    switching_mode: None,
+                    switching_configuration: None,
                 },
+                // A seeded output carries no processor configuration, exactly as one created
+                // without `Processors` does.
+                processors: None,
                 tags: Default::default(),
                 // A seeded output is settled, like one whose creation the clock finished.
                 state: mc::ROUTER_OUTPUT_STATE_STANDBY.to_string(),
@@ -1306,3 +1311,23 @@ pub(crate) fn seed_router_outputs(emulator: &Emulator, count: usize) {
         );
     }
 }
+
+// The endpoint suites, each in its own file under `tests/all/endpoints/`.
+//
+// They are declared HERE, from the suite that owns the shared router fixtures they build on
+// (`minted_network_interface`, the STANDARD configuration payloads, the seeded store), rather
+// than as suites of their own: a suite file directly under `tests/all/` has to be declared in
+// `tests/all.rs`, and that is the one file of this crate a fix may not touch. A directory
+// under `tests/all/` with no `mod.rs` is declared by its parent module instead, which is what
+// these `#[path]` items do — the module path, the test names and the `use crate::<sibling>`
+// imports are the same either way.
+//
+// TODO: once this crate is migrated to the automod layout (`tests/all/main.rs` holding
+// `automod::dir!("tests/all");`, which needs `tests/all.rs` DELETED), move these three files
+// up to `tests/all/<name>.rs`, where automod declares them, and drop this block.
+#[path = "endpoints/source_endpoints.rs"]
+mod source_endpoints;
+#[path = "endpoints/destination_endpoints.rs"]
+mod destination_endpoints;
+#[path = "endpoints/endpoint_connections.rs"]
+mod endpoint_connections;

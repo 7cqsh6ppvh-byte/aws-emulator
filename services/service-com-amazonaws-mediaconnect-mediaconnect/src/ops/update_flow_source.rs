@@ -222,6 +222,7 @@ fn touches_transport(input: &UpdateFlowSourceInput) -> bool {
         || input.source_listener_port.is_some()
         || input.stream_id.is_some()
         || input.ndi_source_settings.is_some()
+        || input.rtmp_push_settings.is_some()
 }
 
 /// The NDI source settings the transport holds after `update` is applied to `stored`.
@@ -258,7 +259,12 @@ fn merged_ndi_source_settings(
 /// place this crate turns a requested bitrate into the one a source reports, so a source
 /// whose protocol moves onto a smoothing protocol reports the same bitrate it would have
 /// been created with.
-fn merged_transport(stored: Option<&Transport>, input: &UpdateFlowSourceInput) -> Option<Transport> {
+fn merged_transport(
+    stored: Option<&Transport>,
+    input: &UpdateFlowSourceInput,
+    source_name: &str,
+    source_arn: &str,
+) -> Option<Transport> {
     let protocol = input
         .protocol
         .clone()
@@ -298,6 +304,17 @@ fn merged_transport(stored: Option<&Transport>, input: &UpdateFlowSourceInput) -
             merged.ndi_source_settings.as_ref(),
             update,
         ));
+    }
+    // "The settings for the RTMP source": a request that carries a naming configuration
+    // replaces the stored settings with the ones it resolves to, through the one resolution
+    // the create side stores them through (`crate::state::resolved_rtmp_push_source_settings`),
+    // so an updated source reports the names it would have been created with.
+    if input.rtmp_push_settings.is_some() {
+        merged.rtmp_push_source_settings = crate::state::resolved_rtmp_push_source_settings(
+            input.rtmp_push_settings.as_ref(),
+            source_name,
+            source_arn,
+        );
     }
     Some(merged)
 }
@@ -624,7 +641,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             updated.gateway_bridge_source = Some(bridge_source);
         }
         if touches_transport(&input) {
-            let Some(transport) = merged_transport(updated.transport.as_ref(), &input) else {
+            let source_name = updated.name.clone();
+            let source_arn = updated.source_arn.clone();
+            let Some(transport) =
+                merged_transport(updated.transport.as_ref(), &input, &source_name, &source_arn)
+            else {
                 return Err(bad_request(
                     "Protocol is required to give a source a transport: a source that has no \
                      transport yet cannot be given transport settings without one.",

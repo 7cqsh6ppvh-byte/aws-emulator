@@ -81,12 +81,18 @@ impl StoredSource {
                     .unwrap_or_else(|| assigned_ingest_port(suffix)),
             ),
         );
+        // The source's own name and ARN, for the RTMP application and stream names this
+        // service generates when the naming configuration asks it to (see
+        // [`resolved_rtmp_push_source_settings`]) — bound before the record below takes
+        // ownership of `name`.
+        let rtmp_source_name = name.clone();
+        let source_arn = ::engine::emulator_arn(
+            SERVICE_NAMESPACE,
+            region,
+            &source_resource_fragment(suffix, &name),
+        );
         StoredSource {
-            source_arn: ::engine::emulator_arn(
-                SERVICE_NAMESPACE,
-                region,
-                &source_resource_fragment(suffix, &name),
-            ),
+            source_arn: source_arn.clone(),
             name,
             description: request.description.clone(),
             ingest_ip,
@@ -140,6 +146,14 @@ impl StoredSource {
                 source_listener_port: request.source_listener_port,
                 stream_id: request.stream_id.clone(),
                 ndi_source_settings: request.ndi_source_settings.clone(),
+                // "The settings for the RTMP source", resolved the one way this crate
+                // resolves them, so the names a source reports are the ones its naming
+                // configuration asked for or the ones this service generated for it.
+                rtmp_push_source_settings: resolved_rtmp_push_source_settings(
+                    request.rtmp_push_settings.as_ref(),
+                    &rtmp_source_name,
+                    &source_arn,
+                ),
                 ..Transport::default()
             }),
         }
@@ -171,6 +185,63 @@ impl StoredSource {
             ..Source::default()
         }
     }
+}
+
+/// `RtmpPushNamingType` (`smithy_query(query="shape",shape="RtmpPushNamingType")`: MANUAL |
+/// AUTOMATIC) — which end names the RTMP application and stream of an `rtmp-push` source:
+/// "with `AUTOMATIC` naming, MediaConnect generates the application and stream names"
+/// (`smithy_query(query="doc",shape="RtmpPushSourceSettings",member="NamingType")`). The type
+/// is not a request member: it is the variant of the request's
+/// `RtmpPushNamingConfiguration`, which is what [`resolved_rtmp_push_source_settings`] reads
+/// it off.
+pub const RTMP_PUSH_NAMING_TYPE_MANUAL: &str = "MANUAL";
+/// See [`RTMP_PUSH_NAMING_TYPE_MANUAL`].
+pub const RTMP_PUSH_NAMING_TYPE_AUTOMATIC: &str = "AUTOMATIC";
+
+/// The `RtmpPushSourceSettings` a source holds for the naming configuration `requested`, or
+/// `None` when the request configured no RTMP naming at all.
+///
+/// `RtmpPushSourceSettings$ApplicationName` and `$StreamName` are REQUIRED on the stored
+/// shape while the request states them only under its MANUAL naming configuration, so the
+/// AUTOMATIC one is where this service generates them — which is exactly what the member
+/// documents ("with `AUTOMATIC` naming, MediaConnect generates the application and stream
+/// names"). AWS publishes no form for the generated pair, so it is derived from the source's
+/// OWN identity: its name as the application name and the generated id its ARN carries as the
+/// stream name ([`source_resource_fragment`] mints it from the store's counter). Both are
+/// unique per source and the same value every time they are derived, the same reasoning as
+/// [`generated_ndi_machine_name`]'s, so a source keeps one RTMP URL path for its whole life.
+///
+/// The crate's ONE resolution of that request shape, so CreateFlow's `Source` / `Sources`,
+/// AddFlowSources and UpdateFlowSource cannot name one source's RTMP stream three ways.
+pub fn resolved_rtmp_push_source_settings(
+    requested: Option<&SetRtmpPushSourceSettings>,
+    source_name: &str,
+    source_arn: &str,
+) -> Option<RtmpPushSourceSettings> {
+    match &requested?.naming_configuration {
+        RtmpPushNamingConfiguration::Manual(manual) => Some(RtmpPushSourceSettings {
+            application_name: manual.application_name.clone(),
+            stream_name: manual.stream_name.clone(),
+            naming_type: RTMP_PUSH_NAMING_TYPE_MANUAL.to_string(),
+        }),
+        RtmpPushNamingConfiguration::Automatic(_) => Some(RtmpPushSourceSettings {
+            application_name: source_name.to_string(),
+            stream_name: generated_rtmp_stream_name(source_arn),
+            naming_type: RTMP_PUSH_NAMING_TYPE_AUTOMATIC.to_string(),
+        }),
+    }
+}
+
+/// The RTMP stream name this service generates for the source `source_arn`: the generated id
+/// segment of that source's own ARN ([`source_resource_fragment`] mints it), or the whole ARN
+/// for one that carries no such segment. See [`resolved_rtmp_push_source_settings`].
+pub fn generated_rtmp_stream_name(source_arn: &str) -> String {
+    source_arn
+        .split(':')
+        .nth(ARN_RESOURCE_ID_SEGMENT)
+        .filter(|segment| !segment.is_empty())
+        .unwrap_or(source_arn)
+        .to_string()
 }
 
 /// Materialise the `MediaStreamSourceConfigurationRequest`s a request carries into the

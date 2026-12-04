@@ -75,8 +75,6 @@
 #[allow(unused_imports)]
 use super::types::*;
 
-use crate::state::StoredRouterOutput;
-
 /// The `BatchGetRouterOutputError$Code` for an ARN this store holds no router output for.
 ///
 /// The per-ARN error carries the code of the failure that ARN would have been answered
@@ -185,8 +183,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             if !reported.insert(arn.as_str()) {
                 continue;
             }
-            match store.router_outputs.get(arn) {
-                Some(stored) => router_outputs.push(StoredRouterOutput::to_router_output(stored)),
+            match store.router_output_report(arn) {
+                Some(router_output) => router_outputs.push(router_output),
                 None => errors.push(BatchGetRouterOutputError2 {
                     arn: arn.clone(),
                     code: NOT_FOUND_CODE.to_string(),

@@ -424,6 +424,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             },
         );
 
+        // A router input whose configuration says MediaConnect MANAGES the destination endpoint
+        // that feeds it is what brings that endpoint into existence: it is registered here, so
+        // the input this call answers with reports an endpoint a later
+        // GetDestinationEndpoint resolves rather than one nothing holds. An UNMANAGED
+        // configuration leaves the registration to the caller
+        // (RegisterDestinationEndpoint), and the other four configuration kinds have no
+        // endpoint at all — which is what the one rule
+        // (`crate::state::ComAmazonawsMediaconnectMediaconnectState::register_managed_destination_endpoint`)
+        // answers for each.
+        store.register_managed_destination_endpoint(&arn, &signing_region, now);
+
         // The response is the STORED record, read back out of the store, not the request.
         let router_input = store.router_input_projection(&arn, now).ok_or_else(|| {
             CreateRouterInputError::from(

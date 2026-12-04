@@ -170,10 +170,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let now = ::std::time::SystemTime::now();
         let mut store = state.lock();
         // The state change the clock already owes a router output is materialised before
-        // one is read, exactly as the other reporting operations of this service do it.
-        store.settle_due_transitions(now);
+        // one is read, exactly as the other reporting operations of this service do it —
+        // which `router_output_projection` does as it resolves the ARN.
 
-        let Some(router_output) = store.router_outputs.get(&input.arn) else {
+        let Some(router_output) = store.router_output_projection(&input.arn, now) else {
             return Err(GetRouterOutputErrorModeled::NotFoundException(
                 NotFoundException {
                     message: crate::state::not_found_message(&input.arn),
@@ -182,8 +182,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
-        Ok(GetRouterOutputOutput {
-            router_output: router_output.to_router_output(),
-        })
+        Ok(GetRouterOutputOutput { router_output })
     }
 }

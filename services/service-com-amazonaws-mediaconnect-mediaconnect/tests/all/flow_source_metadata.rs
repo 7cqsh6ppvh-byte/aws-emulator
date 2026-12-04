@@ -994,3 +994,165 @@ async fn the_transport_media_info_is_reported_exactly_while_the_flow_is_running(
         );
     }
 }
+
+/// `RtmpInfo` is reported exactly for a flow whose source arrives over RTMP, and it carries
+/// the application and stream names that source's RTMP settings hold.
+///
+/// The rule the rows span: which end NAMES the RTMP application and stream is the variant of
+/// the source's `RtmpPushNamingConfiguration` — with `MANUAL` naming the request states them,
+/// and "with `AUTOMATIC` naming, MediaConnect generates the application and stream names"
+/// (`smithy_query(query="doc",shape="RtmpPushSourceSettings",member="NamingType")`). Either
+/// way the names are STORED on the source, so the report answers them back, they do not move
+/// between two reads, and an update that re-states the same naming configuration leaves the
+/// generated pair where it was. A source that is not an RTMP source has no RTMP block at all.
+///
+/// The media info inside the block is EMPTY for every row: this emulator ingests no media, so
+/// no RTMP audio or video stream has been observed — the same reading `transportMediaInfo`
+/// gets above.
+#[tokio::test]
+async fn rtmp_info_reports_the_names_the_rtmp_source_holds() {
+    /// One row: the case, the source the flow is created with, and the application and stream
+    /// names the report must carry (`None` for a source RTMP is no part of).
+    type Row = (&'static str, Value, Option<(&'static str, &'static str)>);
+
+    let manual = json!({
+        "name": "manual-rtmp",
+        "protocol": "rtmp-push",
+        "whitelistCidr": "10.0.0.0/16",
+        "rtmpPushSettings": {
+            "namingConfiguration": {
+                "Manual": { "applicationName": "live", "streamName": "feed-one" },
+                "manual": { "applicationName": "live", "streamName": "feed-one" },
+            },
+        },
+    });
+    let automatic = json!({
+        "name": "automatic-rtmp",
+        "protocol": "rtmp-push",
+        "whitelistCidr": "10.0.0.0/16",
+        "rtmpPushSettings": {
+            "namingConfiguration": { "Automatic": {}, "automatic": {} },
+        },
+    });
+    let rows: Vec<Row> = vec![
+        (
+            "manual naming",
+            manual,
+            Some(("live", "feed-one")),
+        ),
+        // AUTOMATIC naming generates the names, so the row asserts the one half the rule
+        // fixes — the application name is the source's own — and the shape of the other.
+        ("automatic naming", automatic, None),
+        (
+            "a source RTMP is no part of",
+            json!({
+                "name": "rtp-source",
+                "protocol": "rtp",
+                "whitelistCidr": "10.0.0.0/16",
+            }),
+            None,
+        ),
+    ];
+
+    for (case, source, expected_names) in rows {
+        let emulator = Emulator::new();
+        let source_name = source["name"].as_str().unwrap_or_default().to_string();
+        let is_rtmp = source["protocol"].as_str() == Some("rtmp-push");
+        let (flow_arn, _) = create(
+            &emulator,
+            case,
+            json!({ "name": format!("flow-{case}").replace(' ', "-"), "source": source }),
+        )
+        .await;
+        start_and_settle(&emulator, case, &flow_arn).await;
+
+        let (status, code, served) = source_metadata(&emulator, &flow_arn).await;
+        assert_eq!(
+            (status, code.as_deref()),
+            (200, None),
+            "case {case:?}: the running flow is served the read, got {status} {code:?}: \
+             {served}"
+        );
+
+        if !is_rtmp {
+            assert!(
+                served["rtmpInfo"].is_null(),
+                "case {case:?}: a flow whose source is not an RTMP source reports no RTMP \
+                 block, got {served}"
+            );
+            continue;
+        }
+
+        let rtmp = &served["rtmpInfo"];
+        assert_eq!(
+            rtmp["mediaInfo"],
+            json!({ "streams": [] }),
+            "case {case:?}: no RTMP stream has been observed, got {served}"
+        );
+        match expected_names {
+            Some((application, stream)) => assert_eq!(
+                (
+                    rtmp["applicationName"].as_str(),
+                    rtmp["streamName"].as_str()
+                ),
+                (Some(application), Some(stream)),
+                "case {case:?}: MANUAL naming reports the names the request stated, got \
+                 {served}"
+            ),
+            None => {
+                assert_eq!(
+                    rtmp["applicationName"].as_str(),
+                    Some(source_name.as_str()),
+                    "case {case:?}: the generated application name is the source's own, got \
+                     {served}"
+                );
+                assert!(
+                    rtmp["streamName"]
+                        .as_str()
+                        .is_some_and(|name| !name.is_empty()),
+                    "case {case:?}: a generated stream name is reported, got {served}"
+                );
+            }
+        }
+
+        // The names are STORED, not derived per read: a second read answers the same pair.
+        let (_, _, again) = source_metadata(&emulator, &flow_arn).await;
+        assert_eq!(
+            again["rtmpInfo"], served["rtmpInfo"],
+            "case {case:?}: a second read answers the same RTMP block, got {again}"
+        );
+
+        // And an update that re-states the SAME naming configuration leaves them where they
+        // were, so a generated name is stable across the resource's life.
+        let (_, _, described) = emulator.describe_flow(&flow_arn).await;
+        let source_arn = described["flow"]["source"]["sourceArn"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let naming = match expected_names {
+            Some((application, stream)) => json!({
+                "Manual": { "applicationName": application, "streamName": stream },
+                "manual": { "applicationName": application, "streamName": stream },
+            }),
+            None => json!({ "Automatic": {}, "automatic": {} }),
+        };
+        let (update_status, update_code, updated) = update_flow_source(
+            &emulator,
+            &flow_arn,
+            &source_arn,
+            json!({ "rtmpPushSettings": { "namingConfiguration": naming } }),
+        )
+        .await;
+        assert_eq!(
+            (update_status, update_code.as_deref()),
+            (202, None),
+            "case {case:?}: UpdateFlowSource accepts the same naming configuration, got \
+             {update_status} {update_code:?}: {updated}"
+        );
+        let (_, _, after) = source_metadata(&emulator, &flow_arn).await;
+        assert_eq!(
+            after["rtmpInfo"], served["rtmpInfo"],
+            "case {case:?}: the RTMP names survive the update, got {after}"
+        );
+    }
+}
