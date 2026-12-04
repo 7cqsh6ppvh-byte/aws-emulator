@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::durable_execution_checkpoints::{current_token, start_execution};
+use crate::msk_event_source_mapping_delivery::pct;
 use crate::synchronous_invoke_run::package;
 
 /// The Region every call below is signed for.
@@ -324,8 +325,9 @@ impl Emulator {
 struct Read {
     /// What makes this row its own case.
     case: &'static str,
-    /// The path, built from the percent-encoded execution ARN and the checkpoint token the
-    /// runtime driving that execution holds (which only the state read is addressed with).
+    /// The path, built from the percent-encoded execution ARN and the percent-encoded
+    /// checkpoint token the runtime driving that execution holds (which only the state read is
+    /// addressed with).
     path: fn(&str, &str) -> String,
     /// Whether this read asks for the execution's data at all.
     asks_for_data: bool,
@@ -410,14 +412,12 @@ async fn execution_data_is_served_only_to_a_caller_that_may_decrypt_it() {
     // base64 token carries that a query field would read as something else are
     // percent-encoded, exactly as `super::durable_execution_nested_operations` and
     // `super::durable_execution_replay_state` encode the same token, and as the ARN's
-    // slashes are encoded above.
+    // slashes are encoded above. The encoding itself is the one percent-encoder this
+    // crate's suites share.
     let minted = current_token(&emulator.engine, name, running_name).unwrap_or_else(|| {
         panic!("setup: a running execution must hold a current checkpoint token")
     });
-    let token = minted
-        .replace('+', "%2B")
-        .replace('/', "%2F")
-        .replace('=', "%3D");
+    let token = pct(&minted);
 
     // Two callers differing in ONE permission: both may read durable executions through
     // Lambda, and only one may decrypt under the key.
