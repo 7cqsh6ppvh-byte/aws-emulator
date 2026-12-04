@@ -58,6 +58,17 @@ pub fn parsed_millis(text: &str) -> Option<i64> {
     iso_millis(text).or_else(|| text.parse::<i64>().ok())
 }
 
+/// Whether `text` is written in the ISO-8601 form of the default format set.
+///
+/// The form DYNAMIC DATE DETECTION reads a date from: a string holding nothing but digits is
+/// NOT one, because the epoch-milliseconds format of the pair reads a JSON number — so a
+/// field a document introduces with such a string is mapped as the text it is rather than as
+/// an instant ([`super::dynamic_mapping`]).
+#[must_use]
+pub fn is_iso_instant(text: &str) -> bool {
+    iso_millis(text).is_some()
+}
+
 /// The separator the optional time part follows the date part after.
 const TIME_SEPARATOR: char = 'T';
 

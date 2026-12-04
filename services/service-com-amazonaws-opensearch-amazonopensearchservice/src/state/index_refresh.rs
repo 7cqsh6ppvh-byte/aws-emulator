@@ -101,11 +101,23 @@ impl Index {
     /// Nothing else about a document changes: a refresh "makes recent operations available
     /// for search", so what it moves is the document into the searchable view, under the
     /// revision it was written with.
+    ///
+    /// A document whose published REVISION is the one it holds is already there, which is the
+    /// one comparison this takes: every write of a document takes the next version of it, so
+    /// the version settles whether the view is behind without reading the document itself.
     pub fn publish_writes(&mut self) {
         for document in self.documents.values_mut() {
-            if document.published.as_ref() != Some(&document.source) {
-                document.published = Some(document.source.clone());
+            if document
+                .published
+                .as_ref()
+                .is_some_and(|published| published.version == document.version)
+            {
+                continue;
             }
+            document.published = Some(super::ingest::Published {
+                source: document.source.clone(),
+                version: document.version,
+            });
         }
         self.refresh_due = None;
     }
@@ -139,17 +151,30 @@ impl Index {
     }
 
     /// The documents a SEARCH of this index reads, each as the id it is held under and the
-    /// source the searchable view holds for it — in the id order the store holds them in.
+    /// revision the searchable view holds for it — in the id order the store holds them in.
     ///
     /// A document no refresh has published yet is not among them: it is in the index, and a
     /// read of it by id answers it, but no search of the index sees it until a refresh
     /// publishes it.
-    pub fn searchable(&self) -> impl Iterator<Item = (&str, &::serde_json::Value)> {
+    pub fn searchable(&self) -> impl Iterator<Item = Searchable<'_>> {
         self.documents.values().filter_map(|document| {
-            document
-                .published
-                .as_ref()
-                .map(|published| (document.id.as_str(), published))
+            document.published.as_ref().map(|published| Searchable {
+                id: document.id.as_str(),
+                source: &published.source,
+                version: published.version,
+            })
         })
     }
+}
+
+/// One document as a SEARCH of its index sees it: the id it is addressed by, the source the
+/// last refresh published, and the `_version` that source was written under.
+#[derive(Debug, Clone, Copy)]
+pub struct Searchable<'d> {
+    /// The document's `_id`.
+    pub id: &'d str,
+    /// The `_source` the searchable view holds.
+    pub source: &'d ::serde_json::Value,
+    /// The `_version` that source was written under, which is what a hit reports.
+    pub version: u64,
 }

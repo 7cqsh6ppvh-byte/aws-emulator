@@ -544,12 +544,17 @@ async fn a_sort_key_whose_documents_hold_several_kinds_of_value_orders_them_one_
     let emulator = Emulator::new();
     given_indexed(&emulator).await;
 
-    // No mappings at all, so the field takes whatever a write holds at it — which is how one
-    // key comes to hold values of several kinds.
+    // The index maps nothing and asks for nothing to be mapped dynamically, so the field
+    // takes whatever a write holds at it — which is how one key comes to hold values of
+    // several kinds. (A write to an index that DOES map a field dynamically settles that
+    // field's type, and a later value of another kind is refused by the mapping it settled.)
     let created = put(
         &emulator,
         "/mixed",
-        json!({ "settings": { "number_of_shards": 1, "number_of_replicas": 0 } }),
+        json!({
+            "settings": { "number_of_shards": 1, "number_of_replicas": 0 },
+            "mappings": { "dynamic": false },
+        }),
     )
     .await;
     assert_eq!(

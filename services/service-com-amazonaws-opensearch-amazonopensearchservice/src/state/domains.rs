@@ -216,6 +216,18 @@ pub struct Domain {
     /// ([`Self::settle_by_query_tasks`]) and `_tasks/<handle>` reports it, from THIS
     /// one record. Bounded by [`by_query_tasks::TASK_QUOTA`].
     pub by_query_tasks: BTreeMap<String, ByQueryTask>,
+    /// The SCROLL contexts this domain's cluster is holding open, keyed by the
+    /// `_scroll_id` it minted for each — the id a client pages the walk with, so it IS
+    /// the key. A search carrying `scroll=<keep_alive>` opens one, `_search/scroll`
+    /// advances it and the clock closes it once its keep-alive has run out
+    /// ([`Self::settle_scrolls`]). Bounded by [`scrolls::SCROLL_QUOTA`].
+    pub scrolls: BTreeMap<String, scrolls::ScrollContext>,
+    /// The POINT-IN-TIME readers this domain's cluster is holding open, keyed by the
+    /// `pit_id` it minted for each — the id a search names the reader by, so it IS the
+    /// key. `_search/point_in_time` opens one, a search carrying its id is answered
+    /// from the view it froze and the clock closes it once its keep-alive has run out
+    /// ([`Self::settle_readers`]). Bounded by [`point_in_time::READER_QUOTA`].
+    pub readers: BTreeMap<String, point_in_time::PointInTime>,
     /// The task number the next by-query write this cluster takes on is given, which
     /// is the second half of that run's handle ([`Self::take_by_query_task_number`]).
     pub next_by_query_task_number: u64,
@@ -834,6 +846,14 @@ impl Domain {
         // removed here, so what a poll of its handle reports and what a count of the
         // index reports were decided at one instant.
         self.settle_by_query_tasks(now);
+        // A SCROLL context the cluster is holding open is owed its CLOSING by that same
+        // clock: a scroll lives for the keep-alive each page asked for, and one nobody has
+        // paged within it is closed — so what a page of a walk answers is decided by the
+        // clock rather than by which call happened to look.
+        self.settle_scrolls(now);
+        // And so is a POINT-IN-TIME reader: the view a client froze lives for the keep-alive
+        // it asked for, and one nobody has searched within it is closed.
+        self.settle_readers(now);
         // And an index holding a write the view a search reads does not have yet is owed
         // the REFRESH that publishes it, at the pace that index's own
         // `index.refresh_interval` asks for ([`index_refresh`]) — so what a search of it

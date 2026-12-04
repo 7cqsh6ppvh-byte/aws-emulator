@@ -899,6 +899,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // offloads is what starts one, under the first number this cluster gives.
             by_query_tasks: BTreeMap::new(),
             next_by_query_task_number: 1,
+            // And no scroll context is open on it: a search asking to be paged with
+            // `scroll=<keep_alive>` is what opens one.
+            scrolls: BTreeMap::new(),
+            // Nor any point-in-time reader: `_search/point_in_time` is what opens one.
+            readers: BTreeMap::new(),
             // A new domain has no package associated with it; `AssociatePackages`
             // is what links one.
             package_associations: BTreeMap::new(),

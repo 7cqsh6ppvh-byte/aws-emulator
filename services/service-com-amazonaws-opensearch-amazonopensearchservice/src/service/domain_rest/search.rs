@@ -37,9 +37,9 @@ use crate::state::ingest;
 
 use super::{error, scalar_text, Request, Terms, Wanted, PARSING_EXCEPTION};
 
-/// The score every hit of this emulator's search carries: the query vocabulary this surface
-/// serves is a filter — every selected document satisfies it exactly — so one score stands
-/// for all of them, and it is what a `_score` sort key reads.
+/// The score a clause that states no term of its own gives every document it selects, and
+/// the score a hit carries where nothing ranked it — a hit of a remote cluster's own search,
+/// which this domain holds no corpus to rank ([`super::scoring`]).
 pub(super) const MATCH_SCORE: f64 = 1.0;
 
 /// The member a search names the order its hits are answered in, in the body and in the
@@ -86,8 +86,7 @@ const DOC_KEY: &str = "_doc";
 /// The emulator's OWN bound on the work one request's ordering costs: every key is read off
 /// every document the scan selects, so this is what keeps that work the documents selected
 /// rather than their product with a count the request chose.
-const MAX_SORT_KEYS: usize = 32;
-
+pub(super) const MAX_SORT_KEYS: usize = 32;
 /// How many fields one `highlight` may ask fragments from, after its patterns have been
 /// expanded — the emulator's own bound, for the same reason: each field's value is analyzed
 /// per hit.
@@ -272,10 +271,16 @@ impl Sorting {
     /// The values this sort reads off one document — one per key, in the order the request
     /// named them. That is both what the order compares and what the hit carries beside its
     /// source, which is what `search_after` paging is built on.
-    pub(super) fn values(&self, terms: &Terms<'_>, source: &Value, ordinal: usize) -> Vec<Value> {
+    pub(super) fn values(
+        &self,
+        terms: &Terms<'_>,
+        source: &Value,
+        ordinal: usize,
+        score: f64,
+    ) -> Vec<Value> {
         self.keys
             .iter()
-            .map(|key| key.value(terms, source, ordinal))
+            .map(|key| key.value(terms, source, ordinal, score))
             .collect()
     }
 
@@ -336,9 +341,9 @@ impl SortKey {
     /// the milliseconds since the epoch the engine answers such a key's sort value in: the
     /// form the document happened to write the instant in is a spelling, so two documents
     /// writing one day differently order as one value rather than as their texts.
-    fn value(&self, terms: &Terms<'_>, source: &Value, ordinal: usize) -> Value {
+    fn value(&self, terms: &Terms<'_>, source: &Value, ordinal: usize, score: f64) -> Value {
         match self.field.as_str() {
-            SCORE_KEY => json!(MATCH_SCORE),
+            SCORE_KEY => json!(score),
             DOC_KEY => json!(ordinal),
             field => {
                 let kind = terms.mapped_type(field);
@@ -1299,6 +1304,30 @@ fn passages(text: &str, fragment_size: usize) -> Vec<(usize, usize)> {
 /// read off it, and the fragments its fields produced.
 pub(super) const SORT_MEMBER: &str = SORT;
 pub(super) const HIGHLIGHT_MEMBER: &str = HIGHLIGHT;
+
+/// The member a search asks each hit to carry the ARITHMETIC its score came from under, and
+/// the member the hit carries it in.
+pub(super) const EXPLAIN: &str = "explain";
+pub(super) const EXPLANATION_MEMBER: &str = "_explanation";
+
+/// The member a search asks each hit to carry the document's REVISION under.
+pub(super) const VERSION: &str = "version";
+
+/// Whether the request asks for the option `name`, in the body or in the query string.
+///
+/// Both forms name the same option — a search is sent as a body and as a URI, and the engine
+/// reads the option from either — and both spell its asking-for as the boolean `true`,
+/// including the bare query-string flag that names the parameter and writes no value.
+pub(super) fn asked_for(body: &Value, request: &Request<'_>, name: &str) -> bool {
+    if let Some(asked) = body.get(name) {
+        return matches!(asked, Value::Bool(true))
+            || asked.as_str().is_some_and(|asked| asked == "true");
+    }
+    request
+        .parameter(name)
+        .is_some_and(|asked| asked == "true" || asked == "1")
+        || request.bare_parameter(name)
+}
 
 /// The members a SEARCH BODY may name — the search source's own vocabulary.
 ///

@@ -155,6 +155,10 @@ pub const ACTION_GET_COMPONENT_TEMPLATE: &str = "cluster:admin/component_templat
 /// The action a search asks for.
 pub const ACTION_SEARCH: &str = "indices:data/read/search";
 
+/// The action an `_explain` asks for: asking how one document scores against a query is a
+/// read of that document, and the engine registers its own privilege for it.
+pub const ACTION_EXPLAIN: &str = "indices:data/read/explain";
+
 /// The action a refresh asks for — making the writes already taken visible to search.
 pub const ACTION_REFRESH: &str = "indices:admin/refresh";
 

@@ -17,6 +17,25 @@
 
 use super::*;
 
+/// The members a `prefix` may carry beside the text it asks for: the weight it gives its own
+/// clause, and whether the comparison ignores case.
+const PREFIX_VALUE: [&str; 2] = ["value", "prefix"];
+const CASE_INSENSITIVE: &str = "case_insensitive";
+
+/// The members a `knn` clause carries: the vector it asks for the neighbours of, and how
+/// many of them it asks for.
+const KNN_VECTOR: &str = "vector";
+const KNN_NEIGHBOURS: &str = "k";
+
+/// How many dimensions a vector one `knn` compares may have — the engine's own ceiling on a
+/// `knn_vector` field's `dimension`, which is what bounds the arithmetic one such clause
+/// costs per document.
+const MAX_KNN_DIMENSION: usize = 16_000;
+
+/// How many neighbours one `knn` may ask for: the emulator's own bound on the hits such a
+/// clause can be answered with, the same ceiling a result window holds a search to.
+const MAX_KNN_NEIGHBOURS: usize = 10_000;
+
 /// The member an `exists` names the field it asks about in.
 const EXISTS_FIELD: &str = "field";
 
@@ -91,11 +110,11 @@ pub(super) fn field_clause(field: &str, text: &str, phrase: bool) -> Selector {
 
 /// Which documents a query selects.
 ///
-/// The vocabulary is bounded and stated: `match_all`, `term`, `terms`, `match`, `exists`,
-/// `range`, `multi_match`, `query_string`, `ids` and a `bool` composing them. A clause
-/// outside it is answered the way the engine answers a query name it has no handler
-/// registered for, rather than silently selecting everything — a search whose clause this
-/// emulator cannot evaluate must not look like one it did.
+/// The vocabulary is bounded and STATED: `match_all`, `term`, `terms`, `match`, `exists`,
+/// `range`, `prefix`, `knn`, `multi_match`, `query_string`, `ids` and a `bool` composing
+/// them. A clause outside it is answered the way the engine answers a query name it has no
+/// handler registered for, rather than silently selecting everything — a search whose clause
+/// this emulator cannot evaluate must not look like one it did.
 #[derive(Debug)]
 pub(super) enum Selector {
     /// Every document.
@@ -134,6 +153,29 @@ pub(super) enum Selector {
         pattern: String,
         text: String,
         phrase: bool,
+    },
+    /// A TERM the field indexes begins with this text: what a `prefix` asks.
+    ///
+    /// A term-level clause, so the text is NOT analyzed — it is compared against the terms
+    /// the field's own indexing produced, which for a field holding its values whole is the
+    /// value itself and for an analyzed field is each of its tokens.
+    Prefix {
+        field: String,
+        text: String,
+        /// `case_insensitive`: whether the comparison ignores the case of both sides, which
+        /// the clause takes as off.
+        case_insensitive: bool,
+    },
+    /// The document holds a VECTOR at this field, which is what makes it a candidate
+    /// neighbour of the one this clause carries: what a `knn` asks.
+    ///
+    /// Such a clause RANKS the documents it selects — the nearest `k` of them are the hits —
+    /// so the distance is what scores each one ([`super::scoring`]) and `k` is what bounds
+    /// how many are answered.
+    Knn {
+        field: String,
+        vector: Vec<f64>,
+        k: usize,
     },
     /// Every one of these selects the document.
     All_(Vec<Selector>),
@@ -193,6 +235,24 @@ impl Selector {
                 })
             }
             Self::Ids(ids) => ids.iter().any(|wanted| wanted == id),
+            // A `prefix` asks about the TERMS the field indexes rather than about the text a
+            // chain would make of the clause's own value, so the value is compared as it was
+            // written against each of those terms ([`indexed_terms`]).
+            Self::Prefix {
+                field,
+                text,
+                case_insensitive,
+            } => {
+                let wanted = folded(text, *case_insensitive);
+                indexed_terms(terms, source, field)
+                    .iter()
+                    .any(|held| folded(held, *case_insensitive).starts_with(&wanted))
+            }
+            // A document is a candidate neighbour where it holds a vector of the dimension
+            // the clause asks about; which of the candidates are answered is what `k` and
+            // the distance decide ([`super::scoring`]).
+            Self::Knn { field, vector, .. } => vector_at(terms, source, field)
+                .is_some_and(|held| held.len() == vector.len()),
             Self::All_(clauses) => clauses
                 .iter()
                 .all(|clause| clause.matches(id, source, terms)),
@@ -220,8 +280,49 @@ impl Selector {
             }
             Self::All | Self::Equals { .. } | Self::Ids(_) => {}
             // A `range` and an `exists` ask about the VALUE a field holds rather than about
-            // the terms its text analyzes to, and an unexpanded pattern names no field.
-            Self::Exists { .. } | Self::Range { .. } | Self::AnyField { .. } => {}
+            // the terms its text analyzes to, and an unexpanded pattern names no field. A
+            // `prefix` and a `knn` analyze no text of their own either: the first compares
+            // the value it was written with against the field's indexed terms, and the
+            // second compares vectors.
+            Self::Exists { .. }
+            | Self::Range { .. }
+            | Self::AnyField { .. }
+            | Self::Prefix { .. }
+            | Self::Knn { .. } => {}
+        }
+    }
+
+    /// Collect the fields whose own INDEXED TERMS this selector reads without analyzing a
+    /// text of its own — the fields a `prefix` compares against — so each index resolves the
+    /// chain that produced those terms before its documents are scanned.
+    pub(super) fn indexed_fields(&self, into: &mut BTreeSet<String>) {
+        match self {
+            Self::Prefix { field, .. } => {
+                into.insert(field.clone());
+            }
+            Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => {
+                for clause in clauses {
+                    clause.indexed_fields(into);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// How many NEIGHBOURS this query asks for, where it carries a `knn` clause: the hits a
+    /// vector search is answered with are the nearest `k` of the documents holding a vector,
+    /// so this is what bounds them.
+    ///
+    /// The SMALLEST `k` among the clauses it carries, because every one of them bounds the
+    /// documents the query answers.
+    pub(super) fn knn_neighbours(&self) -> Option<usize> {
+        match self {
+            Self::Knn { k, .. } => Some(*k),
+            Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => clauses
+                .iter()
+                .filter_map(Self::knn_neighbours)
+                .min(),
+            _ => None,
         }
     }
 
@@ -322,8 +423,16 @@ impl Selector {
     pub(super) fn wanted(&self, terms: &Terms, into: &mut Wanted) {
         match self {
             Self::All | Self::Ids(_) | Self::None_(_) => {}
-            // Neither asks about a TERM of a field, so neither wraps one in a fragment.
-            Self::Exists { .. } | Self::Range { .. } | Self::AnyField { .. } => {}
+            // None of these asks about a TERM of a field, so none wraps one in a fragment:
+            // the first two ask about the value a field holds, the third names no field until
+            // it is expanded, and the last compares vectors.
+            Self::Exists { .. }
+            | Self::Range { .. }
+            | Self::AnyField { .. }
+            | Self::Knn { .. } => {}
+            // A `prefix` asks about a term it names only the START of, so what a fragment
+            // would wrap is not a term the clause states.
+            Self::Prefix { .. } => {}
             Self::Equals { field, values } => {
                 into.entry(field.clone())
                     .or_default()
@@ -363,6 +472,8 @@ impl Selector {
             | Self::Exists { .. }
             | Self::Range { .. }
             | Self::AnyField { .. }
+            | Self::Prefix { .. }
+            | Self::Knn { .. }
             | Self::Ids(_) => 1,
             Self::All_(clauses) | Self::None_(clauses) | Self::Any(clauses) => clauses
                 .iter()
@@ -378,6 +489,45 @@ pub(super) fn scalar_text(value: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
+}
+
+/// The TERMS the index holds for the document `source` at `field`: the value itself for a
+/// field holding its values whole, and the tokens its own indexing chain produced for an
+/// analyzed one.
+///
+/// What a TERM-LEVEL clause compares against — a `prefix` here, and what the relevance of a
+/// matched document is computed from ([`super::scoring`]) — so both read one statement of
+/// what a field indexes.
+pub(super) fn indexed_terms(terms: &Terms, source: &Value, field: &str) -> Vec<String> {
+    let held = terms.texts(source, field);
+    if terms.holds_whole_values(field) {
+        return held;
+    }
+    held.iter()
+        .flat_map(|text| terms.document(field, text).unwrap_or_default())
+        .collect()
+}
+
+/// `text` as the comparison reads it: its own characters, or their lower case where the
+/// clause asked for case to be ignored.
+fn folded(text: &str, case_insensitive: bool) -> String {
+    if case_insensitive {
+        return text.to_lowercase();
+    }
+    text.to_string()
+}
+
+/// The VECTOR the document `source` holds at `field`, or `None` where it holds no array of
+/// numbers there.
+///
+/// A vector is one value of the field — an array of numbers — so a document holding anything
+/// else at that field holds no vector to measure a distance from.
+pub(super) fn vector_at(terms: &Terms, source: &Value, field: &str) -> Option<Vec<f64>> {
+    let held = terms.held(source, field);
+    if held.is_empty() || held.len() > MAX_KNN_DIMENSION {
+        return None;
+    }
+    held.iter().map(Value::as_f64).collect()
 }
 
 /// Whether the document `source` holds, at `field`, a value EQUAL to one of `wanted`.
@@ -803,6 +953,72 @@ pub(super) fn read_selector(
                     value.get(DEFAULT_OPERATOR_MEMBER).and_then(Value::as_str),
                 )?,
             )
+        }
+        // A `prefix` asks which documents hold a TERM beginning with the text it carries,
+        // compared against the terms the field indexes rather than against an analysis of
+        // that text — a term-level clause states the term's own start.
+        "prefix" => {
+            let (field, asked) = single_field(name, value)?;
+            let text = PREFIX_VALUE
+                .iter()
+                .find_map(|member| asked.get(*member))
+                .unwrap_or(&asked);
+            Ok(Selector::Prefix {
+                field,
+                text: scalar_text(text),
+                case_insensitive: asked
+                    .get(CASE_INSENSITIVE)
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            })
+        }
+        // A `knn` asks for the nearest neighbours of the vector it carries: the documents
+        // holding a vector of the same dimension are the candidates, their distance from it
+        // ranks them ([`super::scoring`]) and `k` is how many of them are answered.
+        "knn" => {
+            let (field, asked) = single_field(name, value)?;
+            let Some(listed) = asked.get(KNN_VECTOR).and_then(Value::as_array) else {
+                return Err(Box::new(error(
+                    400,
+                    PARSING_EXCEPTION,
+                    &format!("[{name}] query requires '{KNN_VECTOR}' to be specified"),
+                )));
+            };
+            if listed.is_empty() || listed.len() > MAX_KNN_DIMENSION {
+                return Err(Box::new(error(
+                    400,
+                    ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+                    &format!(
+                        "[{name}] query takes a vector of 1 to {MAX_KNN_DIMENSION} \
+                         dimensions, and this one has {}",
+                        listed.len()
+                    ),
+                )));
+            }
+            let Some(vector): Option<Vec<f64>> = listed.iter().map(Value::as_f64).collect() else {
+                return Err(Box::new(error(
+                    400,
+                    PARSING_EXCEPTION,
+                    &format!("[{name}] query requires '{KNN_VECTOR}' to be an array of numbers"),
+                )));
+            };
+            let Some(k) = asked
+                .get(KNN_NEIGHBOURS)
+                .and_then(Value::as_u64)
+                .and_then(|k| usize::try_from(k).ok())
+                .filter(|k| *k > 0)
+            else {
+                return Err(Box::new(error(
+                    400,
+                    ingest::ILLEGAL_ARGUMENT_EXCEPTION,
+                    &format!("[{name}] requires '{KNN_NEIGHBOURS}' to be greater than 0"),
+                )));
+            };
+            Ok(Selector::Knn {
+                field,
+                vector,
+                k: k.min(MAX_KNN_NEIGHBOURS),
+            })
         }
         "ids" => {
             let listed = value.get("values").and_then(Value::as_array);

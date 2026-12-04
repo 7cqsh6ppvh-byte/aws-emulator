@@ -18,43 +18,112 @@ use super::*;
 
 /// The hits a `_search` answers, over the documents the selected indexes hold — this
 /// domain's own, and those of a remote cluster the request named ([`CrossCluster`]).
+///
+/// Takes the domain MUTABLY because a search that asks to be paged OPENS a scroll context on
+/// the cluster for the rest of its result set ([`scroll`]) — the one thing a search writes,
+/// and only where the request asked for it.
 pub(super) fn search(
+    domain: &mut Domain,
+    request: &Request<'_>,
+    index_name: &str,
+    across: &CrossCluster,
+    files: &state::analysis::PackageFiles,
+    now: SystemTime,
+) -> RtResponse {
+    // A search taken against a POINT-IN-TIME reader holds that reader open for the keep-alive
+    // it asked for, which is what lets a walk outlive the span its open named.
+    point_in_time::touched(domain, request, now);
+    let answered = match searched(domain, request, index_name, across, files) {
+        Ok(answered) => answered,
+        Err(refusal) => return *refusal,
+    };
+    let mut answer = answered.answer;
+    // A search that asked to be PAGED opened a context for the rest of the walk, and reports
+    // the id a client asks the next page with ([`scroll`]).
+    if let Some(walk) = answered.walk {
+        match scroll::opened(domain, walk.remaining, walk.page, now, walk.keep_alive) {
+            Ok(scroll_id) => {
+                answer.insert(scroll::SCROLL_ID_MEMBER.to_string(), json!(scroll_id));
+            }
+            Err(refusal) => return *refusal,
+        }
+    }
+    ok(&Value::Object(answer))
+}
+
+/// The same search for a caller that holds the domain by a SHARED reference and whose
+/// request can ask for no scroll: the monitor run, whose query is the monitor's own
+/// ([`monitor_run`]).
+pub(super) fn search_answer(
     domain: &Domain,
     request: &Request<'_>,
     index_name: &str,
     across: &CrossCluster,
     files: &state::analysis::PackageFiles,
 ) -> RtResponse {
-    let body = match request.json() {
-        Ok(body) => body.unwrap_or_else(|| json!({})),
-        Err(refusal) => return *refusal,
-    };
+    match searched(domain, request, index_name, across, files) {
+        Ok(answered) => ok(&Value::Object(answered.answer)),
+        Err(refusal) => *refusal,
+    }
+}
+
+/// What a search came to: the answer it is rendered from, and the walk it left for a scroll
+/// context to be opened for.
+pub(super) struct Answered {
+    /// The members the answer carries, apart from the `_scroll_id` only an opened context
+    /// has.
+    answer: Map<String, Value>,
+    /// The documents the search selected and did NOT answer, for a request that asked to be
+    /// paged; `None` for every request that did not.
+    walk: Option<Walk>,
+}
+
+/// The rest of a paged search's result set, as the context opened for it takes it.
+struct Walk {
+    remaining: Vec<state::scrolls::ScrolledDocument>,
+    page: scroll::Page,
+    keep_alive: ::std::time::Duration,
+}
+
+/// The answer a `_search` comes to over the documents the selected indexes hold.
+fn searched(
+    domain: &Domain,
+    request: &Request<'_>,
+    index_name: &str,
+    across: &CrossCluster,
+    files: &state::analysis::PackageFiles,
+) -> Result<Answered, Box<RtResponse>> {
+    let body = request.json()?.unwrap_or_else(|| json!({}));
     // The body is read before anything is scanned, so a member the engine has no key for is
     // refused rather than dropped from a search that then answers something else.
     if let Some(refusal) = search::unreadable_member(&body) {
-        return *refusal;
+        return Err(refusal);
     }
-    let from = match paged(&body, "from", request, 0) {
-        Ok(from) => from,
-        Err(refusal) => return *refusal,
-    };
-    let size = match paged(
+    let from = paged(&body, "from", request, 0)?;
+    let size = paged(
         &body,
         "size",
         request,
         i64::try_from(DEFAULT_SEARCH_SIZE).unwrap_or(10),
-    ) {
-        Ok(size) => size,
-        Err(refusal) => return *refusal,
+    )?;
+    // A search that asked to be PAGED walks the whole result set rather than one window of
+    // it — that is what a scroll is for — so the scan takes every document the query selects,
+    // bounded by what one walk may hold ([`state::scrolls::MAX_SCROLL_DOCUMENTS`]), the first
+    // `size` of them are this answer's page and the rest are the walk the `_scroll_id` opens.
+    let scrolling = scroll::requested(request);
+    let (scanned_from, scanned_size) = match scrolling {
+        Some(_) => (0, state::scrolls::MAX_SCROLL_DOCUMENTS),
+        None => (from, size),
     };
     // The engine's own bound on how much one search may answer with, which is also what
     // bounds the hits this request materialises: past it the search is refused rather than
     // served. The bound is each INDEX's own `index.max_result_window`, and the refusal is a
     // shard's — the engine applies it while a shard executes the query — so it is answered
-    // through the search-phase envelope with the argument failure as its cause.
+    // through the search-phase envelope with the argument failure as its cause. A scroll is
+    // the documented way PAST that window, so a search asking to be paged is not held to it.
     let (window, shard_index) = result_window(domain, index_name);
-    if from.saturating_add(size) > window {
-        return all_shards_failed(
+    if scrolling.is_none() && from.saturating_add(size) > window {
+        return Err(Box::new(all_shards_failed(
             &shard_index,
             ingest::ILLEGAL_ARGUMENT_EXCEPTION,
             &format!(
@@ -64,45 +133,72 @@ pub(super) fn search(
                  [index.{MAX_RESULT_WINDOW_SETTING}] index level setting.",
                 from.saturating_add(size)
             ),
-        );
+        )));
     }
     // Both sections that decide HOW the hits are answered are read before anything is
     // scanned, so a request this surface cannot read either of them from is refused rather
     // than answered as if it had named neither.
-    let sorting = match search::Sorting::of(&body, request) {
-        Ok(sorting) => sorting,
-        Err(refusal) => return *refusal,
-    };
-    let highlighting = match search::Highlighting::of(&body) {
-        Ok(highlighting) => highlighting,
-        Err(refusal) => return *refusal,
-    };
+    let sorting = search::Sorting::of(&body, request)?;
+    let highlighting = search::Highlighting::of(&body)?;
     // The values the request asks each hit to be answered with BESIDE its source are read and
     // COMPILED here for the same reason, and because that is where the engine compiles them:
     // a shard parses the search source before it executes the query, so a script this cluster
     // cannot compile refuses the search rather than being dropped from it.
-    let scripts = match script_fields::ScriptFields::of(&body, domain, index_name) {
-        Ok(scripts) => scripts,
-        Err(refusal) => return *refusal,
-    };
+    let scripts = script_fields::ScriptFields::of(&body, domain, index_name)?;
     let asked = Answering {
-        from,
-        size,
+        from: scanned_from,
+        size: scanned_size,
         sorting: &sorting,
         highlighting: &highlighting,
+        // A SEARCH ranks the documents it selects, so every one of them is scored; the
+        // arithmetic behind each score is reported only where the request asked for it.
+        scored: true,
+        explain: search::asked_for(&body, request, search::EXPLAIN),
+        // The view the search is taken against, where the request names a reader: its
+        // documents are the only ones the scan may see ([`point_in_time`]).
+        reader: point_in_time::requested(domain, &body)?,
+        // The values a client pages by where it pages by the order's own values rather than
+        // by an offset into the result set.
+        after: body
+            .get(SEARCH_AFTER)
+            .and_then(Value::as_array)
+            .map(|named| named.iter().take(MAX_SEARCH_AFTER_VALUES).cloned().collect()),
     };
     let (total, hits, aggregated) =
-        match selected_documents(domain, request, index_name, across, files, &asked) {
-            Ok(selected) => selected,
-            Err(refusal) => return *refusal,
-        };
+        selected_documents(domain, request, index_name, across, files, &asked)?;
     record_searched(domain, request, index_name);
+    // The hits a search asking to be paged ANSWERS are the first page of the walk; the rest
+    // are what the context it opens carries ([`scroll`]).
+    let mut hits = hits;
+    let max_score = hits
+        .iter()
+        .map(|selection| selection.score)
+        .fold(None, |most: Option<f64>, score| {
+            Some(most.map_or(score, |most| most.max(score)))
+        });
+    let walk = scrolling.map(|keep_alive| Walk {
+        remaining: hits
+            .split_off(size.min(hits.len()))
+            .iter()
+            .map(|selection| state::scrolls::ScrolledDocument {
+                index_name: selection.hit.0.clone(),
+                id: selection.hit.1.clone(),
+                score: selection.score,
+            })
+            .collect(),
+        page: scroll::Page {
+            size: size.max(1),
+            total,
+            max_score,
+        },
+        keep_alive,
+    });
     // The script fields are a FETCH-phase section, so they are computed for the hits this page
     // carries and in their order.
-    let computed = match scripts.answered(domain, &hits) {
-        Ok(computed) => computed,
-        Err(refusal) => return *refusal,
-    };
+    let computed = scripts.answered(domain, &hits)?;
+    // Whether each hit reports the REVISION the searchable view holds for it, which is what a
+    // client proves a write touched a document with.
+    let versioned = search::asked_for(&body, request, search::VERSION);
     let sorted = !sorting.is_empty();
     let hits: Vec<Value> = hits
         .into_iter()
@@ -112,8 +208,20 @@ pub(super) fn search(
             let mut hit = Map::new();
             hit.insert("_index".to_string(), json!(index));
             hit.insert("_id".to_string(), json!(id));
-            hit.insert("_score".to_string(), json!(search::MATCH_SCORE));
+            // How relevant the query found the document, which is what the page was ranked
+            // by where the request named no order of its own ([`scoring`]).
+            hit.insert("_score".to_string(), json!(selection.score));
+            // The REVISION the searchable view holds for the document, reported where the
+            // request asked for versions: a write that is not published yet leaves the hit
+            // carrying the version the last refresh did publish.
+            if versioned {
+                hit.insert("_version".to_string(), json!(selection.version));
+            }
             hit.insert("_source".to_string(), source);
+            // The arithmetic the score came from, for a request that asked `explain`.
+            if let Some(explanation) = selection.explanation {
+                hit.insert(search::EXPLANATION_MEMBER.to_string(), explanation);
+            }
             // The values the order was taken on are answered beside the hit, which is what
             // a client pages with; a request naming no order has none to answer.
             if sorted {
@@ -146,11 +254,7 @@ pub(super) fn search(
             // The greatest score among the hits the request is ANSWERED with, which a
             // request that asked for no hit at all — one aggregating over the documents
             // rather than reading them — has none of.
-            "max_score": if total == 0 || size == 0 {
-                Value::Null
-            } else {
-                json!(search::MATCH_SCORE)
-            },
+            "max_score": max_score.map_or(Value::Null, |most| json!(most)),
             "hits": hits,
         }),
     );
@@ -159,7 +263,7 @@ pub(super) fn search(
     if !aggregated.is_empty() {
         answer.insert("aggregations".to_string(), aggregated.reported());
     }
-    ok(&Value::Object(answer))
+    Ok(Answered { answer, walk })
 }
 
 /// Note the read a search or a count performed: ONE record per index the path named for the
@@ -255,6 +359,21 @@ pub(super) struct Answering<'a> {
     pub(super) size: usize,
     pub(super) sorting: &'a search::Sorting,
     pub(super) highlighting: &'a search::Highlighting,
+    /// Whether the documents the query selects are RANKED: a search ranks them, so each is
+    /// scored and the page is the most relevant of them, while a count reports how many there
+    /// are and ranks nothing ([`scoring`]).
+    pub(super) scored: bool,
+    /// Whether each hit carries the arithmetic its score came from, which is what `explain`
+    /// asks for.
+    pub(super) explain: bool,
+    /// The POINT-IN-TIME reader the search is taken against, where it names one: the
+    /// documents it froze are the only ones the scan may see, which is what isolates a walk
+    /// over it from everything written since ([`state::point_in_time`]).
+    pub(super) reader: Option<&'a state::point_in_time::PointInTime>,
+    /// The sort values the page starts AFTER, where the request named them: `search_after`
+    /// pages a result set by the order's own values rather than by an offset into it, so a
+    /// document at or before them is on no page of this request.
+    pub(super) after: Option<Vec<Value>>,
 }
 
 /// How many documents the request selects, and the ones on the page it asked for — every
@@ -350,6 +469,12 @@ pub(super) fn selected_documents(
         total: 0,
         page: Vec::new(),
         sorting,
+        // Where the request names no order of its own the page is the most RELEVANT
+        // documents, which is the order a search answers its hits in; a count ranks
+        // nothing, because it answers no hit.
+        relevance: asked.scored && sorting.is_empty(),
+        // The values the page starts after, where the request named them.
+        after: asked.after.clone(),
         // The summaries the request asked for, read before anything is scanned for the
         // reason the two sections above are: a section this surface cannot read is refused
         // rather than answered as if the request had named none.
@@ -423,14 +548,34 @@ pub(super) fn selected_documents(
             &budget,
             dls_selector(&visibility),
         )?;
-        for (id, source) in index.searchable() {
-            let visible = (!visibility.fields.is_empty()).then(|| visibility.visible(source));
+        // The corpus numbers the relevance of THIS index's documents is computed from, read
+        // over the documents a search of it sees ([`scoring`]) — so a document's score is a
+        // function of the index it is in, as the engine's own similarity is. A query whose
+        // clauses all weigh every document alike reads no corpus at all.
+        let scoring = asked.scored.then(|| {
+            scoring::Scoring::of(&select, &reading.terms, index.searchable(), asked.explain)
+        }).flatten();
+        for searchable in index.searchable() {
+            // A search taken against a POINT IN TIME sees the documents that reader froze and
+            // no others: one written since is in no page of the walk, which is what isolates
+            // it from concurrent indexing.
+            if asked
+                .reader
+                .is_some_and(|reader| !reader.holds(&index.index_name, searchable.id))
+            {
+                continue;
+            }
+            let visible = (!visibility.fields.is_empty()).then(|| visibility.visible(searchable.source));
             scan.consider(
                 &select,
-                &index.index_name,
-                id,
-                visible.as_ref().unwrap_or(source),
+                Considered {
+                    index_name: &index.index_name,
+                    id: searchable.id,
+                    source: visible.as_ref().unwrap_or(searchable.source),
+                    version: searchable.version,
+                },
                 &reading,
+                scoring.as_ref(),
             )?;
         }
     }
@@ -451,13 +596,38 @@ pub(super) fn selected_documents(
         .filter_map(|pattern| across.resolved.get(pattern))
         .flatten()
     {
-        scan.consider(&select, index_name, id, source, &remote_reading)?;
+        // A remote cluster answers the documents its own search selected; this domain holds
+        // no corpus for them, so nothing here re-ranks them.
+        scan.consider(
+            &select,
+            Considered {
+                index_name,
+                id,
+                source,
+                // A remote cluster's own search answered the document; the revision it is at
+                // is that cluster's to report, and this domain holds none for it.
+                version: 0,
+            },
+            &remote_reading,
+            None,
+        )?;
     }
     // Taken off the scan before its page is materialised, because the summaries are over
     // every document the query selected rather than over the page.
     let aggregated = ::std::mem::take(&mut scan.aggregating);
     let total = scan.total;
-    Ok((total, scan.page(), aggregated))
+    let mut page = scan.page();
+    // A `knn` asks for the nearest `k` documents, so they are the whole of what such a query
+    // selects: the page is ranked by distance already ([`scoring`]), and what lies past the
+    // neighbours asked for is in no page and in no total.
+    let total = match select.knn_neighbours() {
+        Some(neighbours) => {
+            page.truncate(neighbours.saturating_sub(from));
+            total.min(neighbours)
+        }
+        None => total,
+    };
+    Ok((total, page, aggregated))
 }
 
 /// What ONE index's documents are read against: the chains and mappings its own settings
@@ -497,7 +667,15 @@ impl<'r> Reading<'r> {
         if let Some(admits) = &admits {
             admits.analyzed_clauses(&mut clauses);
         }
-        let terms = Terms::of(analysis, files, &clauses, &highlighted.fields(), budget)?;
+        // The fields whose own INDEXED TERMS are read without a clause text to analyze — the
+        // fields a `prefix` compares against, and the fields a highlight reads fragments off
+        // — need the chain that produced those terms resolved, and nothing else of them.
+        let mut indexed = highlighted.fields();
+        select.indexed_fields(&mut indexed);
+        if let Some(admits) = &admits {
+            admits.indexed_fields(&mut indexed);
+        }
+        let terms = Terms::of(analysis, files, &clauses, &indexed, budget)?;
         let mut wanted = Wanted::new();
         if !asked.highlighting.is_empty() {
             select.wanted(&terms, &mut wanted);
@@ -582,6 +760,14 @@ pub(super) fn all_shards_failed(index_name: &str, error_type: &str, reason: &str
 /// The engine's error type for a search no shard could answer.
 pub(super) const SEARCH_PHASE_EXECUTION_EXCEPTION: &str = "search_phase_execution_exception";
 
+/// The member a search pages by the ORDER's own values under, rather than by an offset into
+/// the result set.
+const SEARCH_AFTER: &str = "search_after";
+
+/// How many values one `search_after` may name: one per sort key at most
+/// ([`search::MAX_SORT_KEYS`]), since each is compared against the key beside it.
+const MAX_SEARCH_AFTER_VALUES: usize = search::MAX_SORT_KEYS;
+
 /// One scan of the selected indexes: how many documents matched, and the page the request
 /// asked for.
 ///
@@ -596,15 +782,35 @@ pub(super) struct Scan<'s> {
     pub(super) size: usize,
     pub(super) visited: usize,
     pub(super) total: usize,
-    /// The page, or — where the request named an order — the candidates for it, which
-    /// [`Self::trimmed`] keeps bounded by `from + size`.
+    /// The page, or — where the request named an order, or where the hits are ranked by
+    /// relevance — the candidates for it, which [`Self::trimmed`] keeps bounded by
+    /// `from + size`.
     pub(super) page: Vec<Selection>,
     /// The order the request asked for, which decides whether a selected document is kept
     /// where the scan reached it or ranked against the ones reached before it.
     pub(super) sorting: &'s search::Sorting,
+    /// Whether the page is the MOST RELEVANT documents: what a search that named no order of
+    /// its own answers, where a document's own score ranks it ([`scoring`]).
+    pub(super) relevance: bool,
+    /// The sort values the page starts AFTER, where the request named them: a document whose
+    /// own values are at or before them belongs to a page the client already has.
+    pub(super) after: Option<Vec<Value>>,
     /// The summaries the request asked OVER the documents it selects, which every selected
     /// document is read into — the page it asked for is not what they are computed from.
     pub(super) aggregating: aggregations::Aggregations,
+}
+
+/// ONE document the scan reaches, as the view it is read from holds it: where it lives, the
+/// source that view publishes for it and the revision that source was written under.
+///
+/// Held together because they are one document: a hit reports all three, so nothing can
+/// report the source of one document beside the revision of another.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Considered<'d> {
+    pub(super) index_name: &'d str,
+    pub(super) id: &'d str,
+    pub(super) source: &'d Value,
+    pub(super) version: u64,
 }
 
 impl Scan<'_> {
@@ -612,11 +818,16 @@ impl Scan<'_> {
     pub(super) fn consider(
         &mut self,
         select: &Selector,
-        index_name: &str,
-        id: &str,
-        source: &Value,
+        document: Considered<'_>,
         reading: &Reading<'_>,
+        scoring: Option<&scoring::Scoring>,
     ) -> Result<(), Box<RtResponse>> {
+        let Considered {
+            index_name,
+            id,
+            source,
+            version,
+        } = document;
         let terms = &reading.terms;
         self.visited = self.visited.saturating_add(1);
         if self.visited > MAX_DOCUMENTS_VISITED {
@@ -656,15 +867,35 @@ impl Scan<'_> {
         // matched.
         self.aggregating.consider(terms, source)?;
         let limit = self.from.saturating_add(self.size);
-        // Without an order the page is the window of the scan's own sequence, so a document
-        // outside it is counted and dropped; with one, every selected document is a
-        // candidate for the page until the order says it is not.
-        if self.sorting.is_empty() {
+        // Without an order and without ranking, the page is the window of the scan's own
+        // sequence, so a document outside it is counted and dropped; with either, every
+        // selected document is a candidate for the page until the ranking says it is not.
+        if self.sorting.is_empty() && !self.relevance {
             if ordinal < self.from || self.page.len() >= self.size {
                 return Ok(());
             }
         } else if limit == 0 {
             return Ok(());
+        }
+        // How RELEVANT the query found this document, computed from the corpus of the index
+        // it is in ([`scoring`]) — which is what a `_score` sort key reads, what ranks the
+        // page where the request named no order, and what `explain` reports the arithmetic
+        // of.
+        let scored = scoring.map(|scoring| scoring.scored(select, id, source, terms, ordinal));
+        let score = scored
+            .as_ref()
+            .map_or(search::MATCH_SCORE, |scored| scored.value);
+        let sort = self.sorting.values(terms, source, ordinal, score);
+        // A request paging by the ORDER's own values answers the documents after the ones it
+        // named: a document at or before them is on a page the client already has, and is
+        // counted in the total and read into the aggregations all the same — `search_after`
+        // chooses the page, not the documents the query selected.
+        if let Some(after) = &self.after {
+            if self.sorting.is_empty()
+                || self.sorting.compare(&sort, after) != ::std::cmp::Ordering::Greater
+            {
+                return Ok(());
+            }
         }
         // The fragments are built where the document is REACHED, because they are read
         // through the chains of the index being scanned, and each document's text is
@@ -675,17 +906,39 @@ impl Scan<'_> {
             .fragments(terms, &reading.wanted, source);
         self.page.push(Selection {
             hit: (index_name.to_string(), id.to_string(), source.clone()),
-            sort: self.sorting.values(terms, source, ordinal),
+            score,
+            explanation: scored.and_then(|scored| scored.explanation),
+            version,
+            ordinal,
+            sort,
             highlight,
         });
         // Twice the page is what the candidates are allowed to grow to before they are
         // ranked and cut back to it, so the ordering costs one sort per page's worth of
         // candidates rather than one per document, and what is held is a constant times the
         // page the request asked for.
-        if !self.sorting.is_empty() && self.page.len() >= limit.saturating_mul(2) {
+        if (!self.sorting.is_empty() || self.relevance) && self.page.len() >= limit.saturating_mul(2) {
             self.trimmed(limit);
         }
         Ok(())
+    }
+
+    /// How two selected documents RANK against one another: by the order the request named,
+    /// and — where it named none — most relevant first, with a tie broken by the order the
+    /// scan reached them in.
+    ///
+    /// That tie-break is what makes one result set one page on every read: two documents the
+    /// similarity scores alike are answered in index then id order, the sequence the scan
+    /// itself walks.
+    fn ranked(&self, one: &Selection, other: &Selection) -> ::std::cmp::Ordering {
+        if !self.sorting.is_empty() {
+            return self.sorting.compare(&one.sort, &other.sort);
+        }
+        other
+            .score
+            .partial_cmp(&one.score)
+            .unwrap_or(::std::cmp::Ordering::Equal)
+            .then_with(|| one.ordinal.cmp(&other.ordinal))
     }
 
     /// Rank the candidates and keep the best `limit` of them.
@@ -693,15 +946,16 @@ impl Scan<'_> {
     /// A STABLE sort, so documents whose keys compare equal keep the order the scan reached
     /// them in — index then id — and a page of them is the same page on every read.
     pub(super) fn trimmed(&mut self, limit: usize) {
-        let Self { sorting, page, .. } = self;
-        page.sort_by(|one, other| sorting.compare(&one.sort, &other.sort));
+        let mut page = ::std::mem::take(&mut self.page);
+        page.sort_by(|one, other| self.ranked(one, other));
         page.truncate(limit);
+        self.page = page;
     }
 
     /// The page this scan answers with: the window the request asked for, taken from the
-    /// ranked candidates where it named an order.
+    /// ranked candidates where it named an order or where the hits are ranked by relevance.
     pub(super) fn page(mut self) -> Vec<Selection> {
-        if self.sorting.is_empty() {
+        if self.sorting.is_empty() && !self.relevance {
             return self.page;
         }
         let limit = self.from.saturating_add(self.size);
@@ -851,6 +1105,16 @@ impl<'a> Terms<'a> {
     /// them.
     pub(super) fn mapped_type(&self, field: &str) -> Option<&str> {
         self.analysis.mapped_type(field)
+    }
+
+    /// The SIMILARITY the index names for `field`, which is what decides how a matching
+    /// document's relevance to a term of that field is weighed ([`scoring`]); `None` where
+    /// the field names none, which is the engine's default similarity.
+    pub(super) fn similarity(&self, field: &str) -> Option<&str> {
+        self.analysis
+            .field(field)?
+            .get(scoring::SIMILARITY)?
+            .as_str()
     }
 
     /// The values the document `source` holds for `field`, as scalars — the index's own

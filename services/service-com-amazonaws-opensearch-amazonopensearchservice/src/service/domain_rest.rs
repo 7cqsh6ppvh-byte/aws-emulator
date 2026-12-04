@@ -428,11 +428,23 @@ type Selected = (usize, Vec<Selection>, aggregations::Aggregations);
 /// term a clause on it asks about — which is what a fragment is wrapped around.
 type Wanted = BTreeMap<String, BTreeSet<String>>;
 
-/// One document on the page a search answers with: the hit itself, the values the request's
-/// sort keys read off it, and the fragments its highlight produced.
+/// One document on the page a search answers with: the hit itself, how RELEVANT the query
+/// found it, the values the request's sort keys read off it, and the fragments its highlight
+/// produced.
 #[derive(Debug)]
 struct Selection {
     hit: Hit,
+    /// The `_score` the query computed for the document ([`scoring`]), which is what ranks
+    /// the page where the request named no order of its own.
+    score: f64,
+    /// The arithmetic that score came from, for a request that asked `explain`.
+    explanation: Option<Value>,
+    /// The `_version` the searchable view holds for the document, which a hit reports where
+    /// the request asked for versions.
+    version: u64,
+    /// Where in the scan's own sequence the document was reached, which breaks a tie between
+    /// two equally relevant documents so one result set is one page on every read.
+    ordinal: usize,
     sort: Vec<Value>,
     highlight: Option<Value>,
 }
@@ -1277,6 +1289,9 @@ fn reads_analysis(request: &Request<'_>) -> bool {
             // path names them or addresses the whole cluster.
             | ["_search" | "_count"]
             | [_, "_search" | "_count"]
+            // An `_explain` weighs one document against the query through those same
+            // chains, so it reads what a search of that index reads.
+            | [_, "_explain", _]
             // The documents a delete-by-query removes are the ones the same query SELECTS,
             // so it reads the same chains a search does.
             | [_, "_delete_by_query"]
@@ -1344,15 +1359,15 @@ fn cross_cluster(
             // The documents a search of the remote cluster sees are the ones ITS last
             // refresh published, the same reading a local index is read under
             // ([`state::index_refresh`]).
-            for (id, source) in index.searchable() {
+            for searchable in index.searchable() {
                 if budget == 0 {
                     break;
                 }
                 budget -= 1;
                 hits.push((
                     format!("{alias}{REMOTE_CLUSTER_SEPARATOR}{}", index.index_name),
-                    id.to_string(),
-                    source.clone(),
+                    searchable.id.to_string(),
+                    searchable.source.clone(),
                 ));
             }
         }
@@ -1993,10 +2008,48 @@ fn serve_resolved(
         // single-segment one below so neither reserved name is read as an index.
         ["_search"] => match request.method {
             "GET" | "POST" => guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
-                search(domain, request, state::ALL_INDEXES, across, files)
+                search(domain, request, state::ALL_INDEXES, across, files, now)
             }),
             _ => wrong_method(request, "GET, POST"),
         },
+        // The pages of a SCROLL: the walk a search carrying `scroll=<keep_alive>` opened,
+        // advanced by the id it answered and closed by a client that is finished with it
+        // ([`scroll`]). Both arms come before the index-level routes below, so the reserved
+        // name is never read as an index.
+        ["_search", "scroll"] => {
+            guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
+                scroll::scroll_request(domain, request, None, now)
+            })
+        }
+        ["_search", "scroll", scroll_id] => {
+            guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
+                scroll::scroll_request(domain, request, Some(scroll_id), now)
+            })
+        }
+        // The POINT-IN-TIME readers: the view a client freezes to walk, the listing of the
+        // ones this cluster holds open, and their closing ([`point_in_time`]).
+        ["_search", "point_in_time"] => {
+            guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
+                point_in_time::point_in_time_request(domain, request, None, now)
+            })
+        }
+        ["_search", "point_in_time", named] => {
+            guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
+                point_in_time::point_in_time_request(domain, request, Some(named), now)
+            })
+        }
+        [index, "_search", "point_in_time"] if !reserved(index) => {
+            guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
+                point_in_time::point_in_time_request(domain, request, Some(index), now)
+            })
+        }
+        // WHY one document scores what it scores against a query, which is the search's own
+        // arithmetic asked of one document ([`explain`]).
+        [index, "_explain", id] if !reserved(index) => {
+            guarded(domain, request, fgac::ACTION_EXPLAIN, |domain| {
+                explain::explain_request(domain, request, index, id, files)
+            })
+        }
         ["_count"] => match request.method {
             "GET" | "POST" => guarded(domain, request, fgac::ACTION_COUNT, |domain| {
                 count(domain, request, state::ALL_INDEXES, across, files)
@@ -2038,7 +2091,7 @@ fn serve_resolved(
         },
         [index, "_search"] if !reserved(index) => match request.method {
             "GET" | "POST" => guarded(domain, request, fgac::ACTION_SEARCH, |domain| {
-                search(domain, request, index, across, files)
+                search(domain, request, index, across, files, now)
             }),
             _ => wrong_method(request, "GET, POST"),
         },
@@ -3883,6 +3936,13 @@ fn count(
         size: 0,
         sorting: &search::Sorting::default(),
         highlighting: &search::Highlighting::default(),
+        // A count reports HOW MANY documents the query selected and answers no hit, so
+        // there is nothing for a ranking to order.
+        scored: false,
+        explain: false,
+        // A count is taken against the indexes as they stand, and pages nothing.
+        reader: None,
+        after: None,
     };
     let (total, _, _) = match selected_documents(domain, request, index_name, across, files, &asked)
     {
@@ -4284,6 +4344,22 @@ mod tests;
 /// WHICH documents a query selects: the clause tree a request's query states, and how that
 /// tree is asked of one document of one index.
 mod selection;
+
+/// The RELEVANCE of a document to a query: the score each hit carries, and the order those
+/// scores answer the hits in.
+mod scoring;
+
+/// The scroll contexts a search asking to be paged opens, and the pages `_search/scroll`
+/// walks them with.
+mod scroll;
+
+/// The point-in-time readers a client opens, and the searches taken against the view one of
+/// them froze.
+mod point_in_time;
+
+/// WHY one document scores what it scores against a query: the search's own arithmetic,
+/// asked of one document.
+mod explain;
 
 /// The index-management plugin's policy API, and the defaults the plugin stores a policy
 /// under.

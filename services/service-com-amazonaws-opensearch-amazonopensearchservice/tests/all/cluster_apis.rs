@@ -1282,12 +1282,15 @@ async fn an_ingest_pipeline_rewrites_the_stored_source_and_simulate_predicts_it(
         );
 
         // A write naming no pipeline is stored unprocessed: the pipeline runs only where the
-        // write names it.
+        // write names it. Taken into an index of its own, because the RAW value a processor
+        // would have converted is not always one the mapping the PROCESSED write settled on
+        // the field would take — a boolean field does not take the word a `convert` reads as
+        // a boolean.
         let plain = rest_prefixed(
             &emulator,
             domain,
             "PUT",
-            &format!("/events/_doc/plain-{}", row.id),
+            &format!("/plain-{}/_doc/{}", row.id, row.id),
             Some(row.source.clone()),
         )
         .await;
@@ -1300,7 +1303,7 @@ async fn an_ingest_pipeline_rewrites_the_stored_source_and_simulate_predicts_it(
             &emulator,
             domain,
             "GET",
-            &format!("/events/_doc/plain-{}", row.id),
+            &format!("/plain-{}/_doc/{}", row.id, row.id),
             None,
         )
         .await;

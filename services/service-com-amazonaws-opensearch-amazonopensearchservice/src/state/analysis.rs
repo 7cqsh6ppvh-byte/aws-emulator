@@ -725,6 +725,10 @@ const ANALYZED_FIELD_TYPES: [&str; 3] = ["text", "match_only_text", "search_as_y
 /// with: "set fielddata=true on [<field>] in order to load field data".
 const FIELDDATA_SETTING: &str = "fielddata";
 
+/// The member a field's mapping bounds the length of the values it indexes with: "strings
+/// longer than the `ignore_above` setting will not be indexed".
+const IGNORE_ABOVE_SETTING: &str = "ignore_above";
+
 /// The most fields one mapping document names that a pattern expands against.
 ///
 /// The emulator's OWN bound on that expansion: a mapping is a document a caller wrote, so
@@ -1211,12 +1215,38 @@ impl IndexAnalysis {
     pub fn held(&self, source: &Value, field: &str) -> Vec<Value> {
         let held = values_at(source, &self.source_field(field));
         if !held.is_empty() {
-            return held;
+            return self.indexed_values(field, held);
         }
         match self.dynamic_keyword_source(field) {
             Some(parent) => dynamic_keyword_values(values_at(source, parent)),
             None => held,
         }
+    }
+
+    /// The values of `field` the index really INDEXES, out of the ones the document holds at
+    /// it.
+    ///
+    /// A field bounding the length of what it indexes — a `keyword` declaring `ignore_above`,
+    /// which is what dynamic mapping gives a string field's exact-term sub-field — indexes no
+    /// string longer than that bound: "strings longer than the `ignore_above` setting will not
+    /// be indexed", so such a value carries no term for a query, a sort key or a bucket to
+    /// find it by while the document itself keeps it whole. The one statement of that bound,
+    /// so a DECLARED sub-field and the implicit one dynamic mapping adds
+    /// ([`dynamic_keyword_values`]) index the same values.
+    fn indexed_values(&self, field: &str, held: Vec<Value>) -> Vec<Value> {
+        let Some(bound) = self
+            .field(field)
+            .and_then(|mapped| mapped.get(IGNORE_ABOVE_SETTING))
+            .and_then(Value::as_u64)
+        else {
+            return held;
+        };
+        held.into_iter()
+            .filter(|value| match value {
+                Value::String(text) => text.chars().count() as u64 <= bound,
+                _ => true,
+            })
+            .collect()
     }
 
     /// The path whose values the IMPLICIT `keyword` sub-field `field` names indexes, or

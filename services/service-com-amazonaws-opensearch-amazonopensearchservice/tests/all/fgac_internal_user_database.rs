@@ -1269,7 +1269,10 @@ async fn an_aggregation_reads_only_the_documents_and_fields_the_caller_may_see()
         (
             "a terms aggregation over a field the role leaves, bucketing the documents it \
              admits",
-            json!({ "by_team": { "terms": { "field": "team" } } }),
+            // Through the exact-term sub-field dynamic mapping gives a string field, which is
+            // what a client buckets such a field by: the analyzed field itself holds no
+            // per-document value to bucket.
+            json!({ "by_team": { "terms": { "field": "team.keyword" } } }),
             json!({ "by_team": {
                 "doc_count_error_upper_bound": 0,
                 "sum_other_doc_count": 0,

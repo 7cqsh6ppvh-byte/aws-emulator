@@ -225,6 +225,9 @@ mod analyzers;
 pub mod analysis;
 /// An index of a domain, the schema it carries and the settings around it.
 mod indexes;
+/// The field mappings the WRITE of a document adds to its index for the fields that
+/// document introduces.
+pub mod dynamic_mapping;
 /// What a SEARCH of an index sees, and the refresh that publishes a write into it.
 pub mod index_refresh;
 /// The blocks an index's own settings put on it, and what each of them refuses.
@@ -234,6 +237,12 @@ mod managed_cluster_settings;
 /// The by-query writes a cluster runs in the background — the task a `_delete_by_query` a
 /// client offloaded leaves behind — and the report every by-query write is answered from.
 pub mod by_query_tasks;
+/// The scroll contexts a cluster holds open: what a search asking to be paged left behind,
+/// and what each page of `_search/scroll` advances.
+pub mod scrolls;
+/// The point-in-time readers a cluster holds open: the view of its indexes a client froze,
+/// and what a search through one of them may see.
+pub mod point_in_time;
 /// The rules the index-management operations share: whether a domain serves them, what a
 /// legal `IndexSchema` is, and how a read reports one.
 mod index_schema;

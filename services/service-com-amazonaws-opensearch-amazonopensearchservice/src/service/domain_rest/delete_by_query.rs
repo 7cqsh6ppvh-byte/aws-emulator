@@ -166,6 +166,14 @@ fn performed(
         size: MAX_RESULT_WINDOW,
         sorting: &sorting,
         highlighting: &highlighting,
+        // A by-query write REMOVES the documents the query selected; which of them is the
+        // most relevant decides nothing about that, so none of them is ranked.
+        scored: false,
+        explain: false,
+        // It is taken against the indexes as they stand and pages by nothing: the documents
+        // it removes are the ones the query selects now.
+        reader: None,
+        after: None,
     };
     let mut matched = 0usize;
     let mut deleted = 0usize;
@@ -274,6 +282,10 @@ fn submitted(
         size: MAX_RESULT_WINDOW,
         sorting: &sorting,
         highlighting: &highlighting,
+        scored: false,
+        explain: false,
+        reader: None,
+        after: None,
     };
     let selected = match super::selected_documents(
         domain,

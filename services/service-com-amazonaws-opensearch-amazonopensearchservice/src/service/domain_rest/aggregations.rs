@@ -23,7 +23,8 @@
 //! on one field" mapping work.
 //!
 //! The aggregations served are the ones this engine can compute over those values: the
-//! `terms` buckets, and the single-value metrics `value_count`, `min`, `max`, `sum` and `avg`.
+//! `terms` buckets, the single-value metrics `value_count`, `min`, `max`, `sum` and `avg`, and
+//! the multi-value `stats`, which reports all five of them over one reading.
 //! A request naming any other type is REFUSED, rather than answered with a section it did not
 //! ask for or with one silently left out.
 //!
@@ -118,6 +119,10 @@ enum Kind {
     Max,
     Sum,
     Avg,
+    /// `stats`: "a multi-value metric aggregation" reporting the count, the minimum, the
+    /// maximum, the average and the sum of the field's values in ONE section — the same
+    /// reading the single-value metrics take, reported together.
+    Stats,
 }
 
 /// The names those kinds are asked for under.
@@ -127,6 +132,7 @@ const MIN: &str = "min";
 const MAX: &str = "max";
 const SUM: &str = "sum";
 const AVG: &str = "avg";
+const STATS: &str = "stats";
 
 /// What one aggregation has observed of the documents the scan has reached so far.
 #[derive(Debug, Clone, Default)]
@@ -380,13 +386,27 @@ impl Requested {
             // "sum: a sum of the values": over no value at all it is zero, while an average,
             // a minimum and a maximum of no value is no value.
             Kind::Sum => json!({ "value": number(Some(self.observed.sum)) }),
-            Kind::Avg => {
-                #[allow(clippy::cast_precision_loss)]
-                let average = (self.observed.numbers > 0)
-                    .then(|| self.observed.sum / self.observed.numbers as f64);
-                json!({ "value": number(average) })
-            }
+            Kind::Avg => json!({ "value": number(self.observed.average()) }),
+            // Every metric above, over the one reading of the field's values: a client that
+            // asks for all of them asks for this rather than for five aggregations.
+            Kind::Stats => json!({
+                "count": self.observed.numbers,
+                "min": number(self.observed.least),
+                "max": number(self.observed.greatest),
+                "avg": number(self.observed.average()),
+                "sum": number(Some(self.observed.sum)),
+            }),
         }
+    }
+}
+
+impl Observed {
+    /// The AVERAGE of the values that are numbers, or no value at all where there were none:
+    /// "a single-value metrics aggregation that computes the average", which over no value is
+    /// no average rather than zero.
+    fn average(&self) -> Option<f64> {
+        #[allow(clippy::cast_precision_loss)]
+        (self.numbers > 0).then(|| self.sum / self.numbers as f64)
     }
 }
 
@@ -472,6 +492,7 @@ fn one(
         MAX => Kind::Max,
         SUM => Kind::Sum,
         AVG => Kind::Avg,
+        STATS => Kind::Stats,
         other => return Err(unreadable(&format!("Unknown aggregation type [{other}]"))),
     };
     let Some(field) = options

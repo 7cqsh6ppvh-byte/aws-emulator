@@ -1187,7 +1187,10 @@ fn restore<Eng: Send + Sync + 'static>(
                     // A restored index is opened with its documents in place, so a search
                     // of it reads every document the copy carried
                     // ([`state::index_refresh`]).
-                    published: Some(source),
+                    published: Some(ingest::Published {
+                        source,
+                        version: 1,
+                    }),
                 },
             );
         }

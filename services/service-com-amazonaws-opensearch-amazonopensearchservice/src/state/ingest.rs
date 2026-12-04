@@ -119,15 +119,29 @@ pub struct IndexedDocument {
     /// write. One run of a cluster takes every write in one term and nothing here
     /// re-elects a primary, so this stays at [`PRIMARY_TERM`].
     pub primary_term: u64,
-    /// The document as the index's SEARCHABLE view holds it — the version a refresh last
+    /// The document as the index's SEARCHABLE view holds it — the revision a refresh last
     /// published ([`super::index_refresh`]) — and `None` for a document no refresh has
     /// published at all, which no search of the index sees.
     ///
     /// Held beside the source rather than derived from it, because the two are different
     /// readings of the document and a client can observe both at once: a write that is not
     /// refreshed yet answers a read by id with the source it carried while a search of the
-    /// index still reports the version the last refresh published.
-    pub published: Option<::serde_json::Value>,
+    /// index still reports the revision the last refresh published.
+    pub published: Option<Published>,
+}
+
+/// One REVISION of a document, as the view a search of its index reads holds it: the source
+/// the last refresh published and the `_version` the write that produced it carried.
+///
+/// The two are held together because they are one revision: a write the index is still
+/// holding leaves a search reporting the source AND the version the last refresh published,
+/// so a hit can never carry a version the source beside it does not belong to.
+#[derive(Debug, Clone)]
+pub struct Published {
+    /// The `_source` a search of the index answers for the document.
+    pub source: ::serde_json::Value,
+    /// The `_version` that source was written under.
+    pub version: u64,
 }
 
 /// The `_primary_term` every write of this cluster is taken in.
@@ -346,7 +360,15 @@ pub(crate) fn index_into(
         accepted_by_mappings(schema, &document, write.document_id.unwrap_or_default())?;
     }
     let index = index_for(domain, write.index_name, mappings)?;
-    store_document(index, write, document)
+    // The fields this document is the FIRST to carry are mapped by this write: dynamic
+    // mapping records the type each value derives, so every later read of the index's
+    // mappings reports the field ([`super::dynamic_mapping`]). Read against the mappings the
+    // index carried when the write arrived, and recorded once the write has landed — a
+    // document the index refused maps nothing.
+    let introduced = super::dynamic_mapping::introduced(&index.schema, &document);
+    let indexed = store_document(index, write, document)?;
+    super::dynamic_mapping::record(index, introduced);
+    Ok(indexed)
 }
 
 /// The domain `address` names — its ARN, or the host of the endpoint it publishes — with
