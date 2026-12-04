@@ -422,6 +422,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
         }
+        // "The name of the CloudWatch Logs log group where you want to send command output"
+        // (`CloudWatchOutputConfig$CloudWatchLogGroupName`): the member is an instruction to
+        // WRITE into a log group, so a value outside the rule CloudWatch Logs holds a group
+        // name to names no group this command's output could ever be delivered into — and a
+        // send accepted with its output addressed nowhere is a command whose documented
+        // output collection can never happen. Read with the rest of the CONFIGURATION, so
+        // such a send is refused for it whatever state the nodes it was addressed to are in
+        // (`crate::state::command_cloudwatch_output`).
+        if let Some(why) = crate::state::command_cloudwatch_output::log_group_name_rejection(
+            input.cloud_watch_output_config.as_ref(),
+        ) {
+            return Err(crate::scaffolded::Scaffolded::validation(why));
+        }
 
         // A name no document of this endpoint resolves is refused with the error code alone.
         // The recorded refusal of such a send carries NO `Message` member at all (corpus
@@ -770,11 +783,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let due_at = now + crate::state::commands::INVOCATION_COMPLETES_AFTER;
         let undelivered_at = record.expires_after();
         let mut ran_on: Vec<String> = Vec::new();
+        // Where this command's output is STREAMED, for a send that enabled CloudWatch output:
+        // the group that configuration names, or the one Systems Manager creates for the
+        // document a configuration that names none runs
+        // (`crate::state::command_cloudwatch_output`). `None` for a send that enabled none,
+        // which delivers nothing anywhere.
+        let cloud_watch_log_group = crate::state::command_cloudwatch_output::log_group(
+            record.cloud_watch_output_config.as_ref(),
+            &record.document_name,
+        );
         // What the GUEST PROGRAMS of this one request may spend between them
         // (`crate::state::guest_python::ProgramAllowance`): made here, before the first
         // delivery, and handed to every one of them — so the programs a request's script runs
         // are bounded across its deliveries rather than per delivery.
         let programs = crate::state::guest_python::ProgramAllowance::for_one_request();
+        // The deliveries this send LEAVES OWED — one per node whose guest had not come up
+        // when it reached it — armed below for the instants the clock owes them at
+        // (`crate::state::command_deliveries::arm_owed_deliveries`).
+        let mut armed: Vec<crate::state::command_deliveries::ArmedDelivery> = Vec::new();
         for (id, step) in scripts
             .into_iter()
             .take(crate::state::commands::MAX_GUEST_DELIVERIES_PER_SEND)
@@ -821,24 +847,65 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             let Some(run) = performed.ok().flatten() else {
                 if let Some(invocation) = invocations.get_mut(&id) {
                     invocation.awaits_delivery(crate::state::commands::AwaitedDelivery {
-                        plugin_name: step.name,
-                        commands: step.commands,
+                        plugin_name: step.name.clone(),
+                        commands: step.commands.clone(),
                         due_at,
                     });
                 }
+                // What such a delivery PRODUCES is read somewhere else entirely — the output
+                // of a command whose send enabled CloudWatch output is streamed into a log
+                // group, and a client watching that group calls CloudWatch Logs and nothing
+                // of this service — so the delivery is armed for the instant it comes due at
+                // rather than left to the next read of this command. What the agent is handed
+                // is resolved HERE, with this request's own context, exactly as the step and
+                // the lines it delivers are.
+                armed.push(crate::state::command_deliveries::ArmedDelivery {
+                    command_id: record.command_id.clone(),
+                    instance_id: id.clone(),
+                    plugin_name: step.name,
+                    commands: step.commands,
+                    due_at,
+                    log_group: cloud_watch_log_group.clone(),
+                    delivery: crate::state::guest_execution::delivery_in_guest(
+                        &*self.engine,
+                        ctx,
+                        &region,
+                        &id,
+                        now,
+                        &programs,
+                    ),
+                });
                 continue;
             };
+            if !invocations.contains_key(&id) {
+                continue;
+            }
+            let outcome = crate::state::commands::InvocationOutcome {
+                plugin_name: step.name,
+                output: run.output,
+                errors: run.errors,
+                output_ends_with_newline: run.output_ends_with_newline,
+                errors_end_with_newline: run.errors_end_with_newline,
+                response_code: run.status,
+                due_at,
+                delivered: true,
+            };
+            // What the plugin wrote is streamed into the log group the send asked for, each
+            // of its two streams on its own — delivered with NO guard of this store held,
+            // because the records go in through CloudWatch Logs' own ingest path.
+            if let Some(log_group) = cloud_watch_log_group.as_deref() {
+                crate::state::command_cloudwatch_output::streamed(
+                    ctx.callback(),
+                    &region,
+                    log_group,
+                    &record.command_id,
+                    &id,
+                    &outcome,
+                )
+                .await;
+            }
             if let Some(invocation) = invocations.get_mut(&id) {
-                invocation.delivered(crate::state::commands::InvocationOutcome {
-                    plugin_name: step.name,
-                    output: run.output,
-                    errors: run.errors,
-                    output_ends_with_newline: run.output_ends_with_newline,
-                    errors_end_with_newline: run.errors_end_with_newline,
-                    response_code: run.status,
-                    due_at,
-                    delivered: true,
-                });
+                invocation.delivered(outcome);
                 ran_on.push(id);
             }
         }
@@ -916,6 +983,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let command = record.to_command();
         store.insert_command(record);
+        // The guard this block took ends here, and the command is in the store: the
+        // deliveries armed above are waited for from a task of their own, which finds the
+        // command this send persisted when its instant comes.
+        drop(store);
+        crate::state::command_deliveries::arm_owed_deliveries(
+            &self.engine,
+            ctx.callback(),
+            &region,
+            armed,
+        );
 
         Ok(SendCommandOutput {
             command: Some(command),

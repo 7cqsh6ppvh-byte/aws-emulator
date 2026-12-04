@@ -18,6 +18,7 @@ use bytes::Bytes;
 use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
+use service_com_amazonaws_cloudwatchlogs_logs_20140328 as logs;
 use service_com_amazonaws_ec2_amazonec2 as ec2;
 use service_com_amazonaws_iam_awsidentitymanagementv20100508 as iam;
 use service_com_amazonaws_route53_awsdnsv20130401 as route53;
@@ -43,6 +44,11 @@ const STS_API_VERSION: &str = "2011-06-15";
 /// The Amazon SQS `X-Amz-Target` prefix, from that crate's `OPERATIONS.md` wire-protocol
 /// section (`awsJson1_0`, `POST /` with `X-Amz-Target: AmazonSQS.<OperationName>`).
 const SQS_TARGET_PREFIX: &str = "AmazonSQS";
+
+/// The CloudWatch Logs `X-Amz-Target` prefix, from that crate's `OPERATIONS.md`
+/// wire-protocol section (`awsJson1_1`, `POST /` with
+/// `X-Amz-Target: Logs_20140328.<OperationName>`).
+const LOGS_TARGET_PREFIX: &str = "Logs_20140328";
 
 /// The path prefix every Route 53 request carries, which is that service's own API version.
 pub(crate) const ROUTE53_PREFIX: &str = "/2013-04-01";
@@ -121,6 +127,10 @@ impl Emulator {
         // really did.
         router.register_service(s3::EmulatedService::new(Arc::clone(&engine)));
         router.register_service(sqs::EmulatedService::new(Arc::clone(&engine)));
+        // CloudWatch Logs, for the suite about the output a command whose send enabled
+        // CloudWatch output streams: the log group it is delivered into and the events in it
+        // are that service's own, read back through its own front door.
+        router.register_service(logs::EmulatedService::new(Arc::clone(&engine)));
         Self { engine, router }
     }
 
@@ -311,6 +321,29 @@ impl Emulator {
             "case {case:?}: Amazon SQS {operation} must be served, got {status}: {text}"
         );
         serde_json::from_str(&text).unwrap_or(Value::Null)
+    }
+
+    /// One CloudWatch Logs call over that service's `awsJson1_1` wire, answered as the HTTP
+    /// status and the parsed body — a read of the records a command's output was delivered
+    /// into, which this suite does not assert is served so that an absent group is a
+    /// condition a case can poll on.
+    pub(crate) async fn logs(&self, operation: &str, body: &Value) -> (u16, Value) {
+        let host = format!("logs.{REGION}.amazonaws.com");
+        let request = http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", host)
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{LOGS_TARGET_PREFIX}.{operation}"))
+            .header("authorization", authorization("logs", REGION))
+            .body(Bytes::from(
+                serde_json::to_vec(body).expect("serialize the request body"),
+            ))
+            .expect("a well-formed request");
+        let response = self.router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(response.body()).to_string();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
     }
 
     /// The text of the first `<tag>` element of an XML answer — the id or ARN a setup call
@@ -528,6 +561,26 @@ impl Emulator {
         }
         if let Some(pending) = instance.pending_transition.as_mut() {
             pending.due_at = std::time::Instant::now();
+        }
+    }
+
+    /// Hold `instance_id`'s GUEST down for `within`: push out the state move Amazon EC2 owes
+    /// the launch and the first boot that comes with it, so a command sent now reaches a node
+    /// whose operating system has not come up yet.
+    ///
+    /// The position a client that sends as soon as Systems Manager reports the node is in —
+    /// a node is reported from its launch, while its guest comes up on the owning service's
+    /// own clock — made a stored instant here instead of a race with the host's speed.
+    pub(crate) fn guest_not_up_for(&self, instance_id: &str, within: Duration) {
+        let state = ec2::state::service_state(&*self.engine).expect("the EC2 store");
+        let mut store = state.lock();
+        let instance = store
+            .instances
+            .get_mut(instance_id)
+            .unwrap_or_else(|| panic!("EC2 must hold the launched instance {instance_id}"));
+        instance.boot_due = Some(SystemTime::now() + within);
+        if let Some(pending) = instance.pending_transition.as_mut() {
+            pending.due_at = std::time::Instant::now() + within;
         }
     }
 

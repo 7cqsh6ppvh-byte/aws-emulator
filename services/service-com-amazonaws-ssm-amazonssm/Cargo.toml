@@ -157,6 +157,11 @@ service-com-amazonaws-route53-awsdnsv20130401 = { workspace = true }
 # what a client that ships an in-VPC node a job observes its effects through.
 service-com-amazonaws-s3-amazons3 = { workspace = true }
 service-com-amazonaws-sqs-amazonsqs = { workspace = true }
+# The suite about the CloudWatch output of a Run Command invocation
+# (`state::command_cloudwatch_output`) reads the delivered records back through CloudWatch
+# Logs' own `DescribeLogStreams` and `GetLogEvents`, so that service is mounted on the same
+# engine the way the assembled router mounts it.
+service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 
 [lints]
 workspace = true

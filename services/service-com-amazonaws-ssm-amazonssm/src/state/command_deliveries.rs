@@ -27,6 +27,16 @@
 //! rather than at this call, so a deferred delivery cannot report a command as finished
 //! earlier than the send did.
 //!
+//! # Why a read is not the only thing that makes it
+//!
+//! What the delivery PRODUCES is read somewhere else entirely: the output of a command whose
+//! send enabled CloudWatch output is streamed into a log group
+//! ([`super::command_cloudwatch_output`]), and a client watching that group calls CloudWatch
+//! Logs and nothing of this service. So the send ARMS the deliveries it left owed
+//! ([`arm_owed_deliveries`]) for the instants they come due at: the delivery happens on the
+//! clock, whichever service the client goes on calling, and a read that gets there first
+//! settles it exactly as before.
+//!
 //! An invocation whose guest is still not up is left waiting, and one whose guest never comes
 //! up is not left waiting for ever: the placeholder the send recorded times out at the
 //! command's own delivery timeout ("`ExpiresAfter` is calculated based on the total timeout
@@ -53,6 +63,10 @@ struct OwedDelivery {
     commands: Vec<String>,
     /// The instant the send fixed for the invocation's move off `Pending`.
     due_at: SystemTime,
+    /// The CloudWatch Logs log group this command's output is streamed into, for a send that
+    /// enabled CloudWatch output ([`super::command_cloudwatch_output::log_group`]); `None`
+    /// for one that enabled none.
+    log_group: Option<String>,
 }
 
 /// Perform every delivery `region`'s commands already owe, so a read of a command reports
@@ -96,46 +110,226 @@ pub async fn settle_due_deliveries<Eng: Send + Sync + 'static>(
             SystemTime::now(),
             &programs,
         );
-        // The run is synchronous and CPU-bound and is performed with the guard of the store
-        // that owns the guest held, so it happens on a BLOCKING thread rather than on a
-        // worker of this runtime, exactly as a send's own delivery does.
-        let engine = Arc::clone(engine);
-        let node = owed.instance_id.clone();
-        let commands = owed.commands.clone();
-        let performed = ::tokio::task::spawn_blocking(move || {
-            super::guest_execution::perform_delivery(&*engine, &node, &commands, delivery)
-        })
-        .await;
-        // A guest that is still not up has taken nothing, so the delivery stays owed and
-        // nothing is written for it: no outcome is reported for a run that did not happen.
-        let Some(run) = performed.ok().flatten() else {
-            continue;
-        };
+        settle_one(engine, ctx.callback(), region, &owed, delivery).await;
+    }
+}
+
+/// Perform ONE owed delivery — the script in the node's guest, with the programs `delivery`
+/// installs in it — record what it ran on the invocation that was waiting for it, and stream
+/// what it wrote into the command's CloudWatch Logs group.
+///
+/// The one place a delivery owed to the clock is performed, so the read that materialises one
+/// ([`settle_due_deliveries`]) and the task a send arms for one ([`arm_owed_deliveries`]) cannot
+/// record or stream it differently. Call it with NO guard of this service's store held.
+async fn settle_one<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    owed: &OwedDelivery,
+    delivery: super::guest_execution::GuestDelivery,
+) {
+    let Some(state) = super::service_state(&**engine) else {
+        return;
+    };
+    // The run is synchronous and CPU-bound and is performed with the guard of the store
+    // that owns the guest held, so it happens on a BLOCKING thread rather than on a
+    // worker of this runtime, exactly as a send's own delivery does.
+    let spawned = Arc::clone(engine);
+    let node = owed.instance_id.clone();
+    let commands = owed.commands.clone();
+    let performed = ::tokio::task::spawn_blocking(move || {
+        super::guest_execution::perform_delivery(&*spawned, &node, &commands, delivery)
+    })
+    .await;
+    // A guest that is still not up has taken nothing, so the delivery stays owed and
+    // nothing is written for it: no outcome is reported for a run that did not happen.
+    let Some(run) = performed.ok().flatten() else {
+        return;
+    };
+    // The record is written with the guard held and the guard ends with this block, so
+    // the delivery below — which reaches CloudWatch Logs — holds none.
+    let streaming = {
         let mut store = state.lock();
         let Some(invocation) = store
             .command_mut(region, &owed.command_id)
             .and_then(|command| command.invocations.get_mut(&owed.instance_id))
         else {
-            continue;
+            return;
         };
         // Read again under this guard: another caller may have settled the same delivery
         // while this run was being performed, and an agent takes one command once.
         if invocation.awaiting.is_none() {
-            continue;
+            return;
         }
-        invocation.delivered(InvocationOutcome {
-            plugin_name: owed.plugin_name,
+        let outcome = InvocationOutcome {
+            plugin_name: owed.plugin_name.clone(),
             output: run.output,
             errors: run.errors,
             output_ends_with_newline: run.output_ends_with_newline,
             errors_end_with_newline: run.errors_end_with_newline,
             response_code: run.status,
-            // The instant the SEND fixed, or now for a run whose instant has already passed:
-            // a delivery that was owed does not report the invocation finished before the
-            // send said it would be.
+            // The instant the SEND fixed, or now for a run whose instant has already
+            // passed: a delivery that was owed does not report the invocation finished
+            // before the send said it would be.
             due_at: owed.due_at.max(SystemTime::now()),
             delivered: true,
-        });
+        };
+        // The run this call performed is the one whose output is streamed, so the records
+        // to deliver are read off the outcome THIS call recorded — a delivery another
+        // caller settled first was left above, and its own call streams it.
+        let streaming = owed
+            .log_group
+            .clone()
+            .map(|log_group| (log_group, outcome.clone()));
+        invocation.delivered(outcome);
+        streaming
+    };
+    // Delivered with NO guard of this store held, the way the send's own deliveries are:
+    // the records go in through CloudWatch Logs' own ingest path.
+    if let Some((log_group, outcome)) = streaming {
+        super::command_cloudwatch_output::streamed(
+            callback,
+            region,
+            &log_group,
+            &owed.command_id,
+            &owed.instance_id,
+            &outcome,
+        )
+        .await;
+    }
+}
+
+/// One delivery a SEND left owed, with the delivery its own context resolved for that node's
+/// guest — what [`arm_owed_deliveries`] waits for the clock to make due.
+pub struct ArmedDelivery {
+    /// The command whose invocation is waiting.
+    pub command_id: String,
+    /// The node whose agent has not taken the script yet.
+    pub instance_id: String,
+    /// The step of the document whose plugin that agent runs.
+    pub plugin_name: String,
+    /// The lines it delivers, as ONE script.
+    pub commands: Vec<String>,
+    /// The instant the send fixed for the invocation's move off `Pending`, which is the
+    /// instant this delivery is waited for.
+    pub due_at: SystemTime,
+    /// The CloudWatch Logs log group the command's output is streamed into, or `None` for a
+    /// send that enabled none.
+    pub log_group: Option<String>,
+    /// What the send resolved to install in that node's guest, built with the SEND's own
+    /// context: what the agent is handed was fixed when the command was sent, exactly as the
+    /// step and the lines it delivers were ([`super::commands::AwaitedDelivery`]).
+    pub delivery: super::guest_execution::GuestDelivery,
+}
+
+/// How many deferred deliveries this process waits on at once.
+///
+/// The emulator's own guard, NOT an AWS quota, and the same ceiling the other armed work of
+/// this crate is held to ([`super::parameter_policies::MAX_ARMED_POLICY_TASKS`]): a client may
+/// send as often as it likes, and each send that reached a node whose guest was not up yet arms
+/// one task. Past the ceiling nothing is armed and the delivery stays owed for the next read of
+/// the command, which is where it was before any of this existed.
+pub const MAX_ARMED_DELIVERY_TASKS: usize = 64;
+
+/// The slack a wake adds to the instant it waited for, so the clock is PAST that instant when
+/// the delivery is performed rather than a sliver before it.
+const DUE_SLACK: ::std::time::Duration = ::std::time::Duration::from_millis(250);
+
+/// Wait for the instants `armed` come due at and perform each delivery then, so a node whose
+/// guest was not up when the send reached it has its command taken — and its output streamed —
+/// whether or not anybody calls this service again.
+///
+/// Returns at once: the send has to answer `Pending` while the delivery is still owed, so the
+/// deliveries are performed from a task of its own. The task does not stand in for the clock:
+/// each delivery is performed at the instant that delivery was already owed at, and a delivery
+/// another caller settled first is left alone ([`settle_one`] takes the guard again to check).
+/// With no async runtime to spawn onto there is no task, and the deliveries stay owed for the
+/// next read of the command ([`settle_due_deliveries`]).
+pub fn arm_owed_deliveries<Eng: Send + Sync + 'static>(
+    engine: &Arc<Eng>,
+    callback: &::smithy_server_runtime::EmbeddedEmulator,
+    region: &str,
+    armed: Vec<ArmedDelivery>,
+) {
+    if armed.is_empty() || ::tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    // The place this task holds among the armed ones, taken before it starts and given back
+    // however it ends.
+    let Some(place) = Armed::take(&**engine) else {
+        ::tracing::warn!(
+            region = %region,
+            "{MAX_ARMED_DELIVERY_TASKS} command deliveries are already waiting in this process; \
+             these are performed on the next read of their command"
+        );
+        return;
+    };
+    let engine = Arc::clone(engine);
+    let callback = callback.clone();
+    let region = region.to_string();
+    ::tokio::spawn(async move {
+        let _place = place;
+        for owed in armed {
+            // What is LEFT until that instant, read off the clock at this wake: a wait that
+            // overran leaves the next one shorter rather than pushing it out.
+            let left = owed
+                .due_at
+                .duration_since(SystemTime::now())
+                .unwrap_or_default();
+            ::tokio::time::sleep(left.saturating_add(DUE_SLACK)).await;
+            let ArmedDelivery {
+                command_id,
+                instance_id,
+                plugin_name,
+                commands,
+                due_at,
+                log_group,
+                delivery,
+            } = owed;
+            let owed = OwedDelivery {
+                command_id,
+                instance_id,
+                plugin_name,
+                commands,
+                due_at,
+                log_group,
+            };
+            settle_one(&engine, &callback, &region, &owed, delivery).await;
+        }
+    });
+}
+
+/// One armed task's place in [`MAX_ARMED_DELIVERY_TASKS`], given back however the task that
+/// holds it ends — including one dropped at runtime shutdown or unwound by a panic, which a
+/// trailing statement would leak.
+struct Armed {
+    /// The store the count is held on, so the place is given back to the one that took it.
+    state: ::engine::ServiceState<ComAmazonawsSsmAmazonssmState>,
+}
+
+impl Armed {
+    /// Take one place, or `None` when this process already holds
+    /// [`MAX_ARMED_DELIVERY_TASKS`] of them.
+    ///
+    /// Counted BEFORE the task starts, so two sends arriving together cannot each see a free
+    /// place.
+    fn take<Eng: Send + Sync + 'static>(engine: &Eng) -> Option<Self> {
+        let state = super::service_state(engine)?;
+        {
+            let mut store = state.lock();
+            if store.armed_delivery_tasks >= MAX_ARMED_DELIVERY_TASKS {
+                return None;
+            }
+            store.armed_delivery_tasks = store.armed_delivery_tasks.saturating_add(1);
+        }
+        Some(Self { state })
+    }
+}
+
+impl Drop for Armed {
+    fn drop(&mut self) {
+        let mut store = self.state.lock();
+        store.armed_delivery_tasks = store.armed_delivery_tasks.saturating_sub(1);
     }
 }
 
@@ -160,6 +354,10 @@ fn owed_deliveries(store: &ComAmazonawsSsmAmazonssmState, region: &str) -> Vec<O
                         plugin_name: awaited.plugin_name.clone(),
                         commands: awaited.commands.clone(),
                         due_at: awaited.due_at,
+                        log_group: super::command_cloudwatch_output::log_group(
+                            command.cloud_watch_output_config.as_ref(),
+                            &command.document_name,
+                        ),
                     })
                 })
                 .collect::<Vec<OwedDelivery>>()

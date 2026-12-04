@@ -287,6 +287,10 @@ pub mod commands;
 /// the settle that performs it once that node's guest is up.
 pub mod command_deliveries;
 
+/// Where the output of a command whose send enabled it is streamed: the CloudWatch Logs log
+/// group that configuration names, and the two streams one invocation writes into it.
+pub mod command_cloudwatch_output;
+
 /// An automation execution a caller started, the step executions it is made of, and the
 /// walk through them the clock owes.
 pub mod automation;
@@ -2961,6 +2965,12 @@ pub struct ComAmazonawsSsmAmazonssmState {
     /// [`parameter_policies::MAX_ARMED_POLICY_TASKS`] however many puts arrive.
     pub armed_policy_tasks: usize,
 
+    /// How many DELIVERIES this process currently holds armed: a send that reached a node whose
+    /// guest was not up yet arms one task for the instant that delivery comes due at, and the
+    /// count is what holds that to
+    /// [`command_deliveries::MAX_ARMED_DELIVERY_TASKS`] however many sends arrive.
+    pub armed_delivery_tasks: usize,
+
     /// Every patch snapshot this endpoint has taken, keyed by
     /// `(region, node id, snapshot id)`: a snapshot is taken through one Region's endpoint,
     /// for one node, under the id the caller asked for it with — one maintenance-window task
@@ -3040,6 +3050,7 @@ impl Default for ComAmazonawsSsmAmazonssmState {
             performed_policy_actions: BTreeSet::new(),
             owed_policy_actions: Vec::new(),
             armed_policy_tasks: 0,
+            armed_delivery_tasks: 0,
             sessions: BTreeMap::new(),
             // One key per store, from the system's randomness: see `parameter_pagination`.
             page_token_key: parameter_pagination::PageTokenKey::new(),
