@@ -43,6 +43,11 @@ pub use assessment_controls::*;
 mod arns;
 pub use arns::*;
 
+/// The delivery-option ids this catalog has in play, which is what an id it
+/// assigns to a new option is kept clear of.
+mod delivery_option_ids;
+pub use delivery_option_ids::*;
+
 /// The only catalog this service serves.
 ///
 /// Every operation's `Catalog` member documents "Fixed value: AWSMarketplace",
@@ -2222,14 +2227,30 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         }
     }
 
-    /// Mint a delivery option id for an option a change submitted without one,
-    /// matching `ResourceId`'s `^[\w\-]+$`.
-    pub fn mint_delivery_option_id(&mut self) -> String {
-        self.delivery_option_seq = self.delivery_option_seq.wrapping_add(1);
-        format!(
-            "{DELIVERY_OPTION_ID_PREFIX}{:012x}",
-            self.delivery_option_seq & 0xffff_ffff_ffff
-        )
+    /// Mint an unused delivery option id for an option a change submitted
+    /// without one, matching `ResourceId`'s `^[\w\-]+$`.
+    ///
+    /// Like its three siblings above, the loop hands out no id that is already
+    /// in play: `in_use` is every id this catalog holds or has reserved
+    /// ([`Self::delivery_option_ids_in_use`]) plus the ids the change being
+    /// applied has settled so far, and a delivery-option id is documented
+    /// UNIQUE on the members that report and select by it
+    /// (`AMISecuritySummary$DeliveryOptionId`,
+    /// `AMISecurityFilters$DeliveryOptionId`). A change may submit an option
+    /// whose own id lies anywhere inside this form, since its details are
+    /// opaque JSON, so the candidate the counter reaches is checked rather than
+    /// assumed free.
+    pub fn mint_delivery_option_id(&mut self, in_use: &HashSet<String>) -> String {
+        loop {
+            self.delivery_option_seq = self.delivery_option_seq.wrapping_add(1);
+            let id = format!(
+                "{DELIVERY_OPTION_ID_PREFIX}{:012x}",
+                self.delivery_option_seq & 0xffff_ffff_ffff
+            );
+            if !in_use.contains(&id) {
+                return id;
+            }
+        }
     }
 
     /// The id of the still-running change set that has `entity_id` locked, if
@@ -2672,7 +2693,9 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
     /// submitted without one is given an id here, which is then both what the
     /// entity's details carry and what the assessment of that option reports.
     /// An option submitted WITH an id keeps it: the change is updating the
-    /// option that id names.
+    /// option that id names — and that id is then one of the ids in play, so
+    /// the id assigned to any option still needing one is never it
+    /// ([`Self::mint_delivery_option_id`]).
     ///
     /// The list is bounded at [`MAX_DELIVERY_OPTIONS_PER_CHANGE`], which
     /// `StartChangeSet` refuses a change past, so the work here and the number
@@ -2688,18 +2711,30 @@ impl ComAmazonawsMarketplacecatalogAwsmpseymourState {
         let mut identified: Vec<Value> = Vec::with_capacity(
             options.len().min(MAX_DELIVERY_OPTIONS_PER_CHANGE),
         );
+        // Every id this catalog already has in play, which no id assigned below
+        // may be — read once, then grown with each id this change settles, so
+        // the options of one change never collide with each other either.
+        let mut in_use = self.delivery_option_ids_in_use();
         for option in options.iter_mut().take(MAX_DELIVERY_OPTIONS_PER_CHANGE) {
             if !option.is_object() {
                 continue;
             }
-            if option
+            let submitted = option
                 .get(DELIVERY_OPTION_ID_MEMBER)
                 .and_then(Value::as_str)
-                .is_none_or(str::is_empty)
-            {
-                let minted = self.mint_delivery_option_id();
-                if let Value::Object(members) = option {
-                    members.insert(DELIVERY_OPTION_ID_MEMBER.to_string(), Value::String(minted));
+                .filter(|id| !id.is_empty())
+                .map(str::to_string);
+            match submitted {
+                Some(submitted) => {
+                    in_use.insert(submitted);
+                }
+                None => {
+                    let minted = self.mint_delivery_option_id(&in_use);
+                    in_use.insert(minted.clone());
+                    if let Value::Object(members) = option {
+                        members
+                            .insert(DELIVERY_OPTION_ID_MEMBER.to_string(), Value::String(minted));
+                    }
                 }
             }
             identified.push(option.clone());
