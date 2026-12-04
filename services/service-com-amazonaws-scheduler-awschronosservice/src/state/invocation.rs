@@ -65,7 +65,8 @@
 //! a RESOURCE, and the API is the one that kind of resource is invoked by:
 //! `sqs:SendMessage` for a queue, `sns:Publish` for a topic,
 //! `lambda:InvokeFunction` for a function, `states:StartExecution` for a state
-//! machine and `events:PutEvents` for an event bus — whose request also carries the
+//! machine, `events:PutEvents` for an event bus and `kinesis:PutRecord` for a data
+//! stream — whose request also carries the
 //! members the target's own parameters for that kind state ([`deliver`]), and
 //! `ecs:RunTask` for a cluster, whose whole request its parameters are
 //! ([`super::ecs_run_task`]), and `sagemaker:StartPipelineExecution` for a pipeline, whose
@@ -102,8 +103,7 @@
 //! the attempt made, the target call that failed, the invocation given up on and the
 //! dead-letter write ([`super::schedule_metrics`]).
 //!
-//! The one remaining templated target kind (the Kinesis stream) is NOT invoked here: an
-//! occurrence whose target
+//! An occurrence whose target
 //! kind this does not invoke is recorded as not attempted — never as delivered, and
 //! never as a failure of a call nothing made. The same holds for a universal target
 //! naming an operation this emulator makes no call for.
@@ -123,6 +123,10 @@ use super::ecs_run_task::{
     ECS_ARN_NAMESPACE, RUN_TASK_ACTION,
 };
 use super::event_bridge_target::{event_identity, names_event_bus, EventIdentity, EVENTS_ARN_NAMESPACE};
+use super::kinesis_stream::{
+    names_stream, partition_key, put_record_request, KINESIS_ARN_NAMESPACE, NO_PARTITION_KEY,
+    PUT_RECORD_ACTION,
+};
 use super::sagemaker_pipeline::{
     names_pipeline, start_pipeline_execution, start_pipeline_execution_request,
     SAGEMAKER_ARN_NAMESPACE, START_PIPELINE_EXECUTION_ACTION,
@@ -1159,6 +1163,7 @@ fn invoking_action(target: &::service_common::arn::Arn<'_>) -> Option<&'static s
         LAMBDA_ARN_NAMESPACE => Some(INVOKE_FUNCTION_ACTION),
         STATES_ARN_NAMESPACE => Some(START_EXECUTION_ACTION),
         EVENTS_ARN_NAMESPACE if names_event_bus(target) => Some(PUT_EVENTS_ACTION),
+        KINESIS_ARN_NAMESPACE if names_stream(target) => Some(PUT_RECORD_ACTION),
         ECS_ARN_NAMESPACE if names_cluster(target) => Some(RUN_TASK_ACTION),
         SAGEMAKER_ARN_NAMESPACE if names_pipeline(target) => Some(START_PIPELINE_EXECUTION_ACTION),
         _ => None,
@@ -1490,6 +1495,15 @@ async fn failed_event(
                 ::serde_json::Value::Array(vec![::serde_json::Value::Object(entry)]),
             );
         }
+        KINESIS_ARN_NAMESPACE if names_stream(&parsed) => {
+            // The whole of a stream target's own request is the stream, the data and the
+            // partition key, so the failed event is the `PutRecord` the attempt carried,
+            // written once for both ([`super::kinesis_stream::put_record_request`]).
+            let Some(request) = put_record_request(target, payload) else {
+                return payload.to_string();
+            };
+            return request.to_string();
+        }
         ECS_ARN_NAMESPACE if names_cluster(&parsed) => {
             // The whole of an ECS target's own request is its parameters, so the failed
             // event is the `RunTask` the attempt carried, written once for both
@@ -1742,6 +1756,24 @@ async fn deliver(
             )
             .await
         }
+        // One record per occurrence, keyed by the one member this kind's own block states:
+        // the data is what the occurrence hands its target, and the partition key "specifies
+        // the shard to which EventBridge Scheduler sends the event"
+        // ([`super::kinesis_stream`]).
+        KINESIS_ARN_NAMESPACE if names_stream(parsed) => {
+            let Some(key) = partition_key(target) else {
+                return Attempt::NotAttempted(NO_PARTITION_KEY.to_string());
+            };
+            answered(
+                kinesis_client(callback, region)
+                    .put_record()
+                    .stream_arn(arn)
+                    .data(::aws_sdk_kinesis::primitives::Blob::new(body.as_bytes()))
+                    .partition_key(key)
+                    .send()
+                    .await,
+            )
+        }
         ECS_ARN_NAMESPACE if names_cluster(parsed) => {
             run_task(callback, region, target, body).await
         }
@@ -1954,6 +1986,7 @@ callback_client!(sns_client, aws_sdk_sns, "sns");
 callback_client!(lambda_client, aws_sdk_lambda, "lambda");
 // Step Functions publishes its endpoint and signs under `states`.
 callback_client!(sfn_client, aws_sdk_sfn, "states");
+callback_client!(kinesis_client, aws_sdk_kinesis, "kinesis");
 
 /// What one occurrence HANDS its target: the target's own `Input` where the schedule
 /// states one, and EventBridge Scheduler's own default event where it states none.

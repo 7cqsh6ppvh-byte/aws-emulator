@@ -34,7 +34,9 @@
 //! [`ecs_target`], and whose occurrence RUNS the task those parameters describe:
 //! [`ecs_run_task`]. A target naming a SageMaker PIPELINE is a templated SageMaker target,
 //! whose occurrence STARTS a run of that pipeline with the parameters it carries:
-//! [`sagemaker_pipeline`]. The SIZE of the payload a target is handed —
+//! [`sagemaker_pipeline`]. A target naming a Kinesis DATA STREAM is a templated Kinesis
+//! target, whose occurrence WRITES one record onto that stream under the partition key it
+//! states: [`kinesis_stream`]. The SIZE of the payload a target is handed —
 //! `Target$Input`'s service maximum, which the model does not state — is
 //! [`target_input`].
 //!
@@ -63,6 +65,7 @@ mod default_event;
 mod ecs_run_task;
 mod ecs_target;
 mod event_bridge_target;
+mod kinesis_stream;
 mod kms_key;
 mod occurrence;
 mod reported_timestamps;

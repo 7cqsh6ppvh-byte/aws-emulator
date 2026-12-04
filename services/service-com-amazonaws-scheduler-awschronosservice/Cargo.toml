@@ -65,6 +65,10 @@ aws-sdk-sqs = { version = "1", default-features = false }
 aws-sdk-sns = { version = "1", default-features = false }
 aws-sdk-lambda = { version = "1", default-features = false }
 aws-sdk-sfn = { version = "1", default-features = false }
+# ...and the client an occurrence whose target is a Kinesis DATA STREAM writes its one
+# record through (`kinesis:PutRecord`), built over that same callback
+# (`state::kinesis_stream`).
+aws-sdk-kinesis = { version = "1", default-features = false }
 # The client an occurrence of a schedule whose target is an EVENT BUS publishes through
 # (`events:PutEvents`), built by the one shared construction of that hop
 # (`service_common::eventbridge_client`); the generated types spell the entry such a
@@ -155,6 +159,11 @@ service-com-amazonaws-sns-amazonsimplenotificationservice = { workspace = true }
 # `ListTagsForResource` reports for the resource the call acts on — and a call its
 # execution role withholds is asserted on the schedule's dead-letter queue.
 service-com-amazonaws-batch-awsbatchv20160810 = { workspace = true }
+# Amazon Kinesis Data Streams, mounted beside this one on that same engine: a schedule whose
+# target is a DATA STREAM is asserted where a consumer observes it — in the records
+# `GetShardIterator` and `GetRecords` report for that stream's shards, which is what the
+# occurrence's `PutRecord` leaves behind.
+service-com-amazonaws-kinesis-kinesis-20131202 = { workspace = true }
 
 [lints]
 workspace = true
