@@ -1,16 +1,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListRecordHistory
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListRecordHistory`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
-//!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListRecordHistory::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
-//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -147,18 +137,150 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListRecordHistory` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListRecordHistoryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListRecordHistory"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // "The access level to use to obtain results. The default is User", and of its
+        // `Value` the model says "The only supported value is `self`". Every record this
+        // store holds belongs to the one emulated account, and the `Role` and `User`
+        // levels narrow results to the federated role or user that made the requests —
+        // which a stored record does not carry — so an access level selects this
+        // account's set, and only a `Value` the model does not support is refused,
+        // exactly as every other read that takes the filter refuses it
+        // (`crate::state::invalid_access_level_value_message`).
+        if let Some(value) = input
+            .access_level_filter
+            .as_ref()
+            .and_then(|filter| filter.value.as_deref())
+            .filter(|value| !value.is_empty())
+        {
+            if value != crate::state::ACCESS_LEVEL_FILTER_SELF {
+                return Err(invalid_parameters(
+                    crate::state::invalid_access_level_value_message(value),
+                ));
+            }
+        }
+
+        // "The search filter to scope the results": its key names WHICH resource the
+        // history is scoped to, so a key the model does not document names no scope this
+        // operation can apply and is a bad parameter. A filter carrying a key but no
+        // value names no resource to scope to, so it narrows nothing.
+        let search_filter = match input.search_filter.as_ref() {
+            None => None,
+            Some(filter) => {
+                let key = match filter.key.as_deref().filter(|key| !key.is_empty()) {
+                    None => None,
+                    Some(key) if SEARCH_FILTER_KEYS.contains(&key) => Some(key),
+                    Some(key) => {
+                        return Err(invalid_parameters(format!(
+                            "Invalid SearchFilter key {key}: the valid values are {}.",
+                            SEARCH_FILTER_KEYS.join(", ")
+                        )))
+                    }
+                };
+                let value = filter.value.as_deref().filter(|value| !value.is_empty());
+                key.zip(value)
+            }
+        };
+
+        // A page token is this service's own opaque cursor: the position in the REPORTED
+        // history the next page resumes at, because that history is ordered by the
+        // instant each request arrived rather than by the key the store holds its
+        // records under. Anything that is not one of ours is a bad parameter — a client
+        // paging on a token the read ignored would walk page one forever.
+        let resume_at = match input.page_token.as_deref().filter(|token| !token.is_empty()) {
+            Some(token) => match crate::state::decode_page_cursor(token)
+                .and_then(|cursor| cursor.parse::<usize>().ok())
+            {
+                Some(position) => position,
+                None => {
+                    return Err(invalid_parameters(
+                        "PageToken is not a valid page token.".to_string(),
+                    ))
+                }
+            },
+            None => 0,
+        };
+
+        // `PageSize` is modelled `0..20` with a default of 0, and 0 asks for no
+        // caller-imposed bound: the whole remaining history is reported, which the
+        // store's own record cap already bounds, so one small request cannot ask for an
+        // unbounded response.
+        let page_size = if input.page_size > 0 {
+            input.page_size as usize
+        } else {
+            crate::state::MAX_RECORDS
+        };
+
+        // A pure read: this operation reports the records the request operations stored
+        // and writes nothing, page tokens included — a token is derived from the position
+        // it resumes at, so handing one back records nothing. A record OUTLIVES the
+        // provisioned product it describes — terminating one "does not delete any records
+        // associated with the provisioned product" — so the history covers every request
+        // operation this account performed, whether or not what it operated on still
+        // exists. The stored set is read into the modelled shapes under the lock and the
+        // guard is dropped before the ordering runs.
+        let mut history: Vec<(::std::time::SystemTime, String, RecordDetail)> = {
+            let state = state.lock();
+            let now = std::time::SystemTime::now();
+            state
+                .records
+                .values()
+                .filter(|record| match search_filter {
+                    None => true,
+                    Some((SEARCH_FILTER_KEY_PRODUCT, wanted)) => record.product_id == wanted,
+                    Some((_, wanted)) => record.provisioned_product_id == wanted,
+                })
+                .map(|record| (record.created_time, record.id.clone(), record.detail(now)))
+                .collect()
+        };
+        // "The records, in reverse chronological order": the most recently created
+        // request first, the record id breaking a tie, so the order one call reports is
+        // the order the next one does — which is what makes the cursor above resume
+        // exactly where the previous page stopped.
+        history.sort_by(|left, right| right.0.cmp(&left.0).then_with(|| right.1.cmp(&left.1)));
+
+        let total = history.len();
+        let record_details: Vec<RecordDetail> = history
+            .into_iter()
+            .skip(resume_at)
+            .take(page_size)
+            .map(|(_, _, detail)| detail)
+            .collect();
+        let reported_through = resume_at.saturating_add(record_details.len());
+        // "The page token to use to retrieve the next set of results. If there are no
+        // additional results, this value is null."
+        let next_page_token = (reported_through < total)
+            .then(|| crate::state::encode_page_cursor(&reported_through.to_string()));
+
+        Ok(ListRecordHistoryOutput {
+            record_details: Some(record_details),
+            next_page_token,
+        })
     }
+}
+
+/// The `SearchFilter` key that scopes the history to one PRODUCT, which the model
+/// documents as "`product` - Filter results based on the specified product identifier"
+/// (`smithy_query query="doc" shape="ListRecordHistorySearchFilter" member="Key"`).
+const SEARCH_FILTER_KEY_PRODUCT: &str = "product";
+
+/// The `SearchFilter` key that scopes the history to one PROVISIONED PRODUCT:
+/// "`provisionedproduct` - Filter results based on the provisioned product identifier";
+/// see [`SEARCH_FILTER_KEY_PRODUCT`] for where both values come from.
+const SEARCH_FILTER_KEY_PROVISIONED_PRODUCT: &str = "provisionedproduct";
+
+/// The two keys that member documents, and so the only ones a request may scope by.
+const SEARCH_FILTER_KEYS: &[&str] = &[
+    SEARCH_FILTER_KEY_PRODUCT,
+    SEARCH_FILTER_KEY_PROVISIONED_PRODUCT,
+];
+
+/// This operation's only modelled failure, carrying `message`.
+fn invalid_parameters(message: String) -> ListRecordHistoryError {
+    ListRecordHistoryErrorModeled::InvalidParametersException(InvalidParametersException {
+        message: Some(message),
+    })
+    .into()
 }
