@@ -12,7 +12,9 @@
 //!   whatever endpoint the caller is talking to, and [`super::bucket_lifecycle`] pins which
 //!   create reports which form);
 //! * `CompleteMultipartUploadOutput$Location`, "the URI that identifies the newly created
-//!   object";
+//!   object" — published in the VIRTUAL-HOSTED form, the bucket as a label of the host and
+//!   the whole key as one percent-encoded path segment, so the ROOT that answer carries is
+//!   the bucket's own address on the serving endpoint ([`virtual_hosted_root`]);
 //! * the `Location` of the `PostResponse` document a browser-form upload is answered with.
 //!
 //! A URL naming one of AWS's own hosts resolves away from this process: a client that
@@ -203,6 +205,21 @@ async fn post_form(router: &MultiServiceRouter, host: &str, bucket: &str, key: &
 /// one served on no port), and the root every URL it announces must carry.
 type EndpointRow<'a> = (&'a str, Option<&'a str>, &'a str);
 
+/// `root` with `bucket` put in front of its host as a label — the VIRTUAL-HOSTED address of
+/// that bucket on the same endpoint, which is the root
+/// `CompleteMultipartUploadOutput$Location` carries.
+///
+/// `pub(crate)`: the ONE reading of that root in this test crate — every suite that asserts a
+/// completion's `Location` ([`super::multipart_upload_completion`],
+/// [`super::response_envelope_contracts`]) builds its expectation from here rather than
+/// spelling the form a second time.
+pub(crate) fn virtual_hosted_root(root: &str, bucket: &str) -> String {
+    let (scheme, authority) = root
+        .split_once("//")
+        .unwrap_or_else(|| panic!("{root:?} is an absolute URL"));
+    format!("{scheme}//{bucket}.{authority}")
+}
+
 /// RULE: every absolute URL this service announces for a resource is rooted on the endpoint
 /// serving the request, with the bucket and the key beneath it — never on a host under
 /// `amazonaws.com`, which resolves away from this emulator.
@@ -232,17 +249,26 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
     ];
 
     // (the key the object is written at, the path a request addresses it by, the path the
-    // announced URL must carry it as).
-    let keys: [(&str, &str, &str); 3] = [
-        ("assembled.txt", "assembled.txt", "assembled.txt"),
+    // completion's own `Location` must carry it as — the WHOLE key as one percent-encoded
+    // segment, `/` separators included — and the path the form upload's `Location` must carry
+    // it as, which is percent-encoded per segment beneath the path-style bucket).
+    let keys: [(&str, &str, &str, &str); 3] = [
+        (
+            "assembled.txt",
+            "assembled.txt",
+            "assembled.txt",
+            "assembled.txt",
+        ),
         (
             "reports/2026/q1.csv",
             "reports/2026/q1.csv",
+            "reports%2F2026%2Fq1.csv",
             "reports/2026/q1.csv",
         ),
         (
             "quarterly report (final).csv",
             "quarterly%20report%20(final).csv",
+            "quarterly%20report%20%28final%29.csv",
             "quarterly%20report%20%28final%29.csv",
         ),
     ];
@@ -260,7 +286,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
             created.header("location")
         );
 
-        for (key, request_path, encoded) in keys {
+        for (key, request_path, completed_path, posted_path) in keys {
             let completed = complete_upload(
                 &router,
                 AWS_REGIONAL_HOST,
@@ -268,7 +294,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
                 key,
             )
             .await;
-            let expected = format!("{root}/{bucket}/{encoded}");
+            let expected = format!("{}/{completed_path}", virtual_hosted_root(root, bucket));
             assert_eq!(
                 completed.element("Location").as_deref(),
                 Some(expected.as_str()),
@@ -278,7 +304,7 @@ async fn every_announced_url_names_the_endpoint_serving_the_request() {
             );
 
             let posted = post_form(&router, AWS_REGIONAL_HOST, bucket, key).await;
-            let expected = format!("{root}/{bucket}/{encoded}");
+            let expected = format!("{root}/{bucket}/{posted_path}");
             assert_eq!(
                 posted.element("Location").as_deref(),
                 Some(expected.as_str()),
@@ -333,8 +359,9 @@ type AddressingRow<'a> = (&'a str, &'a str, &'a str, &'a str);
 ///
 /// The rows differ along the host the request addressed: the served endpoint itself, another
 /// address of the same emulator, one of AWS's own regional hosts, and the bucket's own
-/// virtual-hosted address — and the announced URL addresses the bucket path-style under that
-/// root either way.
+/// virtual-hosted address — and the create's own `Location` addresses the bucket path-style
+/// under that root either way, while the completion's addresses it as a label of the same
+/// root's host.
 #[tokio::test]
 async fn the_announced_root_is_the_endpoint_the_request_reached() {
     const SERVED: &str = "https://127.0.0.1:39355";
@@ -390,7 +417,7 @@ async fn the_announced_root_is_the_endpoint_the_request_reached() {
             _ => format!("/{bucket}/{key}"),
         };
         let completed = complete_upload(&router, host, &path, key).await;
-        let expected = format!("{root}/{bucket}/{key}");
+        let expected = format!("{}/{key}", virtual_hosted_root(root, bucket));
         assert_eq!(
             completed.element("Location").as_deref(),
             Some(expected.as_str()),

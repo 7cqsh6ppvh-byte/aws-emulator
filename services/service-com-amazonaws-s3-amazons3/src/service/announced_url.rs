@@ -17,13 +17,26 @@
 //! all. So the host, and with it the scheme and the port, is the emulator's own
 //! ([`announced_base`]), and only the PATH beneath it is what the request named.
 //!
-//! Beneath that host the bucket is addressed PATH-STYLE, whichever style the request itself
-//! used: "both the virtual-hosted-style requests and the path-style requests are supported"
-//! (`GetObject`'s own documentation), and a bucket's name is a label of a published AWS
-//! hostname rather than of the one endpoint this emulator answers on — so the path-style
-//! address is the form that is served wherever the endpoint is reached.
+//! Beneath that host the bucket a CREATE and a form upload announce is addressed PATH-STYLE,
+//! whichever style the request itself used: "both the virtual-hosted-style requests and the
+//! path-style requests are supported" (`GetObject`'s own documentation), and a bucket's name
+//! is a label of a published AWS hostname rather than of the one endpoint this emulator
+//! answers on — so the path-style address is the form that is served wherever the endpoint is
+//! reached.
+//!
+//! The assembled object's `Location` is the exception, because the member publishes a FORM and
+//! not merely a reachable address: see [`announced_object_uri`].
 
 use ::smithy_server_runtime::{http, OperationContext};
+
+/// The scheme every URL this service announces carries when the endpoint it is rooted on names
+/// none: `EndpointUrl` admits only an absolute `https` URL, so this stands in for nothing the
+/// core reports.
+const DEFAULT_SCHEME: &str = "https:";
+
+/// [`DEFAULT_SCHEME`] with the `//` that separates it from an authority, which is how
+/// [`announced_base`] carries a scheme.
+const DEFAULT_SCHEME_WITH_SEPARATOR: &str = "https://";
 
 /// The base URL — `scheme://host[:port]`, no path — every URL this service announces is
 /// rooted on: the endpoint serving THIS request.
@@ -48,7 +61,7 @@ pub fn announced_base(ctx: &OperationContext<'_>) -> String {
     let served = ::service_common::data_plane_addressing::url_authority(base);
     let scheme = match base.strip_suffix(served) {
         Some(scheme) if !scheme.is_empty() => scheme,
-        _ => "https://",
+        _ => DEFAULT_SCHEME_WITH_SEPARATOR,
     };
     let authority = reached_emulator_endpoint(ctx.parts())
         .or_else(|| served_endpoint_authority(base))
@@ -70,6 +83,36 @@ pub fn announced_bucket_url(ctx: &OperationContext<'_>, bucket: &str, key_path: 
         true => format!("{base}/{bucket}/"),
         false => format!("{base}/{bucket}/{key_path}"),
     }
+}
+
+/// The URI this emulator announces for the object at `key` in `bucket`, in the
+/// VIRTUAL-HOSTED form `CompleteMultipartUploadOutput$Location` publishes: the bucket as the
+/// leading label of the host, and the whole object key as ONE percent-encoded path segment.
+///
+/// "The URI that identifies the newly created object" is published in that form — Amazon S3's
+/// own value for an assembled object names the bucket as a host-name label
+/// (`http://<bucket>.s3.<region>.amazonaws.com/<key>`) and percent-encodes the key per UTF-8
+/// code value, so a `/` inside a key prefix appears as `%2F` rather than as a path separator.
+/// The two together are what makes the value safe to hand straight to an HTTP fetch: a key
+/// carrying a separator or any other reserved character addresses the same object it was
+/// stored at rather than a different one.
+///
+/// Only the HOST is this emulator's rather than AWS's ([`announced_base`]), for the reason the
+/// module header gives — a URL under `amazonaws.com` resolves away from this process — and the
+/// bucket label in front of it is the virtual-hosted address of that same endpoint, which is
+/// an address this service itself claims and serves (`super::addressed_in_host`).
+pub fn announced_object_uri(ctx: &OperationContext<'_>, bucket: &str, key: &str) -> String {
+    let base = announced_base(ctx);
+    let (scheme, authority) = match base.split_once("//") {
+        Some((scheme, authority)) => (scheme, authority),
+        // `announced_base` builds `<scheme>//<authority>` and its scheme defaults to
+        // [`DEFAULT_SCHEME`], so this is unreachable; a value carrying no separator is taken
+        // whole as the authority under that same default rather than answered without a
+        // scheme, which no client could fetch.
+        None => (DEFAULT_SCHEME, base.as_str()),
+    };
+    let path = crate::state::url_encoded_key(key);
+    format!("{scheme}//{bucket}.{authority}/{path}")
 }
 
 /// The EMULATOR'S OWN endpoint this request reached — an address or a loopback name, which is

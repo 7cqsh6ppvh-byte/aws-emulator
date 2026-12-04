@@ -169,7 +169,9 @@
 //! response DOCUMENT for the write's result finds a document carrying none of it.
 //! [`without_unbound_body`] is the one place that rule lives, keyed on the output SCHEMA so
 //! every such operation answers the same way; an output with a payload member or a member
-//! written into the envelope keeps the document that IS its response.
+//! written into the envelope keeps the document that IS its response. A response that sends
+//! no document describes none either: the `content-type` the serializer derived for the
+//! envelope goes with the envelope, leaving the header to an output that BINDS one.
 //!
 //! ## A BODY that is not XML: the media type it is described by
 //!
@@ -299,6 +301,11 @@ const SERVED_OUTPUT_ROOT_ELEMENTS: &[(&str, &str, &str)] = &[
 /// The `content-type` a response whose body is a JSON document carries — see
 /// [`JSON_PAYLOAD_OUTPUT_OPERATIONS`].
 pub const JSON_PAYLOAD_CONTENT_TYPE: &str = "application/json";
+
+/// The response header a media type travels in — the one every answer of this service that
+/// sends a document describes it by, and the one an answer that sends none carries at all
+/// ([`without_unbound_body`]).
+const CONTENT_TYPE_HEADER: &str = "content-type";
 
 /// Whether a name is an address this emulator serves a bucket's objects at — the one
 /// question an ADDRESS cannot answer from its own shape (see [`super::addressed_in_host`]).
@@ -3970,10 +3977,20 @@ fn with_json_payload_content_type(mut response: Response) -> Response {
 /// does not send, and one in which a client that reads the response DOCUMENT for the
 /// write's result finds none of it.
 ///
-/// The response's own HEADERS are left exactly as the serializer wrote them, this
-/// service's `content-type` included: a response that carries no body still describes what
-/// a `GET` of the same resource would have answered with, which is what makes a HEAD's
-/// headers worth reading at all.
+/// The `content-type` goes with the document it described. A media type is a statement
+/// ABOUT a body — "any HTTP/1.1 message containing an entity-body SHOULD include a
+/// `Content-Type` header field defining the media type of that body" (RFC 2616 §7.2.1) — so a
+/// response that sends none carries no such header, and the one the generic serializer
+/// derived for the envelope it no longer sends is dropped with it. A client that reads a
+/// media type as "there is a document here" otherwise parses an empty body and fails out of a
+/// SUCCESS: that is what a write answers 200 with nothing in it.
+///
+/// The header is left to an output whose OWN members bind it: a HEAD reports the media type a
+/// `GET` of the same object would answer with, through the `ContentType` member bound to that
+/// header (`smithy_query(query="operation",operation="HeadObject")` reports
+/// `ContentType: {httpHeader: "Content-Type"}`), and that value describes the stored object
+/// rather than this response's absent body. Every other header the serializer wrote is left
+/// exactly as it wrote it, which is what makes a HEAD's headers worth reading at all.
 ///
 /// Keyed on the output SCHEMA rather than on the operation, so every operation whose
 /// result is entirely header-bound answers the same way and no new one has to be added
@@ -3989,7 +4006,22 @@ fn without_unbound_body(mut response: Response, output_schema: &Schema) -> Respo
         return response;
     }
     *response.body_mut() = SdkBody::empty();
+    if !binds_content_type(output_schema) {
+        response.headers_mut().remove(CONTENT_TYPE_HEADER);
+    }
     response
+}
+
+/// Whether `output_schema` binds a member to the `content-type` response header — the one
+/// thing that makes a media type part of an operation's RESULT rather than a description of
+/// the body the serializer wrote. Compared case-insensitively, because a header name is
+/// (`HeadObject` spells the binding `Content-Type`).
+fn binds_content_type(output_schema: &Schema) -> bool {
+    output_schema.members().iter().any(|member| {
+        member
+            .http_header()
+            .is_some_and(|header| header.value().eq_ignore_ascii_case(CONTENT_TYPE_HEADER))
+    })
 }
 
 /// The fraction every instant S3 writes into a document carries: three zero digits, because

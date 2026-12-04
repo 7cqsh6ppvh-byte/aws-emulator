@@ -12,8 +12,10 @@
 //! an object through a presigned URL addresses it that way; the key an object-scoped 404
 //! names must therefore be the same key in either form, which is what this suite drives.
 //!
-//! The vehicle is the tagging read, and the key an object-scoped 404 names is the key the
-//! request addressed — decoded and whole — in either address form.
+//! The vehicle is the tagging read, whose 404 names the resource the request addressed — the
+//! bucket-qualified key ([`super::object_scoped_refusal_envelope::tagging_refusal_key`]) — so
+//! the member says BOTH which key was addressed, decoded and whole, and which half of the
+//! address named the bucket.
 //!
 //! The rows, the setup and the envelope assertion are
 //! [`super::object_scoped_refusal_envelope`]'s own, so the two address forms are judged by
@@ -31,7 +33,7 @@
 use super::bucket_lifecycle::{router, send_bytes, send_bytes_to_host};
 use super::object_and_tagging_roundtrip::{bucket, get_object, text};
 use super::object_scoped_refusal_envelope::{
-    assert_names_object, bucket_holding, key_spelling_rows,
+    assert_names_object, bucket_holding, key_spelling_rows, tagging_refusal_key,
 };
 use service_com_amazonaws_s3_amazons3::state::NO_SUCH_KEY_CODE;
 
@@ -55,7 +57,7 @@ async fn a_virtual_hosted_request_is_refused_about_the_key_its_whole_path_names(
             &format!("{case} addressed virtual-hosted"),
             &answer,
             NO_SUCH_KEY_CODE,
-            key,
+            &tagging_refusal_key(name, key),
             None,
         );
     }
@@ -175,8 +177,9 @@ async fn a_virtual_hosted_key_whose_leading_segment_names_a_bucket_is_addressed_
                 &format!("{case}, read at {host:?}"),
                 &refused,
                 NO_SUCH_KEY_CODE,
-                // The WHOLE path the host-addressed request named, which is the key.
-                &key,
+                // The WHOLE path the host-addressed request named, which is the key, under
+                // the bucket the HOST named.
+                &tagging_refusal_key(PREFIX_BUCKET, &key),
                 None,
             );
         }
@@ -267,7 +270,7 @@ async fn a_host_whose_label_names_no_bucket_still_names_the_bucket_in_its_path()
         "a host label naming no bucket",
         &refused,
         NO_SUCH_KEY_CODE,
-        "reports/absent.json",
+        &tagging_refusal_key(PREFIX_BUCKET, "reports/absent.json"),
         None,
     );
 }
@@ -295,7 +298,10 @@ async fn at_a_host_of_its_own_name_the_path_settles_which_bucket_is_addressed() 
         "a key under a prefix named after its own bucket, at a host of the endpoint's own name",
         &whole,
         NO_SUCH_KEY_CODE,
-        &format!("{PREFIX_BUCKET}/reports/absent.json"),
+        &tagging_refusal_key(
+            PREFIX_BUCKET,
+            &format!("{PREFIX_BUCKET}/reports/absent.json"),
+        ),
         None,
     );
 
@@ -315,7 +321,7 @@ async fn at_a_host_of_its_own_name_the_path_settles_which_bucket_is_addressed() 
          name",
         &path_style,
         NO_SUCH_KEY_CODE,
-        "reports/absent.json",
+        &tagging_refusal_key(OTHER_BUCKET, "reports/absent.json"),
         None,
     );
 }

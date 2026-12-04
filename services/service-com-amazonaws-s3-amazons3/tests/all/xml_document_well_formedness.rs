@@ -571,9 +571,10 @@ async fn an_ill_formed_completion_leaves_the_upload_open_for_the_valid_retry() {
         .element("Location")
         .unwrap_or_else(|| text(&completed));
     assert!(
-        location.contains(&format!("/{name}/{key}")),
-        "case \"the valid retry\": the result's Location must address the assembled object, \
-         got {location:?}"
+        location.contains(&format!("//{name}."))
+            && location.ends_with(&key.replace('/', "%2F")),
+        "case \"the valid retry\": the result's Location must address the assembled object \
+         virtual-hosted, got {location:?}"
     );
     assert!(
         completed.element("ETag").is_some(),

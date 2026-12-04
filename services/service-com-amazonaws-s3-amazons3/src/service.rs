@@ -134,6 +134,10 @@ pub mod sigv4;
 // coverage of its `x-amz-` headers by the signed-header list, the digest its payload declared,
 // and the canonical form of a signed header's value — see `service/sigv4_verification.rs`.
 pub mod sigv4_verification;
+// Whether a request that names NO service at all is one only this API could have addressed,
+// which is what an UNSIGNED caller of this service presents — see
+// `service/unattributed_claim.rs`.
+pub mod unattributed_claim;
 // How a request presenting NO credential — the ANONYMOUS caller, which Amazon S3 serves what a
 // bucket grants to everyone — is ADMITTED and then authorized, rather than refused for a
 // signature it never carried; see `service/unsigned_request.rs`.
@@ -2897,15 +2901,36 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
             // router to answer its "no such service" 404. S3 is nonetheless reached
             // anonymously by design ("if you grant READ access to the anonymous user, the
             // GetObject operation returns the object without using an authorization header",
-            // `GetObject`'s own documentation), and such a request is this service's when
-            // its PATH addresses a bucket this emulator holds — the path-style half of the
-            // host-addressed rule above, resolved against the same buckets. What the caller
-            // may then do is the operation's own authorization question, which a refusal
-            // answers with S3's own code rather than with a routing error.
+            // `GetObject`'s own documentation), and such a request is this service's when its
+            // ADDRESS is one only this API could have named AND the request is the anonymous
+            // READ that reason covers — the path names a bucket ([`names_a_bucket`]) and a
+            // SAFE method selects one of this model's non-administrative sub-resources
+            // ([`unattributed_claim`], which also says why the shared reading of this rule
+            // cannot serve a model whose every route is bound under `{Bucket}`, and what this
+            // claim does and does not decide). Whether the named bucket EXISTS is no part of
+            // it: "the specified bucket does not exist" is an ANSWER of this service —
+            // `NoSuchBucket`, 404, in its own XML error document — and the router's
+            // `UnknownService` is not.
+            //
+            // An address carrying no such selector is one no signal in the request tells from
+            // another REST service's route — this model binds `/{Bucket}/{Key+}` with no
+            // literal segment in front of it — so there the claim is still resolved against
+            // the buckets this emulator HOLDS, the path-style half of the host-addressed rule
+            // above. What the caller may then do is the operation's own authorization
+            // question, which a refusal answers with S3's own code rather than with a routing
+            // error.
             None => {
                 carries_legacy_presigned_credential(&parts.uri)
-                    || first_path_segment(parts.uri.path())
-                        .is_some_and(|segment| self.addresses_a_bucket(segment))
+                    || (!addresses_peer_path(parts, PEER_PATH_SEGMENTS)
+                        && first_path_segment(parts.uri.path()).is_some_and(|segment| {
+                            let bucket = sigv4::percent_decoded(segment);
+                            names_a_bucket(&bucket)
+                                && (self.addresses_a_bucket(&bucket)
+                                    || unattributed_claim::selects_a_readable_subresource(
+                                        parts.method.as_str(),
+                                        parts.uri.query().unwrap_or_default(),
+                                    ))
+                        }))
             }
         };
         claimed

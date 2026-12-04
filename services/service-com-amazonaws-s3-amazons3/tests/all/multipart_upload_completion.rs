@@ -416,18 +416,21 @@ async fn a_completion_assembles_its_parts_into_the_object_at_the_key() {
             "case {case:?}: expected the completion to report the key it wrote, got {:?}",
             completed.element("Key")
         );
-        // "The URI that identifies the newly created object" — on the endpoint serving the
-        // request, which for this harness is the base an emulator served on no port reports
-        // (`smithy_server_runtime::UNSERVED_URL_BASE`). The rule itself is pinned over a
-        // table of endpoint bases by [`super::announced_response_urls`].
+        // "The URI that identifies the newly created object" — published in the
+        // VIRTUAL-HOSTED form: the bucket as a label of the host of the endpoint serving the
+        // request (for this harness the base an emulator served on no port reports,
+        // `smithy_server_runtime::UNSERVED_URL_BASE`) and the WHOLE key as one
+        // percent-encoded path segment, so a key prefix's `/` appears as `%2F`. The rule
+        // itself is pinned over a table of endpoint bases and key spellings by
+        // [`super::announced_response_urls`], whose reading of that root this builds on.
+        let virtual_hosted_root = super::announced_response_urls::virtual_hosted_root(
+            smithy_server_runtime::UNSERVED_URL_BASE,
+            name,
+        );
         assert_eq!(
             completed.element("Location").as_deref(),
             Some(
-                format!(
-                    "{}/{name}/{key}",
-                    smithy_server_runtime::UNSERVED_URL_BASE
-                )
-                .as_str()
+                format!("{virtual_hosted_root}/{}", key.replace('/', "%2F")).as_str()
             ),
             "case {case:?}: expected the URI of the new object on the serving endpoint, \
              got {:?}",
@@ -1890,9 +1893,10 @@ async fn a_completion_of_a_composed_upload_requires_every_parts_checksum() {
             );
         }
         assert!(
-            completed
-                .element("Location")
-                .is_some_and(|location| location.ends_with(&format!("/{name}/{key}"))),
+            completed.element("Location").is_some_and(|location| {
+                location.contains(&format!("//{name}."))
+                    && location.ends_with(&format!("/{}", key.replace('/', "%2F")))
+            }),
             "case {case:?}: expected the result to locate the object it assembled, got {:?}",
             completed.element("Location")
         );

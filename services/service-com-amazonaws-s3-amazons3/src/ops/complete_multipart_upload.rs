@@ -900,9 +900,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> CompleteMultipart
 
         let output = CompleteMultipartUploadOutput {
             // "The URI that identifies the newly created object"
-            // (`CompleteMultipartUploadOutput$Location`) — the address of the key on the
-            // endpoint serving this request, which is where the assembled object can really
-            // be fetched ([`location_of`]).
+            // (`CompleteMultipartUploadOutput$Location`) — the virtual-hosted address of the
+            // key on the endpoint serving this request, which is where the assembled object
+            // can really be fetched ([`location_of`]).
             location: Some(location_of(ctx, &input.bucket, &input.key)),
             // "The name of the bucket that contains the newly created object" and "the
             // object key of the newly created object" — the address the object was really
@@ -1129,27 +1129,22 @@ fn refused_write(
     }
 }
 
-/// The `Location` a completed upload reports: the URI of `key` in the bucket named
-/// `bucket`, on the endpoint this emulator is serving the request on.
+/// The `Location` a completed upload reports: the URI of `key` in the bucket named `bucket`,
+/// on the endpoint this emulator is serving the request on.
 ///
 /// "The URI that identifies the newly created object"
-/// (`CompleteMultipartUploadOutput$Location`) — so the host is the one the caller can fetch
-/// the assembled object from ([`crate::service::announced_url::announced_bucket_url`]) rather
-/// than one of AWS's own, which resolves away from this process and holds no such object.
-/// The key is percent-encoded per path SEGMENT, which leaves the `/` separators of a key
-/// prefix as the path separators they are while every other character that a URI path cannot
-/// carry verbatim is encoded.
+/// (`CompleteMultipartUploadOutput$Location`) — published in the VIRTUAL-HOSTED form, the
+/// bucket as a label of the host and the whole key as one percent-encoded path segment, so a
+/// key carrying a `/` or any other reserved character addresses the object it was stored at
+/// when the value is handed straight to an HTTP fetch
+/// ([`crate::service::announced_url::announced_object_uri`], which also says why the host is
+/// this emulator's rather than one of AWS's own).
 fn location_of(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     bucket: &str,
     key: &str,
 ) -> String {
-    let path = key
-        .split('/')
-        .map(crate::state::url_encoded_key)
-        .collect::<Vec<String>>()
-        .join("/");
-    crate::service::announced_url::announced_bucket_url(ctx, bucket, &path)
+    crate::service::announced_url::announced_object_uri(ctx, bucket, key)
 }
 
 /// The version id this completion reports for the object it assembled at `bucket`/`key`:

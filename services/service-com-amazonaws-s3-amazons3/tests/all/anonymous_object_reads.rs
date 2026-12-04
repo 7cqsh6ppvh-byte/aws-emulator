@@ -223,7 +223,11 @@ fn members(flags: Flags) -> Vec<(&'static str, bool)> {
 
 /// Dispatch one request carrying NO credential: no `Authorization` header and no presigned
 /// query parameter, which is what botocore's unsigned signature version puts on the wire.
-async fn send_anonymous(
+///
+/// `pub(crate)`: the suite that pins which unsigned requests this service CLAIMS
+/// ([`super::response_envelope_contracts`]) drives them through this one helper rather than
+/// rebuilding the dispatch.
+pub(crate) async fn send_anonymous(
     router: &MultiServiceRouter,
     method: &str,
     host: &str,
@@ -775,9 +779,11 @@ async fn an_unsigned_read_of_a_bucket_this_emulator_does_not_hold_is_not_served(
     let router = router();
 
     // The boundary of the routing half: an unsigned request addressing a bucket nothing
-    // here holds names no service in a credential and no bucket in the store, so S3 does
-    // not claim it — and the one that DOES name a held bucket is claimed and answered by S3
-    // itself, which is what the rows above pin.
+    // here holds names no service in a credential, no bucket in the store, and no
+    // sub-resource of this API in its query, so S3 does not claim it — and the one that DOES
+    // name a held bucket is claimed and answered by S3 itself, which is what the rows above
+    // pin. An unsigned address that DOES name a sub-resource is claimed whether or not the
+    // bucket is there, which [`super::response_envelope_contracts`] pins.
     let unheld = send_anonymous(&router, "GET", "localhost", "/anon-no-such-bucket/key").await;
     assert_ne!(
         unheld.error_code(),

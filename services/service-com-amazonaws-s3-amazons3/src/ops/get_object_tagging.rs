@@ -233,16 +233,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A `versionId` naming no version of the key is that version's own 404, the way
             // every version-addressed read of this service answers one; a request naming no
             // version is about the key, which is `NoSuchKey`. Either document names the
-            // object through the shared object-scoped naming every operation of this service
-            // takes (`crate::scaffolded::OBJECT_SCOPED_ERROR_CODES`): the key the request
-            // addressed, decoded and whole, and the version it named.
+            // object by the resource this READ was addressed as
+            // ([`addressed_tagging_resource`]), which on this route is the bucket-qualified
+            // key rather than the bare one, and the version it named.
+            let named = addressed_tagging_resource(&input.bucket, &input.key);
             return Err(match version_id {
-                Some(_) => crate::scaffolded::Scaffolded::unmodeled(
+                Some(version) => crate::scaffolded::Scaffolded::unmodeled(
                     crate::state::NO_SUCH_VERSION_CODE,
                     NO_SUCH_VERSION_STATUS,
                     crate::state::NO_SUCH_VERSION_MESSAGE,
-                ),
-                None => GetObjectTaggingErrorModeled::NoSuchKey(NoSuchKey {}).into(),
+                )
+                .naming_object(&named, Some(version)),
+                None => crate::scaffolded::Scaffolded::from(
+                    GetObjectTaggingErrorModeled::NoSuchKey(NoSuchKey {}),
+                )
+                .naming_object(&named, None),
             });
         };
 
@@ -275,6 +280,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 /// `GET /{Bucket}/{Key+}?tagging`
 /// (`smithy_query(query="operation",operation="GetObjectTagging")`).
 const TAGGING_READ_METHOD: &str = "GET";
+
+/// The object a not-found of THIS route names in the `<Key>` of its error document: the
+/// resource the read was addressed as, which is the bucket-qualified key `<bucket>/<key>`.
+///
+/// Every other object-scoped refusal of this service names the bare key, written from the
+/// request's own address by the shared object-scoped naming
+/// (`crate::scaffolded::OBJECT_SCOPED_ERROR_CODES`). RECORDED behaviour of the tag-set READ is
+/// the qualified form (corpus `simparity-wire-aws-v1`, fixtures
+/// `s3-b2b-summary-inline-tagging-header-mistakes` step `task#6` and
+/// `s3-object-tagging-acl-and-torrent` step `task#13`, where the 404 of a key under a prefix
+/// names the bucket in front of it); the resource this route addresses is
+/// `/<bucket>/<key>?tagging`, and the member reports that resource. Without the qualifier a
+/// caller fanning one read out over several buckets cannot tell which bucket the refusal came
+/// from, because the key alone is the same text in each of them.
+fn addressed_tagging_resource(bucket: &str, key: &str) -> String {
+    format!("{bucket}/{key}")
+}
 
 /// The status a `versionId` naming no version of the key is answered with: `NoSuchVersion`,
 /// the 404 every version-addressed read of this service answers one with.

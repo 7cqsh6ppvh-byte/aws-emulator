@@ -35,6 +35,11 @@
 //!   are the two headers the marker is reported in (the headers themselves are pinned by
 //!   [`super::delete_marker_refusal_headers`]).
 //!
+//! The tag-set READ is the one route whose document names the addressed RESOURCE rather than
+//! the bare key — the bucket-qualified `<bucket>/<key>`, which is what recorded behaviour of
+//! that route carries ([`tagging_refusal_key`], and
+//! [`super::response_envelope_contracts`] for the rule over a table of its own).
+//!
 //! Every assertion drives a real HTTP request through the router (the harness the
 //! bucket-lifecycle and object suites in this crate own), so what is pinned is the wire
 //! document rather than any handler's internals.
@@ -173,9 +178,18 @@ pub(crate) fn assert_names_object(
     );
 }
 
+/// The object a not-found of the tag-set READ names in its `<Key>`: the resource the request
+/// addressed, which on that one route is the bucket-qualified key rather than the bare one.
+///
+/// `pub(crate)`: the virtual-hosted half of this table drives the same route and reads the
+/// expectation from here, so the two forms are judged by one reading of it.
+pub(crate) fn tagging_refusal_key(bucket: &str, key: &str) -> String {
+    format!("{bucket}/{key}")
+}
+
 /// The rows: one per operation that answers an object-scoped 404, each in both the
 /// version-less and (where the operation takes one) the version-named form.
-fn operation_rows(absent_version: &str) -> Vec<Row> {
+fn operation_rows(bucket_name: &str, absent_version: &str) -> Vec<Row> {
     // The key no bucket here holds. It carries a separator for the same reason the held key
     // does: the member must carry every segment of it.
     let absent = "ledger/absent.bin";
@@ -198,7 +212,7 @@ fn operation_rows(absent_version: &str) -> Vec<Row> {
             headers: Vec::new(),
             body: "",
             code: NO_SUCH_KEY_CODE,
-            key: absent.to_string(),
+            key: tagging_refusal_key(bucket_name, absent),
             version_id: None,
         },
         Row {
@@ -300,7 +314,7 @@ fn operation_rows(absent_version: &str) -> Vec<Row> {
             headers: Vec::new(),
             body: "",
             code: NO_SUCH_VERSION_CODE,
-            key: HELD_KEY.to_string(),
+            key: tagging_refusal_key(bucket_name, HELD_KEY),
             version_id: Some(absent_version.to_string()),
         },
     ];
@@ -334,7 +348,7 @@ async fn every_object_scoped_refusal_names_the_object_it_is_about() {
     // carries, which is what makes it a version id rather than a refused argument.
     let absent_version = "z".repeat(VERSION_ID_CHARS);
 
-    for row in operation_rows(&absent_version) {
+    for row in operation_rows(name, &absent_version) {
         let answer = send_row(&router, name, &row).await;
         assert_names_object(
             row.case,
@@ -453,7 +467,7 @@ async fn the_key_named_is_the_one_the_request_spelled() {
             &format!("{case} addressed path-style"),
             &path_style,
             NO_SUCH_KEY_CODE,
-            key,
+            &tagging_refusal_key(name, key),
             None,
         );
     }
