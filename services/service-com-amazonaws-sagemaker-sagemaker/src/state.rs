@@ -109,6 +109,12 @@ pub use pipeline_condition::*;
 pub mod pipeline_execution_parameters;
 pub use pipeline_execution_parameters::*;
 
+/// The PIPELINE VARIABLE slice of a pipeline run: the one reading of the schema's
+/// `{"Get": "<reference>"}` form, and the substitution a run makes of it before it performs
+/// anything. See `state/pipeline_variables.rs`.
+pub mod pipeline_variables;
+pub use pipeline_variables::*;
+
 use crate::ops::types::{
     AccessControlConfiguration,
     AdditionalInferenceSpecificationDefinition, AppSpecification, ArtifactSource,

@@ -562,8 +562,16 @@ fn start_run(
     );
     // The steps this run is to perform: the ones the stored definition declares, cut
     // down to the selection where the run selects some.
+    //
+    // They are read from the definition the run PERFORMS rather than from the stored text:
+    // the values this run resolved its pipeline's parameters to are substituted for the
+    // `{"Get": …}` references the definition wrote
+    // (`crate::state::performed_pipeline_step_declarations`, which bounds what those
+    // substitutions may add), so a step hands over and is performed from values. The STORED
+    // definition keeps what the caller wrote.
+    let parameter_values = crate::state::pipeline_parameter_values(&definition, &supplied);
     let to_perform: Vec<crate::state::PipelineStepDeclaration> =
-        crate::state::pipeline_definition_step_declarations(&definition)
+        crate::state::performed_pipeline_step_declarations(&definition, &parameter_values)
             .into_iter()
             .filter(|step| selected_steps.is_empty() || selected_steps.contains(&step.name))
             .collect();
@@ -571,10 +579,8 @@ fn start_run(
     // performed AS that role — so it hands no work over to any queue. Either way the
     // dispatch itself counts the steps nothing here performs.
     //
-    // The values the run resolved its pipeline's parameters to are what a condition step's
-    // conditions are evaluated against, so they are read from the stored definition and
-    // this call's assignments together (`crate::state::pipeline_parameter_values`).
-    let parameter_values = crate::state::pipeline_parameter_values(&definition, &supplied);
+    // The values the run resolved its pipeline's parameters to are also what a condition
+    // step's conditions are evaluated against.
     let dispatch = match &role_failure_reason {
         Some(_) => crate::state::PipelineStepDispatch::nothing_dispatched(to_perform.len()),
         None => crate::state::dispatch_pipeline_steps(

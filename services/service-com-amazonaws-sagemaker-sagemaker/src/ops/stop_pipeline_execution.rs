@@ -3,7 +3,7 @@
 //! @op StopPipelineExecution
 //! IMPLEMENTED: moves the execution the request names into `Stopping`, hands every
 //! callback step of it that is still waiting the ADDITIONAL message its doc says a stop
-//! sends — the same token and arguments with the `Status` field set to `Stopping` — and
+//! sends — the same token and arguments with the status member set to `Stopping` — and
 //! leaves the run to reach `Stopped` when nothing is waiting any more. This is the ONLY
 //! file to touch for this operation.
 //!
@@ -238,32 +238,18 @@ fn ask_to_stop(
     execution.status = crate::state::PIPELINE_EXECUTION_STATUS_STOPPING.to_string();
     execution.last_modified_time = now;
     execution.stops_at = Some(now + crate::state::PIPELINE_EXECUTION_STOPS_AFTER);
-    // Every step of this run still waiting for its token is owed the additional message,
-    // and the arguments that message repeats are the step's own — read from the definition
-    // the run WAS STARTED FROM, which the run itself holds, rather than from whatever
-    // version the pipeline carries now.
-    let definition = execution.definition.clone();
-    let waiting: Vec<(String, String, String)> = execution
+    // Every step of this run still waiting for its token is owed the additional message, and
+    // the arguments that message repeats are the ones the DISPATCH handed that worker over —
+    // recorded on the step's own grant ([`crate::state::CallbackGrant::arguments`]) when the
+    // run performed it. So the stop repeats what the worker was really told, and reads no
+    // definition: neither the pipeline's current version nor a second substitution of the
+    // run's parameters can make the two messages disagree.
+    Ok(execution
         .steps
         .iter()
         .filter(|step| !step.is_terminal())
         .filter_map(|step| {
             let grant = step.callback.as_ref()?;
-            Some((
-                step.name.clone(),
-                grant.token.clone(),
-                grant.queue_url.clone(),
-            ))
-        })
-        .collect();
-    let declared = crate::state::pipeline_definition_step_declarations(&definition);
-    Ok(waiting
-        .into_iter()
-        .filter_map(|(step_name, token, declared_url)| {
-            let arguments = declared
-                .iter()
-                .find(|step| step.name == step_name)
-                .and_then(|step| step.arguments.clone());
             // The ADDRESS the additional message is taken at is built the same way the
             // dispatch's was ([`crate::state::callback_queue_address`]): from the Region and
             // the queue the step's declared url names, never from that url. A step whose
@@ -272,11 +258,11 @@ fn ask_to_stop(
             Some(crate::state::CallbackDelivery {
                 message: crate::state::callback_stop_message(
                     execution_arn,
-                    &token,
-                    arguments.as_ref(),
+                    &grant.token,
+                    grant.arguments.as_ref(),
                 ),
-                step_name,
-                queue_url: crate::state::callback_queue_address(region, &declared_url)?,
+                step_name: step.name.clone(),
+                queue_url: crate::state::callback_queue_address(region, &grant.queue_url)?,
             })
         })
         .collect())

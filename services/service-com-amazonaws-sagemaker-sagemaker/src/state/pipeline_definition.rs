@@ -334,7 +334,21 @@ pub fn pipeline_definition_step_declarations(definition: &str) -> Vec<PipelineSt
     let Ok(parsed) = ::serde_json::from_str::<::serde_json::Value>(definition) else {
         return Vec::new();
     };
-    let Some(steps) = parsed.get("Steps").and_then(::serde_json::Value::as_array) else {
+    pipeline_definition_step_declarations_of(&parsed)
+}
+
+/// Every step the already-parsed definition `document` declares: the walk
+/// [`pipeline_definition_step_declarations`] reads one definition's TEXT through.
+///
+/// Taken as a document so a caller that already holds one — a run reading the definition it
+/// performs, with its pipeline variables substituted
+/// ([`crate::state::performed_pipeline_step_declarations`]) — reaches this one walk without
+/// serialising that document and parsing it straight back.
+#[must_use]
+pub fn pipeline_definition_step_declarations_of(
+    document: &::serde_json::Value,
+) -> Vec<PipelineStepDeclaration> {
+    let Some(steps) = document.get("Steps").and_then(::serde_json::Value::as_array) else {
         return Vec::new();
     };
     let mut declared = DeclaredSteps::default();

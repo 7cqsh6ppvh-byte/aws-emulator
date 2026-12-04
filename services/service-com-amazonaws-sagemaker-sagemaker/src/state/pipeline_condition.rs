@@ -222,29 +222,20 @@ fn text(value: &::serde_json::Value) -> Option<String> {
     }
 }
 
-/// One operand, with a property reference resolved to the value this run carries for it.
+/// One operand, with a pipeline variable substituted by the value this run resolved it to.
 ///
-/// A definition writes a reference as the schema's `{"Get": "<reference>"}`, and the only
-/// references a run has values for are its own parameters (`Parameters.<name>`): a reference
-/// to a step's properties or to the execution names something no step of this run produced,
-/// so it resolves to nothing and the condition it appears in establishes nothing.
+/// The reference form and its substitution are the run's ONE reading of them
+/// ([`crate::state::pipeline_variables`]): the only references a run has values for are its
+/// own parameters (`Parameters.<name>`), so a reference to a step's properties or to the
+/// execution names something no step of this run produced and the condition it appears in
+/// establishes nothing. An operand that is no reference is a value of its own, which
+/// `values_are_equal` and `comparison` answer about.
 fn resolve_operand(
     operand: &::serde_json::Value,
     parameters: &BTreeMap<String, ::serde_json::Value>,
 ) -> Option<::serde_json::Value> {
-    let Some(members) = operand.as_object() else {
-        return Some(operand.clone());
-    };
-    match members
-        .get(PIPELINE_PROPERTY_REFERENCE_KEY)
-        .and_then(::serde_json::Value::as_str)
-    {
-        Some(reference) => {
-            let parameter = reference.strip_prefix(PIPELINE_PARAMETER_REFERENCE_PREFIX)?;
-            parameters.get(parameter).cloned()
-        }
-        // An object that is no reference is a value of its own, which no condition of this
-        // vocabulary compares — `values_are_equal` and `comparison` answer that.
+    match pipeline_variable_reference(operand) {
+        Some(reference) => resolved_pipeline_variable(reference, parameters),
         None => Some(operand.clone()),
     }
 }

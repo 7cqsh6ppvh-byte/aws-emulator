@@ -102,13 +102,22 @@ const CALLBACK_MESSAGE_ARGUMENTS: &str = "arguments";
 /// every callback message a run sends carries it.
 const CALLBACK_MESSAGE_EXECUTION_ARN: &str = "pipelineExecutionArn";
 
-/// The member the ADDITIONAL message a stop sends carries, as `StopPipelineExecution`'s own
-/// doc spells it: "the body of the SQS message contains a \"Status\" field which is set to
-/// \"Stopping\"".
-const CALLBACK_MESSAGE_STATUS: &str = "Status";
+/// The member of a callback message naming the STATUS of the step the message is about, so
+/// a worker reading it knows what the message asks of it: the step is executing and its
+/// outcome is awaited ([`STEP_STATUS_EXECUTING`], the dispatch that opens the callback), or
+/// the run has been asked to stop and the work is to be wound down
+/// ([`CALLBACK_STATUS_STOPPING`], the additional message a stop sends).
+///
+/// Spelled in the body's own lower-camel-case convention, beside
+/// [`CALLBACK_MESSAGE_TOKEN`], [`CALLBACK_MESSAGE_ARGUMENTS`] and
+/// [`CALLBACK_MESSAGE_EXECUTION_ARN`], which is how recorded AWS words it: JSON keys are
+/// case-sensitive, so a consumer reading this body sees the signal only under the key the
+/// service really sends. (`StopPipelineExecution`'s prose names the field capitalised, which
+/// is prose about the body rather than the body.)
+const CALLBACK_MESSAGE_STATUS: &str = "status";
 
-/// What that `Status` field is set to: the run is stopping, and the worker is to take
-/// whatever action it needs and then report the step's outcome back.
+/// What that status member is set to in the message a STOP sends: the run is stopping, and
+/// the worker is to take whatever action it needs and then report the step's outcome back.
 pub const CALLBACK_STATUS_STOPPING: &str = "Stopping";
 
 /// The token one callback step was dispatched with, and the queue the work was handed over
@@ -121,6 +130,16 @@ pub const CALLBACK_STATUS_STOPPING: &str = "Stopping";
 pub struct CallbackGrant {
     pub token: String,
     pub queue_url: String,
+    /// The step's own `Arguments` AS THE DISPATCH HANDED THEM OVER: the document the
+    /// definition wrote with this run's pipeline variables substituted
+    /// ([`crate::state::performed_pipeline_step_declarations`]), or `None` for a step that
+    /// declared none.
+    ///
+    /// Kept on the grant because the ADDITIONAL message a stop sends repeats "the same
+    /// arguments the dispatch sent" ([`callback_stop_message`]): the stop then repeats what
+    /// the worker was really told, rather than reading the definition and substituting a
+    /// second time.
+    pub arguments: Option<::serde_json::Value>,
     /// The output parameters the callback REPORTED when it settled the step, which is what
     /// `CallbackStepMetadata$OutputParameters` carries; empty while the step is still
     /// waiting, because nothing has reported any.
@@ -279,6 +298,12 @@ pub fn callback_queue_address(region: &str, declared: &str) -> Option<String> {
 /// with `parameters` the values this run resolved its pipeline's parameters to, on behalf of
 /// the execution `execution_arn`.
 ///
+/// `declared` is read from the definition the run PERFORMS — the stored document with its
+/// pipeline variables already substituted
+/// ([`crate::state::pipeline_definition_with_variables_resolved`]) — so every member a step
+/// is performed from carries a value: a callback step hands its worker the ticket id or the
+/// URI the definition named, never the `{"Get": …}` expression that named it.
+///
 /// The steps are walked in declaration order, which is the order a condition step is
 /// reached before the steps of its branches: a step declared inside a branch runs only when
 /// the condition step it belongs to handed control to that branch, and is otherwise recorded
@@ -396,6 +421,7 @@ pub fn dispatch_pipeline_steps(
                 // What the STEP declared, which is what `CallbackStepMetadata$SqsQueueUrl`
                 // reports: the queue the definition named.
                 queue_url: declared_url.to_string(),
+                arguments: step.arguments.clone(),
                 output_parameters: Vec::new(),
                 settled_by: None,
             }),
@@ -491,8 +517,10 @@ pub fn mint_callback_token() -> String {
 }
 
 /// The body of the message a dispatched callback step sends: the token the step was
-/// dispatched with, the execution the step belongs to and the step's own `Arguments`, under
-/// the three members the Amazon SQS message SageMaker Pipelines sends carries.
+/// dispatched with, the execution the step belongs to, the step's own `Arguments` and the
+/// status the step is in while the message waits to be answered
+/// ([`STEP_STATUS_EXECUTING`]), under the members the Amazon SQS message SageMaker Pipelines
+/// sends carries.
 ///
 /// A step declaring no arguments still carries the member, as the empty object: the worker
 /// reads one shape whatever the step declared.
@@ -509,13 +537,14 @@ pub fn callback_message(
         CALLBACK_MESSAGE_TOKEN: token,
         CALLBACK_MESSAGE_ARGUMENTS: arguments,
         CALLBACK_MESSAGE_EXECUTION_ARN: execution_arn,
+        CALLBACK_MESSAGE_STATUS: STEP_STATUS_EXECUTING,
     })
     .to_string()
 }
 
 /// The body of the ADDITIONAL message a stop sends to a waiting callback step's queue: the
-/// same token, execution and arguments the dispatch sent, plus the `Status` field set to
-/// [`CALLBACK_STATUS_STOPPING`].
+/// same token, execution and arguments the dispatch sent, plus the status member
+/// ([`CALLBACK_MESSAGE_STATUS`]) set to [`CALLBACK_STATUS_STOPPING`].
 ///
 /// `StopPipelineExecution`'s own doc: "A pipeline execution won't stop while a callback step
 /// is running. When you call `StopPipelineExecution` on a pipeline execution with a running
@@ -1022,8 +1051,9 @@ mod tests {
     }
 
     /// RULE: the message a dispatched callback step sends carries the token it was
-    /// dispatched with, the ARN of the execution the step belongs to and the step's own
-    /// arguments, and the arguments member is present even for a step that declares none.
+    /// dispatched with, the ARN of the execution the step belongs to, the step's own
+    /// arguments and the status the step is in, and the arguments member is present even for
+    /// a step that declares none.
     #[test]
     fn a_callback_message_carries_the_token_and_the_steps_arguments() {
         // Rows differ along what the step declares as its arguments.
@@ -1041,10 +1071,15 @@ mod tests {
             ("a step with no arguments", None, ::serde_json::json!({})),
         ];
         for (case, arguments, expected) in rows {
-            for (body, rendered) in [
-                ("dispatch", callback_message(&execution_arn(), "0123456789", arguments.as_ref())),
+            for (body, expected_status, rendered) in [
+                (
+                    "dispatch",
+                    STEP_STATUS_EXECUTING,
+                    callback_message(&execution_arn(), "0123456789", arguments.as_ref()),
+                ),
                 (
                     "stop",
+                    CALLBACK_STATUS_STOPPING,
                     callback_stop_message(&execution_arn(), "0123456789", arguments.as_ref()),
                 ),
             ] {
@@ -1068,6 +1103,14 @@ mod tests {
                     Some(execution_arn().as_str()),
                     "case {case:?}/{body}: the message names the execution the step belongs \
                      to, got {rendered}"
+                );
+                assert_eq!(
+                    parsed
+                        .get(CALLBACK_MESSAGE_STATUS)
+                        .and_then(|status| status.as_str()),
+                    Some(expected_status),
+                    "case {case:?}/{body}: the message names the step's status, got \
+                     {rendered}"
                 );
             }
         }

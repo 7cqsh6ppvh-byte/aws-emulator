@@ -20,7 +20,11 @@
 //!   executing is the modelled `ConflictException`;
 //! * a run that performs no step hands no work over: one whose `RoleArn` resolves to
 //!   nothing, and one whose steps are of a kind this emulator has no runtime for, leave the
-//!   queue empty and end `Failed` with the reason that says why.
+//!   queue empty and end `Failed` with the reason that says why;
+//! * a definition's `{"Get": "Parameters.<name>"}` references are SUBSTITUTED by the values
+//!   the run resolved, wherever they sit, so a worker reads values and never the expression
+//!   — in the dispatch's message, in the queue the step hands its work over through, in the
+//!   additional message a stop sends, and in the message a fail step ends its run with.
 //!
 //! The first rules reach ANOTHER service (Amazon SQS, and IAM for the role), so this suite
 //! mounts those beside SageMaker on ONE shared engine, exactly as the router does, and
@@ -251,6 +255,49 @@ impl Emulator {
             .sagemaker_ok(
                 "StartPipelineExecution",
                 &json!({ "PipelineName": name, "ClientRequestToken": token(&format!("run{name}")) }),
+            )
+            .await;
+        str_field(&started, "PipelineExecutionArn")
+    }
+
+    /// Register `name` around `role` with a definition declaring `parameters` and `steps`,
+    /// and start a run of it that assigns `assigned`: answers the run's ARN.
+    ///
+    /// The sibling of [`Emulator::given_run`] for a PARAMETERISED pipeline — the arrangement
+    /// a `{"Get": "Parameters.<name>"}` reference is written for.
+    async fn given_parameterised_run(
+        &self,
+        name: &str,
+        role: &str,
+        parameters: Value,
+        steps: Value,
+        assigned: Value,
+    ) -> String {
+        let definition = json!({
+            "Version": DEFINITION_VERSION,
+            "Metadata": {},
+            "Parameters": parameters,
+            "Steps": steps,
+        })
+        .to_string();
+        self.sagemaker_ok(
+            "CreatePipeline",
+            &json!({
+                "PipelineName": name,
+                "ClientRequestToken": token(name),
+                "RoleArn": role,
+                "PipelineDefinition": definition,
+            }),
+        )
+        .await;
+        let started = self
+            .sagemaker_ok(
+                "StartPipelineExecution",
+                &json!({
+                    "PipelineName": name,
+                    "ClientRequestToken": token(&format!("run{name}")),
+                    "PipelineParameters": assigned,
+                }),
             )
             .await;
         str_field(&started, "PipelineExecutionArn")
@@ -822,8 +869,8 @@ async fn a_run_that_performs_no_step_hands_no_work_over() {
 }
 
 /// RULE: a stop of a run with a callback step still waiting hands that step the additional
-/// message its doc describes — the same token and arguments with the `Status` field set to
-/// `Stopping`, at the address the dispatch's own message went to whatever form the step's
+/// message its doc describes — the same token and arguments with the body's `status` member
+/// set to `Stopping`, at the address the dispatch's own message went to whatever form the step's
 /// declared url took — and the run stays `Stopping` until the token is reported back, after
 /// which it is `Stopped` rather than succeeded.
 #[tokio::test]
@@ -871,7 +918,7 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
         "case \"stop\": a run with a step still waiting is stopping, not stopped"
     );
 
-    // The additional message: the same token and arguments, plus the documented `Status`.
+    // The additional message: the same token and arguments, plus the documented status.
     let told = emulator.messages(&queue_url).await;
     assert_eq!(
         told.len(),
@@ -883,7 +930,7 @@ async fn a_stop_tells_a_waiting_callback_step_and_waits_for_its_token() {
         (
             str_field(&stopping, "token"),
             stopping.get("arguments").cloned(),
-            str_field(&stopping, "Status")
+            str_field(&stopping, "status")
         ),
         (held.clone(), Some(arguments), "Stopping".to_string()),
         "case \"stop\": the additional message repeats the token and arguments and names \
@@ -1093,4 +1140,245 @@ async fn a_mixed_definition_performs_its_callback_step_and_still_fails() {
         "case \"mixed\": the performed step keeps the outcome its worker reported, got \
          {steps:?}"
     );
+}
+
+/// What one row of [`a_callback_step_hands_over_resolved_pipeline_variables`] declares,
+/// built around the queue url the row's own queue has: the definition's `Parameters`, the
+/// `PipelineParameters` its start assigns, the callback step it declares, and the
+/// `arguments` the worker must then read.
+struct Resolved {
+    parameters: Value,
+    assigned: Value,
+    step: Value,
+    expected: Value,
+}
+
+/// One row of [`a_callback_step_hands_over_resolved_pipeline_variables`]: the case it names
+/// and how it builds what the definition declares around the queue url its own queue has.
+type ResolvedRow = (&'static str, fn(&str) -> Resolved);
+
+/// RULE: a definition writes a value it wants the RUN to supply as the schema's
+/// `{"Get": "Parameters.<name>"}` reference, and the run substitutes the value it resolved
+/// that parameter to — the value its start assigned, else the `DefaultValue` the definition
+/// declared — wherever in the document the reference sits. So what a callback step hands its
+/// worker, and the queue it hands it over through, carry VALUES: no `Get` wrapper survives
+/// into the message, and the additional message a stop sends carries the same resolved
+/// arguments beside the body's lower-camel-case `status` — `Executing` while the step waits,
+/// `Stopping` once the run has been asked to stop.
+#[tokio::test]
+async fn a_callback_step_hands_over_resolved_pipeline_variables() {
+    // Rows differ along WHERE the reference sits (a member's whole value, a list entry, a
+    // nested object, the step's own `SqsQueueUrl`), the type of the value it stands for,
+    // where that value comes from (assigned or declared as the default), and whether the run
+    // resolves the reference at all.
+    let rows: Vec<ResolvedRow> = vec![
+        ("a reference the start assigned a value to", |queue| Resolved {
+            parameters: json!([{ "Name": "Ticket", "Type": "String", "DefaultValue": "none" }]),
+            assigned: json!([{ "Name": "Ticket", "Value": "T-1" }]),
+            step: callback_step("AwaitApproval", queue, json!({ "ticket": { "Get": "Parameters.Ticket" } })),
+            expected: json!({ "ticket": "T-1" }),
+        }),
+        ("a reference left to the declared default", |queue| Resolved {
+            parameters: json!([{ "Name": "Ticket", "Type": "String", "DefaultValue": "none" }]),
+            assigned: json!([]),
+            step: callback_step("AwaitApproval", queue, json!({ "ticket": { "Get": "Parameters.Ticket" } })),
+            expected: json!({ "ticket": "none" }),
+        }),
+        ("a default that is a number rather than text", |queue| Resolved {
+            parameters: json!([{ "Name": "Retries", "Type": "Integer", "DefaultValue": 2 }]),
+            assigned: json!([]),
+            step: callback_step("AwaitApproval", queue, json!({ "retries": { "Get": "Parameters.Retries" } })),
+            expected: json!({ "retries": 2 }),
+        }),
+        ("references nested in a list and in an object", |queue| Resolved {
+            parameters: json!([
+                { "Name": "Ticket", "Type": "String", "DefaultValue": "none" },
+                { "Name": "Destination", "Type": "String", "DefaultValue": "s3://bucket/out" },
+            ]),
+            assigned: json!([{ "Name": "Ticket", "Value": "T-2" }]),
+            step: callback_step(
+                "AwaitApproval",
+                queue,
+                json!({
+                    "work": {
+                        "tickets": [{ "Get": "Parameters.Ticket" }, "fixed"],
+                        "to": { "uri": { "Get": "Parameters.Destination" } },
+                    },
+                }),
+            ),
+            expected: json!({
+                "work": {
+                    "tickets": ["T-2", "fixed"],
+                    "to": { "uri": "s3://bucket/out" },
+                },
+            }),
+        }),
+        ("the queue the step hands its work over through", |queue| Resolved {
+            parameters: json!([
+                { "Name": "Queue", "Type": "String" },
+                { "Name": "Ticket", "Type": "String", "DefaultValue": "T-3" },
+            ]),
+            assigned: json!([{ "Name": "Queue", "Value": queue }]),
+            step: json!({
+                "Name": "AwaitApproval",
+                "Type": "Callback",
+                "SqsQueueUrl": { "Get": "Parameters.Queue" },
+                "Arguments": { "ticket": { "Get": "Parameters.Ticket" } },
+                "OutputParameters": [{ "OutputName": "result", "OutputParameterType": "String" }],
+            }),
+            expected: json!({ "ticket": "T-3" }),
+        }),
+        ("a reference to something no run of this pipeline resolves", |queue| Resolved {
+            parameters: json!([{ "Name": "Ticket", "Type": "String", "DefaultValue": "none" }]),
+            assigned: json!([]),
+            step: callback_step(
+                "AwaitApproval",
+                queue,
+                json!({ "model": { "Get": "Steps.Train.ModelArtifacts" } }),
+            ),
+            // Nothing here produced that step's properties, so the reference is handed over
+            // as the definition wrote it rather than as a value nobody named.
+            expected: json!({ "model": { "Get": "Steps.Train.ModelArtifacts" } }),
+        }),
+    ];
+
+    for (index, (case, build)) in rows.iter().enumerate() {
+        let emulator = Emulator::new();
+        let queue_url = emulator.given_queue(&format!("resolved{index}")).await;
+        let role = given_role(&emulator, &format!("piperesolve{index}")).await;
+        let declared = build(&queue_url);
+        let execution = emulator
+            .given_parameterised_run(
+                &format!("resolvepipe{index}"),
+                &role,
+                declared.parameters.clone(),
+                json!([declared.step.clone()]),
+                declared.assigned.clone(),
+            )
+            .await;
+
+        let delivered = emulator.messages(&queue_url).await;
+        assert_eq!(
+            delivered.len(),
+            1,
+            "case {case:?}: the step hands its work over with one message, got {delivered:?}"
+        );
+        let body: Value =
+            serde_json::from_str(&delivered[0]).expect("the callback message is JSON");
+        assert_eq!(
+            body.get("arguments"),
+            Some(&declared.expected),
+            "case {case:?}: expected the resolved arguments {}, got {body}",
+            declared.expected
+        );
+        assert_eq!(
+            body.get("pipelineExecutionArn").and_then(Value::as_str),
+            Some(execution.as_str()),
+            "case {case:?}: the message names the execution its step belongs to, got {body}"
+        );
+        assert_eq!(
+            body.get("status").and_then(Value::as_str),
+            Some("Executing"),
+            "case {case:?}: the message that opens the callback names the status the step \
+             waits in, got {body}"
+        );
+        let held = str_field(&body, "token");
+
+        // The additional message a stop sends repeats those same resolved arguments, and
+        // names the run's status under the body's own lower-camel-case key.
+        emulator
+            .sagemaker_ok(
+                "StopPipelineExecution",
+                &json!({
+                    "PipelineExecutionArn": execution,
+                    "ClientRequestToken": token(&format!("stopresolve{index}")),
+                }),
+            )
+            .await;
+        let told = emulator.messages(&queue_url).await;
+        assert_eq!(
+            told.len(),
+            1,
+            "case {case:?}: the stop tells the waiting step once, got {told:?}"
+        );
+        let stopping: Value = serde_json::from_str(&told[0]).expect("the stop message is JSON");
+        assert_eq!(
+            (
+                stopping.get("token").and_then(Value::as_str),
+                stopping.get("arguments"),
+                stopping.get("status").and_then(Value::as_str),
+                stopping.get("pipelineExecutionArn").and_then(Value::as_str),
+            ),
+            (
+                Some(held.as_str()),
+                Some(&declared.expected),
+                Some("Stopping"),
+                Some(execution.as_str()),
+            ),
+            "case {case:?}: the stop message repeats the resolved arguments for the same \
+             token and names the status, got {stopping}"
+        );
+    }
+}
+
+/// RULE (the same substitution, at another member a definition may write a reference in): a
+/// fail step whose `ErrorMessage` is a pipeline-variable reference ends the run with the
+/// VALUE the run resolved for it, not with the expression.
+#[tokio::test]
+async fn a_fail_step_ends_the_run_with_the_resolved_message() {
+    let emulator = Emulator::new();
+    let role = given_role(&emulator, "pipefailresolve").await;
+
+    // Rows differ along where the resolved value comes from: the start's assignment, and the
+    // default the definition declared.
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "a message the start assigned",
+            json!([{ "Name": "Reason", "Value": "the consumer refused the work" }]),
+            "the consumer refused the work",
+        ),
+        (
+            "a message left to the declared default",
+            json!([]),
+            "no reason was supplied",
+        ),
+    ];
+
+    for (index, (case, assigned, expected)) in rows.iter().enumerate() {
+        let execution = emulator
+            .given_parameterised_run(
+                &format!("failresolve{index}"),
+                &role,
+                json!([{
+                    "Name": "Reason",
+                    "Type": "String",
+                    "DefaultValue": "no reason was supplied",
+                }]),
+                json!([{
+                    "Name": "GiveUp",
+                    "Type": "Fail",
+                    "ErrorMessage": { "Get": "Parameters.Reason" },
+                }]),
+                assigned.clone(),
+            )
+            .await;
+        let settled = emulator.settled_execution(case, &execution).await;
+        assert_eq!(
+            str_field(&settled, "PipelineExecutionStatus"),
+            "Failed",
+            "case {case:?}: a run that reached a fail step failed, got {settled}"
+        );
+        let step = sole_step(case, &emulator.steps(&execution).await);
+        assert_eq!(
+            (
+                step.get("FailureReason").and_then(Value::as_str),
+                step.get("Metadata")
+                    .and_then(|metadata| metadata.get("Fail"))
+                    .and_then(|fail| fail.get("ErrorMessage"))
+                    .and_then(Value::as_str),
+            ),
+            (Some(*expected), Some(*expected)),
+            "case {case:?}: expected the resolved message {expected:?}, got {step}"
+        );
+    }
 }
