@@ -145,7 +145,9 @@ async fn schedule(router: &MultiServiceRouter, group: &str, timeout: i64) {
 /// at least [`MULTICAST_SESSION_MIN_LEAD`] ahead, so the session a case needs OPEN is
 /// scheduled over the wire and then re-based here against the clock the handler reads. No
 /// case waits for the clock.
-fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elapsed: Duration) {
+///
+/// Shared with the sibling session suites, which need that same one step for the same reason.
+pub(crate) fn opened_ago(engine: &Arc<engine::InMemoryEngine>, group: &str, elapsed: Duration) {
     let state = service_state(&**engine).expect("the iotwireless store");
     let mut store = state.lock();
     let session = store

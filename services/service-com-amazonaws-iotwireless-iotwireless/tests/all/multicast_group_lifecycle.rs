@@ -111,7 +111,7 @@ async fn create_group(router: &MultiServiceRouter, body: Value) -> (StatusCode, 
     call(router, Method::POST, "/multicast-groups", Some(body)).await
 }
 
-async fn get_group(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
+pub(crate) async fn get_group(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
     call(
         router,
         Method::GET,
@@ -990,7 +990,7 @@ pub(crate) async fn start_session(
     .await
 }
 
-async fn cancel_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
+pub(crate) async fn cancel_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
     call(
         router,
         Method::DELETE,
@@ -1491,7 +1491,7 @@ async fn a_cancelled_session_hands_the_group_back_its_own_plan() {
 // ---------------------------------------------------------------------------------------
 
 /// The session reader's answer for the group `id`.
-async fn get_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
+pub(crate) async fn get_session(router: &MultiServiceRouter, id: &str) -> (StatusCode, Value) {
     call(
         router,
         Method::GET,
