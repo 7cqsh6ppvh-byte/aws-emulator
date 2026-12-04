@@ -32,13 +32,19 @@
 //! report of its upcoming executions can never disagree.
 //!
 //! The grammars are read by maintained parsers rather than by a hand-written one: the
-//! workspace's one cron reading ([`::service_common::schedule_expression`], which parses a
-//! body through the `cron` crate and words what a refused one stopped on), `chrono` for an
+//! workspace's one cron reading ([`::service_common::schedule_expression`], which reads each
+//! field through the `cron` crate and words what a refused body stopped on), `chrono` for an
 //! `at(...)` instant and for the ISO-8601 instants that bound a window, and `chrono-tz`
 //! for the IANA zone a window states its schedule in. A body carrying one of the
 //! wildcards this service's own cron dialect documents and that crate's grammar does not
 //! read (`L`, `W`, `#`) is accepted by the write path and names no instant here, so such
 //! a window is held as asked for rather than opened at an instant guessed for it.
+//!
+//! A `cron(...)` body states either the six fields the service's cron-and-rate reference
+//! documents or those six with the SECONDS the parser behind it reads in front of them
+//! ([`cron_body_fields`]), and both are read here — so this module answers for every schedule
+//! expression this service takes, whether it was written for a maintenance window or for a
+//! State Manager association ([`super::associations::schedule_rejection`]).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -129,6 +135,21 @@ const CRON_FIELDS: usize = ::service_common::schedule_expression::CRON_FIELDS;
 
 /// The index of the day-of-month field among the six a `cron(...)` body carries.
 const DAY_OF_MONTH_FIELD: usize = 2;
+
+/// The index of the minutes field among those six, which is also the place the SECONDS a
+/// seconds-first body states are read in: both fields admit the same values.
+const MINUTES_FIELD: usize = 0;
+
+/// The seconds a `cron(...)` body stating only the six documented fields fires at: the
+/// service supplies them, so such a schedule names instants on the whole minute.
+const SUPPLIED_SECONDS: &str = "0";
+
+/// What a field states when it states "no specific value", which the cron grammar spells
+/// with [`CRON_WILDCARD`] instead.
+const NO_SPECIFIC_VALUE: &str = "?";
+
+/// How that grammar spells it.
+const CRON_WILDCARD: &str = "*";
 
 /// The index of the day-of-week field among those six.
 const DAY_OF_WEEK_FIELD: usize = 4;
@@ -661,19 +682,25 @@ fn is_schedulable(seconds: u64) -> bool {
         .is_some()
 }
 
-/// Whether a `cron(...)` body states the instants it has to: six fields, each one the cron
-/// grammar reads in the place it stands.
+/// Whether a `cron(...)` body states the instants it has to: the fields this service's cron
+/// parser reads ([`cron_body_fields`]), each one the cron grammar reads in the place it
+/// stands.
 ///
 /// The grammar and its reading of a field in its own place are the workspace's one cron
-/// reading ([`::service_common::schedule_expression`]), which also prepends the seconds field
-/// that grammar's seven-field form takes and reads a `?` in the day-of-month or day-of-week
-/// field as the `*` it spells the same statement with. What is this service's own is the
-/// DIALECT: a field stating one of the forms [`names_service_wildcard`] lists is a statement
-/// that grammar does not read at all, so it is accepted on the service's grammar instead of
-/// being refused on the parser's.
+/// reading ([`::service_common::schedule_expression`]), which reads a `?` in the day-of-month
+/// or day-of-week field as the `*` it spells the same statement with. What is this service's
+/// own is the DIALECT: a field stating one of the forms [`names_service_wildcard`] lists is a
+/// statement that grammar does not read at all, so it is accepted on the service's grammar
+/// instead of being refused on the parser's.
 fn cron_expression_states_its_instants(body: &str) -> bool {
-    let fields: Vec<&str> = body.split_whitespace().collect();
-    if fields.len() != CRON_FIELDS {
+    let Some((seconds, fields)) = cron_body_fields(body) else {
+        return false;
+    };
+    // The seconds a body states itself are read where the minutes are: "Minute and Second
+    // values must be between 0 and 59"
+    // ([`::service_common::schedule_expression::seconds_first_cron_failure`]) is the one rule
+    // both fields are judged by, so the minutes field's own reading answers for it.
+    if !cron_field_parses(MINUTES_FIELD, seconds) {
         return false;
     }
     let service_dialect = fields
@@ -688,7 +715,51 @@ fn cron_expression_states_its_instants(body: &str) -> bool {
     // Every field reads on its own; the whole expression is read once more so a
     // combination of fields the grammar refuses is refused too — except for a body in this
     // service's own dialect, which that grammar cannot read as a whole either.
-    service_dialect || ::service_common::schedule_expression::parse_cron(body).is_ok()
+    service_dialect || cron_series(seconds, &fields).is_some()
+}
+
+/// The fields a `cron(...)` body carries, as this service's cron parser reads them: the
+/// SECONDS the series fires at, and the six fields the service's cron-and-rate reference
+/// documents. `None` for a body stating neither of those two layouts.
+///
+/// "The cron format consists of six fields separated by white spaces: [Minutes] [Hours]
+/// [Day_of_Month] [Month] [Day_of_Week] [Year]" is the layout a caller writes, and the parser
+/// behind it reads the SECONDS-FIRST layout its refusals are worded in
+/// ([`::service_common::schedule_expression::seconds_first_cron_failure`], whose fields are
+/// the seconds and then those six) — so a body stating the six documented fields fires on the
+/// whole minute, the seconds being the one the service supplies, and a body stating seven
+/// states those seconds itself in front of the same six.
+///
+/// RECORDED BEHAVIOUR (corpus `simparity-wire-aws-v1`, fixture
+/// `ssm-association-executions-filter-key-outside-enum` step `setup#2`): a schedule
+/// expression whose `cron(...)` body carries the seconds field in front of the six documented
+/// ones is SERVED, so both layouts are schedules this service reads.
+fn cron_body_fields(body: &str) -> Option<(&str, Vec<&str>)> {
+    let fields: Vec<&str> = body.split_whitespace().collect();
+    if fields.len() == CRON_FIELDS {
+        return Some((SUPPLIED_SECONDS, fields));
+    }
+    let (seconds, documented) = fields.split_first()?;
+    (documented.len() == CRON_FIELDS).then(|| (*seconds, documented.to_vec()))
+}
+
+/// The series `seconds` and the six documented `fields` name, read through the `cron` crate's
+/// own seven-field form, or `None` when that grammar cannot read them as one expression.
+///
+/// The crate's form is seconds first, which is the layout [`cron_body_fields`] answers in, and
+/// a `?` ("no specific value") in the day-of-month or day-of-week field is the same statement
+/// as the `*` that grammar spells it with ([`NO_SPECIFIC_VALUE_FIELDS`]).
+fn cron_series(seconds: &str, fields: &[&str]) -> Option<::cron::Schedule> {
+    let read: Vec<&str> = ::std::iter::once(seconds)
+        .chain(fields.iter().enumerate().map(|(index, field)| {
+            if *field == NO_SPECIFIC_VALUE && NO_SPECIFIC_VALUE_FIELDS.contains(&index) {
+                CRON_WILDCARD
+            } else {
+                *field
+            }
+        }))
+        .collect();
+    read.join(" ").parse::<::cron::Schedule>().ok()
 }
 
 /// Whether `field`, standing at `index` among the six a `cron(...)` body carries, states one
@@ -771,14 +842,12 @@ impl WindowSchedule {
             (ScheduleForm::At, body) => at_instant(body, zone).map(Self::Once),
             (ScheduleForm::Rate, body) => rate_period(body).map(Self::Rate),
             (ScheduleForm::Cron, body) => {
-                // The documented six fields as the grammar reads them, through the
-                // workspace's one cron parse
-                // ([`::service_common::schedule_expression::parse_cron`]): a body that
-                // parse cannot read names no instant this module can compute, which is the
+                // The fields this service's cron parser reads, through the one reading of
+                // them this module has ([`cron_body_fields`], [`cron_series`]): a body that
+                // grammar cannot read names no instant this module can compute, which is the
                 // body in this service's own dialect.
-                ::service_common::schedule_expression::parse_cron(body)
-                    .ok()
-                    .map(|parsed| Self::Cron(Box::new(parsed), zone))
+                let (seconds, fields) = cron_body_fields(body)?;
+                cron_series(seconds, &fields).map(|parsed| Self::Cron(Box::new(parsed), zone))
             }
         }
     }

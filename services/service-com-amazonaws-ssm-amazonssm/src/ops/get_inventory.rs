@@ -31,6 +31,11 @@
 //!   must be used with aggregators" (`InventoryFilter$Type`), so asking whether an attribute
 //!   is reported at all is a criterion an aggregator's groups are defined by, not a way of
 //!   selecting the nodes a query reports.
+//! * An aggregator GROUP's filters are NOT refused for the keys they name: "Filters define
+//!   the criteria for the group" (`InventoryGroup$Filters`), and the group's answer is how
+//!   many resources satisfy those criteria beside how many do not, so a criterion no
+//!   resource satisfies is counted as the zero it matches rather than refused. Only the
+//!   keys a QUERY reads attributes through are held to the key rule above.
 //! * An `Aggregators` expression that is not the `<TypeName>.<AttributeName>` form at all
 //!   names no aggregation to look up, and is `InvalidAggregatorException` quoting the
 //!   expression ([`crate::state::inventory::invalid_expression_message`]).
@@ -76,8 +81,12 @@
 //! refines each of those counts into the counts of its own attribute within them, and a
 //! group counts the selected nodes its filters match beside the ones they do not ("Groups
 //! return a count of resources that match and don't match the specified criteria" —
-//! `InventoryAggregator$Groups`). A count belongs to no node, so the counts are reported as
-//! the one entity whose `Id` is empty.
+//! `InventoryAggregator$Groups`). A group's two counts are reported under the GROUP's own
+//! name, as the `notMatchingCount` and `matchingCount` entries that sentence's member
+//! documents ([`crate::state::inventory::GROUP_MATCHING_COUNT_KEY`]), while counts over the
+//! values of an attribute are reported under the inventory type they were counted on. A
+//! count belongs to no node, so the counts are reported as the one entity whose `Id` is
+//! empty.
 //!
 //! A page of the per-node report holds `MaxResults` entities (the modelled range 1..50) and
 //! the `NextToken` is the id of the node the next page starts at — the cursor every node
@@ -604,8 +613,13 @@ fn empty_result_entity(type_name: &str) -> InventoryResultEntity {
 /// An aggregator aggregates EITHER over the values of the attribute its expression names
 /// or over the named groups its filters define, so one that names neither has nothing to
 /// count over and one that names both names two aggregations where its result holds one.
-/// A group's filter keys are filter keys and are held to the same rule the request's own
-/// are.
+///
+/// A GROUP's filters are not read as filter keys: "Filters define the criteria for the group"
+/// (`InventoryGroup$Filters`), and the group's answer is how many resources satisfy those
+/// criteria beside how many do not — a criterion no resource satisfies is counted as the zero
+/// it matches rather than refused, so nothing about a group's keys is held to the rule the
+/// keys of a query's own `Filters` are ([`crate::state::inventory::filter_key_rejection`],
+/// which decides what the QUERY reads).
 ///
 /// HOW MUCH a list asks for is counted here, not discovered while counting: each group of
 /// an aggregator is an entry of the result, and the entries of a nested list are asked for
@@ -619,7 +633,7 @@ fn check_aggregators(
     depth: usize,
 ) -> Result<usize, GetInventoryError> {
     use crate::state::inventory::{
-        aggregator_expression_rejection, filter_key_rejection, INVALID_AGGREGATOR,
+        aggregator_expression_rejection, GROUP_COUNT_ENTRIES, INVALID_AGGREGATOR,
         MAX_AGGREGATED_ENTRIES,
     };
 
@@ -637,23 +651,28 @@ fn check_aggregators(
                     return Err(aggregator_rejection(rejection));
                 }
             }
-            (None, false) => {
-                for group in groups {
-                    for filter in &group.filters {
-                        if let Some(rejection) = filter_key_rejection(&filter.key) {
-                            return Err(filter_key_rejected(rejection));
-                        }
-                    }
-                }
-            }
+            // A group states its own criteria, so there is nothing of it to look up: what
+            // the group counts is decided by the criteria themselves when the nodes are
+            // walked.
+            (None, false) => {}
             _ => return Err(invalid_aggregator(INVALID_AGGREGATOR)),
         }
         let nested = check_aggregators(aggregator.aggregators.as_deref().unwrap_or_default(), depth + 1)?;
-        // One entry per group, or per value of the aggregated attribute — of which a node
-        // holds one, so an expression asks for as many entries as the fleet has values
-        // rather than for a count of its own. A nested list is asked for once per entry of
-        // the aggregator that nests it.
-        let asked_for = groups.len().max(1).saturating_mul(nested.max(1));
+        // Two entries per group — the count that matches its criteria and the count that
+        // does not ([`crate::state::inventory::GROUP_COUNT_ENTRIES`]) — or one per value of
+        // the aggregated attribute, of which a node holds one, so an expression asks for as
+        // many entries as the fleet has values rather than for a count of its own. A nested
+        // list is asked for once per entry of the aggregator that nests it.
+        let per_group = if groups.is_empty() {
+            1
+        } else {
+            GROUP_COUNT_ENTRIES
+        };
+        let asked_for = groups
+            .len()
+            .max(1)
+            .saturating_mul(per_group)
+            .saturating_mul(nested.max(1));
         entries = entries.saturating_add(asked_for);
     }
     if entries > MAX_AGGREGATED_ENTRIES {
@@ -706,8 +725,7 @@ fn aggregated_entities(
         AGGREGATED_ENTITY_ID, INSTANCE_INFORMATION_SCHEMA_VERSION, MAX_AGGREGATED_ENTRIES,
     };
 
-    let mut counted: std::collections::BTreeMap<String, Vec<AggregatedEntry>> =
-        std::collections::BTreeMap::new();
+    let mut counted: CountedItems = std::collections::BTreeMap::new();
     let mut remaining = MAX_AGGREGATED_ENTRIES;
     aggregate(
         selected,
@@ -721,9 +739,10 @@ fn aggregated_entities(
     }
     let data = counted
         .into_iter()
-        .map(|(type_name, entries)| {
+        .map(|(name, item)| {
+            let CountedItem { type_name, entries } = item;
             let item = InventoryResultItem {
-                type_name: type_name.clone(),
+                type_name,
                 schema_version: INSTANCE_INFORMATION_SCHEMA_VERSION.to_string(),
                 capture_time: None,
                 content_hash: None,
@@ -732,7 +751,7 @@ fn aggregated_entities(
                     .map(|entry| entry.into_iter().collect())
                     .collect(),
             };
-            (type_name, item)
+            (name, item)
         })
         .collect();
     Ok(vec![InventoryResultEntity {
@@ -745,6 +764,25 @@ fn aggregated_entities(
 /// accumulated, in the order the aggregation added them, so a refined count reports the
 /// value it was refined from beside its own.
 type AggregatedEntry = Vec<(String, String)>;
+
+/// One item of the aggregated answer under construction: the inventory type the counts it
+/// holds are about, and the entries counted so far.
+///
+/// The NAME such an item is reported under is not always that type: counts over the values
+/// of an attribute are reported under the type they were counted on, while a group's counts
+/// are reported under the group's own name (`InventoryResultItemMap`'s key is a plain
+/// string, while `InventoryResultItem$TypeName` names an inventory type) — so the two are
+/// carried separately.
+struct CountedItem {
+    /// The inventory type the counted entries are about.
+    type_name: String,
+    /// The entries counted under this name, in the order they were counted.
+    entries: Vec<AggregatedEntry>,
+}
+
+/// The items of the aggregated answer, keyed by the name each is reported under and walked
+/// in that name's order.
+type CountedItems = std::collections::BTreeMap<String, CountedItem>;
 
 /// Count the nodes of `nodes` as `aggregators` asks, appending each entry to the content of
 /// the inventory type the aggregator is about. `carried` is what the enclosing aggregation
@@ -761,26 +799,34 @@ fn aggregate(
     nodes: &[(&str, &crate::state::ManagedNodeRecord)],
     aggregators: &[InventoryAggregator],
     carried: &AggregatedEntry,
-    counted: &mut std::collections::BTreeMap<String, Vec<AggregatedEntry>>,
+    counted: &mut CountedItems,
     remaining: &mut usize,
 ) -> Result<(), GetInventoryError> {
     use crate::state::inventory::{
-        instance_information_attribute, matches_filter, split_qualified_attribute,
-        AGGREGATION_COUNT_KEY, GROUP_COMPLEMENT_PREFIX, INVALID_AGGREGATOR,
-        INVENTORY_TYPE_INSTANCE_INFORMATION,
+        instance_information_attribute, is_known_inventory_type, matches_filter,
+        split_qualified_attribute, AGGREGATION_COUNT_KEY, GROUP_MATCHING_COUNT_KEY,
+        GROUP_NOT_MATCHING_COUNT_KEY, INVALID_AGGREGATOR, INVENTORY_TYPE_INSTANCE_INFORMATION,
     };
 
-    // One entry counted, or the refusal of a query asking for more than this service
-    // counts.
-    let count = |type_name: &str,
+    // One entry counted under the name it is reported by, about the inventory type it was
+    // counted on — or the refusal of a query asking for more than this service counts.
+    let count = |name: &str,
+                     type_name: &str,
                      entry: AggregatedEntry,
-                     counted: &mut std::collections::BTreeMap<String, Vec<AggregatedEntry>>,
+                     counted: &mut CountedItems,
                      remaining: &mut usize|
      -> Result<(), GetInventoryError> {
         *remaining = remaining
             .checked_sub(1)
             .ok_or_else(|| invalid_aggregator(INVALID_AGGREGATOR))?;
-        counted.entry(type_name.to_string()).or_default().push(entry);
+        counted
+            .entry(name.to_string())
+            .or_insert_with(|| CountedItem {
+                type_name: type_name.to_string(),
+                entries: Vec::new(),
+            })
+            .entries
+            .push(entry);
         Ok(())
     };
 
@@ -808,7 +854,7 @@ fn aggregate(
                 entry.push((attribute.to_string(), value.to_string()));
                 if nested.is_empty() {
                     entry.push((AGGREGATION_COUNT_KEY.to_string(), subset.len().to_string()));
-                    count(type_name, entry, counted, remaining)?;
+                    count(type_name, type_name, entry, counted, remaining)?;
                 } else {
                     aggregate(&subset, nested, &entry, counted, remaining)?;
                 }
@@ -825,22 +871,47 @@ fn aggregate(
                 })
                 .copied()
                 .collect();
-            let mut entry = carried.clone();
-            entry.push((group.name.clone(), matched.len().to_string()));
-            entry.push((
-                format!("{GROUP_COMPLEMENT_PREFIX}{}", group.name),
-                (nodes.len() - matched.len()).to_string(),
+            // The type the group's criteria are about: the inventory type its first
+            // criterion names, when that criterion names one this service knows
+            // ([`crate::state::inventory::is_known_inventory_type`]) — a criterion naming no
+            // type at all, or a name no inventory type answers to, says nothing about which
+            // type was counted, so the counts are reported under the type this query
+            // projects.
+            let type_name = group
+                .filters
+                .first()
+                .and_then(|filter| split_qualified_attribute(&filter.key))
+                .map(|(type_name, _)| type_name)
+                .filter(|type_name| is_known_inventory_type(type_name))
+                .unwrap_or(INVENTORY_TYPE_INSTANCE_INFORMATION);
+            // "The `matchingCount` field displays the number of resources that match the
+            // criteria. The `notMatchingCount` field displays the number of resources that
+            // don't match the criteria" (`InventoryGroup$Filters`): the group's answer is
+            // those two counts, reported as two entries of the content held under the
+            // group's OWN name — the group is what was asked about, so it is what the
+            // counts are reported under.
+            let mut not_matching = carried.clone();
+            not_matching.push((
+                GROUP_NOT_MATCHING_COUNT_KEY.to_string(),
+                // The matched nodes are a subset of the ones counted over, so the complement
+                // is what is left of them — taken with saturating arithmetic so the count is
+                // a count whatever the two lengths are.
+                nodes.len().saturating_sub(matched.len()).to_string(),
             ));
-            if nested.is_empty() || matched.is_empty() {
-                // The type the group's criteria are about: the one its filters name.
-                let type_name = group
-                    .filters
-                    .first()
-                    .and_then(|filter| split_qualified_attribute(&filter.key))
-                    .map_or(INVENTORY_TYPE_INSTANCE_INFORMATION, |(type_name, _)| type_name);
-                count(type_name, entry, counted, remaining)?;
-            } else {
-                aggregate(&matched, nested, &entry, counted, remaining)?;
+            count(&group.name, type_name, not_matching, counted, remaining)?;
+            let mut matching = carried.clone();
+            matching.push((
+                GROUP_MATCHING_COUNT_KEY.to_string(),
+                matched.len().to_string(),
+            ));
+            count(&group.name, type_name, matching, counted, remaining)?;
+            // "Nested aggregators to further refine aggregation for an inventory type"
+            // (`InventoryAggregator$Aggregators`): the refinement is counted over the nodes
+            // the group matched and reported under its own aggregation's name, so each
+            // count stands beside the group's rather than replacing it. A group that matched
+            // no node leaves it nothing to refine.
+            if !nested.is_empty() && !matched.is_empty() {
+                aggregate(&matched, nested, carried, counted, remaining)?;
             }
         }
     }

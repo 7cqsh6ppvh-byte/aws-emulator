@@ -220,11 +220,19 @@ pub const EXISTS_ONLY_IN_AGGREGATOR_FILTERS: &str =
 /// your inventoried fleet" (`GetInventoryRequest$Aggregators`).
 pub const AGGREGATION_COUNT_KEY: &str = "Count";
 
-/// The prefix the count of the resources that do NOT match a group's criteria is reported
-/// under: "Groups return a count of resources that match and don't match the specified
-/// criteria" (`InventoryAggregator$Groups`), so a group of name `N` is reported as the
-/// count under `N` beside the count under `NotN`.
-pub const GROUP_COMPLEMENT_PREFIX: &str = "Not";
+/// The key the count of the resources that MATCH a group's criteria is reported under:
+/// "Filters define the criteria for the group. The `matchingCount` field displays the number
+/// of resources that match the criteria. The `notMatchingCount` field displays the number of
+/// resources that don't match the criteria" (`InventoryGroup$Filters`).
+pub const GROUP_MATCHING_COUNT_KEY: &str = "matchingCount";
+
+/// The key the count of the resources that do NOT match them is reported under, from the
+/// same sentence.
+pub const GROUP_NOT_MATCHING_COUNT_KEY: &str = "notMatchingCount";
+
+/// How many entries one group's answer holds: the two counts above, which is what a request
+/// asking by groups asks the aggregation to count per group.
+pub const GROUP_COUNT_ENTRIES: usize = 2;
 
 /// The `Id` of an entity that reports counts rather than one node: an aggregated count is
 /// about the fleet, so it belongs to no node — "ID of the inventory result entity. For

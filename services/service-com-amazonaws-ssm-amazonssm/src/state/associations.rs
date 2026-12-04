@@ -348,70 +348,25 @@ pub fn association_version_does_not_exist(
     )
 }
 
-/// The smallest interval a `rate` schedule may name, in minutes: the Systems Manager User
-/// Guide's "Reference: Cron and rate expressions for Systems Manager" gives 30 minutes as
-/// the shortest rate a State Manager association can be applied at.
-pub const MIN_RATE_MINUTES: u64 = 30;
-
-/// The units a `rate` schedule is written in, with how many minutes each one is, from the
-/// same reference: `rate(value unit)` where the unit is minutes, hours or days. The
-/// singular spelling is the one a value of 1 takes ("rate(1 hour)"), the plural the one
-/// every larger value takes ("rate(2 hours)").
-const RATE_UNITS: &[(&str, &str, u64)] = &[
-    ("minute", "minutes", 1),
-    ("hour", "hours", 60),
-    ("day", "days", 24 * 60),
-];
-
-/// How many fields a `cron` schedule carries, from the same reference: minutes, hours,
-/// day-of-month, month, day-of-week and year.
-const CRON_FIELDS: usize = 6;
-
 /// Why `expression` is not a schedule an association can be applied on, or `None` when it
 /// is one.
 ///
 /// "A cron expression when the association will be applied to the targets"
-/// (`CreateAssociationRequest$ScheduleExpression`); the Systems Manager User Guide's
-/// "Reference: Cron and rate expressions for Systems Manager" gives the two forms such an
-/// expression is written in — `cron(<six fields>)` and `rate(<value> <unit>)` — so a value
-/// in neither form names no schedule at all. The FORM is what is read here: which minutes
-/// a well-formed cron expression selects is the schedule's own meaning, and an association
-/// this emulator dispatches nothing for never has to resolve one.
+/// (`CreateAssociationRequest$ScheduleExpression`): the forms such an expression may state
+/// are the forms THIS SERVICE reads a schedule in at all — a rate, a cron expression or a
+/// one-shot instant — and a value stating none of them names no schedule. Which expressions
+/// those forms admit is the service's ONE reading of a schedule expression
+/// ([`super::maintenance_windows::schedule_violation`]), the same reading the schedule of a
+/// maintenance window is held to, so one endpoint reads one grammar rather than one per
+/// resource that fires on a schedule.
+///
+/// Only WHETHER the expression states a schedule is read here: this operation's refusal is
+/// worded by the error class's own sentence ([`INVALID_SCHEDULE`]) rather than by what
+/// stopped a parse, so the detail that reading carries is not surfaced on this path.
 pub fn schedule_rejection(expression: &str) -> Option<&'static str> {
-    if let Some(fields) = wrapped_in(expression, "cron") {
-        let fields = fields.split_whitespace().count();
-        return (fields != CRON_FIELDS).then_some(INVALID_SCHEDULE);
-    }
-    let Some(rate) = wrapped_in(expression, "rate") else {
-        return Some(INVALID_SCHEDULE);
-    };
-    let mut words = rate.split_whitespace();
-    let (Some(value), Some(unit), None) = (words.next(), words.next(), words.next()) else {
-        return Some(INVALID_SCHEDULE);
-    };
-    let Ok(value) = value.parse::<u64>() else {
-        return Some(INVALID_SCHEDULE);
-    };
-    let Some(minutes) = RATE_UNITS.iter().find_map(|(singular, plural, minutes)| {
-        let spelled = if value == 1 { singular } else { plural };
-        // The value comes off the wire and the modelled `ScheduleExpression` bounds only
-        // its length, so the interval is computed with checked arithmetic: a value whose
-        // interval does not fit names no interval at all, and is refused like any other
-        // expression this form cannot be read from.
-        (unit == *spelled).then(|| minutes.checked_mul(value))
-    }) else {
-        return Some(INVALID_SCHEDULE);
-    };
-    minutes.is_none_or(|minutes| minutes < MIN_RATE_MINUTES).then_some(INVALID_SCHEDULE)
-}
-
-/// What `expression` carries inside `form(..)`, or `None` when it is not written in that
-/// form at all.
-fn wrapped_in<'a>(expression: &'a str, form: &str) -> Option<&'a str> {
-    expression
-        .strip_prefix(form)?
-        .strip_prefix('(')?
-        .strip_suffix(')')
+    super::maintenance_windows::schedule_violation(expression)
+        .is_some()
+        .then_some(INVALID_SCHEDULE)
 }
 
 /// Whether the output location a create named is not one an association's output can be

@@ -875,26 +875,32 @@ async fn parameters_the_document_doesnt_declare_or_requires_are_refused() {
     }
 }
 
-/// A schedule has to be one of the two forms a State Manager association is applied on.
+/// A schedule has to be one of the forms this service reads a schedule expression in.
 #[tokio::test]
 async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
-    // One row per form: cron expressions over the six fields such an expression carries,
-    // rate expressions at each unit and at the shortest interval allowed, and expressions
-    // in neither form.
+    // One row per form: cron expressions over the six fields the service's cron-and-rate
+    // reference documents and over those six with the seconds field its parser reads in
+    // front of them, rate expressions at each unit and in either spelling of it, the
+    // one-shot instant, and expressions in none of those forms.
     let rows: Vec<(&str, &str, bool)> = vec![
         ("a daily cron expression", "cron(0 2 ? * * *)", true),
         ("a cron expression on a weekday", "cron(15 10 ? * MON-FRI *)", true),
         ("a cron expression on the second Thursday", "cron(0 0 ? * THU#2 *)", true),
         ("a cron expression with a step", "cron(0/30 * ? * * *)", true),
-        ("the shortest rate allowed", "rate(30 minutes)", true),
+        ("a cron expression stating its seconds", "cron(0 0 2 ? * SUN *)", true),
+        ("a cron expression stating a step of seconds", "cron(0 0/30 * * * ? *)", true),
+        ("a rate of half an hour", "rate(30 minutes)", true),
         ("a rate in hours", "rate(1 hour)", true),
         ("a rate in days", "rate(7 days)", true),
+        ("a rate of minutes under the half hour", "rate(5 minutes)", true),
+        ("a rate whose unit is spelled for one value", "rate(2 hour)", true),
+        ("a one-shot instant", "at(2031-07-01T09:30:00)", true),
         ("a cron expression of five fields", "cron(0 2 ? * SUN)", false),
-        ("a cron expression of seven fields", "cron(0 0 2 ? * SUN *)", false),
+        ("a cron expression of eight fields", "cron(0 0 0 2 ? * SUN *)", false),
         ("an empty cron expression", "cron()", false),
-        ("a rate below the shortest allowed", "rate(5 minutes)", false),
+        ("a cron expression of prose", "cron(every other Sunday)", false),
+        ("a cron expression whose seconds are no second", "cron(99 0 2 ? * SUN *)", false),
         ("a rate of no interval at all", "rate(0 minutes)", false),
-        ("a rate whose unit is misspelled", "rate(2 hour)", false),
         ("a rate whose unit is unknown", "rate(2 fortnights)", false),
         (
             "a rate whose interval does not fit",
@@ -906,6 +912,7 @@ async fn a_schedule_has_to_be_a_cron_or_rate_expression() {
             "rate(99999999999999999999999 minutes)",
             false,
         ),
+        ("an instant that is no instant", "at(the first of July)", false),
         ("a schedule in neither form", "every 30 minutes", false),
         ("a cron expression that is not wrapped", "0 2 ? * * *", false),
     ];

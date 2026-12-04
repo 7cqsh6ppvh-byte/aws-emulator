@@ -213,14 +213,20 @@ async fn reported_ids(router: &MultiServiceRouter, case: &str, body: &Value) -> 
         .collect()
 }
 
-/// The content entries of the one aggregated entity, each as an ordered map so a row is
-/// compared whatever order the attributes serialise in.
-async fn aggregated_content(
+/// The content entries of the one aggregated entity, keyed by the name each item is reported
+/// under and each entry an ordered map, so a row is compared whatever order the attributes
+/// serialise in.
+///
+/// Counts over the values of an attribute are reported under the inventory TYPE they were
+/// counted on, while a group's counts are reported under the GROUP's own name; every item of
+/// the answer names `type_name` as the inventory type it counted, whichever name it is
+/// reported under.
+async fn aggregated_items(
     router: &MultiServiceRouter,
     case: &str,
     body: &Value,
     type_name: &str,
-) -> Vec<AggregatedRow> {
+) -> BTreeMap<String, Vec<AggregatedRow>> {
     let parsed = query(router, case, body).await;
     let reported = entities(&parsed);
     assert_eq!(
@@ -233,35 +239,63 @@ async fn aggregated_content(
         Some(""),
         "case {case:?}: a count belongs to no node, got {parsed}"
     );
-    let item = &reported[0]["Data"][type_name];
-    assert_eq!(
-        item["TypeName"].as_str(),
-        Some(type_name),
-        "case {case:?}: the item names the type it counted, got {parsed}"
-    );
-    item["Content"]
-        .as_array()
-        .unwrap_or_else(|| panic!("case {case:?}: the item carries Content, got {parsed}"))
-        .iter()
-        .map(|entry| {
-            entry
-                .as_object()
-                .unwrap_or_else(|| panic!("case {case:?}: every entry is a map, got {parsed}"))
+    let data = reported[0]["Data"]
+        .as_object()
+        .unwrap_or_else(|| panic!("case {case:?}: the entity carries Data, got {parsed}"));
+    data.iter()
+        .map(|(name, item)| {
+            assert_eq!(
+                item["TypeName"].as_str(),
+                Some(type_name),
+                "case {case:?}: the item reported under {name:?} names the type it counted, \
+                 got {parsed}"
+            );
+            let rows = item["Content"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: the item carries Content, got {parsed}"))
                 .iter()
-                .map(|(name, value)| {
-                    (
-                        name.clone(),
-                        value
-                            .as_str()
-                            .unwrap_or_else(|| {
-                                panic!("case {case:?}: every entry value is a string, got {parsed}")
-                            })
-                            .to_string(),
-                    )
+                .map(|entry| {
+                    entry
+                        .as_object()
+                        .unwrap_or_else(|| {
+                            panic!("case {case:?}: every entry is a map, got {parsed}")
+                        })
+                        .iter()
+                        .map(|(name, value)| {
+                            (
+                                name.clone(),
+                                value
+                                    .as_str()
+                                    .unwrap_or_else(|| {
+                                        panic!(
+                                            "case {case:?}: every entry value is a string, got \
+                                             {parsed}"
+                                        )
+                                    })
+                                    .to_string(),
+                            )
+                        })
+                        .collect()
                 })
-                .collect()
+                .collect();
+            (name.clone(), rows)
         })
         .collect()
+}
+
+/// The content entries of the one item an aggregation over the values of an attribute
+/// reports, which is reported under the inventory type it counted.
+async fn aggregated_content(
+    router: &MultiServiceRouter,
+    case: &str,
+    body: &Value,
+    type_name: &str,
+) -> Vec<AggregatedRow> {
+    let mut items = aggregated_items(router, case, body, type_name).await;
+    let reported: Vec<String> = items.keys().cloned().collect();
+    items.remove(type_name).unwrap_or_else(|| {
+        panic!("case {case:?}: the counts are reported under {type_name:?}, got {reported:?}")
+    })
 }
 
 /// One expected aggregated row.
@@ -271,6 +305,27 @@ fn row(pairs: &[(&str, &str)]) -> AggregatedRow {
         .map(|(name, value)| ((*name).to_string(), (*value).to_string()))
         .collect()
 }
+
+/// The two entries one group's answer holds, in the order the service reports them: "Filters
+/// define the criteria for the group. The `matchingCount` field displays the number of
+/// resources that match the criteria. The `notMatchingCount` field displays the number of
+/// resources that don't match the criteria" (`InventoryGroup$Filters`).
+fn group_counts(matching: usize, not_matching: usize) -> Vec<AggregatedRow> {
+    let matching = matching.to_string();
+    let not_matching = not_matching.to_string();
+    vec![
+        row(&[("notMatchingCount", not_matching.as_str())]),
+        row(&[("matchingCount", matching.as_str())]),
+    ]
+}
+
+/// The one group answer an aggregation by a single group reports, keyed by that group's name.
+fn one_group(name: &str, matching: usize, not_matching: usize) -> GroupAnswers {
+    BTreeMap::from([(name.to_string(), group_counts(matching, not_matching))])
+}
+
+/// The answers an aggregation by groups reports, keyed by the name each is reported under.
+type GroupAnswers = BTreeMap<String, Vec<AggregatedRow>>;
 
 /// One aggregated content entry, as an ordered map so a row is compared whatever order the
 /// attributes serialise in.
@@ -704,12 +759,12 @@ async fn the_exists_operator_belongs_to_an_aggregator_group_and_not_to_a_query_f
             }],
         }],
     });
-    let content = aggregated_content(&router, "a group defined by Exists", &body, TYPE).await;
-    let expected = vec![row(&[("Reporting", "2"), ("NotReporting", "1")])];
+    let reported = aggregated_items(&router, "a group defined by Exists", &body, TYPE).await;
+    let expected = one_group("Reporting", 2, 1);
     assert_eq!(
-        content, expected,
+        reported, expected,
         "a group counts the nodes reporting the attribute beside the ones that do not: \
-         expected {expected:?}, got {content:?}"
+         expected {expected:?}, got {reported:?}"
     );
 }
 
@@ -816,8 +871,9 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
 
     // "Groups return a count of resources that match and don't match the specified
     // criteria" (`InventoryAggregator$Groups`), over rows differing in how many of the
-    // three nodes the criteria match and in how many filters the criteria carry.
-    let cases: Vec<(&str, Value, Vec<AggregatedRow>)> = vec![
+    // three nodes the criteria match and in how many filters the criteria carry. Each
+    // group's two counts are reported under the group's own name.
+    let cases: Vec<(&str, Value, GroupAnswers)> = vec![
         (
             "a group two of the three nodes match",
             json!([{
@@ -826,7 +882,7 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
                     "Filters": [filter("PlatformType", &["Linux"], "Equal")],
                 }],
             }]),
-            vec![row(&[("Linux", "2"), ("NotLinux", "1")])],
+            one_group("Linux", 2, 1),
         ),
         (
             "two groups, each counted over the same fleet",
@@ -846,10 +902,10 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
                     },
                 ],
             }]),
-            vec![
-                row(&[("Running", "2"), ("NotRunning", "1")]),
-                row(&[("Hybrid", "1"), ("NotHybrid", "2")]),
-            ],
+            BTreeMap::from([
+                ("Running".to_string(), group_counts(2, 1)),
+                ("Hybrid".to_string(), group_counts(1, 2)),
+            ]),
         ),
         (
             "a group whose two criteria no node satisfies together",
@@ -862,9 +918,12 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
                     ],
                 }],
             }]),
-            vec![row(&[("StoppedWindows", "0"), ("NotStoppedWindows", "3")])],
+            one_group("StoppedWindows", 0, 3),
         ),
         (
+            // A group's own counts are its answer whether or not a nested aggregator
+            // refines it: the refinement is counted over the nodes the group matched and
+            // reported under its own name, beside the group's.
             "a group refined by a nested group, over the nodes it matched",
             json!([{
                 "Groups": [{
@@ -878,12 +937,10 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
                     }],
                 }],
             }]),
-            vec![row(&[
-                ("Linux", "2"),
-                ("NotLinux", "1"),
-                ("Running", "1"),
-                ("NotRunning", "1"),
-            ])],
+            BTreeMap::from([
+                ("Linux".to_string(), group_counts(2, 1)),
+                ("Running".to_string(), group_counts(1, 1)),
+            ]),
         ),
         (
             "a group that matched nothing, which leaves its nested aggregator nothing to \
@@ -895,16 +952,16 @@ async fn a_nested_aggregator_refines_each_count_and_a_group_counts_both_sides() 
                 }],
                 "Aggregators": [{ "Expression": key("PlatformName") }],
             }]),
-            vec![row(&[("Macs", "0"), ("NotMacs", "3")])],
+            one_group("Macs", 0, 3),
         ),
     ];
 
     for (case, aggregators, expected) in cases {
         let body = json!({ "Aggregators": aggregators });
-        let content = aggregated_content(&router, case, &body, TYPE).await;
+        let reported = aggregated_items(&router, case, &body, TYPE).await;
         assert_eq!(
-            content, expected,
-            "case {case:?}: expected {expected:?}, got {content:?}"
+            reported, expected,
+            "case {case:?}: expected {expected:?}, got {reported:?}"
         );
     }
 }
@@ -968,7 +1025,10 @@ async fn an_aggregator_the_service_cannot_count_over_is_invalid_aggregator() {
         );
     }
 
-    // A group's filter keys are filter keys, held to the same rule the request's own are.
+    // A group's filters are the criteria the group counts BY, not keys this query reads an
+    // attribute through: "Filters define the criteria for the group"
+    // (`InventoryGroup$Filters`), so a criterion naming no attribute of any inventory type
+    // matches no node and is counted as the zero it matches rather than refused.
     let body = json!({
         "Aggregators": [{
             "Groups": [{
@@ -977,15 +1037,12 @@ async fn an_aggregator_the_service_cannot_count_over_is_invalid_aggregator() {
             }],
         }],
     });
-    let (status, parsed) = call(&router, OPERATION, &body).await;
+    let reported = aggregated_items(&router, "a group criterion naming no type", &body, TYPE).await;
+    let expected = one_group("Linux", 0, 3);
     assert_eq!(
-        status, 400,
-        "a group filter key naming no type is refused, got {status} with {parsed}"
-    );
-    let code = error_code(&parsed);
-    assert_eq!(
-        code, "InvalidFilter",
-        "a group filter key is refused as a filter key: got {code:?} with {parsed}"
+        reported, expected,
+        "a group criterion naming no inventory type matches nothing: expected {expected:?}, \
+         got {reported:?}"
     );
 }
 
