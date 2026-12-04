@@ -56,6 +56,10 @@
 //!   not — so one entry that cannot be applied costs that entry and nothing else;
 //! * what it removed is gone from what `ListCustomVocabularyItems` serves, the vocabulary
 //!   itself stays, and no other locale's vocabulary is touched;
+//! * `BatchUpdateCustomVocabularyItem` applies every entry of its list on its own the same
+//!   way, REPLACING the phrase, the weight and the display form of the item each entry names
+//!   and reporting the item as it now stands, or the modelled `ErrorCode` for why that entry
+//!   could not be applied, leaving the item it names as it was;
 //! * a path this store holds no custom vocabulary under is refused as the resource it is not,
 //!   and removes nothing.
 //!
@@ -3715,5 +3719,465 @@ async fn the_import_listing_refuses_only_what_it_models_a_refusal_for() {
         state::request_path_resource_missing(state::IMPORT_LABEL, &[("id", UNCREATED_ID)]),
         "the sentence must be the one this crate words a missing request-path resource with, \
          got {refused:?}"
+    );
+}
+
+// --- the batch update over the items the imported vocabulary holds ------------------------
+
+/// See [`RESOURCE_DOES_NOT_EXIST`]: what an entry that would leave the vocabulary holding one
+/// phrase twice reports, the modelled `phrase` of an item being "the unique phrase for the
+/// custom vocabulary item" (`smithy_query(query="shape",shape="CustomVocabularyItem")`).
+const RESOURCE_ALREADY_EXISTS: &str = "RESOURCE_ALREADY_EXISTS";
+
+/// `BatchUpdateCustomVocabularyItem`'s URI: `PUT /bots/{botId}/botversions/{botVersion}
+/// /botlocales/{localeId}/customvocabulary/DEFAULT/batchupdate`.
+fn batch_update_uri(bot_id: &str, bot_version: &str, locale_id: &str) -> String {
+    format!(
+        "/bots/{bot_id}/botversions/{bot_version}/botlocales/{locale_id}/customvocabulary\
+         /DEFAULT/batchupdate"
+    )
+}
+
+/// The body `BatchUpdateCustomVocabularyItem` takes: one `CustomVocabularyItem` per entry,
+/// each naming the `itemId` of one item of the locale's vocabulary and the form that item is
+/// to take.
+fn batch_update_body(entries: &[Value]) -> Value {
+    json!({ "customVocabularyItemList": entries })
+}
+
+/// One entry of a batch update as the request carries it. The optional members are sent only
+/// where the row sets them, so a row that leaves one out sends an entry without it.
+fn update_entry(
+    item_id: &str,
+    phrase: &str,
+    weight: Option<i64>,
+    display_as: Option<&str>,
+) -> Value {
+    let mut entry = json!({ "itemId": item_id, "phrase": phrase });
+    let object = entry.as_object_mut().expect("the entry is a JSON object");
+    if let Some(weight) = weight {
+        object.insert("weight".to_string(), json!(weight));
+    }
+    if let Some(display_as) = display_as {
+        object.insert("displayAs".to_string(), json!(display_as));
+    }
+    entry
+}
+
+/// One entry of a batch-update row: which item it names and the form that item is to take.
+#[derive(Debug, Clone, Copy)]
+struct UpdateEntry {
+    target: Entry,
+    phrase: &'static str,
+    weight: Option<i64>,
+    display_as: Option<&'static str>,
+}
+
+/// One entry of a batch-update row, spelled out in the order the request carries it.
+fn entry(
+    target: Entry,
+    phrase: &'static str,
+    weight: Option<i64>,
+    display_as: Option<&'static str>,
+) -> UpdateEntry {
+    UpdateEntry {
+        target,
+        phrase,
+        weight,
+        display_as,
+    }
+}
+
+/// One row of the batch-update table: the phrases the locale holds, the entries the request
+/// names and what every one of them must report.
+#[derive(Debug)]
+struct BatchUpdate {
+    case: &'static str,
+    phrases: Vec<&'static str>,
+    /// The entries the request names, in the order it names them.
+    entries: Vec<UpdateEntry>,
+    /// The entries, by index into `entries`, the call reports under `resources`, in order.
+    applied: Vec<usize>,
+    /// `(the entry, the modelled ErrorCode)` per entry the call reports under `errors`, in
+    /// order.
+    refused: Vec<(usize, &'static str)>,
+}
+
+/// The table every batch-update assertion runs over. The rows differ along what the rule
+/// generalises over: how many items the locale holds, how many entries the request names (one
+/// entry, the ten the modelled `UpdateCustomVocabularyItemsList` carries at most, and sizes
+/// between), the order they are named in against the order the items were created in, which
+/// optional members of an item an entry sets (the weight at both published bounds of the
+/// modelled 0..3 range), whether an entry names an id the vocabulary holds or one it does
+/// not, whether one id is named twice in the same request, and whether the phrase an entry
+/// sets is free, held by the very item it names, or held by another item.
+fn batch_update_cases() -> Vec<BatchUpdate> {
+    vec![
+        BatchUpdate {
+            case: "one entry giving the only item the locale holds a new form",
+            phrases: vec!["Tulips"],
+            entries: vec![entry(Entry::Held(0), "Tulipa", Some(2), Some("Tulipa"))],
+            applied: vec![0],
+            refused: Vec::new(),
+        },
+        BatchUpdate {
+            case: "entries naming held items in the reverse of the order they were created",
+            phrases: vec!["Tulips", "Roses", "Lilies"],
+            entries: vec![
+                // The weight at both published bounds of the modelled 0..3 range.
+                entry(Entry::Held(2), "Lilium", Some(3), None),
+                entry(Entry::Held(0), "Tulipa", Some(0), Some("Tulipa")),
+            ],
+            applied: vec![0, 1],
+            refused: Vec::new(),
+        },
+        BatchUpdate {
+            case: "an entry setting neither of the item's optional members",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![entry(Entry::Held(0), "Tulipa", None, None)],
+            applied: vec![0],
+            refused: Vec::new(),
+        },
+        BatchUpdate {
+            case: "an id the vocabulary does not hold beside an id it does",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![
+                entry(Entry::Held(1), "Rosa", Some(1), None),
+                entry(Entry::Unheld("Q0Q0Q0Q0Q0"), "Orchidea", Some(1), None),
+            ],
+            applied: vec![0],
+            refused: vec![(1, RESOURCE_DOES_NOT_EXIST)],
+        },
+        BatchUpdate {
+            case: "every entry naming an id the vocabulary does not hold",
+            phrases: vec!["Tulips"],
+            // The shortest and the longest id the modelled `ItemId` carries (len 1..32),
+            // neither of them an id this store minted.
+            entries: vec![
+                entry(Entry::Unheld("1"), "Freesia", None, None),
+                entry(
+                    Entry::Unheld("ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"),
+                    "Anemone",
+                    Some(3),
+                    Some("Anemone"),
+                ),
+            ],
+            applied: Vec::new(),
+            refused: vec![
+                (0, RESOURCE_DOES_NOT_EXIST),
+                (1, RESOURCE_DOES_NOT_EXIST),
+            ],
+        },
+        BatchUpdate {
+            case: "an id the vocabulary holds, named twice in one request",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![
+                entry(Entry::Held(1), "Rosa", Some(2), None),
+                entry(Entry::Held(1), "Rosaceae", Some(3), None),
+            ],
+            applied: vec![0],
+            refused: vec![(1, DUPLICATE_INPUT)],
+        },
+        BatchUpdate {
+            case: "an entry setting a phrase another item of the vocabulary holds",
+            phrases: vec!["Tulips", "Roses"],
+            entries: vec![entry(Entry::Held(0), "Roses", Some(1), None)],
+            applied: Vec::new(),
+            refused: vec![(0, RESOURCE_ALREADY_EXISTS)],
+        },
+        BatchUpdate {
+            case: "an entry setting the phrase the item it names already holds",
+            phrases: vec!["Tulips"],
+            entries: vec![entry(Entry::Held(0), "Tulips", Some(1), None)],
+            applied: vec![0],
+            refused: Vec::new(),
+        },
+        BatchUpdate {
+            case: "the ten entries the modelled list carries at most",
+            phrases: vec![
+                "Tulips", "Roses", "Lilies", "Orchids", "Daisies", "Peonies", "Dahlias",
+                "Freesias", "Anemones",
+            ],
+            entries: vec![
+                entry(Entry::Held(8), "Anemone", Some(0), None),
+                entry(Entry::Held(7), "Freesia", Some(1), Some("Freesia")),
+                entry(Entry::Held(6), "Dahlia", Some(2), None),
+                entry(Entry::Held(5), "Paeonia", Some(3), Some("Paeonia")),
+                entry(Entry::Held(4), "Bellis", None, None),
+                entry(Entry::Held(3), "Orchidea", Some(1), None),
+                entry(Entry::Held(2), "Lilium", Some(2), Some("Lilium")),
+                entry(Entry::Held(1), "Rosa", Some(3), None),
+                entry(Entry::Unheld("Q0Q0Q0Q0Q0"), "Crocus", Some(1), None),
+                entry(Entry::Held(0), "Tulipa", None, Some("Tulipa")),
+            ],
+            applied: vec![0, 1, 2, 3, 4, 5, 6, 7, 9],
+            refused: vec![(8, RESOURCE_DOES_NOT_EXIST)],
+        },
+    ]
+}
+
+/// The sentence one refused entry of a batch UPDATE states, as this operation words it: the
+/// fixed text with the id that entry named in it, and — where the reason is the phrase it
+/// asked for — that phrase, and nothing else of the request. Which reason held is what the
+/// entry's `errorCode` carries.
+fn expected_update_message(error_code: &str, item_id: &str, phrase: &str) -> String {
+    let because = match error_code {
+        RESOURCE_DOES_NOT_EXIST => "because it does not exist.".to_string(),
+        DUPLICATE_INPUT => "because it is duplicated in the request.".to_string(),
+        RESOURCE_ALREADY_EXISTS => format!("because the phrase {phrase} already exists."),
+        other => panic!("no batch update states {other}"),
+    };
+    format!("Failed to update resource with id: {item_id} {because}")
+}
+
+/// A batch over the items of a locale's custom vocabulary applies EVERY ENTRY of its list on
+/// its own and reports the outcome per entry.
+///
+/// RULE: `BatchUpdateCustomVocabularyItem` REPLACES the phrase, the weight and the display
+/// form of the item each entry's `itemId` names in the vocabulary of the locale the path
+/// names, and answers 200 reporting, per entry, either the item as it now stands (under
+/// `resources`, in request order) or the modelled `ErrorCode` for why that entry could not be
+/// applied — `RESOURCE_DOES_NOT_EXIST` for an id the vocabulary does not hold,
+/// `DUPLICATE_INPUT` for an id an earlier entry of the same request already named, and
+/// `RESOURCE_ALREADY_EXISTS` for a phrase another item of the vocabulary already holds — so
+/// one entry that cannot be applied costs that entry and nothing else, what the call applied
+/// is what `ListCustomVocabularyItems` then serves, and a request whose every entry is
+/// refused changes nothing.
+#[tokio::test]
+async fn a_vocabulary_batch_update_reports_what_every_entry_of_the_request_did() {
+    let router = emulator();
+
+    for (index, row) in batch_update_cases().into_iter().enumerate() {
+        let (bot_id, items) = hosted_vocabulary(
+            &router,
+            row.case,
+            &format!("VocabularyUpdateBot{index}"),
+            BATCH_LOCALE,
+            &row.phrases,
+        )
+        .await;
+        let id_of = |target: Entry| match target {
+            Entry::Held(at) => text(&items[at], "itemId"),
+            Entry::Unheld(item_id) => item_id.to_string(),
+        };
+        let sent: Vec<Value> = row
+            .entries
+            .iter()
+            .map(|entry| {
+                update_entry(
+                    &id_of(entry.target),
+                    entry.phrase,
+                    entry.weight,
+                    entry.display_as,
+                )
+            })
+            .collect();
+
+        // The items the call applied, as they now stand: an entry states the WHOLE form of
+        // the item it names, so the item the call reports back is the entry it was sent.
+        let expected_applied: Vec<Value> =
+            row.applied.iter().map(|at| sent[*at].clone()).collect();
+        // And one entry per entry it could not apply, under the code and the sentence for why.
+        let expected_refused: Vec<(String, String, String)> = row
+            .refused
+            .iter()
+            .map(|(at, error_code)| {
+                let item_id = id_of(row.entries[*at].target);
+                let message =
+                    expected_update_message(error_code, &item_id, row.entries[*at].phrase);
+                (item_id, (*error_code).to_string(), message)
+            })
+            .collect();
+        // What the locale holds afterwards: every item it held, with the ones the call applied
+        // in the form their entry stated.
+        let mut expected_held = items.clone();
+        for at in &row.applied {
+            if let Entry::Held(held_at) = row.entries[*at].target {
+                expected_held[held_at] = sent[*at].clone();
+            }
+        }
+
+        let uri = batch_update_uri(&bot_id, "DRAFT", BATCH_LOCALE);
+        // The same request twice: an entry states the form an item is to take rather than a
+        // change to apply to it, so the second call answers what the first did and leaves the
+        // same vocabulary behind.
+        for attempt in ["the first call", "the same request again"] {
+            let (status, updated) =
+                call(&router, "PUT", &uri, Some(batch_update_body(&sent))).await;
+            assert_eq!(
+                status, 200,
+                "case {:?} ({attempt}): expected BatchUpdateCustomVocabularyItem to answer \
+                 200, got {status} {updated:?}",
+                row.case
+            );
+            assert_eq!(
+                (
+                    text(&updated, "botId"),
+                    text(&updated, "botVersion"),
+                    text(&updated, "localeId")
+                ),
+                (bot_id.clone(), "DRAFT".to_string(), BATCH_LOCALE.to_string()),
+                "case {:?} ({attempt}): the call must report the vocabulary it was called on, \
+                 got {updated:?}",
+                row.case
+            );
+            assert_eq!(
+                member(&updated, "resources"),
+                Value::from(expected_applied.clone()),
+                "case {:?} ({attempt}): expected the entries at {:?} to be reported as \
+                 applied, got {updated:?}",
+                row.case,
+                row.applied
+            );
+            assert_eq!(
+                refused_entries(&updated),
+                expected_refused,
+                "case {:?} ({attempt}): expected the refused entries {expected_refused:?}, got \
+                 {updated:?}",
+                row.case
+            );
+
+            let (status, left) = listed_vocabulary(&router, row.case, &bot_id, BATCH_LOCALE).await;
+            assert_eq!(
+                (status, left),
+                (200, expected_held.clone()),
+                "case {:?} ({attempt}): expected the locale to hold exactly {expected_held:?}",
+                row.case
+            );
+        }
+
+        // The vocabulary itself stays, whatever its entries did.
+        let (status, metadata) = call(
+            &router,
+            "GET",
+            &vocabulary_metadata_uri(&bot_id, BATCH_LOCALE),
+            None,
+        )
+        .await;
+        assert_eq!(
+            (status, text(&metadata, "localeId")),
+            (200, BATCH_LOCALE.to_string()),
+            "case {:?}: the locale must still hold a custom vocabulary, got {status} \
+             {metadata:?}",
+            row.case
+        );
+    }
+}
+
+/// A batch update naming a locale that holds no custom vocabulary at all is refused as the
+/// resource this service does not hold, and updates nothing.
+///
+/// RULE: the vocabulary a batch is applied to is the one the request PATH names — the bot, the
+/// bot version and the locale together — so a path no vocabulary of this store hangs off is
+/// answered with the modelled `ResourceNotFoundException` (HTTP 404) and the sentence this
+/// service states for a resource it does not hold, whatever part of the path failed to
+/// resolve; and an `itemId` of ANOTHER locale's vocabulary is an id the named one does not
+/// hold.
+#[tokio::test]
+async fn a_vocabulary_batch_update_naming_no_vocabulary_is_refused_and_updates_nothing() {
+    let router = emulator();
+    let (bot_id, items) = hosted_vocabulary(
+        &router,
+        "the locale that holds a vocabulary",
+        "VocabularyUpdateRefusalBot",
+        BATCH_LOCALE,
+        &["Tulips", "Roses"],
+    )
+    .await;
+    let sent = vec![update_entry(
+        &text(&items[0], "itemId"),
+        "Tulipa",
+        Some(2),
+        None,
+    )];
+
+    // One row per path this store holds no custom vocabulary under.
+    let misses: Vec<(&str, String)> = vec![
+        (
+            "a bot the store does not hold",
+            batch_update_uri("ABCDEFGHIJ", "DRAFT", BATCH_LOCALE),
+        ),
+        (
+            "a numbered version the bot does not hold",
+            batch_update_uri(&bot_id, "7", BATCH_LOCALE),
+        ),
+        (
+            "a locale of this bot that was never created",
+            batch_update_uri(&bot_id, "DRAFT", OTHER_BATCH_LOCALE),
+        ),
+        (
+            "a locale id no supported locale carries",
+            batch_update_uri(&bot_id, "DRAFT", "xx_XX"),
+        ),
+    ];
+
+    for (what, uri) in &misses {
+        let (status, response) = call(&router, "PUT", uri, Some(batch_update_body(&sent))).await;
+        assert_eq!(
+            (status, error_code(&response), text(&response, "message")),
+            (
+                404,
+                "ResourceNotFoundException",
+                state::RESOURCE_NOT_FOUND_MESSAGE.to_string()
+            ),
+            "case {what:?}: expected the 404 this service states for a resource it does not \
+             hold, got {status} {response:?}"
+        );
+    }
+
+    // An id of another locale's vocabulary is an id this one does not hold: the vocabulary the
+    // batch names is the one the path names, not every vocabulary of the bot.
+    let beside = imported_vocabulary(
+        &router,
+        "another locale of the same bot",
+        &bot_id,
+        OTHER_BATCH_LOCALE,
+        &["Tulips", "Roses"],
+    )
+    .await;
+    let borrowed = text(&beside[1], "itemId");
+    let (status, refused) = call(
+        &router,
+        "PUT",
+        &batch_update_uri(&bot_id, "DRAFT", BATCH_LOCALE),
+        Some(batch_update_body(&[update_entry(
+            &borrowed, "Rosa", None, None,
+        )])),
+    )
+    .await;
+    assert_eq!(
+        (status, member(&refused, "resources")),
+        (200, json!([])),
+        "an id of another locale's vocabulary must apply nothing, got {status} {refused:?}"
+    );
+    assert_eq!(
+        refused_entries(&refused),
+        vec![(
+            borrowed.clone(),
+            RESOURCE_DOES_NOT_EXIST.to_string(),
+            expected_update_message(RESOURCE_DOES_NOT_EXIST, &borrowed, "Rosa")
+        )],
+        "expected the id of another locale to be refused as one this vocabulary does not hold, \
+         got {refused:?}"
+    );
+
+    // None of the refusals changed anything either locale holds.
+    let (status, here) = listed_vocabulary(&router, "after the refusals", &bot_id, BATCH_LOCALE).await;
+    assert_eq!(
+        (status, here),
+        (200, items),
+        "the refusals must leave the named locale's vocabulary exactly as it was"
+    );
+    let (status, there) = listed_vocabulary(
+        &router,
+        "after the refusals",
+        &bot_id,
+        OTHER_BATCH_LOCALE,
+    )
+    .await;
+    assert_eq!(
+        (status, there),
+        (200, beside),
+        "the refusals must leave the other locale's vocabulary exactly as it was"
     );
 }

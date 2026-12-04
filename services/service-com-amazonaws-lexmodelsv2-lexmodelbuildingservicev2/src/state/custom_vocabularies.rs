@@ -28,7 +28,8 @@
 //! on its own and reports the outcome per entry — the entries it applied beside the entries
 //! it could not, each under the modelled `ErrorCode` for why
 //! ([`CustomVocabularyBatchOutcome`],
-//! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::delete_custom_vocabulary_items`]).
+//! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::delete_custom_vocabulary_items`],
+//! [`ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State::update_custom_vocabulary_items`]).
 //!
 //! The map is BOUNDED by the locales the store may hold, and each vocabulary by
 //! [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so a caller cannot grow either
@@ -87,6 +88,12 @@ pub const ERROR_CODE_DUPLICATE_INPUT: &str = "DUPLICATE_INPUT";
 /// hold reports.
 pub const ERROR_CODE_RESOURCE_DOES_NOT_EXIST: &str = "RESOURCE_DOES_NOT_EXIST";
 
+/// See [`ERROR_CODE_DUPLICATE_INPUT`]: what an entry that would leave the vocabulary holding
+/// one phrase twice reports — the modelled `phrase` of an item is "the unique phrase for the
+/// custom vocabulary item" (`smithy_query(query="shape",shape="CustomVocabularyItem")`), so
+/// one phrase is held by one item.
+pub const ERROR_CODE_RESOURCE_ALREADY_EXISTS: &str = "RESOURCE_ALREADY_EXISTS";
+
 /// What one batch over the items of a locale's custom vocabulary did, entry by entry: the
 /// items it applied, in the order the request named them, beside the entries it could not
 /// apply and the reason for each.
@@ -135,7 +142,56 @@ pub fn failed_custom_vocabulary_item(
 /// ([`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], [`ERROR_CODE_DUPLICATE_INPUT`]).
 #[must_use]
 pub fn custom_vocabulary_item_missing_reason(item_id: &str) -> String {
-    format!("Failed to delete resource with id: {item_id} since it does not exist.")
+    custom_vocabulary_entry_reason("delete", item_id, "since it does not exist.")
+}
+
+/// How this service words ONE entry of a batch over the items of a locale's custom vocabulary
+/// that it could not apply: the fixed `Failed to <what the batch does> resource with id: `,
+/// the id the request carried for that entry, and the clause stating why.
+///
+/// One sentence shape for every batch over a vocabulary's items and every reason an entry of
+/// one could not be applied, so a caller reading an entry of `errors` sees which of its
+/// entries failed and why; WHICH condition held is what the entry's `errorCode` carries.
+fn custom_vocabulary_entry_reason(verb: &str, item_id: &str, because: &str) -> String {
+    format!("Failed to {verb} resource with id: {item_id} {because}")
+}
+
+/// Why an entry of a batch UPDATE could not be applied: the locale's custom vocabulary holds
+/// no item under the id the entry named — the condition the modelled
+/// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`] names.
+///
+/// The fixed text is `Failed to update resource with id: ` and ` because it does not exist.`,
+/// and the only variable part is the id the request carried for that entry — the same
+/// sentence shape a batch delete states for an entry of its own
+/// ([`custom_vocabulary_entry_reason`]).
+#[must_use]
+pub fn custom_vocabulary_item_not_updatable_reason(item_id: &str) -> String {
+    custom_vocabulary_entry_reason("update", item_id, "because it does not exist.")
+}
+
+/// Why an entry of a batch UPDATE could not be applied: an earlier entry of the SAME request
+/// already named that item, the condition the modelled [`ERROR_CODE_DUPLICATE_INPUT`] names.
+/// The item itself is untouched by this entry — the earlier one is what updated it — so the
+/// clause states the repetition rather than a missing item.
+#[must_use]
+pub fn custom_vocabulary_item_repeated_reason(item_id: &str) -> String {
+    custom_vocabulary_entry_reason(
+        "update",
+        item_id,
+        "because it is duplicated in the request.",
+    )
+}
+
+/// Why an entry of a batch UPDATE could not be applied: another item of the same vocabulary
+/// already holds the phrase the entry sets, which is the condition the modelled
+/// [`ERROR_CODE_RESOURCE_ALREADY_EXISTS`] names.
+#[must_use]
+pub fn custom_vocabulary_phrase_taken_reason(item_id: &str, phrase: &str) -> String {
+    custom_vocabulary_entry_reason(
+        "update",
+        item_id,
+        &format!("because the phrase {phrase} already exists."),
+    )
 }
 
 /// One locale's custom vocabulary, as an import created it and the custom-vocabulary reads
@@ -304,6 +360,92 @@ impl ComAmazonawsLexmodelsv2Lexmodelbuildingservicev2State {
                     custom_vocabulary_item_missing_reason(item_id),
                 )),
             }
+        }
+        if !outcome.resources.is_empty() {
+            vocabulary.last_updated_date_time = now;
+        }
+        Some(outcome)
+    }
+
+    /// Apply `entries` — one updated form per entry of the request's list, in the order it
+    /// names them — to the custom vocabulary of one locale, and answer what each entry did —
+    /// `None` when the locale holds no custom vocabulary at all, which is the resource the
+    /// request named not existing.
+    ///
+    /// Each entry is applied on its own, the way a batch DELETE over the same vocabulary is
+    /// ([`Self::delete_custom_vocabulary_items`]): the entry REPLACES the phrase, the weight
+    /// and the display form of the item it names, so a member the entry leaves out is left
+    /// out of the item it updated, and the item as it now stands is reported under the items
+    /// the batch applied. An entry it could not apply is reported under the modelled
+    /// `ErrorCode` for why — an id the vocabulary does not hold under
+    /// [`ERROR_CODE_RESOURCE_DOES_NOT_EXIST`], an id an earlier entry of the same request
+    /// already named under [`ERROR_CODE_DUPLICATE_INPUT`], and a phrase another item of the
+    /// vocabulary already holds under [`ERROR_CODE_RESOURCE_ALREADY_EXISTS`] — and leaves the
+    /// vocabulary exactly as it was, so a request whose every entry fails changes nothing.
+    pub fn update_custom_vocabulary_items(
+        &mut self,
+        bot_id: &str,
+        bot_version: &str,
+        locale_id: &str,
+        entries: &[CustomVocabularyItem],
+        now: SystemTime,
+    ) -> Option<CustomVocabularyBatchOutcome> {
+        let key = bot_locale_key(bot_id, bot_version, locale_id);
+        let vocabulary = self.custom_vocabularies.get_mut(&key)?;
+        // The transition the clock owes the vocabulary is due whether or not anybody called,
+        // so it is materialised here as every other read and write of one does.
+        vocabulary.settle();
+        let mut outcome = CustomVocabularyBatchOutcome::default();
+        // The ids the request has already named, so an id it names twice is seen as the
+        // duplicate input the modelled `ErrorCode` names: the FIRST entry naming an item is
+        // the one applied, and a later entry naming that same item is refused.
+        let mut named: ::std::collections::HashSet<&str> = ::std::collections::HashSet::new();
+        // One walk of the vocabulary per entry: the modelled list carries at most ten entries
+        // and a vocabulary at most [`CUSTOM_VOCABULARY_ITEMS_PER_LOCALE_QUOTA`] phrases, so
+        // the work one request can ask for is bounded by that product. The ids a request
+        // repeats are kept in a set beside the outcome, so a repeat costs one lookup.
+        for entry in entries {
+            if !named.insert(entry.item_id.as_str()) {
+                outcome.errors.push(failed_custom_vocabulary_item(
+                    &entry.item_id,
+                    ERROR_CODE_DUPLICATE_INPUT,
+                    custom_vocabulary_item_repeated_reason(&entry.item_id),
+                ));
+                continue;
+            }
+            let Some(at) = vocabulary
+                .items
+                .iter()
+                .position(|held| held.item_id == entry.item_id)
+            else {
+                outcome.errors.push(failed_custom_vocabulary_item(
+                    &entry.item_id,
+                    ERROR_CODE_RESOURCE_DOES_NOT_EXIST,
+                    custom_vocabulary_item_not_updatable_reason(&entry.item_id),
+                ));
+                continue;
+            };
+            // A vocabulary holds one phrase once, so an entry moving a phrase another item
+            // already holds is the entry that cannot be applied — the item it names keeps
+            // what it held.
+            if vocabulary
+                .items
+                .iter()
+                .enumerate()
+                .any(|(index, held)| index != at && held.phrase == entry.phrase)
+            {
+                outcome.errors.push(failed_custom_vocabulary_item(
+                    &entry.item_id,
+                    ERROR_CODE_RESOURCE_ALREADY_EXISTS,
+                    custom_vocabulary_phrase_taken_reason(&entry.item_id, &entry.phrase),
+                ));
+                continue;
+            }
+            let held = &mut vocabulary.items[at];
+            held.phrase = entry.phrase.clone();
+            held.weight = entry.weight;
+            held.display_as = entry.display_as.clone();
+            outcome.resources.push(held.clone());
         }
         if !outcome.resources.is_empty() {
             vocabulary.last_updated_date_time = now;
