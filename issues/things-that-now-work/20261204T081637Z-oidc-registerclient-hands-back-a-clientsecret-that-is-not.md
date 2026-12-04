@@ -11,6 +11,38 @@ Issue-Commit: 1383e7d04c45143862cab97315633cb57668ced1
 
 # RegisterClient hands back a clientSecret that is not the registration secret the corpus records for a public client
 
+## Resolution (cause declined: a per-run generated credential)
+
+The emulator's behaviour is correct and the one cause is DECLINED, not implemented. The
+replay key `oidc|RegisterClient|2xx->2xx|$.clientSecret` therefore stays failing by
+construction: it is satisfied only by a value the recorded run's service generated.
+
+`RegisterClient` mints one registration per accepted call and reports the credential it
+generated and PERSISTED for it (`src/ops/register_client.rs`, `src/state/client_credentials.rs`),
+and `src/state.rs` then accepts only that stored secret. The model fixes no value for the
+member (`ClientSecret` is a bare `@sensitive` string, no `@length` and no `@pattern`), so
+what the contract fixes is the FORM of the secret and its invariants, never the
+characters: the recorded `{{client_secret_basic}}` is one run's credential, and reporting
+it would mean vending a secret this service never issued. The same conclusion was already
+recorded for this key in
+`issues/things-that-now-work/20261030T212238Z-oidc-registerclient-mints-a-fresh-random-clientsecret-instead-of.md`,
+whose resolution also explains why the remedy the report proposes (resolving an existing
+registration from the request's client metadata) must not be implemented.
+
+What this report's own form claim DOES state is already served: the secret is opaque
+material followed by the base64url of its compact-JWS protected header with members `kid`
+then `alg` (`alg` = `HS384`), the `kid` naming the key by the epoch second it was created
+— the template the model's own `CreateToken` examples carry.
+
+What the resolution added is the test that pins the one part of that template the suites
+did not yet assert: `tests/all/registration_secret_recorded_tail.rs` reads the template off
+the recorded example secret and then asserts, over a table of registration metadata, that
+every issued secret ends in it BYTE FOR BYTE — member order, member names and algorithm
+together — with this registration's own material ahead of it, and that the secret so formed
+still authenticates the registration it was issued for. The forms of both members, across a
+table of Regions, stay pinned by `tests/all/registration_credential_form.rs`, and the
+binding of the pair to its registration by `tests/all/client_secret_binding.rs`.
+
 > _Note: this issue was identified against the code base at commit `1383e7d04c45143862cab97315633cb57668ced1`. If you are an issue fixer working on this, the code base you are currently working in can have drifted, so you might need to trace the issue back to the current code base._
 
 ## Operation
