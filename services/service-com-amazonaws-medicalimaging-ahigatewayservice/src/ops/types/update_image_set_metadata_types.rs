@@ -22,12 +22,142 @@ pub struct UpdateImageSetMetadataInput {
     pub update_image_set_metadata_updates: MetadataUpdates,
 }
 
-#[smithy_macros::smithy(union_for = "com.amazonaws.medicalimaging#MetadataUpdates")]
+/// What a request asks `UpdateImageSetMetadata` to do: write DICOM attributes, or revert
+/// the image set to a version it held.
+///
+/// A Smithy union is ONE key on the wire, so this is written exactly as
+/// `#[smithy_macros::smithy(union_for = ...)]` writes a union — a member schema per arm, in
+/// the model's order, and a codec that carries exactly the active arm. It is hand-written
+/// for its ARITY refusals alone: the model states the rule on the members themselves ("You
+/// must provide either `revertToVersionId` or `DICOMUpdates` in your request. A
+/// `ValidationException` error is thrown if both parameters are provided at the same time",
+/// `smithy_query(query="shape",shape="MetadataUpdates")`), and AWS HealthImaging states it
+/// to the caller in its own words ([`BOTH_UPDATES_MESSAGE`], [`NO_UPDATES_MESSAGE`]) rather
+/// than in the generated codec's, which names a Smithy shape no client of this API ever
+/// sees.
 #[allow(clippy::large_enum_variant)]
+#[allow(non_camel_case_types)]
 #[derive(Debug, Clone)]
 pub enum MetadataUpdates {
     DICOMUpdates(DICOMUpdates),
     revertToVersionId(String),
+}
+
+/// What this service answers a request that asked for BOTH a metadata write and a revert:
+/// the two parameters it names, and the one it has to drop. The sentence AWS HealthImaging
+/// answers such a request with, and a CONSTANT — it names the two members of the union and
+/// nothing from the request.
+pub const BOTH_UPDATES_MESSAGE: &str = "The revertToVersionId and DICOMUpdates parameters \
+                                        cannot both be provided in a single action. Please \
+                                        set one parameter to null and try again.";
+
+/// What this service answers a request whose metadata updates asked for NEITHER: the same
+/// rule, the other way round, in the words the model states it in ("You must provide either
+/// `revertToVersionId` or `DICOMUpdates` in your request",
+/// `smithy_query(query="shape",shape="MetadataUpdates",member="revertToVersionId")`).
+pub const NO_UPDATES_MESSAGE: &str =
+    "You must provide either revertToVersionId or DICOMUpdates in your request.";
+
+#[allow(non_upper_case_globals)]
+impl MetadataUpdates {
+    /// `MetadataUpdates$DICOMUpdates`, the union's first member.
+    const M_DICOM_UPDATES: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_member(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.medicalimaging#MetadataUpdates$DICOMUpdates",
+            "com.amazonaws.medicalimaging",
+            "DICOMUpdates",
+        ),
+        ::aws_smithy_schema::ShapeType::Structure,
+        "DICOMUpdates",
+        0,
+    );
+
+    /// `MetadataUpdates$revertToVersionId`, the union's second member.
+    ///
+    /// Its `@pattern` is absent here exactly as it is absent from the generated union's
+    /// members: the value is refused by the operation itself
+    /// (`crate::ops::update_image_set_metadata`), which is where that refusal already was.
+    const M_REVERT_TO_VERSION_ID: ::aws_smithy_schema::Schema =
+        ::aws_smithy_schema::Schema::new_member(
+            ::aws_smithy_schema::ShapeId::from_static(
+                "com.amazonaws.medicalimaging#MetadataUpdates$revertToVersionId",
+                "com.amazonaws.medicalimaging",
+                "revertToVersionId",
+            ),
+            ::aws_smithy_schema::ShapeType::String,
+            "revertToVersionId",
+            1,
+        );
+
+    pub const SCHEMA: ::aws_smithy_schema::Schema = ::aws_smithy_schema::Schema::new_struct(
+        ::aws_smithy_schema::ShapeId::from_static(
+            "com.amazonaws.medicalimaging#MetadataUpdates",
+            "com.amazonaws.medicalimaging",
+            "MetadataUpdates",
+        ),
+        ::aws_smithy_schema::ShapeType::Union,
+        &[&Self::M_DICOM_UPDATES, &Self::M_REVERT_TO_VERSION_ID],
+    );
+}
+
+pub static METADATA_UPDATES_SCHEMA: &::aws_smithy_schema::Schema = &MetadataUpdates::SCHEMA;
+
+impl ::aws_smithy_schema::serde::SerializableStruct for MetadataUpdates {
+    fn serialize_members(
+        &self,
+        serializer: &mut dyn ::aws_smithy_schema::serde::ShapeSerializer,
+    ) -> ::std::result::Result<(), ::aws_smithy_schema::serde::SerdeError> {
+        match self {
+            Self::DICOMUpdates(value) => {
+                serializer.write_struct(&Self::M_DICOM_UPDATES, value)?;
+            }
+            Self::revertToVersionId(value) => {
+                serializer.write_string(&Self::M_REVERT_TO_VERSION_ID, value.as_str())?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ::aws_smithy_schema_server::DeserializableStruct for MetadataUpdates {
+    fn deserialize(
+        deserializer: &mut dyn ::aws_smithy_schema::serde::ShapeDeserializer,
+    ) -> ::std::result::Result<Self, ::aws_smithy_schema::serde::SerdeError> {
+        let mut out: ::std::option::Option<Self> = ::std::option::Option::None;
+        deserializer.read_struct(&Self::SCHEMA, &mut |member, deserializer| {
+            match member.member_index() {
+                // A union carries EXACTLY one member, and this one's members are the two
+                // things a request can ask for, so a body that set both asked for two and
+                // is refused rather than served as one of them.
+                ::std::option::Option::Some(0) | ::std::option::Option::Some(1)
+                    if out.is_some() =>
+                {
+                    return ::std::result::Result::Err(
+                        ::aws_smithy_schema::serde::SerdeError::custom(BOTH_UPDATES_MESSAGE),
+                    );
+                }
+                ::std::option::Option::Some(0) => {
+                    // The arm is named as the failure passes back out, so a member of it
+                    // that is absent or malformed is reported at its full input path —
+                    // `updateImageSetMetadataUpdates.DICOMUpdates.<member>`, the path the
+                    // handler's own refusals of those members name.
+                    let value = <DICOMUpdates as ::aws_smithy_schema_server::DeserializableStruct>
+                        ::deserialize(deserializer)
+                        .map_err(|error| {
+                            ::aws_smithy_schema_server::within_member(error, "DICOMUpdates")
+                        })?;
+                    out = ::std::option::Option::Some(Self::DICOMUpdates(value));
+                }
+                ::std::option::Option::Some(1) => {
+                    let value = deserializer.read_string(&Self::M_REVERT_TO_VERSION_ID)?;
+                    out = ::std::option::Option::Some(Self::revertToVersionId(value));
+                }
+                _ => {}
+            }
+            Ok(())
+        })?;
+        out.ok_or_else(|| ::aws_smithy_schema::serde::SerdeError::custom(NO_UPDATES_MESSAGE))
+    }
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.medicalimaging#DICOMUpdates")]

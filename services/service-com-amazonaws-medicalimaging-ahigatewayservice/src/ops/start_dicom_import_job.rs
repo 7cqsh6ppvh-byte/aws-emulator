@@ -430,7 +430,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .then(|| {
                 crate::state::import_job_output::output_prefix(&input.output_s3_uri).map(
                     |(bucket, prefix)| crate::state::import_job_output::JobOutput {
-                        state: crate::state::import_job_output::DeliveryState::Owed,
+                        delivery: ::std::sync::Arc::default(),
                         region: region.clone(),
                         bucket,
                         prefix,

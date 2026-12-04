@@ -35,7 +35,7 @@
 //! reports the job terminal, and a job whose results could not be written reaches
 //! `FAILED` rather than reporting a success whose manifest is not there.
 //!
-//! Two things drive the delivery, through the one claim below, so it is made EXACTLY ONCE:
+//! Two things drive the delivery, through the one lock below, so it is made EXACTLY ONCE:
 //!
 //! * the start call arms a timer for the instant the completion falls due
 //!   ([`deliver_when_due`]), because a client that submits a job and then watches the
@@ -43,8 +43,16 @@
 //! * every job read makes the delivery the clock has ALREADY made due
 //!   ([`deliver_due_outputs`]), which is the same materialisation a read already makes for
 //!   the status — owed at that instant whether or not anybody polled — and is what still
-//!   delivers when the timer did not run, or when the read that claimed a delivery was
-//!   dropped before it reported back ([`DELIVERY_RECLAIM_AFTER`]).
+//!   delivers when the timer did not run or was dropped before it finished
+//!   ([`DeliveryLock`]).
+//!
+//! Neither of them may leave a job whose completion has fallen due short of its terminal
+//! status: a read of ONE job WAITS for a delivery another caller is already making rather
+//! than reporting the non-terminal status that delivery is about to settle, and a caller
+//! that never finishes holds nothing back, because the lock it was making the delivery
+//! under is released as it is dropped and the next caller that finds the delivery due makes
+//! it. So the status a read reports is the one the clock owed at the instant it was asked,
+//! whatever the client's polling interval and whether or not a timer ever ran.
 //!
 //! Nothing here reaches off this process: the hop is the in-process callback into this
 //! same emulator ([`::service_common::s3_client`]), addressed by the REGION the start call
@@ -118,31 +126,33 @@ const MAX_DELIVERIES_PER_READ: usize = 4;
 /// can add is this budget plus the one delivery it was inside the budget to start.
 const READ_DELIVERY_BUDGET: Duration = Duration::from_secs(2);
 
-/// How long a CLAIMED delivery may be outstanding before another caller may claim it
-/// again.
+/// How long a read waits for the delivery ANOTHER caller is already making before it
+/// answers without it.
 ///
-/// CHOSEN, and a liveness bound rather than a timeout on the work: a claim is made under
-/// the state lock and reported back by the claimant, so a claimant that never reports back
-/// — the read it was made on was dropped — would otherwise leave the job claimed and never
-/// terminal. It is measured on the MONOTONIC clock the claim is stamped with, so a reclaim
-/// cannot race a claimant that is still working, not even across a wall-clock jump.
-const DELIVERY_RECLAIM_AFTER: Duration = Duration::from_secs(30);
+/// CHOSEN, and generous for the work it waits on: the write is this emulator's own
+/// in-process hop, so the caller holding the delivery is milliseconds from finishing.
+/// Waiting for it is what makes a read report the terminal status the clock owed rather than
+/// the non-terminal one the delivery in flight is about to settle.
+const DELIVERY_WAIT: Duration = Duration::from_secs(2);
 
 /// Added to the wait a timer makes, so the completion is due — not a microsecond short of
 /// due — when the claim runs.
 const DUE_SLACK: Duration = Duration::from_millis(10);
 
-/// Where in the delivery of one job's output this service is.
+/// The lock one job's output delivery is made under, so it is made EXACTLY ONCE and a
+/// caller that needs it made can WAIT for the caller already making it.
 ///
-/// A job that owes no delivery holds no [`JobOutput`] at all, which is what a delivery
-/// that has been MADE leaves behind: the state below is only ever about one still owed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DeliveryState {
-    /// Nobody is making it; the first caller to find it due may claim it.
-    Owed,
-    /// One caller claimed it at this instant and has not reported back yet.
-    InFlight(Instant),
-}
+/// A job that owes no delivery holds no [`JobOutput`] at all, which is what a delivery that
+/// has been MADE leaves behind — so a caller that takes this lock asks the store again
+/// before it writes anything, and finds nothing owed when the caller before it made the
+/// delivery.
+///
+/// It is held across the write into the other service and NEVER taken with this service's
+/// state lock held. Holding it is the whole claim: a caller that never finishes — the read
+/// it was made on was dropped — releases it as it is dropped, so no job is left
+/// non-terminal waiting on a delivery nobody is making.
+#[derive(Debug, Default)]
+pub struct DeliveryLock(::tokio::sync::Mutex<()>);
 
 /// The job output one import job still owes the prefix it named: where it goes, and the
 /// objects it consists of.
@@ -151,7 +161,10 @@ pub enum DeliveryState {
 /// what that read established and not what a later state of the store would say.
 #[derive(Debug, Clone)]
 pub struct JobOutput {
-    pub state: DeliveryState,
+    /// The lock this one delivery is made under, SHARED by every caller that reaches this
+    /// job's output: the timer the start call armed, and every read that finds the delivery
+    /// due.
+    pub delivery: Arc<DeliveryLock>,
     /// The Region the object store is addressed in — the one the start call was signed
     /// for.
     pub region: String,
@@ -349,9 +362,9 @@ pub fn job_output_objects(
 /// answer while the job is still `SUBMITTED`. It exists for the client that reads the
 /// output prefix rather than the job.
 ///
-/// It materialises exactly what the clock has made due, through the same claim a read
-/// uses, so what it writes is what a read of the same instant would have written, and a
-/// delivery another caller already claimed is left alone.
+/// It materialises exactly what the clock has made due, through the same lock a read makes
+/// it under, so what it writes is what a read of the same instant would have written, and a
+/// delivery another caller is already making is left to that caller.
 pub fn deliver_when_due<Eng: Send + Sync + 'static>(
     engine: Arc<Eng>,
     callback: EmbeddedEmulator,
@@ -379,15 +392,17 @@ pub fn deliver_when_due<Eng: Send + Sync + 'static>(
             // longer than the span the completion was promised in.
             .min(IMPORT_JOB_COMPLETION_DELAY.saturating_add(DUE_SLACK));
         ::tokio::time::sleep(wait).await;
-        // The guard is released before anything is delivered, so this service's store is
-        // never held across a call into another service's.
-        let claimed = service_state(&*engine).and_then(|state| {
-            let mut guard = state.lock();
-            claim_one(&mut guard, &datastore_id, &job_id, SystemTime::now())
-        });
-        if let Some(claim) = claimed {
-            deliver(&*engine, &callback, &datastore_id, &job_id, claim).await;
-        }
+        // Without waiting on the lock: a read that is already making this delivery is
+        // making the one this task would have made, and the job it settles is the same.
+        deliver_one(
+            &*engine,
+            &callback,
+            &datastore_id,
+            &job_id,
+            SystemTime::now(),
+            Waiting::No,
+        )
+        .await;
         // The slot is held for the whole wait AND the delivery, and given back however
         // either ends.
         if let Some(state) = service_state(&*engine) {
@@ -403,13 +418,14 @@ pub fn deliver_when_due<Eng: Send + Sync + 'static>(
 /// Every job read calls this before it reports: the delivery was owed at this instant
 /// whether or not anybody polled, so making it changes nothing a caller could not have
 /// observed by waiting — and it is what makes the manifests present before the read that
-/// reports the job terminal. Each delivery is claimed one at a time, so a read that has
-/// spent its budget leaves the rest exactly as it found them, for their own timers or for
-/// the next read.
+/// reports the job terminal. Each delivery is made one at a time, so a read that has spent
+/// its budget leaves the rest exactly as it found them, for their own timers or for the next
+/// read.
 ///
 /// `asked_about` is the job the read is ABOUT, when it is about one: its delivery is made
-/// first, so a read of one job reports that job's own completion rather than spending its
-/// budget on another's and answering non-terminal.
+/// FIRST and is WAITED for ([`DELIVERY_WAIT`]) when another caller is already making it, so
+/// a read of one job reports that job's own completion rather than spending its budget on
+/// another's, or reporting the non-terminal status a delivery in flight is about to settle.
 pub async fn deliver_due_outputs<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,
@@ -437,66 +453,121 @@ pub async fn deliver_due_outputs<Eng: Send + Sync + 'static>(
     };
     let started = Instant::now();
     for (datastore_id, job_id) in &due {
-        if started.elapsed() >= READ_DELIVERY_BUDGET {
+        // The job the read is ABOUT is delivered whatever the budget says — it is the first
+        // in the list, so nothing has been spent yet — and every further one only while
+        // this read's budget lasts.
+        let waiting = if asked_about == Some(job_id.as_str()) {
+            Waiting::Yes
+        } else if started.elapsed() >= READ_DELIVERY_BUDGET {
             break;
-        }
-        // The guard is released before anything is delivered, so this service's store is
-        // never held across a call into another service's. A job that cannot be claimed
-        // here — another caller got to it first — costs this read nothing: the next one in
-        // the list is tried instead.
-        let claimed = {
-            let mut guard = state.lock();
-            claim_one(&mut guard, datastore_id, job_id, now)
+        } else {
+            Waiting::No
         };
-        let Some(claim) = claimed else {
-            continue;
-        };
-        deliver(engine, callback, datastore_id, job_id, claim).await;
+        deliver_one(engine, callback, datastore_id, job_id, now, waiting).await;
     }
 }
 
-/// Whether `job` still owes its output AND the clock has made its completion due.
-///
-/// A delivery another caller claimed is not due — until that claim is stale
-/// ([`DELIVERY_RECLAIM_AFTER`]), which is how a claimant that never reported back leaves
-/// the job deliverable instead of wedged.
-fn delivery_is_due(job: &super::ImportJob, now: SystemTime) -> bool {
-    now >= job.completed_due_at
-        && job.output_owed.as_ref().is_some_and(|owed| match owed.state {
-            DeliveryState::Owed => true,
-            DeliveryState::InFlight(claimed_at) => claimed_at.elapsed() >= DELIVERY_RECLAIM_AFTER,
-        })
+/// Whether a caller that finds a delivery another caller is already making WAITS for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Waiting {
+    /// Wait for it, bounded by [`DELIVERY_WAIT`]: this caller is about to report the status
+    /// that delivery settles.
+    Yes,
+    /// Leave it to the caller making it: the delivery this caller would have made is the
+    /// one already in flight.
+    No,
 }
 
-/// Claim the output delivery of one job, or answer `None` when it owes none, when its
-/// completion is not due yet, or when another caller holds a claim on it that is not
-/// stale.
+/// Make one job's output delivery, when the clock has made it due and it has not been made:
+/// write the objects and apply the terminal status they settle.
 ///
-/// The claim is the write that makes the delivery exactly once: it moves the job's
-/// delivery to [`DeliveryState::InFlight`], stamped with this instant, under the state
-/// lock — so only one caller is ever handed the work, and until it reports back the job
-/// keeps the non-terminal status it was in.
-fn claim_one(
-    store: &mut ComAmazonawsMedicalimagingAhigatewayserviceState,
+/// The whole delivery is made under the job's own [`DeliveryLock`] and NEVER with this
+/// service's state lock held — the write is a hop into another service — so it is made
+/// exactly once however many callers find it due at once. The store is asked again once the
+/// lock is held, because the caller before this one may have made it; a job that owes
+/// nothing then is one that is already settled.
+async fn deliver_one<Eng: Send + Sync + 'static>(
+    engine: &Eng,
+    callback: &EmbeddedEmulator,
+    datastore_id: &str,
+    job_id: &str,
+    now: SystemTime,
+    waiting: Waiting,
+) {
+    let Some(state) = service_state(engine) else {
+        return;
+    };
+    let Some(lock) = ({
+        let guard = state.lock();
+        delivery_lock(&guard, datastore_id, job_id, now)
+    }) else {
+        return;
+    };
+    let _held = match waiting {
+        Waiting::Yes => match ::tokio::time::timeout(DELIVERY_WAIT, lock.0.lock()).await {
+            Ok(held) => held,
+            Err(_) => {
+                ::tracing::warn!(
+                    job = %job_id,
+                    "a DICOM import job's output is still being written by another caller; \
+                     this read reports the job as it stands"
+                );
+                return;
+            }
+        },
+        Waiting::No => match lock.0.try_lock() {
+            Ok(held) => held,
+            Err(_) => return,
+        },
+    };
+    let Some(claim) = ({
+        let guard = state.lock();
+        owed_output(&guard, datastore_id, job_id, now)
+    }) else {
+        return;
+    };
+    deliver(engine, callback, datastore_id, job_id, claim).await;
+}
+
+/// Whether `job` still owes its output AND the clock has made its completion due.
+fn delivery_is_due(job: &super::ImportJob, now: SystemTime) -> bool {
+    now >= job.completed_due_at && job.output_owed.is_some()
+}
+
+/// The lock one job's output delivery is to be made under, or `None` when it owes none or
+/// its completion is not due yet.
+///
+/// The lock is SHARED with every other caller of this job's delivery, so taking it is what
+/// makes the delivery exactly once.
+fn delivery_lock(
+    store: &ComAmazonawsMedicalimagingAhigatewayserviceState,
+    datastore_id: &str,
+    job_id: &str,
+    now: SystemTime,
+) -> Option<Arc<DeliveryLock>> {
+    let job = store.datastores.get(datastore_id)?.import_jobs.get(job_id)?;
+    if now < job.completed_due_at {
+        return None;
+    }
+    Some(Arc::clone(&job.output_owed.as_ref()?.delivery))
+}
+
+/// What one job's output delivery is to write, or `None` when it owes none or its
+/// completion is not due yet — which is what the caller that made the delivery left behind.
+fn owed_output(
+    store: &ComAmazonawsMedicalimagingAhigatewayserviceState,
     datastore_id: &str,
     job_id: &str,
     now: SystemTime,
 ) -> Option<JobOutput> {
-    let job = store
-        .datastores
-        .get_mut(datastore_id)?
-        .import_jobs
-        .get_mut(job_id)?;
-    if !delivery_is_due(job, now) {
-        return None;
-    }
-    let owed = job.output_owed.as_mut()?;
-    owed.state = DeliveryState::InFlight(Instant::now());
-    Some(owed.clone())
+    let job = store.datastores.get(datastore_id)?.import_jobs.get(job_id)?;
+    delivery_is_due(job, now)
+        .then(|| job.output_owed.clone())
+        .flatten()
 }
 
-/// Make one claimed delivery: write the job's output objects, then apply the terminal
-/// status it settles.
+/// Make one delivery: write the job's output objects, then apply the terminal status it
+/// settles. Called with the job's [`DeliveryLock`] held and the state lock given up.
 async fn deliver<Eng: Send + Sync + 'static>(
     engine: &Eng,
     callback: &EmbeddedEmulator,

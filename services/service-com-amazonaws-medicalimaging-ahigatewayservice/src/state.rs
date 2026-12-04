@@ -129,17 +129,20 @@ pub const DATASTORE_DELETED_RETENTION: Duration = Duration::from_millis(500);
 /// [`IMPORT_JOB_COMPLETION_DELAY`]: `SUBMITTED` and `IN_PROGRESS` are both non-terminal
 /// statuses the model declares, so each of them is observable for the same part of the
 /// window the job is in flight for.
-pub const IMPORT_JOB_IN_PROGRESS_DELAY: Duration = Duration::from_secs(2);
+pub const IMPORT_JOB_IN_PROGRESS_DELAY: Duration = Duration::from_millis(250);
 
 /// How long after `StartDICOMImportJob` the job reaches its terminal status and gets
 /// `endedAt`.
 ///
-/// A chosen span, for the same reason as [`DATASTORE_ACTIVATION_DELAY`], but a WIDER one:
-/// a job in flight is what `DeleteDatastore` refuses a delete of
-/// ([`DATASTORE_RUNNING_IMPORT_JOBS_MESSAGE`]), so the window has to stay open long enough
-/// for a client that submits a job and then calls another operation to observe it, rather
-/// than being a window only a tight loop can catch.
-pub const IMPORT_JOB_COMPLETION_DELAY: Duration = Duration::from_secs(4);
+/// A chosen span, for the same reason as [`DATASTORE_ACTIVATION_DELAY`] and the same length
+/// as it: a job in flight is what `DeleteDatastore` refuses a delete of
+/// ([`DATASTORE_RUNNING_IMPORT_JOBS_MESSAGE`]), so the window stays open long enough for a
+/// client that submits a job and then calls another operation to observe it — and no longer,
+/// because a client that submits an import and polls `GetDICOMImportJob` for its end (the
+/// documented way to learn an import finished) learns it within the span this service gives
+/// every other clock-owed transition, rather than one a poll loop with a budget of its own
+/// gives up inside.
+pub const IMPORT_JOB_COMPLETION_DELAY: Duration = Duration::from_millis(500);
 
 /// How long after `CopyImageSet` the copy completes: the source image set leaves
 /// `COPYING_WITH_READ_ONLY_ACCESS` and the destination leaves `COPYING`, both returning
