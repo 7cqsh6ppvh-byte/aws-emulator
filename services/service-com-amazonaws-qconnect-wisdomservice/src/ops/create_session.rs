@@ -457,6 +457,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // block of id candidates.
         let seq = store.next_seq();
 
+        // The knowledge bases this session will answer a submitted message out of: the ones
+        // this assistant's `KNOWLEDGE_BASE` associations name NOW. A session's view of its
+        // assistant's associated data is fixed at creation (see
+        // [`crate::state::Session::knowledge_bases`]), so it is read here rather than at
+        // every submit.
+        let knowledge_bases: Vec<String> = store
+            .assistant_associations_of(&assistant_id)
+            .iter()
+            .filter_map(|association| match &association.target {
+                crate::state::AssociationTarget::KnowledgeBase {
+                    knowledge_base_id, ..
+                } => Some(knowledge_base_id.clone()),
+                // An association naming data OUTSIDE this service holds no content this
+                // emulator can answer out of.
+                crate::state::AssociationTarget::ExternalBedrockKnowledgeBase { .. } => None,
+            })
+            .collect();
+
         let Some(assistant) = store.assistant_mut(&assistant_id) else {
             // Unreachable: the id was just resolved out of this map while the lock is
             // held.
@@ -521,9 +539,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             contact_arn: input.contact_arn.clone(),
             origin: crate::state::SESSION_ORIGIN_CUSTOMER.to_string(),
             created_at: now,
+            knowledge_bases,
             // A new session has nothing available yet: `GetRecommendations` reports this
             // feed, and only a publish fills it.
             recommendations: crate::state::RecommendationFeed::default(),
+            // Nothing has been said on a session nobody has submitted a message to yet, so
+            // its conversation starts empty and `SendMessage` is what records a turn on it.
+            messages: crate::state::MessageTranscript::default(),
         };
         assistant.sessions.insert(session_id.clone(), session);
 

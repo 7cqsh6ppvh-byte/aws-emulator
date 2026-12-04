@@ -572,8 +572,8 @@ impl Failure {
             // Nothing of the type a knowledge source is served out of resolved, so the
             // retrieval has no association to read at all — which is what the refusal states,
             // naming the `AssociationType` it needed.
-            FailureKind::UnknownAssociation => format!(
-                "{MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION_PREFIX} {ASSOCIATION_TYPE_KNOWLEDGE_BASE}"
+            FailureKind::UnknownAssociation => crate::state::message_no_active_association(
+                ASSOCIATION_TYPE_KNOWLEDGE_BASE,
             ),
             FailureKind::MissingKnowledgeBase => {
                 MESSAGE_REFUSAL_KNOWLEDGE_BASE_MISSING.to_string()
@@ -629,16 +629,6 @@ const MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND: &str = "Could not find the specified 
 /// `associationId` identifies.
 const MESSAGE_ENTRY_KNOWLEDGE_BASE_UNAVAILABLE: &str =
     "Associated knowledge base does not exist or is not active.";
-
-/// The text a request naming a SINGLE association this assistant holds none of is refused
-/// with, up to the association type that completes it.
-///
-/// The refusal states what the CALL could not do — find an active association of the type a
-/// knowledge source is served out of — rather than the class the batch entry reports for that
-/// same source ([`MESSAGE_ENTRY_ASSOCIATION_NOT_FOUND`]). The type is the sentence's one
-/// variable part, completed by the `AssociationType` the retrieval needed.
-const MESSAGE_REFUSAL_NO_ACTIVE_ASSOCIATION_PREFIX: &str =
-    "Could not find Active Association of type";
 
 /// The `AssociationType` a knowledge source of a retrieval is served out of, from the model's
 /// own catalog (`smithy_query(query="shape",shape="AssociationType")`, which also declares

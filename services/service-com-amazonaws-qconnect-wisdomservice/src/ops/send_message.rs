@@ -1,15 +1,37 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op SendMessage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `SendMessage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: records one TURN of a session's conversation — the message submitted to the
+//! session and the answer the assistant gives it — and hands back the token that answer is
+//! read under.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`SendMessage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The resources the route addresses are resolved first, outermost in: an `assistantId` this
+//! account holds no assistant under, and a `sessionId` that assistant does not hold, are each
+//! the modelled `ResourceNotFoundException` (HTTP 404), worded as every other read of that
+//! missing resource words it — so a session of ANOTHER assistant names nothing here. An
+//! `aiAgentId` the addressed assistant holds no AI agent under is the same refusal.
+//!
+//! A submitted message is answered out of the data the SESSION is associated with, which is
+//! what its assistant's `KNOWLEDGE_BASE` associations named when the session was created (see
+//! `crate::state::Session::knowledge_bases`): a session with no such knowledge base — one
+//! created before its assistant was associated with any, and one whose knowledge bases this
+//! account no longer holds — has nothing to answer a message out of, so the submit is refused
+//! with that class, worded by the one sentence this service states for it
+//! (`crate::state::message_no_active_association`). Associating a knowledge base afterwards
+//! does not change what an existing session answers out of.
+//!
+//! The answer itself is the content of those knowledge bases that best matches the text the
+//! submitted message carries — the matched window of the content's own stored text, citing the
+//! content it came from — ranked the way this service's other searches over the same contents
+//! rank. A session whose knowledge bases carry no content matching the message is answered
+//! with no text and no citation: this emulator answers out of the documents it holds, and
+//! states nothing where it holds none.
+//!
+//! The turn is persisted on the session, so `ListMessages` pages the submitted message and its
+//! answer and `GetNextMessage` reports that answer for the `nextMessageToken` this call hands
+//! back. A `clientToken` that replays an identical submit answers with the turn it already
+//! recorded rather than submitting the message twice, and the same token carrying a different
+//! submit is the modelled `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -113,6 +135,16 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+use ::aws_smithy_types::Document;
+
+// The ONE free-text search over a stored document's text, shared with the query and
+// retrieval paths of this service that answer out of the same contents.
+use ::service_common::document_text_search::{match_document, query_terms, WindowBounds};
+
+// The ONE canonical digest of a caller-supplied document, which is what tells a replayed
+// submit of the same message apart from a second submit of a different one.
+use ::service_common::document_fingerprint::append_document_fields;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -188,18 +220,602 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `SendMessage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(SendMessageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("SendMessage"))
+        // The modelled constraints on every member — the `UuidOrArn` patterns on the two
+        // labels, the `MessageType` value set, the message text's `@length` bound, the
+        // `clientToken`'s — are already refused BEFORE this handler runs, so what is left here
+        // is which resources the request names, what they hold, and what the submit is
+        // answered with.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("SendMessage")
+        })?;
+        let now = ::std::time::SystemTime::now();
+
+        // Everything this submit is decided by, read while the lock is held: the resources it
+        // is addressed to, whether its `clientToken` replays a submit already recorded, the
+        // ids this turn is recorded under, and the contents its answer may be searched out of.
+        // The guard is released at the end of this block so the search below does not hold it.
+        let submit = {
+            let mut store = state.lock();
+
+            let (assistant_id, session_id, knowledge_bases) = {
+                let Some(assistant) = store.assistant(&input.assistant_id) else {
+                    return Err(not_found(
+                        crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                        &input.assistant_id,
+                    ));
+                };
+                // A session is reachable only through its own assistant, so a session this
+                // assistant does not hold names nothing here — the same lookup `GetSession`
+                // makes, and what refuses a submit addressed through another assistant.
+                let Some(session) = assistant
+                    .sessions
+                    .get(crate::state::resolve_id(&input.session_id))
+                else {
+                    return Err(not_found(
+                        crate::state::MESSAGE_SESSION_NOT_FOUND,
+                        &input.session_id,
+                    ));
+                };
+                // The AI agent that processes the message, when the submit names one: an
+                // agent is reachable only through its assistant, so one this assistant does
+                // not hold names nothing either.
+                if let Some(label) = input.ai_agent_id.as_deref() {
+                    if assistant.ai_agent(label).is_none() {
+                        return Err(not_found(crate::state::MESSAGE_AI_AGENT_NOT_FOUND, label));
+                    }
+                }
+                (
+                    assistant.assistant_id.clone(),
+                    session.session_id.clone(),
+                    session.knowledge_bases.clone(),
+                )
+            };
+
+            // The data THIS SESSION answers out of: the knowledge bases its assistant's
+            // `KNOWLEDGE_BASE` associations named when the session was created (see
+            // [`crate::state::Session::knowledge_bases`]) and this account still holds. A
+            // session with none has nothing to answer a message out of, so the submit is
+            // refused with that class rather than answered out of nothing — and a session
+            // created before its assistant was associated with a knowledge base stays that
+            // way, because what a session answers out of is fixed when it is created.
+            let knowledge_bases: Vec<String> = knowledge_bases
+                .into_iter()
+                .filter(|knowledge_base_id| store.knowledge_base(knowledge_base_id).is_some())
+                .collect();
+            if knowledge_bases.is_empty() {
+                return Err(not_found(
+                    &crate::state::message_no_active_association(
+                        crate::state::ASSOCIATION_TYPE_KNOWLEDGE_BASE,
+                    ),
+                    &input.assistant_id,
+                ));
+            }
+
+            // What this submit's `@idempotencyToken` identifies: every member the turn below
+            // is recorded from. The token is scoped to this operation and to the session the
+            // submit is addressed to, so the same token on another call is another request.
+            let mut metadata: Vec<String> = input
+                .metadata
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            metadata.sort();
+            let mut fingerprint_parts: Vec<String> = vec![
+                input.r#type.clone(),
+                format!("{:?}", input.configuration),
+                format!("{:?}", input.conversation_context),
+                input.ai_agent_id.clone().unwrap_or_default(),
+                input.orchestrator_use_case.clone().unwrap_or_default(),
+                input.origin_request_id.clone().unwrap_or_default(),
+                crate::state::request_fingerprint(&metadata),
+            ];
+            // The message itself goes in canonically rather than through `Debug`: its data may
+            // be a document, whose objects are maps, and a map renders in the order the
+            // instance holding it chose — which would make a replayed IDENTICAL submit
+            // fingerprint differently and be refused as a conflict it is not.
+            fingerprint_parts.extend(message_fingerprint_parts(&input.message.value));
+            let fingerprint = crate::state::request_fingerprint(&fingerprint_parts);
+            let token_scope = format!("{}/{assistant_id}/{session_id}", Self::NAME);
+            match store.replayed_create(&token_scope, input.client_token.as_deref(), &fingerprint)
+            {
+                crate::state::Replay::Conflict => {
+                    return Err(SendMessageErrorModeled::ConflictException(ConflictException {
+                        message: Some(crate::state::MESSAGE_IDEMPOTENCY_CONFLICT.to_string()),
+                    })
+                    .into())
+                }
+                crate::state::Replay::Retry(recorded) => {
+                    // A replayed token answers with the turn it already recorded rather than
+                    // submitting the message a second time. A turn the transcript has since
+                    // forgotten is no longer there to answer with, so such a replay submits.
+                    let replayed = store
+                        .assistant(&assistant_id)
+                        .and_then(|assistant| assistant.sessions.get(&session_id))
+                        .and_then(|session| session.messages.turn(&recorded))
+                        .map(|turn| submitted(&assistant_id, &session_id, turn));
+                    if let Some(replayed) = replayed {
+                        return Ok(replayed);
+                    }
+                }
+                crate::state::Replay::Fresh => {}
+            }
+
+            // Taken before anything is written: every mint owns its own block of id
+            // candidates, so the two messages of this turn cannot be minted the same id.
+            let request_seq = store.next_seq();
+            let response_seq = store.next_seq();
+            let (request_message_id, response_message_id) = {
+                let Some(session) = store
+                    .assistant(&assistant_id)
+                    .and_then(|assistant| assistant.sessions.get(&session_id))
+                else {
+                    // Unreachable: the session was just resolved out of this store while the
+                    // lock is held.
+                    return Err(not_found(
+                        crate::state::MESSAGE_SESSION_NOT_FOUND,
+                        &input.session_id,
+                    ));
+                };
+                match (
+                    session.messages.mint_message_id(request_seq),
+                    session.messages.mint_message_id(response_seq),
+                ) {
+                    (Some(request), Some(response)) => (request, response),
+                    _ => return Err(validation(MESSAGE_COULD_NOT_MINT.to_string())),
+                }
+            };
+
+            let candidates: Vec<(String, String)> = knowledge_bases
+                .iter()
+                .flat_map(|knowledge_base_id| {
+                    store
+                        .contents_of(knowledge_base_id)
+                        .into_iter()
+                        .map(|content| {
+                            (
+                                content.knowledge_base_id.clone(),
+                                content.content_id.clone(),
+                            )
+                        })
+                        .collect::<Vec<(String, String)>>()
+                })
+                .collect();
+
+            Submit {
+                assistant_id,
+                session_id,
+                request_message_id,
+                response_message_id,
+                candidates,
+                token_scope,
+                fingerprint,
+            }
+        };
+
+        // The answer: the content of those knowledge bases that best matches the text the
+        // submitted message carries. The lock is taken for ONE content at a time and released
+        // between them, and the walk yields to the runtime every [`SCAN_YIELD_INTERVAL`]
+        // contents, so a long search neither blocks another caller for its whole duration nor
+        // leaves a cancelled request without a point to land on.
+        let terms = answer_terms(&input.message.value);
+        let mut answer: Option<Cited> = None;
+        let mut spent = 0usize;
+        for (walked, (knowledge_base_id, content_id)) in submit.candidates.iter().enumerate() {
+            if walked > 0 && walked.is_multiple_of(SCAN_YIELD_INTERVAL) {
+                ::tokio::task::yield_now().await;
+            }
+            let store = state.lock();
+            // A content the store no longer holds is simply not read: the answer is composed
+            // out of the store as it is while the submit runs.
+            let Some(content) = store.content(knowledge_base_id, content_id) else {
+                continue;
+            };
+            // Only an ingested content can be answered out of: one whose ingestion the clock
+            // has not finished yet is still `CREATE_IN_PROGRESS`, and a document the service
+            // has not taken in is not one it can cite.
+            if content.status(now) != crate::state::CONTENT_STATUS_ACTIVE {
+                continue;
+            }
+            // The work this content costs, charged against the budget BEFORE it is spent: the
+            // terms are bounded above and the store bounds its own side, but their PRODUCT is
+            // what a search actually costs, so that is what is bounded here — the same charge
+            // the other searches over these contents make.
+            spent = spent
+                .saturating_add(crate::state::searched_bytes(content).saturating_mul(terms.len()));
+            if spent > MAX_ANSWER_STEPS {
+                return Err(validation(format!(
+                    "Answering this message needs more than {MAX_ANSWER_STEPS} bytes of \
+                     comparison over this session's content; shorten the message."
+                )));
+            }
+            let Some(cited) = cited(content, &terms) else {
+                continue;
+            };
+            if answer.as_ref().is_none_or(|held| cited.outranks(held)) {
+                answer = Some(cited);
+            }
+        }
+
+        // The turn, recorded on the session: the message as it was submitted, and the answer
+        // composed above. Both are stored as they will be reported, so what `ListMessages` and
+        // `GetNextMessage` answer afterwards is what this call recorded.
+        let request = crate::state::SessionMessage {
+            message_id: submit.request_message_id.clone(),
+            participant: crate::state::PARTICIPANT_CUSTOMER.to_string(),
+            r#type: input.r#type.clone(),
+            value: input.message.value.clone(),
+            at: now,
+        };
+        let response = crate::state::SessionMessage {
+            message_id: submit.response_message_id.clone(),
+            participant: crate::state::PARTICIPANT_BOT.to_string(),
+            // The assistant answers in text: the answer is a window of a stored document's
+            // text, whatever type the message it answers was submitted as.
+            r#type: crate::state::MESSAGE_TYPE_TEXT.to_string(),
+            value: MessageData::Text(TextMessage {
+                // The answer's text is always stated — the assistant answered, and what it
+                // answered is what it found: the matched window of the one document that best
+                // answers the message, or [`MESSAGE_NOTHING_FOUND`] when the session's
+                // knowledge bases hold no document carrying a term of it. A citation is
+                // reported only where there IS a document to cite.
+                value: Some(answer.as_ref().map_or_else(
+                    || MESSAGE_NOTHING_FOUND.to_string(),
+                    |cited| cited.text.clone(),
+                )),
+                citations: answer.as_ref().map(|cited| vec![cited.to_citation()]),
+                // Nothing assessed this answer against an AI guardrail, so no assessment is
+                // reported for it.
+                ai_guardrail_assessment: None,
+            }),
+            at: ::std::time::SystemTime::now(),
+        };
+        let mut store = state.lock();
+        let Some(session) = store
+            .assistant_mut(&submit.assistant_id)
+            .and_then(|assistant| assistant.sessions.get_mut(&submit.session_id))
+        else {
+            // The session went away while the answer was being composed, so there is nothing
+            // left to record this turn on.
+            return Err(not_found(
+                crate::state::MESSAGE_SESSION_NOT_FOUND,
+                &input.session_id,
+            ));
+        };
+        session.messages.record(crate::state::MessageTurn {
+            request,
+            response,
+            configuration: input.configuration.clone(),
+        });
+        store.remember_create(
+            &submit.token_scope,
+            input.client_token.as_deref(),
+            &submit.fingerprint,
+            &submit.request_message_id,
+        );
+
+        // Rendered out of the RECORDED turn, so what this call answers is what a later
+        // `GetNextMessage` of the same token answers.
+        let Some(recorded) = store
+            .assistant(&submit.assistant_id)
+            .and_then(|assistant| assistant.sessions.get(&submit.session_id))
+            .and_then(|session| session.messages.turn(&submit.request_message_id))
+        else {
+            // Unreachable: the turn was just recorded on this session while the lock is held.
+            return Err(crate::scaffolded::Scaffolded::not_implemented("SendMessage"));
+        };
+        Ok(submitted(
+            &submit.assistant_id,
+            &submit.session_id,
+            recorded,
+        ))
     }
+}
+
+/// What one submit is decided by, taken out of the store before the answer is composed: the
+/// resources it is addressed to, the ids its turn is recorded under, the contents the answer
+/// may be read out of, and what remembers its `clientToken`.
+struct Submit {
+    assistant_id: String,
+    session_id: String,
+    request_message_id: String,
+    response_message_id: String,
+    /// The (`knowledgeBaseId`, `contentId`) pairs the answer may be composed out of, taken
+    /// while the lock is held so the search itself does not hold it.
+    candidates: Vec<(String, String)>,
+    token_scope: String,
+    fingerprint: String,
+}
+
+/// The answer a recorded turn is reported with: the identifier of the submitted message, the
+/// configuration the submit carried, and the token that turn's answer is read under.
+///
+/// Rendered out of the stored turn by the ONE function both the fresh submit and a replayed
+/// `clientToken` answer through, so the two cannot report one turn differently.
+fn submitted(
+    assistant_id: &str,
+    session_id: &str,
+    turn: &crate::state::MessageTurn,
+) -> SendMessageOutput {
+    SendMessageOutput {
+        request_message_id: turn.request.message_id.clone(),
+        configuration: turn.configuration.clone(),
+        next_message_token: crate::state::next_message_token(
+            assistant_id,
+            session_id,
+            &turn.request.message_id,
+        ),
+    }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> SendMessageError {
+    SendMessageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400) for a request this service cannot serve for
+/// a reason the model declares no other error for.
+fn validation(message: String) -> SendMessageError {
+    SendMessageErrorModeled::ValidationException(ValidationException {
+        message: Some(message),
+    })
+    .into()
+}
+
+/// The text a submit is refused with when no unique `messageId` was left in the mint's block
+/// of candidates — the same wording this service's other mints are refused with, so a retry is
+/// what the caller is told to do.
+const MESSAGE_COULD_NOT_MINT: &str = "could not mint a unique messageId; retry the request";
+
+/// The text this emulator answers a message it found nothing for with.
+///
+/// An answer here is the text of the DOCUMENT that answers the message — this emulator runs no
+/// language model, so what it can say is what the session's knowledge bases hold — and a
+/// message no document of them carries a term of has no such text. The answer then states that
+/// nothing was found rather than claiming a document said something: it is the one sentence for
+/// that outcome, it cites nothing, and it is what the recorded answer of this operation carries
+/// in substance for a session whose knowledge bases hold no matching document, where AWS's own
+/// wording is the per-run output of a generative model and so is reproducible by nothing.
+const MESSAGE_NOTHING_FOUND: &str =
+    "I could not find an answer to that in the knowledge bases this session can read.";
+
+/// How many contents the search reads between yields to the runtime.
+///
+/// Matching is synchronous, so without a yield point a cancelled or timed-out request has
+/// nowhere to land while a long search runs, and the lock the search takes per content is
+/// never free for another caller.
+const SCAN_YIELD_INTERVAL: usize = 16;
+
+/// The most distinct terms the answer to one message is searched for.
+///
+/// The model bounds the message's TEXT (`TextMessage$value` is `len 0..25000`), which the
+/// boundary validator enforces before this handler runs; this bounds its TERMS, because each
+/// term reads every searched character of every candidate content and the search therefore
+/// costs the PRODUCT of the terms and the store's own side. A bound this emulator owns, so a
+/// message the model admits is never refused for it: the answer is searched for the first
+/// terms of the message, in a stable order.
+const MAX_ANSWER_TERMS: usize = 64;
+
+/// The most text one answer is composed over, in bytes of searched text.
+///
+/// The unit the work is actually made of: comparing a term against a content costs that
+/// content's searched bytes ([`crate::state::searched_bytes`]), and a message of `t` terms
+/// costs `t` times that, so neither factor alone bounds the search — their PRODUCT does. The
+/// scale follows from the other bounds, as it does for the other searches over these same
+/// contents ([`crate::ops::query_assistant`]'s own budget): the largest message this endpoint
+/// composes an answer for names [`MAX_ANSWER_TERMS`] terms, and one knowledge base holds up to
+/// `crate::state::MAX_CONTENTS_PER_KNOWLEDGE_BASE` contents whose assets together are capped at
+/// `crate::state::MAX_STORED_CONTENT_BYTES`. This budget leaves that room and refuses anything
+/// past it with the modelled `ValidationException`, so one submit cannot pin a worker on a
+/// search whose cost nothing bounds.
+const MAX_ANSWER_STEPS: usize = 512_000_000;
+
+/// How deep into a structured message payload the text it carries is read, and the most text
+/// read out of one.
+///
+/// Bounds this emulator owns: a `JSONDocument` nests to whatever depth the request body
+/// carries, so neither the depth nor the text collected out of it may be left open.
+const MAX_DOCUMENT_DEPTH: usize = 32;
+const MAX_DOCUMENT_TEXT: usize = 25_000;
+
+/// The window of a cited document's text one answer carries: its size, how much of the text it
+/// opens ahead of the first match, and the most matches it is positioned by.
+///
+/// A bound this emulator owns — nothing AWS publishes — so one answer cannot carry a whole
+/// uploaded asset back: a content's asset may be as large as
+/// `crate::state::MAX_CONTENT_UPLOAD_BYTES`, while the answer travels in a `TextMessage$value`
+/// the model bounds at 25000 characters.
+const ANSWER_WINDOW: WindowBounds = WindowBounds {
+    max_chars: 1000,
+    lead_chars: 100,
+    max_spans: 100,
+};
+
+/// The `ReferenceType` a citation of a knowledge base THIS service holds carries — "A type to
+/// define the KB origin of a cited content" — from the model's own catalog
+/// (`smithy_query(query="shape",shape="ReferenceType")`, whose other values name Bedrock and
+/// web-crawler sources).
+///
+/// It is the only value this answer reports, because it is the only origin the documents it
+/// reads come from: a cited document is a content of a knowledge base of this service.
+const REFERENCE_TYPE_KNOWLEDGE_BASE: &str = "KNOWLEDGE_BASE";
+
+/// The content one answer is composed out of, with everything the answer and its citation
+/// report about it already read off the stored record.
+struct Cited {
+    content_id: String,
+    knowledge_base_id: String,
+    /// The share of the message's terms this content carries, which is what ranks it.
+    score: f64,
+    /// The window of the content's own text the message was found in: the answer's text.
+    text: String,
+    title: String,
+    source_url: Option<String>,
+}
+
+impl Cited {
+    /// Whether this content answers the message better than `other`: the better match first,
+    /// and `contentId` breaking a tie — the same ranking this service's other searches over
+    /// these contents use, so two contents scoring alike answer in one stable order.
+    fn outranks(&self, other: &Self) -> bool {
+        match self.score.total_cmp(&other.score) {
+            ::std::cmp::Ordering::Greater => true,
+            ::std::cmp::Ordering::Less => false,
+            ::std::cmp::Ordering::Equal => self.content_id < other.content_id,
+        }
+    }
+
+    /// The `Citation` the answer names this content in: which content of which knowledge base
+    /// it is, where it is reached, and the span of the answer that came from it — which is the
+    /// whole answer, because the answer IS this content's matched text.
+    fn to_citation(&self) -> Citation {
+        Citation {
+            content_id: Some(self.content_id.clone()),
+            title: Some(self.title.clone()),
+            knowledge_base_id: Some(self.knowledge_base_id.clone()),
+            citation_span: CitationSpan {
+                begin_offset_inclusive: 0,
+                end_offset_exclusive: i32::try_from(self.text.chars().count())
+                    .unwrap_or(i32::MAX),
+            },
+            // Where the cited article itself is reached: the content's own link-out URI when
+            // its create named one, and nothing otherwise.
+            source_url: self.source_url.clone(),
+            reference_type: REFERENCE_TYPE_KNOWLEDGE_BASE.to_string(),
+        }
+    }
+}
+
+/// What `content` answers for a message naming `terms`, or `None` when it carries none of
+/// them.
+///
+/// The matching, the score and the choice of which text to excerpt are the shared rule
+/// ([`match_document`]), over the text fields the store says a content is searched on
+/// ([`crate::state::document_fields`]) — the same reading of the same records this service's
+/// query and retrieval paths answer out of.
+fn cited(content: &crate::state::Content, terms: &[String]) -> Option<Cited> {
+    let matched = match_document(
+        crate::state::document_fields(content),
+        terms,
+        ANSWER_WINDOW,
+    )?;
+    Some(Cited {
+        content_id: content.content_id.clone(),
+        knowledge_base_id: content.knowledge_base_id.clone(),
+        score: matched.score,
+        text: matched.excerpt.text,
+        title: content.title.clone(),
+        source_url: content.link_out_uri.clone(),
+    })
+}
+
+/// The terms the answer to one submitted message is searched for: the text that message
+/// carries, read as a query the way every other search of this service reads one
+/// ([`query_terms`]), in a stable order and bounded by [`MAX_ANSWER_TERMS`].
+fn answer_terms(value: &MessageData) -> Vec<String> {
+    let mut terms = query_terms(&submitted_text(value));
+    // Sorted before the bound is applied, so WHICH terms a long message is searched for does
+    // not depend on the order a map of its payload happened to be read in.
+    terms.sort();
+    terms.truncate(MAX_ANSWER_TERMS);
+    terms
+}
+
+/// The fields one submitted message's data is told apart by: the `MessageData` union member
+/// it travelled in, and the value under it.
+///
+/// A document member goes through the workspace's ONE canonical document digest
+/// ([`append_document_fields`]), which emits an object's members in sorted key order — never
+/// through the document's own `Debug`, which renders an object in the order the map instance
+/// behind it chose, so one payload would digest two ways and a replayed identical submit would
+/// be refused as an idempotency conflict. The members that carry no map are rendered as they
+/// are, each as its own length-prefixed part of [`crate::state::request_fingerprint`].
+fn message_fingerprint_parts(value: &MessageData) -> Vec<String> {
+    let mut fields: Vec<String> = Vec::new();
+    match value {
+        MessageData::Text(text) => {
+            fields.push("text".to_string());
+            fields.push(text.value.clone().unwrap_or_default());
+            fields.push(format!("{:?}", text.citations));
+            fields.push(format!("{:?}", text.ai_guardrail_assessment));
+        }
+        MessageData::toolUseResult(result) => {
+            fields.push("toolUseResult".to_string());
+            fields.push(result.tool_use_id.clone());
+            fields.push(result.tool_name.clone());
+            append_document_fields(&mut fields, &result.tool_result);
+            match &result.input_schema {
+                Some(schema) => append_document_fields(&mut fields, schema),
+                // An absent member is its own part, so "absent" and "present but empty" are
+                // different requests.
+                None => fields.push("no-input-schema".to_string()),
+            }
+        }
+        MessageData::Data(document) => {
+            fields.push("data".to_string());
+            append_document_fields(&mut fields, document);
+        }
+    }
+    fields
+}
+
+/// The text one submitted message states: the text of a `TEXT` message, and the words a
+/// structured payload carries — its string values and the keys that name them — for a message
+/// submitted as a document or as the result of a tool use.
+fn submitted_text(value: &MessageData) -> String {
+    match value {
+        MessageData::Text(text) => text.value.clone().unwrap_or_default(),
+        MessageData::toolUseResult(result) => document_text(&result.tool_result),
+        MessageData::Data(document) => document_text(document),
+    }
+}
+
+/// The words a `JSONDocument` carries, joined by single spaces.
+fn document_text(document: &Document) -> String {
+    let mut collected = String::new();
+    collect_document_text(document, 0, &mut collected);
+    collected
+}
+
+/// [`document_text`], carrying how deep into the payload the walk already is. Total: a
+/// sub-document past [`MAX_DOCUMENT_DEPTH`], and text past [`MAX_DOCUMENT_TEXT`], are not
+/// read, so one request cannot hand the search an unbounded amount of text.
+fn collect_document_text(document: &Document, depth: usize, into: &mut String) {
+    if depth > MAX_DOCUMENT_DEPTH || into.len() >= MAX_DOCUMENT_TEXT {
+        return;
+    }
+    match document {
+        Document::String(text) => push_word(into, text),
+        Document::Object(members) => {
+            for (key, value) in members {
+                push_word(into, key);
+                collect_document_text(value, depth + 1, into);
+            }
+        }
+        Document::Array(items) => {
+            for item in items {
+                collect_document_text(item, depth + 1, into);
+            }
+        }
+        // A number, a flag and a null state no words.
+        Document::Number(_) | Document::Bool(_) | Document::Null => {}
+    }
+}
+
+/// Add one word of a payload to the text collected out of it, separated from what is already
+/// there.
+fn push_word(into: &mut String, word: &str) {
+    if !into.is_empty() {
+        into.push(' ');
+    }
+    into.push_str(word);
 }

@@ -1,15 +1,21 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op ListMessages
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `ListMessages`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: pages the CONVERSATION one session holds — every message submitted to it and
+//! every answer the assistant gave — out of the turns `SendMessage` recorded on it.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`ListMessages::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The resources the route addresses are resolved first, outermost in: an `assistantId` this
+//! account holds no assistant under, and a `sessionId` that assistant does not hold, are each
+//! the modelled `ResourceNotFoundException` (HTTP 404), worded as every other read of that
+//! missing resource words it — so a session of ANOTHER assistant lists nothing here.
+//!
+//! The messages are reported in the order the conversation happened, each submitted message
+//! ahead of the answer it got, and `filter` narrows them to the ones whose data is text.
+//! `maxResults` bounds the page and `nextToken` continues it: a token is only ever one THIS
+//! listing handed back, so one minted for another listing — any other operation, this listing
+//! of another session, or this listing under another filter — is refused with the modelled
+//! `ValidationException`, which this listing states with no message at all, rather than read
+//! as "from the beginning".
 //!
 //! ## Shape of an operation
 //!
@@ -155,18 +161,119 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `ListMessages` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(ListMessagesErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("ListMessages"))
+        // The modelled constraints on every member — the `UuidOrArn` patterns on the two
+        // labels, the `range 1..100` on `maxResults`, the `len 1..2048` on `nextToken` and the
+        // `MessageFilterType` value set — are already refused BEFORE this handler runs, so
+        // what is left here is whether the resources exist and what they hold.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("ListMessages")
+        })?;
+        let store = state.lock();
+
+        let Some(assistant) = store.assistant(&input.assistant_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                &input.assistant_id,
+            ));
+        };
+        // A session is reachable only through its own assistant, so a session this assistant
+        // does not hold names nothing here — the same lookup `GetSession` makes.
+        let Some(session) = assistant
+            .sessions
+            .get(crate::state::resolve_id(&input.session_id))
+        else {
+            return Err(not_found(
+                crate::state::MESSAGE_SESSION_NOT_FOUND,
+                &input.session_id,
+            ));
+        };
+
+        // `filter` is "the filter criteria for listing messages": `TEXT_ONLY` keeps the
+        // messages whose data is text, and `ALL` — which is also what a call naming no filter
+        // lists — keeps every message of the conversation.
+        let filter = input
+            .filter
+            .as_deref()
+            .unwrap_or(crate::state::MESSAGE_FILTER_ALL);
+        let text_only = filter == crate::state::MESSAGE_FILTER_TEXT_ONLY;
+
+        // A cursor names a position in ONE sequence — this listing, of this session, under
+        // this filter — so a token minted for any other names no position here.
+        let sequence = crate::state::cursor_sequence(&[
+            Self::NAME,
+            &assistant.assistant_id,
+            &session.session_id,
+            filter,
+        ]);
+        let start_at = match input.next_token.as_deref() {
+            None => None,
+            Some(token) => Some(
+                crate::state::decode_cursor_in(&sequence, token).ok_or_else(invalid_token)?,
+            ),
+        };
+
+        // `maxResults` is modelled `range 1..100`, so the boundary validator refuses anything
+        // outside it before this handler runs; a call that names none gets the modelled
+        // maximum.
+        let page_size = input
+            .max_results
+            .and_then(|requested| usize::try_from(requested).ok())
+            .unwrap_or(crate::state::DEFAULT_MAX_RESULTS)
+            .clamp(1, crate::state::DEFAULT_MAX_RESULTS);
+
+        let listed: Vec<&crate::state::SessionMessage> = session
+            .messages
+            .messages()
+            .into_iter()
+            .filter(|message| !text_only || message.carries_text())
+            .collect();
+        // The cursor names the message the NEXT page opens at. One naming a message this
+        // listing no longer reports — a turn the transcript has since forgotten — opens an
+        // EMPTY last page: the messages it named are gone, and there is nothing after them to
+        // resume at.
+        let start = match start_at.as_deref() {
+            None => 0,
+            Some(message_id) => listed
+                .iter()
+                .position(|message| message.message_id == message_id)
+                .unwrap_or(listed.len()),
+        };
+        let next_token = listed
+            .get(start + page_size)
+            .map(|message| crate::state::encode_cursor_in(&sequence, &message.message_id));
+        let messages: Vec<MessageOutput> = listed
+            .into_iter()
+            .skip(start)
+            .take(page_size)
+            .map(crate::state::SessionMessage::to_message_output)
+            .collect();
+
+        Ok(ListMessagesOutput {
+            messages,
+            next_token,
+        })
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> ListMessagesError {
+    ListMessagesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ValidationException` (HTTP 400) a `nextToken` this listing cannot resume from
+/// is refused with.
+///
+/// It carries NO message: the recorded wire answer of this listing for a token it did not
+/// issue states the error code alone, so nothing is stated about the parameter beyond the class
+/// of the refusal.
+fn invalid_token() -> ListMessagesError {
+    ListMessagesErrorModeled::ValidationException(ValidationException { message: None }).into()
 }

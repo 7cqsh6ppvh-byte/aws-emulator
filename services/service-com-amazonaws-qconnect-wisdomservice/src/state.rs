@@ -67,6 +67,11 @@ pub use content_text::*;
 mod reported_timestamps;
 pub use reported_timestamps::*;
 
+/// The conversation a session holds: its messages, their turns and the token one answer is
+/// addressed by.
+mod session_messages;
+pub use session_messages::*;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::SystemTime;
 
@@ -228,6 +233,28 @@ pub const MESSAGE_SESSION_NOT_FOUND: &str = "Session does not exist.";
 /// The fixed text for a request addressed to an assistant association its named
 /// assistant does not hold. See [`MESSAGE_ASSISTANT_NOT_FOUND`].
 pub const MESSAGE_ASSOCIATION_NOT_FOUND: &str = "Assistant Association does not exist.";
+
+/// The fixed text for a read addressed to a message its named session does not hold. See
+/// [`MESSAGE_ASSISTANT_NOT_FOUND`], whose contract this follows: the sentence is fixed and the
+/// label the request named the message by travels in `ResourceNotFoundException`'s own
+/// `resourceName` member.
+pub const MESSAGE_MESSAGE_NOT_FOUND: &str = "Message does not exist.";
+
+/// The text a call that has to read the data an assistant is associated WITH, and finds no
+/// active association of the type it needs, is refused with — up to the `AssociationType`
+/// that completes it.
+///
+/// The refusal states what the CALL could not do, rather than the class a direct read of one
+/// missing association reports ([`MESSAGE_ASSOCIATION_NOT_FOUND`]): the association the call
+/// needed is not one the request named, so there is nothing of the request to name. The type
+/// is the sentence's one variable part, completed by the type the call needed.
+///
+/// Shared by every operation of this service that answers out of an assistant's associated
+/// data — a retrieval, and a message submitted to a session — so two of them cannot word one
+/// condition differently.
+pub fn message_no_active_association(association_type: &str) -> String {
+    format!("Could not find Active Association of type {association_type}")
+}
 
 /// The most tags one resource carries.
 ///
@@ -1649,7 +1676,12 @@ pub fn system_session(
         contact_arn: None,
         origin: SESSION_ORIGIN_SYSTEM.to_string(),
         created_at: SystemTime::now(),
+        // The assistant this session is provisioned with is associated with nothing yet — an
+        // association is a later call of its own — so the session is created with no
+        // knowledge base to answer out of.
+        knowledge_bases: Vec::new(),
         recommendations: RecommendationFeed::default(),
+        messages: MessageTranscript::default(),
     }
 }
 
@@ -1792,8 +1824,8 @@ pub fn tags_out(tags: &HashMap<String, String>) -> Option<HashMap<String, String
 /// never consumes an entry: two reads of an unchanged feed answer alike, and only an
 /// acknowledgement removes one. Nothing in this model's implemented surface publishes a
 /// recommendation (the service makes one available out of band, from the contact's
-/// detected intent, and `QueryAssistant`/`SendMessage` are still scaffold stubs with
-/// their own issues), so a session's feed is empty until something calls
+/// detected intent, and neither the query surface nor the message plane publishes one), so a
+/// session's feed is empty until something calls
 /// [`RecommendationFeed::publish`] — which is exactly the "no recommendations available"
 /// case the operation documents: the call returns successfully with an empty list.
 #[derive(Debug, Clone, Default)]
@@ -1961,11 +1993,26 @@ pub struct Session {
     pub contact_arn: Option<String>,
     pub origin: String,
     pub created_at: SystemTime,
+    /// The knowledge bases this session answers a submitted message out of: the ones the
+    /// assistant's `KNOWLEDGE_BASE` associations named WHEN the session was created.
+    ///
+    /// A session's view of its assistant's associated data is fixed at creation, like the AI
+    /// agent bindings above: a session created before the assistant was associated with any
+    /// knowledge base has none to answer out of, and associating one afterwards does not give
+    /// it one — which is what the recorded wire answer for a submit to such a session shows.
+    /// A knowledge base named here that this account no longer holds is no longer answerable
+    /// either, so what a submit can read is resolved against the store at the time of the
+    /// submit.
+    pub knowledge_bases: Vec<String>,
     /// The recommendations available on this session, which `GetRecommendations`
     /// reports. It lives ON the session, so the delete of the owning assistant reclaims
     /// it with the session rather than leaving an orphan feed behind in a map beside the
     /// sessions.
     pub recommendations: RecommendationFeed,
+    /// The conversation this session holds: every turn `SendMessage` recorded on it, which
+    /// `ListMessages` pages and `GetNextMessage` reads one answer out of. On the session for
+    /// the reason the feed above is: a message exists only inside its session.
+    pub messages: MessageTranscript,
 }
 
 impl Session {

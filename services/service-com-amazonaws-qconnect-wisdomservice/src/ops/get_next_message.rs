@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op GetNextMessage
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `GetNextMessage`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Implemented: reports the ANSWER the assistant gave one submitted message, read out of the
+//! turn the `nextMessageToken` names.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`GetNextMessage::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! The resources the route addresses are resolved first, outermost in: an `assistantId` this
+//! account holds no assistant under, and a `sessionId` that assistant does not hold, are each
+//! the modelled `ResourceNotFoundException` (HTTP 404), worded as every other read of that
+//! missing resource words it.
+//!
+//! A `nextMessageToken` is only ever one a submit to THIS session handed back
+//! (`crate::state::next_message_token`): a token this service did not issue, one issued by
+//! another session, and one naming a turn this session no longer holds all name no message
+//! here, so they are refused with the modelled `ResourceNotFoundException` — the message they
+//! ask for is not there to be read — naming the token in the exception's `resourceName`,
+//! rather than answered with some other message. A token that does name a turn reports that
+//! turn's answer, and reporting it writes nothing: the same token answers alike however often
+//! it is read, because the submit recorded the answer.
 //!
 //! ## Shape of an operation
 //!
@@ -163,18 +170,86 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `GetNextMessage` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(GetNextMessageErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("GetNextMessage"))
+        // The modelled constraints on every member — the `UuidOrArn` patterns on the two
+        // labels, the `len 1..2048` on `nextMessageToken` — are already refused BEFORE this
+        // handler runs, so what is left here is which resources the request names and which
+        // message of them its token names.
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            // Unreachable in this emulator: the router builds one `InMemoryEngine` and
+            // hands it to every service.
+            crate::scaffolded::Scaffolded::not_implemented("GetNextMessage")
+        })?;
+        let store = state.lock();
+
+        let Some(assistant) = store.assistant(&input.assistant_id) else {
+            return Err(not_found(
+                crate::state::MESSAGE_ASSISTANT_NOT_FOUND,
+                &input.assistant_id,
+            ));
+        };
+        // A session is reachable only through its own assistant, so a session this assistant
+        // does not hold names nothing here — the same lookup `GetSession` makes.
+        let Some(session) = assistant
+            .sessions
+            .get(crate::state::resolve_id(&input.session_id))
+        else {
+            return Err(not_found(
+                crate::state::MESSAGE_SESSION_NOT_FOUND,
+                &input.session_id,
+            ));
+        };
+
+        // The token names the submitted message whose answer is being read, and it is only
+        // ever one a submit to THIS session handed back: any other value names no message of
+        // this conversation, and neither does a token whose turn the transcript no longer
+        // holds.
+        let turn = crate::state::next_message_request_id(
+            &assistant.assistant_id,
+            &session.session_id,
+            &input.next_message_token,
+        )
+        .and_then(|request_message_id| session.messages.turn(&request_message_id))
+        .ok_or_else(|| message_not_found(&input.next_message_token))?;
+
+        Ok(GetNextMessageOutput {
+            r#type: turn.response.r#type.clone(),
+            response: turn.response.to_message_output(),
+            request_message_id: turn.request.message_id.clone(),
+            // The turn was recorded with the answer it was answered by, so a turn a token
+            // names is an answered one and the conversation is ready for the next message.
+            conversation_state: ConversationState {
+                status: crate::state::CONVERSATION_STATUS_READY.to_string(),
+                reason: Some(crate::state::CONVERSATION_STATUS_REASON_SUCCESS.to_string()),
+            },
+            // The answer is one message, not a chunked stream, so there is no further message
+            // of this turn to hand a token for and no chunked response to report the end of.
+            next_message_token: None,
+            chunked_response_terminated: None,
+            // `conversationSessionData` is "the conversation data stored on an Amazon Q in
+            // Connect Session", which is what `UpdateSessionData` writes — still a scaffold
+            // stub with its own issue — so this session holds no such data and none is
+            // reported.
+            conversation_session_data: None,
+        })
     }
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404), naming the resource the request
+/// addressed — the member the model provides for exactly that.
+fn not_found(message: &str, resource_name: &str) -> GetNextMessageError {
+    GetNextMessageErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_name: Some(resource_name.to_string()),
+    })
+    .into()
+}
+
+/// The modelled `ResourceNotFoundException` (HTTP 404) a token that names no message of this
+/// session is refused with: the message it asked for is not there to be read, so the refusal is
+/// of that class, worded by this service's fixed sentence for a missing message and naming the
+/// token the request addressed it by — the only identifier the request carried for it — in the
+/// exception's own `resourceName` member.
+fn message_not_found(next_message_token: &str) -> GetNextMessageError {
+    not_found(crate::state::MESSAGE_MESSAGE_NOT_FOUND, next_message_token)
 }
