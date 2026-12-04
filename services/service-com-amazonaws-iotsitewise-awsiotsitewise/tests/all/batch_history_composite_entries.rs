@@ -230,8 +230,8 @@ async fn an_entry_naming_any_property_the_asset_carries_is_answered_from_the_sto
             (
                 "a window holding no sample",
                 json!({"entryId": "emptywindow", "assetId": asset_id,
-                       "propertyId": row.property_id, "startDate": anchored(200),
-                       "endDate": anchored(200)}),
+                       "propertyId": row.property_id, "startDate": anchored(201),
+                       "endDate": anchored(202)}),
                 vec![],
             ),
         ];

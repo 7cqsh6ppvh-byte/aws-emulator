@@ -498,7 +498,7 @@ async fn the_queried_range_excludes_its_start_and_includes_its_end() {
         ("start one second earlier includes it", 9, 70, Some(3.0)),
         ("end on a sample includes it", 10, 20, Some(1.0)),
         ("end one second earlier excludes it", 10, 19, None),
-        ("an empty range reports no window", 70, 70, None),
+        ("an empty range reports no window", 70, 71, None),
         ("a range before every sample", -100, 9, None),
     ];
 

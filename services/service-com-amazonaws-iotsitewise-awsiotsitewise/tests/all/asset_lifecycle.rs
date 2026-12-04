@@ -1712,16 +1712,22 @@ async fn a_batch_put_request_is_bounded_at_ten_entries_of_ten_values() {
                 1,
                 "case values={count}: expected one error entry, got {body}"
             );
+            // A bound on the shape of the ENTRY is a request-validation failure,
+            // not the quota code a service limit is reported with, and the whole
+            // entry failed, so "a list of timestamps for each error" names every
+            // timestamp it asked to write.
             assert_eq!(
                 reported[0]["errors"][0]["errorCode"].as_str().unwrap_or(""),
-                "LimitExceededException",
+                "InvalidRequestException",
                 "case values={count}: unexpected errorCode in {body}"
             );
-            assert!(
+            assert_eq!(
                 reported[0]["errors"][0]["timestamps"]
                     .as_array()
-                    .is_some_and(|timestamps| timestamps.len() <= 10),
-                "case values={count}: the error entry must not amplify the request, got {body}"
+                    .map(Vec::len),
+                Some(count),
+                "case values={count}: the error entry names the entry's own \
+                 timestamps, got {body}"
             );
         }
     }

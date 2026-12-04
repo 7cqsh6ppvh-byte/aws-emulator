@@ -415,3 +415,253 @@ async fn partial_entry_processing_decides_whether_one_bad_tqv_sinks_the_whole_en
         }
     }
 }
+
+/// How many values one entry carries, from the model doc on
+/// `PutAssetPropertyValueEntry$propertyValues`: "You can specify up to 10
+/// propertyValues array elements."
+const MAX_VALUES_PER_ENTRY: usize = 10;
+
+/// The sentence an entry over that cap is refused with, written out by hand as
+/// the oracle: the service's one limit sentence, stating the limit and nothing of
+/// the entry that passed it.
+fn value_limit_sentence(limit: usize) -> String {
+    format!("Limit has been reached. Maximum allowed limit is {limit} values per entry.")
+}
+
+/// The code a bound on the shape of an entry is reported with: a permanent
+/// request-validation failure, not the service-limit code a quota is reported
+/// with (`smithy_query(query="shape",
+/// shape="BatchPutAssetPropertyValueErrorCode")` lists both).
+const INVALID_REQUEST: &str = "InvalidRequestException";
+
+/// An entry carrying `values` in-window values, one per second before now.
+fn entry_with(entry_id: &str, asset_id: &str, property: &str, values: usize, base: i64) -> Value {
+    let property_values: Vec<Value> = (0..values)
+        .map(|at| {
+            json!({
+                "value": { "doubleValue": at as f64 + 0.5 },
+                "timestamp": { "timeInSeconds": base + at as i64, "offsetInNanos": 0 },
+            })
+        })
+        .collect();
+    json!({
+        "entryId": entry_id,
+        "assetId": asset_id,
+        "propertyId": property,
+        "propertyValues": property_values,
+    })
+}
+
+#[tokio::test]
+async fn an_entry_over_the_value_cap_is_refused_alone_as_a_validation_failure() {
+    let router = router();
+    let (asset_id, properties) = asset_with(
+        &router,
+        json!([
+            {"name": "Sized", "dataType": "DOUBLE", "type": {"measurement": {}}},
+            {"name": "Sibling", "dataType": "DOUBLE", "type": {"measurement": {}}},
+        ]),
+    )
+    .await;
+    let sized = property_id(&properties, "Sized");
+    let sibling = property_id(&properties, "Sibling");
+
+    // Rows span the cap: at it, one past it, and well past it. The entry at the
+    // cap is stored, each over it is refused — and a SIBLING entry naming only
+    // ten values is stored in the same request, so the refusal is the entry's and
+    // not the request's.
+    let rows: [(&str, usize, bool); 4] = [
+        ("one short of the cap", MAX_VALUES_PER_ENTRY - 1, true),
+        ("exactly the cap", MAX_VALUES_PER_ENTRY, true),
+        ("one past the cap", MAX_VALUES_PER_ENTRY + 1, false),
+        ("well past the cap", MAX_VALUES_PER_ENTRY * 3, false),
+    ];
+
+    let expected = value_limit_sentence(MAX_VALUES_PER_ENTRY);
+    for (at_row, (case, values, accepted)) in rows.into_iter().enumerate() {
+        // A stretch of in-window seconds of this row's own, so what a row stored
+        // is told apart from every other row's.
+        let base = now_seconds() - 3_000 + 100 * at_row as i64;
+        let sibling_base = base + 60;
+        let (status, answered) = call(
+            &router,
+            "POST",
+            "/properties",
+            Some(json!({ "entries": [
+                entry_with("sized", &asset_id, &sized, values, base),
+                entry_with(
+                    "sibling",
+                    &asset_id,
+                    &sibling,
+                    MAX_VALUES_PER_ENTRY,
+                    sibling_base,
+                ),
+            ]})),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: got {status} {answered}");
+        let errors = answered["errorEntries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case:?}: no errorEntries in {answered}"));
+
+        if accepted {
+            assert!(
+                errors.is_empty(),
+                "case {case:?}: an entry at or under the cap is stored, got {answered}"
+            );
+        } else {
+            assert_eq!(
+                errors.len(),
+                1,
+                "case {case:?}: only the oversize entry is refused, got {answered}"
+            );
+            assert_eq!(
+                errors[0]["entryId"].as_str().unwrap_or(""),
+                "sized",
+                "case {case:?}: the refusal names the oversize entry, got {answered}"
+            );
+            let refusal = &errors[0]["errors"][0];
+            assert_eq!(
+                refusal["errorCode"].as_str().unwrap_or(""),
+                INVALID_REQUEST,
+                "case {case:?}: expected {INVALID_REQUEST}, got {refusal}"
+            );
+            assert_eq!(
+                refusal["errorMessage"].as_str().unwrap_or(""),
+                expected,
+                "case {case:?}: expected {expected:?}, got {refusal}"
+            );
+            // "A list of timestamps for each error": the whole entry failed, so
+            // every timestamp it asked to write is named.
+            let listed: Vec<i64> = refusal["timestamps"]
+                .as_array()
+                .unwrap_or_else(|| panic!("case {case:?}: no timestamps in {refusal}"))
+                .iter()
+                .filter_map(|timestamp| timestamp["timeInSeconds"].as_i64())
+                .collect();
+            let asked: Vec<i64> = (0..values as i64).map(|at| base + at).collect();
+            assert_eq!(
+                listed, asked,
+                "case {case:?}: expected the entry's own timestamps {asked:?}, got {listed:?}"
+            );
+            // Nothing of a refused entry is stored.
+            let refused_latest = latest(&router, &asset_id, &sized).await;
+            let newest_refused = base + values as i64 - 1;
+            assert_ne!(
+                refused_latest["timestamp"]["timeInSeconds"].as_i64(),
+                Some(newest_refused),
+                "case {case:?}: a refused entry stores nothing, got {refused_latest}"
+            );
+        }
+
+        // The sibling entry of the SAME request is stored whatever the row.
+        let stored = latest(&router, &asset_id, &sibling).await;
+        assert_eq!(
+            stored["timestamp"]["timeInSeconds"].as_i64(),
+            Some(sibling_base + MAX_VALUES_PER_ENTRY as i64 - 1),
+            "case {case:?}: the sibling entry must be stored, got {stored}"
+        );
+    }
+}
+
+/// The window IoT SiteWise accepts a TQV's timestamp in, in SECONDS either side
+/// of the service's own clock, as the constraint report states them: the model
+/// doc's "[-7 days, +10 minutes]".
+const WINDOW_BEFORE_SECONDS: i64 = 7 * 24 * 60 * 60;
+
+/// The future half of that window, in seconds.
+const WINDOW_AFTER_SECONDS: i64 = 10 * 60;
+
+/// The fixed text of the constraint report an out-of-window timestamp is refused
+/// with, written out by hand as the oracle, up to the parenthesis the service's
+/// own clock is quoted in: `at`, the member the value was read from, and the
+/// window in seconds either side of that clock.
+fn out_of_window_prefix(seconds: i64) -> String {
+    format!(
+        "Value '{seconds}' at 'timeInSeconds' failed to satisfy constraint: Member must be \
+         within {WINDOW_BEFORE_SECONDS} seconds before and {WINDOW_AFTER_SECONDS} seconds \
+         after the current timestamp ("
+    )
+}
+
+#[tokio::test]
+async fn an_out_of_window_timestamp_states_the_constraint_and_quotes_the_service_clock() {
+    let router = router();
+    let (asset_id, properties) = asset_with(
+        &router,
+        json!([{"name": "Drifted", "dataType": "DOUBLE", "type": {"measurement": {}}}]),
+    )
+    .await;
+    let drifted = property_id(&properties, "Drifted");
+
+    // Rows span the class the rule generalises over — both sides of the window,
+    // just past each bound and far past it — because the report's template is the
+    // same whichever bound the value missed.
+    let rows: [(&str, i64); 5] = [
+        ("a day past the seven-day bound", -WINDOW_BEFORE_SECONDS - 86_400),
+        ("a minute past the seven-day bound", -WINDOW_BEFORE_SECONDS - 60),
+        ("a year in the past", -365 * 24 * 60 * 60),
+        ("a minute past the ten-minute bound", WINDOW_AFTER_SECONDS + 60),
+        ("a day ahead", 24 * 60 * 60),
+    ];
+
+    for (at, (case, offset)) in rows.into_iter().enumerate() {
+        // The second this test read before the call: the clock the service quotes
+        // cannot be before it.
+        let before = now_seconds();
+        let seconds = before + offset;
+        let (status, answered) = put(
+            &router,
+            &format!("e{at}"),
+            &asset_id,
+            &drifted,
+            json!({"doubleValue": 1.5}),
+            seconds,
+            Some("GOOD"),
+        )
+        .await;
+        assert_eq!(status, 200, "case {case:?}: got {status} {answered}");
+        let refusal = &answered["errorEntries"][0]["errors"][0];
+        assert_eq!(
+            refusal["errorCode"].as_str().unwrap_or(""),
+            "TimestampOutOfRangeException",
+            "case {case:?}: unexpected errorCode in {answered}"
+        );
+        let message = refusal["errorMessage"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case:?}: no errorMessage in {answered}"))
+            .to_string();
+        let prefix = out_of_window_prefix(seconds);
+        let quoted = message
+            .strip_prefix(&prefix)
+            .and_then(|tail| tail.strip_suffix(").").map(str::to_string))
+            .unwrap_or_else(|| {
+                panic!("case {case:?}: expected {prefix:?} then the clock, got {message:?}")
+            });
+        // The service's own notion of now, which is what lets a caller whose
+        // clock has drifted discover the skew: an epoch SECOND, at or after the
+        // instant this test asked.
+        let clock: i64 = quoted.parse().unwrap_or_else(|_| {
+            panic!("case {case:?}: expected an epoch second, got {quoted:?} in {message:?}")
+        });
+        assert!(
+            clock >= before,
+            "case {case:?}: the quoted clock {clock} precedes the call at {before}, \
+             got {message:?}"
+        );
+        // Generous upper bound: the clock is the service's reading of now for
+        // THIS call, not a value from the request or a far-future constant.
+        assert!(
+            clock <= before + 3_600,
+            "case {case:?}: the quoted clock {clock} is no reading of now around \
+             {before}, got {message:?}"
+        );
+    }
+
+    // Nothing any of those rows asked to write was stored.
+    let stored = latest(&router, &asset_id, &drifted).await;
+    assert!(
+        stored.is_null(),
+        "an out-of-window sample is never stored, got {stored}"
+    );
+}

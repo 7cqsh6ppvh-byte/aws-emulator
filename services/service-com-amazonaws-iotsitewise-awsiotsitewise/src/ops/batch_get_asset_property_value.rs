@@ -182,6 +182,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::EMPTY_BATCH_MESSAGE.to_string(),
             ));
         }
+        // An `entryId` is how every list of the answer keys the entry it reports,
+        // so an id used by two entries of one request names no single entry: the
+        // request is refused WHOLE — no entry is read — in the one sentence every
+        // batch of this service states that in
+        // (`crate::state::ENTRY_ID_IS_NOT_UNIQUE`).
+        if crate::state::repeated_entry_id(
+            input.entries.iter().map(|entry| entry.entry_id.as_str()),
+        )
+        .is_some()
+        {
+            return Err(invalid_request(
+                crate::state::ENTRY_ID_IS_NOT_UNIQUE.to_string(),
+            ));
+        }
 
         // A `nextToken` resumes THIS request's entry list at the entry the previous
         // page stopped before, so it only means something against the SAME list: a
@@ -321,13 +335,27 @@ fn resolve_entry(
     now: ::std::time::SystemTime,
 ) -> Result<Option<AssetPropertyValue>, (&'static str, String)> {
     // "To identify an asset property, you must specify one of the following: the
-    // assetId and propertyId of an asset property; a propertyAlias."
-    let stream = match (
+    // assetId and propertyId of an asset property; a propertyAlias." Classified by
+    // the one reading of those two alternatives this endpoint takes
+    // (`crate::state::property_reference`), so an entry and a single read diagnose
+    // the same mistake the same way — reported as the LIST of the entry's own
+    // validation failures a batch read reports one in
+    // (`crate::state::entry_validation_message`).
+    let stream = match crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
-    ) {
-        (Some(asset_label), Some(property_id), None) => {
+    )
+    .map_err(|sentence| {
+        (
+            ERROR_INVALID_REQUEST,
+            crate::state::entry_validation_message(sentence),
+        )
+    })? {
+        crate::state::PropertyReference::Pair {
+            asset: asset_label,
+            property: property_id,
+        } => {
             // The one definition of "the property this pair names": the asset's
             // own properties and the ones its model's composite models declare
             // are addressed by the same pair, so both resolve here. The pair is
@@ -351,19 +379,14 @@ fn resolve_entry(
         // An alias names ONE data stream, whether an asset property is associated
         // with it or not: the shared resolver reaches the property's stream, or the
         // disassociated one standing under that alias.
-        (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-            (
-                ERROR_NOT_FOUND,
-                crate::state::property_alias_not_found_message(alias),
-            )
-        })?,
-        _ => {
-            return Err((
-                ERROR_INVALID_REQUEST,
-                "Each entry must specify either assetId and propertyId, or propertyAlias."
-                    .to_string(),
-            ))
-        }
+        crate::state::PropertyReference::Alias(alias) => store
+            .resolve_alias_series(alias)
+            .ok_or_else(|| {
+                (
+                    ERROR_NOT_FOUND,
+                    crate::state::property_alias_not_found_message(alias),
+                )
+            })?,
     };
 
     // The latest value is the last element of the ascending series, read through

@@ -278,7 +278,7 @@ async fn every_entry_is_answered_with_its_own_window_qualities_and_ordering() {
         (
             "a window holding no sample",
             json!({"entryId": "emptywindow", "assetId": turbine, "propertyId": speed,
-                   "startDate": anchored(200), "endDate": anchored(200)}),
+                   "startDate": anchored(201), "endDate": anchored(202)}),
             vec![],
         ),
         (

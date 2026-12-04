@@ -171,6 +171,7 @@ use crate::ops::types::{
 mod asset_model_settle;
 mod assistant;
 mod asset_records;
+mod batch_requests;
 mod bulk_import_rows;
 mod capture_ingest;
 mod capture_rendering;
@@ -190,6 +191,7 @@ mod workspace_records;
 pub use asset_model_settle::*;
 pub use asset_records::*;
 pub use assistant::*;
+pub use batch_requests::*;
 pub use bulk_import_rows::*;
 pub use capture_ingest::*;
 pub use capture_rendering::*;
@@ -2497,34 +2499,10 @@ pub fn property_alias_not_found_message(alias: &str) -> String {
     format!("Property not found (Property Alias = {alias})")
 }
 
-/// The message a BATCH operation refuses a request carrying more than `limit`
-/// entries with: the service states the limit that was reached, and nothing of
-/// the request that reached it.
-///
-/// The sentence is fixed apart from `limit`, which is the operation's own
-/// DOCUMENTED per-request entry cap (16 for the aggregate and history reads, 128
-/// for the latest-value read, 10 for the write), not a count taken from the
-/// request: how many entries the caller sent is per-request detail the service
-/// keeps out of this message.
-///
-/// One place, so the four batch data-plane operations cannot each word the same
-/// refusal differently.
-pub fn batch_entry_limit_message(limit: usize) -> String {
-    format!("Limit has been reached. Maximum allowed limit is {limit} entries per request.")
-}
-
-/// The message a BATCH read refuses a request whose `entries` list names nothing
-/// with: a clause about a COLLECTION, so it names the member and the requirement
-/// and quotes no value — a list has no scalar rendering for a clause to quote.
-///
-/// A different refusal from the cap above ([`batch_entry_limit_message`]), which
-/// is the service's sentence for a request OVER its documented entry cap: a batch
-/// that asks for nothing has reached no limit. No AWS text is recorded for this
-/// one — the model carries no `@length` on `entries`, so the boundary validator
-/// states nothing for it either — so the crate's refusal-wording suite pins it
-/// over every batch read, and it is stated in ONE place so a reword cannot reach
-/// one reader and not another.
-pub const EMPTY_BATCH_MESSAGE: &str = "entries must not be empty.";
+// The sentences every BATCH operation of the data endpoint refuses a request (or
+// one entry of it) with — its entry cap, an empty entry list, a repeated
+// `entryId`, and how a per-entry validation failure is worded — live together in
+// `batch_requests`, re-exported above.
 
 /// The input parameter every paginated read bounds its page by, as the report a
 /// value past its documented ceiling is refused with names it

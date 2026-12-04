@@ -195,6 +195,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::EMPTY_BATCH_MESSAGE.to_string(),
             ));
         }
+        // An `entryId` is how every list of the answer keys the entry it reports,
+        // so an id used by two entries of one request names no single entry: the
+        // request is refused WHOLE — no entry is read — in the one sentence every
+        // batch of this service states that in
+        // (`crate::state::ENTRY_ID_IS_NOT_UNIQUE`).
+        if crate::state::repeated_entry_id(
+            input.entries.iter().map(|entry| entry.entry_id.as_str()),
+        )
+        .is_some()
+        {
+            return Err(invalid_request(
+                crate::state::ENTRY_ID_IS_NOT_UNIQUE.to_string(),
+            ));
+        }
         // "The number of data points in the result set is equal to the value of
         // maxResults. The maximum value of maxResults is 4000." The modelled range
         // is 1.., which the runtime checks before this handler runs, so only the
@@ -401,13 +415,26 @@ fn resolve_entry<'a>(
 ) -> Result<(crate::state::SeriesKey, crate::state::AggregateQuery<'a>), (&'static str, String)>
 {
     // A stream is named either by the asset and property ids of the property it is
-    // associated with or by its alias; exactly one of the two forms identifies it.
-    let stream = match (
+    // associated with or by its alias; exactly one of the two forms identifies it,
+    // classified by the one reading of those alternatives this endpoint takes
+    // (`crate::state::property_reference`) and reported as the LIST of the entry's
+    // own validation failures a batch read reports one in
+    // (`crate::state::entry_validation_message`).
+    let stream = match crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
-    ) {
-        (Some(asset_label), Some(property_id), None) => {
+    )
+    .map_err(|sentence| {
+        (
+            "InvalidRequestException",
+            crate::state::entry_validation_message(sentence),
+        )
+    })? {
+        crate::state::PropertyReference::Pair {
+            asset: asset_label,
+            property: property_id,
+        } => {
             // The shared resolvers every other handler uses, so one asset and one
             // property are named one way across the service: an entry naming a
             // property one of the asset model's composite models declares is
@@ -433,19 +460,14 @@ fn resolve_entry<'a>(
         // An alias names ONE data stream, whether an asset property is associated
         // with it or not: the shared resolver reaches the property's stream, or the
         // disassociated one standing under that alias.
-        (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-            (
-                "ResourceNotFoundException",
-                crate::state::property_alias_not_found_message(alias),
-            )
-        })?,
-        _ => {
-            return Err((
-                "InvalidRequestException",
-                "Each entry must specify either assetId and propertyId, or propertyAlias."
-                    .to_string(),
-            ))
-        }
+        crate::state::PropertyReference::Alias(alias) => store
+            .resolve_alias_series(alias)
+            .ok_or_else(|| {
+                (
+                    "ResourceNotFoundException",
+                    crate::state::property_alias_not_found_message(alias),
+                )
+            })?,
     };
 
     // Every catalogue below the resolution's is the GENERATED one from the model
@@ -458,10 +480,10 @@ fn resolve_entry<'a>(
     {
         return Err((
             "InvalidRequestException",
-            format!(
+            crate::state::entry_validation_message(&format!(
                 "The aggregate type {unknown} is none of {}.",
                 names(AGGREGATE_TYPE_VALUES.iter().copied())
-            ),
+            )),
         ));
     }
 
@@ -474,10 +496,10 @@ fn resolve_entry<'a>(
             if !QUALITY_VALUES.contains(&only.as_str()) {
                 return Err((
                     "InvalidRequestException",
-                    format!(
+                    crate::state::entry_validation_message(&format!(
                         "The quality {only} is none of {}.",
                         names(QUALITY_VALUES.iter().copied())
-                    ),
+                    )),
                 ));
             }
             only.as_str()
@@ -485,10 +507,10 @@ fn resolve_entry<'a>(
         Some(many) => {
             return Err((
                 "InvalidRequestException",
-                format!(
+                crate::state::entry_validation_message(&format!(
                     "An entry filters on exactly one quality, but this one names {}.",
                     many.len()
-                ),
+                )),
             ))
         }
     };
@@ -501,20 +523,30 @@ fn resolve_entry<'a>(
         Some(other) => {
             return Err((
                 "InvalidRequestException",
-                format!(
+                crate::state::entry_validation_message(&format!(
                     "The timeOrdering {other} is none of {}.",
                     names(TIME_ORDERING_VALUES.iter().copied())
-                ),
+                )),
             ))
         }
     };
 
+    // "The exclusive start of the range" and "the inclusive end", so the queried
+    // range is `(startDate, endDate]`. A window that does not OPEN before it CLOSES
+    // names no range at all — a start after the end, and a start equal to it
+    // alike — so it is refused before any aggregation runs, in the one sentence
+    // this family states that mistake in
+    // (`crate::state::START_DATE_MUST_BE_BEFORE_END_DATE`), worded as the list of
+    // the entry's own validation failures. Both bounds are modelled `@required`
+    // here, so there is always a window to judge.
     let start_exclusive_nanos = crate::state::date_time_nanos(&entry.start_date);
     let end_inclusive_nanos = crate::state::date_time_nanos(&entry.end_date);
-    if start_exclusive_nanos > end_inclusive_nanos {
+    if start_exclusive_nanos >= end_inclusive_nanos {
         return Err((
             "InvalidRequestException",
-            "startDate must not be after endDate.".to_string(),
+            crate::state::entry_validation_message(
+                crate::state::START_DATE_MUST_BE_BEFORE_END_DATE,
+            ),
         ));
     }
 
@@ -531,11 +563,11 @@ fn resolve_entry<'a>(
     .ok_or_else(|| {
         (
             "InvalidRequestException",
-            format!(
+            crate::state::entry_validation_message(&format!(
                 "The resolution {} is none of {}.",
                 entry.resolution,
                 names(crate::state::RESOLUTIONS.iter().map(|(name, _)| *name))
-            ),
+            )),
         )
     })?;
 

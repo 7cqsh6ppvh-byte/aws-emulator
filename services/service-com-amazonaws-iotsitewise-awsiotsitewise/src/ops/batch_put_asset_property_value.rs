@@ -194,16 +194,35 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         //
         // It is a bound on the INPUT SHAPE, so it is a request-validation failure —
         // `InvalidRequestException` (400), the same status the runtime's own
-        // constraint check answers with for a modelled `@length` — not the quota
-        // error a per-entry overflow reports. A batch over the cap is refused WHOLE —
-        // nothing is stored — in the one sentence every batch of this service states
-        // its cap in (`crate::state::batch_entry_limit_message`), which names the cap
-        // and nothing of the request.
+        // constraint check answers with for a modelled `@length`. A batch over the
+        // cap is refused WHOLE — nothing is stored — in the one sentence every batch
+        // of this service states a limit it has reached in
+        // (`crate::state::batch_entry_limit_message`), which names the cap and
+        // nothing of the request.
         if input.entries.len() > MAX_ENTRIES {
             return Err(BatchPutAssetPropertyValueError::Modeled(
                 BatchPutAssetPropertyValueErrorModeled::InvalidRequestException(
                     InvalidRequestException {
                         message: crate::state::batch_entry_limit_message(MAX_ENTRIES),
+                    },
+                ),
+            ));
+        }
+
+        // An `entryId` is how `errorEntries` keys the entry it reports, so an id
+        // used by two entries of one request names no single entry. The request is
+        // refused WHOLE — nothing of it is stored — in the one sentence every batch
+        // of this service states that in (`crate::state::ENTRY_ID_IS_NOT_UNIQUE`),
+        // checked before any entry is judged or written.
+        if crate::state::repeated_entry_id(
+            input.entries.iter().map(|entry| entry.entry_id.as_str()),
+        )
+        .is_some()
+        {
+            return Err(BatchPutAssetPropertyValueError::Modeled(
+                BatchPutAssetPropertyValueErrorModeled::InvalidRequestException(
+                    InvalidRequestException {
+                        message: crate::state::ENTRY_ID_IS_NOT_UNIQUE.to_string(),
                     },
                 ),
             ));
@@ -246,16 +265,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let mut error_entries = Vec::new();
 
         for entry in &input.entries {
-            // "You can specify up to 10 propertyValues array elements."
+            // "You can specify up to 10 propertyValues array elements." It is a
+            // bound on the shape of the ENTRY, so the entry reports it as a
+            // request-validation failure — not as the quota error a service limit
+            // is reported with — in the one sentence this service states a limit it
+            // has reached in (`crate::state::batch_value_limit_message`), which
+            // names the cap and nothing of the entry that passed it.
             if entry.property_values.len() > MAX_VALUES_PER_ENTRY {
                 error_entries.push(error_entry(
                     entry,
-                    "LimitExceededException",
-                    format!(
-                        "An entry carries at most {MAX_VALUES_PER_ENTRY} propertyValues, but \
-                         this one carries {}.",
-                        entry.property_values.len()
-                    ),
+                    "InvalidRequestException",
+                    crate::state::batch_value_limit_message(MAX_VALUES_PER_ENTRY),
                 ));
                 continue;
             }
@@ -440,15 +460,20 @@ fn reject_timestamp(
     if value_nanos >= oldest && value_nanos <= newest {
         return None;
     }
+    // The constraint report the service answers an out-of-window TQV with: the
+    // member it was read from, the window stated in SECONDS either side of the
+    // service's own clock, and that clock's current epoch second — which is what
+    // lets a caller whose clock has drifted discover the skew from the refusal
+    // itself. Fixed text apart from the rejected `timeInSeconds` and that second.
     Some((
         "TimestampOutOfRangeException",
         format!(
-            "The timestamp {}.{offset_in_nanos:09} is outside the inclusive range of \
-             [-{} days, +{} minutes] around the current time, so IoT SiteWise cannot \
-             store it.",
+            "Value '{}' at 'timeInSeconds' failed to satisfy constraint: Member must be \
+             within {} seconds before and {} seconds after the current timestamp ({}).",
             timestamp.time_in_seconds,
-            MAX_TIMESTAMP_AGE.as_secs() / (24 * 60 * 60),
-            MAX_TIMESTAMP_LEAD.as_secs() / 60,
+            MAX_TIMESTAMP_AGE.as_secs(),
+            MAX_TIMESTAMP_LEAD.as_secs(),
+            now_nanos / 1_000_000_000,
         ),
     ))
 }
@@ -501,16 +526,26 @@ fn group_errors(
 /// client ingest by alias before any asset exists — IoT SiteWise creates a
 /// disassociated time series for it — so an unknown alias is not a not-found
 /// refusal.
+///
+/// WHICH stream the entry names is classified by the one reading of the two
+/// identification forms this endpoint takes
+/// ([`crate::state::property_reference`]), so an entry and a single-property read
+/// are refused for the same mistake in the same sentence.
 fn resolve_entry(
     store: &crate::state::ComAmazonawsIotsitewiseAwsiotsitewiseState,
     entry: &PutAssetPropertyValueEntry,
 ) -> Result<(crate::state::SeriesKey, String), (&'static str, String)> {
-    let stream = match (
+    let stream = match crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
-    ) {
-        (Some(asset_label), Some(property_id), None) => {
+    )
+    .map_err(|sentence| ("InvalidRequestException", sentence.to_string()))?
+    {
+        crate::state::PropertyReference::Pair {
+            asset: asset_label,
+            property: property_id,
+        } => {
             // The pair is ONE property lookup, over the one definition of "the property
             // this pair names" — the asset's own properties and the ones its model's
             // composite models declare — so a value written against either lands on that
@@ -540,21 +575,16 @@ fn resolve_entry(
         // with it or not, so ingest addressed by the alias of a disassociated stream
         // lands in that stream rather than being refused as absent — and an alias no
         // stream answers to at all names the stream this write creates.
-        (None, None, Some(alias)) => match store.resolve_alias_series(alias) {
-            Some(stream) => stream,
-            None => {
-                return Ok((
-                    crate::state::SeriesKey::Disassociated(alias.to_string()),
-                    data_type_of(entry)?,
-                ))
+        crate::state::PropertyReference::Alias(alias) => {
+            match store.resolve_alias_series(alias) {
+                Some(stream) => stream,
+                None => {
+                    return Ok((
+                        crate::state::SeriesKey::Disassociated(alias.to_string()),
+                        data_type_of(entry)?,
+                    ))
+                }
             }
-        },
-        _ => {
-            return Err((
-                "InvalidRequestException",
-                "Each entry must specify either assetId and propertyId, or propertyAlias."
-                    .to_string(),
-            ))
         }
     };
 
@@ -572,7 +602,7 @@ fn resolve_entry(
                 .ok_or_else(|| {
                     (
                         "ResourceNotFoundException",
-                        crate::state::not_found_message(crate::state::RESOURCE_TIME_SERIES, alias),
+                        crate::state::property_alias_not_found_message(alias),
                     )
                 })?;
             return Ok((stream, data_type));
@@ -723,9 +753,12 @@ fn reject_value(
     }
 }
 
-/// The error entry for `entry`, carrying the timestamps the entry asked to write
-/// (capped at [`MAX_VALUES_PER_ENTRY`], so a refused oversize entry cannot
-/// amplify the response).
+/// The error entry for `entry`: the whole entry failed, so
+/// `BatchPutAssetPropertyError$timestamps` — "a list of timestamps for each
+/// error" — lists EVERY timestamp the entry asked to write, the ones an entry
+/// over the per-entry value cap carries past that cap included, because not one
+/// of them was stored. The list is bounded by the entry the caller sent, in a
+/// request the per-request entry cap ([`MAX_ENTRIES`]) already bounds.
 fn error_entry(
     entry: &PutAssetPropertyValueEntry,
     error_code: &str,
@@ -739,7 +772,6 @@ fn error_entry(
             timestamps: entry
                 .property_values
                 .iter()
-                .take(MAX_VALUES_PER_ENTRY)
                 .map(|value| value.timestamp.clone())
                 .collect(),
         }],

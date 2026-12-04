@@ -193,6 +193,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 crate::state::EMPTY_BATCH_MESSAGE.to_string(),
             ));
         }
+        // An `entryId` is how every list of the answer keys the entry it reports,
+        // so an id used by two entries of one request names no single entry: the
+        // request is refused WHOLE — no entry is read — in the one sentence every
+        // batch of this service states that in
+        // (`crate::state::ENTRY_ID_IS_NOT_UNIQUE`).
+        if crate::state::repeated_entry_id(
+            input.entries.iter().map(|entry| entry.entry_id.as_str()),
+        )
+        .is_some()
+        {
+            return Err(invalid_request(
+                crate::state::ENTRY_ID_IS_NOT_UNIQUE.to_string(),
+            ));
+        }
         // "The number of data points in the result set is equal to the value of
         // maxResults. The maximum value of maxResults is 20000." The modelled range is
         // 1.., which the runtime checks before this handler runs, so only the
@@ -382,13 +396,26 @@ fn resolve_entry<'a>(
     entry: &'a BatchGetAssetPropertyValueHistoryEntry,
 ) -> Result<(crate::state::SeriesKey, crate::state::HistoryQuery<'a>), (&'static str, String)> {
     // A stream is named either by the asset and property ids of the property it is
-    // associated with or by its alias; exactly one of the two forms identifies it.
-    let stream = match (
+    // associated with or by its alias; exactly one of the two forms identifies it,
+    // classified by the one reading of those alternatives this endpoint takes
+    // (`crate::state::property_reference`) and reported as the LIST of the entry's
+    // own validation failures a batch read reports one in
+    // (`crate::state::entry_validation_message`).
+    let stream = match crate::state::property_reference(
         entry.asset_id.as_deref(),
         entry.property_id.as_deref(),
         entry.property_alias.as_deref(),
-    ) {
-        (Some(asset_label), Some(property_id), None) => {
+    )
+    .map_err(|sentence| {
+        (
+            ERROR_INVALID_REQUEST,
+            crate::state::entry_validation_message(sentence),
+        )
+    })? {
+        crate::state::PropertyReference::Pair {
+            asset: asset_label,
+            property: property_id,
+        } => {
             // The shared resolvers every other handler uses, so one asset and one
             // property are named one way across the service: the one definition of
             // "the property this pair names" covers the asset's own properties and
@@ -413,19 +440,14 @@ fn resolve_entry<'a>(
         // An alias names ONE data stream, whether an asset property is associated
         // with it or not: the shared resolver reaches the property's stream, or the
         // disassociated one standing under that alias.
-        (None, None, Some(alias)) => store.resolve_alias_series(alias).ok_or_else(|| {
-            (
-                ERROR_NOT_FOUND,
-                crate::state::property_alias_not_found_message(alias),
-            )
-        })?,
-        _ => {
-            return Err((
-                ERROR_INVALID_REQUEST,
-                "Each entry must specify either assetId and propertyId, or propertyAlias."
-                    .to_string(),
-            ))
-        }
+        crate::state::PropertyReference::Alias(alias) => store
+            .resolve_alias_series(alias)
+            .ok_or_else(|| {
+                (
+                    ERROR_NOT_FOUND,
+                    crate::state::property_alias_not_found_message(alias),
+                )
+            })?,
     };
 
     // Every catalogue checked below is the GENERATED one from the model
@@ -441,20 +463,20 @@ fn resolve_entry<'a>(
             if !QUALITY_VALUES.contains(&only.as_str()) {
                 return Err((
                     ERROR_INVALID_REQUEST,
-                    format!(
+                    crate::state::entry_validation_message(&format!(
                         "The quality {only} is none of {}.",
                         crate::state::catalog_names(QUALITY_VALUES.iter().copied())
-                    ),
+                    )),
                 ));
             }
         }
         Some(many) => {
             return Err((
                 ERROR_INVALID_REQUEST,
-                format!(
+                crate::state::entry_validation_message(&format!(
                     "An entry filters on exactly one quality, but this one names {}.",
                     many.len()
-                ),
+                )),
             ))
         }
     }
@@ -467,26 +489,42 @@ fn resolve_entry<'a>(
         Some(other) => {
             return Err((
                 ERROR_INVALID_REQUEST,
-                format!(
+                crate::state::entry_validation_message(&format!(
                     "The timeOrdering {other} is none of {}.",
                     crate::state::catalog_names(TIME_ORDERING_VALUES.iter().copied())
-                ),
+                )),
             ))
         }
     };
 
     // The window is checked by the one constructor that can build a query, so a
-    // range whose end precedes its start cannot reach the series.
+    // range whose end precedes its start cannot reach the series. A window that
+    // does not OPEN before it CLOSES names no range at all — a start after the end,
+    // and a start equal to it alike — so it is refused before any sample is
+    // selected, in the one sentence this family states that mistake in
+    // (`crate::state::START_DATE_MUST_BE_BEFORE_END_DATE`), worded as the list of
+    // the entry's own validation failures. Either bound may be absent, which leaves
+    // that side of the range open and is no mistake.
+    let inverted = || {
+        (
+            ERROR_INVALID_REQUEST,
+            crate::state::entry_validation_message(
+                crate::state::START_DATE_MUST_BE_BEFORE_END_DATE,
+            ),
+        )
+    };
+    if let (Some(start), Some(end)) = (entry.start_date.as_ref(), entry.end_date.as_ref()) {
+        if crate::state::date_time_nanos(start) >= crate::state::date_time_nanos(end) {
+            return Err(inverted());
+        }
+    }
     let query = crate::state::HistoryQuery::new(
         entry.start_date.as_ref(),
         entry.end_date.as_ref(),
         entry.qualities.as_deref(),
         descending,
     )
-    .ok_or((
-        ERROR_INVALID_REQUEST,
-        "endDate must not precede startDate.".to_string(),
-    ))?;
+    .ok_or_else(inverted)?;
 
     Ok((stream, query))
 }
