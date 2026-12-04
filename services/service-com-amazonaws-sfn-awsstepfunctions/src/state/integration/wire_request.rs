@@ -502,7 +502,12 @@ impl Rest {
     /// status, the headers and the body each under the member they are bound to.
     ///
     /// Every value in it is the ANSWER's own, and a member the answer carried nothing
-    /// for is absent rather than filled in.
+    /// for is absent rather than filled in — with ONE exception, the member the
+    /// operation binds the answer's BODY to: that member is bound to the whole of the
+    /// response's body rather than to a field inside it, so the SDK response this
+    /// renders carries it for every answer the operation returns, holding whatever the
+    /// body held — nothing, for an answer that carried no body at all. See
+    /// [`Body::Member`] below.
     pub(super) fn result(&self, answered: &Answered) -> Value {
         let mut members = Map::new();
         if !self.response_status.is_empty() {
@@ -516,61 +521,81 @@ impl Rest {
                 members.insert((*member).to_string(), Value::String(value));
             }
         }
-        if !answered.payload.is_empty() {
-            // The body is reported as the document it holds, which is what the
-            // integration's result carries; a body that is not one is reported as
-            // its own text rather than dropped.
-            let payload = ::serde_json::from_slice::<Value>(&answered.payload).unwrap_or_else(
-                |_| Value::String(String::from_utf8_lossy(&answered.payload).to_string()),
-            );
-            match self.response_body {
-                Body::Member(member) => {
-                    members.insert(member.to_string(), payload);
+        // Whether the answer carried a body at all, which is what the payload-bound
+        // member below holds nothing for.
+        let no_body = answered.payload.is_empty();
+        // The body is reported as the document it holds, which is what the
+        // integration's result carries; a body that is not one is reported as
+        // its own text rather than dropped.
+        let payload = ::serde_json::from_slice::<Value>(&answered.payload)
+            .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&answered.payload).to_string()));
+        match self.response_body {
+            // The member the operation binds its RESPONSE PAYLOAD to is reported for
+            // every answer, because it is not a field read out of a body: it IS the
+            // body, so the SDK response carries that output member whatever came back.
+            // An answer that carried no body holds no document for it — which is the
+            // NULL document and not an absent member, so a definition reading the member
+            // resolves it rather than failing on a path the result does not carry.
+            Body::Member(member) => {
+                members.insert(
+                    member.to_string(),
+                    match no_body {
+                        true => Value::Null,
+                        false => payload,
+                    },
+                );
+            }
+            // A payload member the model types as a BLOB is the bytes themselves,
+            // so it is reported as the TEXT it is even where those bytes parse as a
+            // document: that is the string the integration answers, and the one a
+            // state reads with `States.StringToJson`. Reported for every answer as
+            // [`Body::Member`] is, with the bytes an answer that carried no body holds
+            // — none — as its text.
+            Body::Text(member) => {
+                members.insert(
+                    member.to_string(),
+                    Value::String(String::from_utf8_lossy(&answered.payload).to_string()),
+                );
+            }
+            // The body IS the operation's output document, so the members it
+            // holds are the answer's own: they are reported beside the ones the
+            // status and the headers carry rather than under a member of their
+            // own. A body that is not that document carries no member of this
+            // operation's, and nothing is invented for one.
+            Body::Document => {
+                if let Value::Object(carried) = payload {
+                    members.extend(carried);
                 }
-                // A payload member the model types as a BLOB is the bytes themselves,
-                // so it is reported as the TEXT it is even where those bytes parse as a
-                // document: that is the string the integration answers, and the one a
-                // state reads with `States.StringToJson`.
-                Body::Text(member) => {
-                    members.insert(
-                        member.to_string(),
-                        Value::String(String::from_utf8_lossy(&answered.payload).to_string()),
-                    );
+            }
+            // An operation that binds no body reports none, whatever bytes the
+            // answer happened to carry.
+            Body::Empty => {}
+            // The same binding read for a protocol that carries that member as an
+            // XML DOCUMENT: the member is the document the answer's body describes
+            // ([`super::xml_body::answered`]). It is the operation's response payload, so
+            // it is reported for every answer as [`Body::Member`] is — the null document
+            // for an answer that carried no body. A body that is no XML document at all
+            // carries no member of this operation's, and nothing is invented for one.
+            Body::XmlMember { member, lists, .. } => {
+                let document = match no_body {
+                    true => Some(Value::Null),
+                    false => super::xml_body::answered(&answered.payload, lists),
+                };
+                if let Some(document) = document {
+                    members.insert(member.to_string(), document);
                 }
-                // The body IS the operation's output document, so the members it
-                // holds are the answer's own: they are reported beside the ones the
-                // status and the headers carry rather than under a member of their
-                // own. A body that is not that document carries no member of this
-                // operation's, and nothing is invented for one.
-                Body::Document => {
-                    if let Value::Object(carried) = payload {
-                        members.extend(carried);
-                    }
-                }
-                // An operation that binds no body reports none, whatever bytes the
-                // answer happened to carry.
-                Body::Empty => {}
-                // The same binding read for a protocol that carries that member as an
-                // XML DOCUMENT: the member is the document the answer's body describes
-                // ([`super::xml_body::answered`]). A body that is no XML document at all
-                // carries no member of this operation's, and nothing is invented for one.
-                Body::XmlMember { member, lists, .. } => {
-                    if let Some(document) = super::xml_body::answered(&answered.payload, lists) {
-                        members.insert(member.to_string(), document);
-                    }
-                }
-                // The body IS the operation's output document, carried as XML: the
-                // members that document holds are the answer's own, so they are reported
-                // beside the ones the status and the headers carry — the same reading
-                // [`Body::Document`] has of a JSON one. A body that is no XML document at
-                // all carries no member of this operation's, and nothing is invented for
-                // one.
-                Body::XmlDocument { lists } => {
-                    if let Some(Value::Object(carried)) =
-                        super::xml_body::answered(&answered.payload, lists)
-                    {
-                        members.extend(carried);
-                    }
+            }
+            // The body IS the operation's output document, carried as XML: the
+            // members that document holds are the answer's own, so they are reported
+            // beside the ones the status and the headers carry — the same reading
+            // [`Body::Document`] has of a JSON one. A body that is no XML document at
+            // all carries no member of this operation's, and nothing is invented for
+            // one.
+            Body::XmlDocument { lists } => {
+                if let Some(Value::Object(carried)) =
+                    super::xml_body::answered(&answered.payload, lists)
+                {
+                    members.extend(carried);
                 }
             }
         }
