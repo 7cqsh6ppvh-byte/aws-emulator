@@ -302,7 +302,11 @@ impl Emulator {
 }
 
 /// The text of the first `<name>…</name>` element of an awsQuery response.
-fn xml_element(body: &str, name: &str) -> Option<String> {
+///
+/// `pub(crate)` because every suite that reads a value only IAM's own answer carries — the
+/// access key id `iam:CreateAccessKey` minted — reads it here rather than writing a second
+/// extractor of its own.
+pub(crate) fn xml_element(body: &str, name: &str) -> Option<String> {
     let open = format!("<{name}>");
     let close = format!("</{name}>");
     let start = body.find(&open)? + open.len();

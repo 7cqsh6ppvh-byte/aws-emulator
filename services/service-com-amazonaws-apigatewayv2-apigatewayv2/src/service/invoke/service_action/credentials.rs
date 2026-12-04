@@ -41,6 +41,26 @@
 //! two emulated services presents. Refusing on a role this emulator knows nothing about
 //! would deny calls AWS permits.
 //!
+//! # The role has to be one API Gateway may ASSUME
+//!
+//! "To specify an IAM Role for API Gateway to assume, use the role's Amazon Resource Name
+//! (ARN)" (`Integration$CredentialsArn`): the credential above exists only because the
+//! gateway ASSUMED that role, and a role is assumable only by the principals its own trust
+//! policy admits (`CreateRole$AssumeRolePolicyDocument`, "the trust relationship policy
+//! document that grants an entity permission to assume the role"). So a role this emulator's
+//! IAM HOLDS whose stored trust policy does not let [`GATEWAY_SERVICE_PRINCIPAL`] perform
+//! `sts:AssumeRole` is a role no session can be minted of: no call is made under it and no
+//! call is made without it either ([`Unassumable`]), which is what the caller of such a route
+//! is answered a failure for rather than a publication nobody could have made.
+//!
+//! That question is the tree's one reading of a stored trust document
+//! ([`::service_common::iam_trust_policy::admits_service_principal`]), taken over the IAM
+//! record this module already resolved, so this gateway's two planes judge one document the
+//! same way (the REST plane asks it of the same principal for the same member through
+//! `::service_common::iam_role`, which reaches the same records over the in-process hop). Only
+//! what IAM ANSWERED grounds the refusal: a role this emulator holds no record of is the
+//! "nothing can be shown" case above, as is an engine with no IAM store at all.
+//!
 //! The credential never reaches the caller: it signs the one in-process call and appears in
 //! no response, log or header this api answers with. Nor does the CALLER's own credential
 //! travel to the action — the integration's role is what the call speaks for.
@@ -55,6 +75,25 @@ use std::time::{Duration, SystemTime};
 use ::emulator_server::CredentialStore;
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
 use ::service_com_amazonaws_sts_awssecuritytokenservicev20110615::state as sts_store;
+
+/// The service principal API Gateway assumes an integration's `CredentialsArn` role as, which
+/// is therefore the principal that role's trust policy has to admit for the gateway to make
+/// the call under it (`apigateway.amazonaws.com`, the API Gateway service principal).
+///
+/// The same value this service's other integration-role reading holds for the invocation of a
+/// function ([`crate::service::invoke::lambda`]) and the REST plane's own `AWS` integrations
+/// name, because it is one gateway assuming one role.
+pub const GATEWAY_SERVICE_PRINCIPAL: &str = "apigateway.amazonaws.com";
+
+/// Why no call can be made for an integration at all: the role its `CredentialsArn` names is
+/// one this emulator's IAM holds and API Gateway may not assume, so there is no session to
+/// sign the call with and the ambient credential is not a stand-in for one.
+///
+/// It carries the sentence for this emulator's own log; what the CALLER is told is the
+/// "integration produced no response" class the dispatch owns, which is the gateway's own
+/// failure rather than anything the backend said.
+#[derive(Debug, Clone)]
+pub struct Unassumable(pub String);
 
 /// The session name API Gateway opens an integration role's session under: a run of DIGITS,
 /// which is the instant it opened that session at, in milliseconds since the epoch.
@@ -150,16 +189,51 @@ fn sessions_state<Eng: Send + Sync + 'static>(
 /// The credential the action of an integration whose `CredentialsArn` is `credentials_arn` is
 /// called with.
 ///
-/// `None` when the call is to be signed with the credential the callback hands this handler
-/// — every case the module docs name.
+/// `Ok(None)` when the call is to be signed with the credential the callback hands this
+/// handler — every case the module docs name — and `Err` for a role this emulator's IAM holds
+/// that API Gateway may not assume, where no call is made at all.
 pub fn integration_identity<Eng: Send + Sync + 'static>(
     engine: &Eng,
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     credentials_arn: Option<&str>,
-) -> Option<SigningIdentity> {
-    let credentials_arn = credentials_arn.map(str::trim).filter(|arn| !arn.is_empty())?;
-    let role = held_role(engine, credentials_arn)?;
-    role_session(engine, ctx.credential_store(), &role, SystemTime::now())
+) -> Result<Option<SigningIdentity>, Unassumable> {
+    let Some(credentials_arn) = credentials_arn.map(str::trim).filter(|arn| !arn.is_empty()) else {
+        return Ok(None);
+    };
+    let Some(role) = held_role(engine, credentials_arn) else {
+        return Ok(None);
+    };
+    if withholds_assumption(role.trust_policy.as_deref()) {
+        return Err(Unassumable(format!(
+            "the integration's role {credentials_arn} does not let \
+             {GATEWAY_SERVICE_PRINCIPAL} assume it, so no session of it can be minted and no \
+             call can be made under it"
+        )));
+    }
+    Ok(role_session(
+        engine,
+        ctx.credential_store(),
+        &role,
+        SystemTime::now(),
+    ))
+}
+
+/// Whether a stored trust document is a policy that does not let
+/// [`GATEWAY_SERVICE_PRINCIPAL`] perform the assume, through the tree's one reading of such a
+/// document.
+///
+/// A document IAM holds none of, and one this emulator cannot read as a policy, carry no grant
+/// that can be acted on, so they withhold it: that document IS what this account's IAM holds
+/// about the role — the same reading the REST plane's own integration roles get
+/// (`::service_common::iam_role`'s `held_role_is_unassumable`).
+fn withholds_assumption(document: Option<&str>) -> bool {
+    !document.is_some_and(|document| {
+        ::service_common::iam_trust_policy::admits_service_principal(
+            document,
+            GATEWAY_SERVICE_PRINCIPAL,
+        )
+        .unwrap_or(false)
+    })
 }
 
 /// The credential a session of `role` is signed with, minting the session if this emulator
@@ -220,6 +294,11 @@ struct ResolvedRole {
     /// "The maximum session duration (in seconds) that you want to set for the specified
     /// role" (`Role$MaxSessionDuration`), which caps the session minted here.
     max_session_duration: i32,
+    /// "The trust relationship policy document that grants an entity permission to assume the
+    /// role" (`Role$AssumeRolePolicyDocument`), exactly as IAM holds it, and `None` for a
+    /// record carrying none — which is what decides whether API Gateway may assume it at all
+    /// ([`withholds_assumption`]).
+    trust_policy: Option<String>,
 }
 
 /// The role `role_arn` names, when the IAM store of this engine holds one under it.
@@ -241,6 +320,7 @@ fn held_role<Eng: Send + Sync + 'static>(engine: &Eng, role_arn: &str) -> Option
             .max_session_duration
             .filter(|duration| MAX_SESSION_DURATION_RANGE.contains(duration))
             .unwrap_or(SESSION_SECONDS),
+        trust_policy: role.assume_role_policy_document.clone(),
     })
 }
 
@@ -405,6 +485,82 @@ mod tests {
             assert!(
                 !resolved,
                 "case {case:?}: expected no role to resolve for {arn:?}"
+            );
+        }
+    }
+
+    /// RULE: a session of an integration's role exists only where that role's own trust
+    /// policy lets API Gateway perform `sts:AssumeRole`; a stored document that withholds it
+    /// — and a record carrying no document to read at all — is a role no call can be made
+    /// under.
+    #[test]
+    fn only_a_role_trusting_api_gateway_can_be_assumed_for_an_integration() {
+        /// A trust policy with one statement, written as a client sends it.
+        fn trust(effect: &str, action: &str, service: &str) -> String {
+            format!(
+                "{{\"Version\":\"2012-10-17\",\"Statement\":[{{\"Effect\":\"{effect}\",\
+                 \"Principal\":{{\"Service\":\"{service}\"}},\"Action\":\"{action}\"}}]}}"
+            )
+        }
+        // The rows differ along what the rule generalises over: whether a document is held at
+        // all, which principal and action it names, the effect it states, the wildcards IAM
+        // admits in the action's place, the casing, and a value that is no policy.
+        let rows: &[(&str, Option<String>, bool)] = &[
+            (
+                "a document naming this gateway and the assume",
+                Some(trust(
+                    "Allow",
+                    ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
+                    GATEWAY_SERVICE_PRINCIPAL,
+                )),
+                false,
+            ),
+            (
+                "the same grant written under a service wildcard",
+                Some(trust("Allow", "sts:*", GATEWAY_SERVICE_PRINCIPAL)),
+                false,
+            ),
+            (
+                "the same grant named in another casing",
+                Some(trust("Allow", "STS:ASSUMEROLE", "APIGateway.amazonaws.com")),
+                false,
+            ),
+            (
+                "a document naming another service's principal",
+                Some(trust(
+                    "Allow",
+                    ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
+                    "lambda.amazonaws.com",
+                )),
+                true,
+            ),
+            (
+                "a document naming another action of this gateway",
+                Some(trust("Allow", "sts:TagSession", GATEWAY_SERVICE_PRINCIPAL)),
+                true,
+            ),
+            (
+                "an explicit deny of the assume",
+                Some(trust(
+                    "Deny",
+                    ::service_common::iam_trust_policy::ASSUME_ROLE_ACTION,
+                    GATEWAY_SERVICE_PRINCIPAL,
+                )),
+                true,
+            ),
+            (
+                "a value that is no policy at all",
+                Some("this is not a policy".to_string()),
+                true,
+            ),
+            ("no document at all", None, true),
+        ];
+        for (case, document, withheld) in rows {
+            let reached = withholds_assumption(document.as_deref());
+            assert_eq!(
+                reached, *withheld,
+                "case {case:?}: expected the assume withheld={withheld}, got {reached} for \
+                 {document:?}"
             );
         }
     }

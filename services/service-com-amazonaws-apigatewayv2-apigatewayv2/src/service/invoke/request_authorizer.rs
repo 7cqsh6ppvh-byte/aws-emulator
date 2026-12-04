@@ -62,7 +62,11 @@ use crate::state::Authorizer;
 /// The IAM action an invoke of an api's route asks for, which a policy-document authorizer's
 /// statements name: AWS publishes the `execute-api` endpoint's invoke permission as
 /// `execute-api:Invoke`.
-const INVOKE_ACTION: &str = "execute-api:Invoke";
+///
+/// `pub(crate)` for the gate that decides the SAME action for an `AWS_IAM` route's own caller
+/// ([`super::iam_invoke_authorization`]): an authorizer function's statements and the
+/// gateway's own decision name one action.
+pub(crate) const INVOKE_ACTION: &str = "execute-api:Invoke";
 
 /// The service namespace the route ARN an authorizer decides about is in.
 const EXECUTE_API_SERVICE: &str = "execute-api";
@@ -461,15 +465,34 @@ fn read_decision(
 /// The path is the one WITHIN the stage, with its leading `/` removed, because the ARN's
 /// own separator between the method and the path is already a `/`.
 pub fn route_arn(request: &ProxyRequest, method: &str) -> String {
-    let path = request.route_path.trim_start_matches('/');
+    execute_api_route_arn(
+        &request.region,
+        &request.api_id,
+        &request.stage_name,
+        method,
+        &request.route_path,
+    )
+}
+
+/// That same ARN from the parts themselves, for the gate that decides an `AWS_IAM` route's
+/// own authorization BEFORE anything of the request is mapped for a backend
+/// ([`super::iam_invoke_authorization`]) — so the resource the gateway decides about and the
+/// one an authorizer function's policy is matched against are built in one place.
+///
+/// `route_path` is the path WITHIN the stage, in either spelling: its leading `/` is removed
+/// here, because the ARN's own separator between the method and the path is already a `/`.
+pub(crate) fn execute_api_route_arn(
+    region: &str,
+    api_id: &str,
+    stage_name: &str,
+    method: &str,
+    route_path: &str,
+) -> String {
+    let path = route_path.trim_start_matches('/');
     ::emulator_server::emulator_arn(
         EXECUTE_API_SERVICE,
-        &request.region,
-        &format!(
-            "{api}/{stage}/{method}/{path}",
-            api = request.api_id,
-            stage = request.stage_name
-        ),
+        region,
+        &format!("{api_id}/{stage_name}/{method}/{path}"),
     )
 }
 

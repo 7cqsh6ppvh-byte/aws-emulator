@@ -191,6 +191,11 @@ pub(super) mod custom_domain_arrival;
 /// integration resolved, and the redirect that sends the caller there instead for an upstream
 /// this emulator serves nothing at.
 mod http_proxy;
+/// Whether IAM lets an `AWS_IAM` route's caller INVOKE it: `execute-api:Invoke` on that
+/// route's own `execute-api` ARN, decided for the principal the presented credential speaks
+/// for. `pub(crate)` because the WEBSOCKET plane's `$connect` route asks the same question of
+/// ITS caller, through this one reading of it.
+pub(crate) mod iam_invoke_authorization;
 /// What the stage LOGS about a request it served: its access-log record, rendered by the
 /// stage's own `$context` format. `pub(crate)` only for the stream NAMING a stage's records
 /// go to and the reading of which statuses carry an error to name, which the WEBSOCKET
@@ -1460,7 +1465,7 @@ fn resolve_answer<Eng: Send + Sync + 'static>(
     // gate observable. A Lambda authorizer's own decision is the one part of it that needs
     // the backend, so it travels with the dispatch below.
     let (authorizer, admitted_jwt) =
-        match authorization(engine, api, stage, route_record, req, serving) {
+        match authorization(engine, api, stage, route_record, &route, req, serving) {
         Authorization::Refused(refusal) => return Answer::Now(Box::new(refusal)),
         Authorization::Admitted(admitted_jwt) => (None, admitted_jwt),
         Authorization::DecidedByFunction(authorizer, identity) => {
@@ -2150,11 +2155,13 @@ enum Authorization {
 /// under this plane's signing name ([`sigv4_authentication`]), are both `403`
 /// `{"message":"Forbidden"}` — one refusal class to the client, since what differs between
 /// them is about the caller's credential rather than about the api, and the class is written
-/// to this emulator's log instead. What this does NOT do, stated so a passing test is not
-/// read as more than it is: no IAM authorization DECISION is made. AWS evaluates
-/// `execute-api:Invoke` for the resolved principal, and this emulator models no caller
-/// identity and no policy evaluation, so the refusal an authenticated but unprivileged
-/// principal earns is not one it can produce.
+/// to this emulator's log instead. A credential that DID authenticate is then AUTHORIZED:
+/// `execute-api:Invoke` on the route's own `execute-api` resource ARN, for the principal that
+/// credential speaks for ([`iam_invoke_authorization`]) — the second of the two decisions AWS
+/// takes for such a route, which is what makes a policy scoped to one route of an api reach
+/// that route and no other. A caller IAM does not allow is the SAME `403` class, with the
+/// sentence IAM words the failure in written to the log, and the route's integration is never
+/// reached.
 ///
 /// `JWT` is decided in full from the api's own records: the token the authorizer's identity
 /// source names is evaluated against that authorizer's `JWTConfiguration` and the route's
@@ -2185,6 +2192,7 @@ fn authorization<Eng: Send + Sync + 'static>(
     api: &Api,
     stage: &Stage,
     route: &Route,
+    target: &Target,
     req: &RtRequest,
     serving: Option<&OperationContext<'_>>,
 ) -> Authorization {
@@ -2195,7 +2203,39 @@ fn authorization<Eng: Send + Sync + 'static>(
     if authorization_type == AUTHORIZATION_AWS_IAM {
         match sigv4_authentication::credential(req, serving) {
             sigv4_authentication::Credential::Authenticated => {
-                return Authorization::Admitted(None)
+                // The credential names a principal, so the second of the two decisions AWS
+                // takes for such a route follows: `execute-api:Invoke` on THIS route's own
+                // `execute-api` ARN, for that principal. A caller whose policies do not
+                // reach this route is refused here, with the route's integration never
+                // performed — the resource is the request's own method and path within the
+                // stage, so a policy naming one route of the api admits that route alone.
+                // A seam carrying no context reaches no credential store to resolve a key
+                // id in, and such a request is only `Authenticated` at all on an emulator
+                // that verifies no signature anywhere.
+                if let Some(ctx) = serving {
+                    let route_arn = request_authorizer::execute_api_route_arn(
+                        &api_region(api),
+                        &api.api_id,
+                        &stage.stage_name,
+                        req.method(),
+                        &target.path(),
+                    );
+                    if let Some(withheld) =
+                        iam_invoke_authorization::withheld(engine, ctx, req, &route_arn)
+                    {
+                        tracing::info!(
+                            api_id = %api.api_id,
+                            stage = %stage.stage_name,
+                            route_key = %route.route_key,
+                            route_arn = %route_arn,
+                            refused = %withheld,
+                            "refusing an invoke of an AWS_IAM route whose caller IAM does \
+                             not allow to invoke it"
+                        );
+                        return Authorization::Refused(forbidden());
+                    }
+                }
+                return Authorization::Admitted(None);
             }
             sigv4_authentication::Credential::Absent => {
                 tracing::info!(

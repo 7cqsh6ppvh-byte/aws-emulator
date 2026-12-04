@@ -28,10 +28,13 @@
 //!    own fault rather than the gateway's, so it is refused as a bad request and no action is
 //!    performed for it.
 //! 3. **as whom** — [`credentials::integration_identity`], a session of the integration's
-//!    role. The service serving the action then authorizes it against the policies in force
-//!    on that role, exactly as it authorizes any other signed request, so a role that does
-//!    not hold the action's permission performs nothing and the route answers that service's
-//!    own refusal rather than reporting a publication nobody made.
+//!    role, which exists only where that role's own trust policy lets API Gateway assume it:
+//!    a role this emulator's IAM holds and the gateway may not assume performs nothing at
+//!    all, which is the "produced no response" class rather than a call made with some other
+//!    credential. The service serving the action then authorizes it against the policies in
+//!    force on that role, exactly as it authorizes any other signed request, so a role that
+//!    does not hold the action's permission performs nothing and the route answers that
+//!    service's own refusal rather than reporting a publication nobody made.
 //!
 //! What the CALLER is answered: the action's own answer, as the document that service
 //! returned AND IN THE FORM THE INTERFACE THE ACTION WAS PERFORMED OVER STATES IT IN
@@ -376,12 +379,19 @@ pub async fn perform<Eng: Send + Sync + 'static>(
         )));
     }
     // The role's session is resolved BEFORE the call and with no store of this service's
-    // locked, because minting one takes the token service's and IAM's locks.
-    let identity = credentials::integration_identity(
+    // locked, because minting one takes the token service's and IAM's locks. A role this
+    // emulator's IAM holds that API Gateway may NOT assume has no session to be called under
+    // and is not called with the ambient credential either: the gateway could not have made
+    // this call at all, which is the "produced no response" class and not a refusal the
+    // backend stated ([`credentials`]).
+    let identity = match credentials::integration_identity(
         engine,
         ctx,
         integration.credentials_arn.as_deref(),
-    );
+    ) {
+        Ok(identity) => identity,
+        Err(credentials::Unassumable(reason)) => return Err(Unperformed::NotPerformed(reason)),
+    };
     // The Region the action is called in: the one the integration maps, and otherwise the
     // api's own.
     let region = mapped

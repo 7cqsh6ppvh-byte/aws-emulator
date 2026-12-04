@@ -238,6 +238,36 @@ impl ServedBy {
             access_key,
         })
     }
+
+    /// The sentence IAM refuses the invoke of `route_arn` by the principal this handshake's
+    /// credential speaks for with, or `None` when the policies in force on it allow it.
+    ///
+    /// Asked through this crate's one reading of that decision
+    /// ([`crate::service::invoke::iam_invoke_authorization`]), of the STORES this socket was
+    /// opened with: the surface holds no engine handle and no request context, so the stores
+    /// and the context built from the head that was read are what the records are reached
+    /// through — and a credential therefore decides the same thing here as at the endpoint
+    /// the router names an operation for.
+    fn invoke_withheld(
+        &self,
+        head: &::http::request::Parts,
+        route_arn: &str,
+    ) -> Option<String> {
+        let ctx = ::smithy_server_runtime::OperationContext::new(
+            head,
+            &self.identity,
+            self.callback.clone(),
+        );
+        let access_key_id =
+            crate::service::invoke::sigv4_authentication::presented_access_key_id(head)
+                .unwrap_or_default();
+        crate::service::invoke::iam_invoke_authorization::withheld_in(
+            &self.principals,
+            ctx.credential_store(),
+            &access_key_id,
+            route_arn,
+        )
+    }
 }
 
 impl NativeHandler for StageSocket {
@@ -930,6 +960,12 @@ async fn admission(
         connection_id,
         credential,
         caller_identity,
+        |route_arn: &str| {
+            offer
+                .head()
+                .as_ref()
+                .and_then(|head| served_by.invoke_withheld(head, route_arn))
+        },
     ) {
         Ok(offered) => offered,
         Err(refusal) => return Decided::refused(None, refusal),
@@ -1130,7 +1166,11 @@ struct Offered {
 ///
 /// `credential` is the verdict on the caller of a route that requires one, read by the caller
 /// from the handshake's own head and the emulator this socket was opened by
-/// ([`super::super::invoke::sigv4_authentication::credential_presented_to_a_socket`]).
+/// ([`super::super::invoke::sigv4_authentication::credential_presented_to_a_socket`]), and
+/// `invoke_withheld` is the IAM decision about the route that credential then asks to invoke,
+/// taken by the caller for the same reason: the records it needs are reached through the
+/// stores this socket was opened with ([`ServedBy::invoke_withheld`]).
+#[allow(clippy::too_many_arguments)]
 fn offered(
     state: &::engine::ServiceState<ServiceStore>,
     api_id: &str,
@@ -1139,6 +1179,7 @@ fn offered(
     connection_id: &str,
     credential: Credential,
     caller_identity: Option<event::CallerIdentity>,
+    invoke_withheld: impl Fn(&str) -> Option<String>,
 ) -> Result<Offered, Refusal> {
     let store = state.lock();
     let Some((api, stage, deployed)) = integration::deployed(&store, api_id, stage_name) else {
@@ -1175,6 +1216,7 @@ fn offered(
         |name: &str| offer.header(name),
         &offer.target,
         credential,
+        invoke_withheld,
     );
     let (authorizer, unauthorized) = match authorization {
         Ok(authorizer) => (authorizer, None),

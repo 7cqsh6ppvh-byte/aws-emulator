@@ -847,6 +847,16 @@ fn offered_handshake<Eng: Send + Sync + 'static>(
         |name: &str| req.headers().get(name).map(str::to_string),
         req.uri(),
         credential,
+        // WHETHER IAM allows this caller the invoke of the `$connect` route, decided through
+        // the engine's own STS and IAM records and the credential store the request is being
+        // served under. A seam carrying no context reaches no credential store to resolve a
+        // key id in, and a request is only `Authenticated` there at all on an emulator that
+        // verifies no signature anywhere.
+        |route_arn: &str| {
+            serving.and_then(|ctx| {
+                super::invoke::iam_invoke_authorization::withheld(engine, ctx, req, route_arn)
+            })
+        },
     );
     let authorizer = match authorization {
         Ok(authorizer) => authorizer,
@@ -1045,10 +1055,13 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 ///   class written to this emulator's log instead. It is the same question the HTTP plane's
 ///   `AWS_IAM` route
 ///   asks of its own caller, asked here through the same reading, so a connection request to a
-///   route AWS admits nobody to unsigned is not admitted here either. What this does NOT do:
-///   no IAM authorization DECISION is made — AWS evaluates `execute-api:Invoke` for the
-///   principal that credential speaks for, and this emulator evaluates no policy, so the
-///   refusal an authenticated but unprivileged principal earns is not one it can produce;
+///   route AWS admits nobody to unsigned is not admitted here either. A credential that DID
+///   authenticate is then AUTHORIZED, which is the second decision AWS takes for such a route:
+///   `execute-api:Invoke` on this route's own `execute-api` ARN, for the principal that
+///   credential speaks for. The decision is `invoke_withheld`'s, because each addressing of
+///   this plane reaches the records that answer it its own way
+///   ([`super::invoke::iam_invoke_authorization`]), and a caller IAM does not allow is the
+///   same `403` `{"message":"Forbidden"}` class;
 /// * an authorizer-backed route ([`crate::state::authorizer_type_authorizing`] pairs its
 ///   `AuthorizationType` with an authorizer type)
 ///   whose `AuthorizerId` names no authorizer of this api cannot be served at all — the
@@ -1065,8 +1078,8 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 ///
 /// `Ok(None)` is a handshake no authorizer decides — the `$connect` route's
 /// `AuthorizationType` is `NONE` ("open access", which is what AWS serves such a handshake
-/// anonymously under), it is `AWS_IAM` and the caller's credential was accepted, or the
-/// deployment holds no such route at all. `Ok(Some)`
+/// anonymously under), it is `AWS_IAM` and the caller's credential was accepted AND allowed
+/// the invoke, or the deployment holds no such route at all. `Ok(Some)`
 /// is the authorizer whose function has yet to run and the identity-source VALUES its
 /// decision is about ("API Gateway uses the identity sources as the cache key"), which the
 /// caller then obtains over the transport it serves the connection request over
@@ -1092,16 +1105,18 @@ pub(crate) type HandshakeRefusal = (u16, &'static str);
 /// [`query_parameters`], never once per identity source; and the identity sources then
 /// looked up in it are capped at [`crate::state::MAX_IDENTITY_SOURCES_PER_AUTHORIZER`] by
 /// the create that stored them.
-pub(crate) fn connect_authorization<H>(
+pub(crate) fn connect_authorization<H, W>(
     api: &Api,
     stage: &Stage,
     deployed: &crate::state::DeployedConfiguration,
     header: H,
     uri: &str,
     credential: Credential,
+    invoke_withheld: W,
 ) -> Result<Option<OwedDecision>, HandshakeRefusal>
 where
     H: Fn(&str) -> Option<String>,
+    W: Fn(&str) -> Option<String>,
 {
     let Some(route) = deployed
         .routes
@@ -1112,7 +1127,34 @@ where
     };
     if route.authorization_type == super::invoke::AUTHORIZATION_AWS_IAM {
         return match credential {
-            Credential::Authenticated => Ok(None),
+            Credential::Authenticated => {
+                // The credential names a principal, so the second decision follows:
+                // `execute-api:Invoke` on the `$connect` route's own `execute-api` ARN — the
+                // same resource a Lambda authorizer's policy document is matched against for
+                // this route — for that principal. A caller IAM does not allow is the
+                // forbidden class, with nothing the route fronts reached.
+                let route_arn = super::invoke::request_authorizer::websocket_route_arn(
+                    &api.region,
+                    &api.api_id,
+                    &stage.stage_name,
+                    &route.route_key,
+                );
+                match invoke_withheld(&route_arn) {
+                    None => Ok(None),
+                    Some(withheld) => {
+                        tracing::info!(
+                            api_id = %api.api_id,
+                            stage = %stage.stage_name,
+                            route_key = %route.route_key,
+                            route_arn = %route_arn,
+                            refused = %withheld,
+                            "refusing a WebSocket opening handshake: IAM does not allow its \
+                             caller to invoke this AWS_IAM connection request's route"
+                        );
+                        Err((FORBIDDEN_STATUS, FORBIDDEN_MESSAGE))
+                    }
+                }
+            }
             Credential::Absent => {
                 tracing::info!(
                     api_id = %api.api_id,

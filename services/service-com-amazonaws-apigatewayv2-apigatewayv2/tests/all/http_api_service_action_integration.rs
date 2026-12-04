@@ -35,7 +35,10 @@ use crate::query_form::form_encode;
 
 /// The Region every request below is signed for, unless a suite reaching this estate
 /// through another endpoint names one of its own ([`Emulator::at_endpoint`]).
-const REGION: &str = "us-east-1";
+///
+/// `pub(crate)` for the suite that names an `execute-api` resource ARN of an api of this
+/// estate, which carries the Region the api lives in.
+pub(crate) const REGION: &str = "us-east-1";
 
 /// The access-key id standing for the account's own published credential: neither the token
 /// service nor IAM holds a record of it, so every request this suite makes on its own behalf
@@ -224,7 +227,23 @@ impl Emulator {
     }
 
     /// One awsQuery call to IAM, as the account's own credential, which must be served.
-    async fn iam(&self, case: &str, action: &str, params: &[(&str, String)]) {
+    ///
+    /// `pub(crate)` for the suites that write IAM records of their own on this estate — a role
+    /// under another name or another trust policy, a user and the access key that speaks for
+    /// it — so every one of them writes them with IAM's own operations rather than by planting
+    /// records beside them.
+    pub(crate) async fn iam(&self, case: &str, action: &str, params: &[(&str, String)]) {
+        let _answered = self.iam_answered(case, action, params).await;
+    }
+
+    /// That same call with the DOCUMENT IAM answered, for a caller that reads a value out of
+    /// it — the access key id `iam:CreateAccessKey` mints, which only that answer carries.
+    pub(crate) async fn iam_answered(
+        &self,
+        case: &str,
+        action: &str,
+        params: &[(&str, String)],
+    ) -> String {
         let mut body = format!("Action={action}&Version=2010-05-08");
         for (name, value) in params {
             body.push('&');
@@ -246,6 +265,7 @@ impl Emulator {
             status, 200,
             "case {case:?}: IAM {action} must succeed, got {status} {answered}"
         );
+        answered
     }
 
     /// One control-plane call against this service (`restJson1` under `/v2`), as its status

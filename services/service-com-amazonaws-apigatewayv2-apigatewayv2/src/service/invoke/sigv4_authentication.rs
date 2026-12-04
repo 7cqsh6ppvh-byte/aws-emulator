@@ -10,9 +10,9 @@
 //! module's: a made-up access key id, and a real one signed with the wrong secret, are both
 //! refused before the api's own records decide anything and before any integration runs, so a
 //! caller holding no credential of this emulator cannot reach a route that AWS admits nobody to
-//! unsigned. (The second is not modelled here: this emulator evaluates no IAM policy, so the
-//! refusal an authenticated but unprivileged principal earns is not one it can produce —
-//! [`super::authorization`] states that limit where the decision is made.)
+//! unsigned. (The second is [`super::iam_invoke_authorization`]'s: a credential that
+//! authenticated is then authorized for `execute-api:Invoke` on the route's own ARN, so an
+//! authenticated but unprivileged principal is refused rather than served.)
 //!
 //! ## Why this plane authenticates its own requests
 //!

@@ -27,6 +27,12 @@
 //! account holds no record of), and a handshake presenting NO credential at all, which the
 //! `AWS_IAM` `$connect` route refuses outright.
 //!
+//! Every principal below holds the `execute-api:Invoke` grant the `AWS_IAM` `$connect` route
+//! then authorizes it against, because what this suite is about is WHO a credential names and
+//! not whether that principal may invoke the route (which is
+//! `websocket_connect_iam_credential.rs`'s own question): a handshake is admitted here, so
+//! the identity it was admitted as can be read back off a frame.
+//!
 //! What this suite does NOT own is whether a presented signature VERIFIES — that is
 //! `websocket_connect_signed_handshake.rs`, against an emulator whose request authentication
 //! is on — nor which credential an `AWS_IAM` route requires at all
@@ -64,6 +70,12 @@ const USER_KEY_ID: &str = "AKIAEXAMPLESOCKETKEY";
 const ROLE_NAME: &str = "socket-role";
 const SESSION_NAME: &str = "socket-session";
 pub(crate) const SESSION_KEY_ID: &str = "ASIAEXAMPLESOCKETKEY";
+
+/// The inline policy each seeded principal carries: `execute-api:Invoke` on every resource,
+/// which is the grant an `AWS_IAM` route authorizes its caller against before anything that
+/// route fronts. Named for what it grants; no row asserts on it.
+const INVOKE_POLICY_NAME: &str = "socket-invoke";
+const INVOKE_POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"execute-api:Invoke","Resource":"*"}]}"#;
 
 /// An access key id of the shape AWS mints long-term credentials under that neither store
 /// holds a record for, which is the account's own published credential.
@@ -164,11 +176,66 @@ fn given_user_key(engine: &Arc<engine::InMemoryEngine>) {
             create_date: minted,
         },
     );
+    store.user_inline_policies.insert(
+        iam::name_key(USER_NAME),
+        [(
+            iam::name_key(INVOKE_POLICY_NAME),
+            iam::InlinePolicy {
+                policy_name: INVOKE_POLICY_NAME.to_string(),
+                policy_document: INVOKE_POLICY.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
+}
+
+/// Record the role the seeded session speaks for, with the invoke grant in force on it — the
+/// way `iam:CreateRole` and `iam:PutRolePolicy` record one. An assumed-role session's
+/// permissions are the ROLE's, so this is where the session's own grant lives.
+fn given_role(engine: &Arc<engine::InMemoryEngine>) {
+    let store = iam::service_state(&**engine).expect("the IAM store");
+    let mut store = store.lock();
+    store.roles.insert(
+        iam::name_key(ROLE_NAME),
+        service_com_amazonaws_iam_awsidentitymanagementv20100508::ops::types::Role {
+            path: "/".to_string(),
+            role_name: ROLE_NAME.to_string(),
+            role_id: sts::role_id(&role_arn()),
+            arn: role_arn(),
+            create_date: ::aws_smithy_types::DateTime::from_secs(0),
+            assume_role_policy_document: None,
+            description: None,
+            max_session_duration: None,
+            permissions_boundary: None,
+            tags: None,
+            role_last_used: None,
+            source_role_template: None,
+        },
+    );
+    store.role_inline_policies.insert(
+        iam::name_key(ROLE_NAME),
+        [(
+            iam::name_key(INVOKE_POLICY_NAME),
+            iam::InlinePolicy {
+                policy_name: INVOKE_POLICY_NAME.to_string(),
+                policy_document: INVOKE_POLICY.to_string(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+    );
 }
 
 /// Record the assumed-role session [`SESSION_KEY_ID`] was minted for, the way `sts:AssumeRole`
-/// records one.
+/// records one — with the ROLE it speaks for beside it ([`given_role`]).
+///
+/// The two go together: an assumed-role session's permissions are the ROLE's, and an `AWS_IAM`
+/// route authorizes `execute-api:Invoke` for that principal before anything the route fronts
+/// is reached, so the record its grant lives on is planted with the session itself. Every suite
+/// that reuses this session therefore presents a credential the route admits.
 pub(crate) fn given_session(engine: &Arc<engine::InMemoryEngine>) {
+    given_role(engine);
     let vend = sts::NewSession {
         role_arn: Some(role_arn()),
         ..sts::NewSession::new(

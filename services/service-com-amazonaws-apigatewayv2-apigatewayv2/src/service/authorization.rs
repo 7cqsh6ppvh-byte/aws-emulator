@@ -46,6 +46,17 @@
 //! no `AccessDeniedException` at all, so there is no modelled answer for them to refuse an
 //! unauthorized caller with and this gate is not asked about them.
 //!
+//! ## The other decision taken over the same caller
+//!
+//! An invoke of a deployed route whose `AuthorizationType` is `AWS_IAM` is an IAM decision
+//! too — `execute-api:Invoke` on that route's own `execute-api` resource ARN, for the
+//! principal the request's credential speaks for — and it is taken over the caller this
+//! module resolves ([`caller`], [`caller_in`]) under the one evaluation order stated here
+//! ([`withheld`]). The data plane that puts that question, and the envelope it answers its
+//! own caller with, are [`super::invoke::iam_invoke_authorization`]'s: one reading of who a
+//! request speaks for and one precedence for both surfaces, with each wording what it
+//! reports.
+//!
 //! ## The callers this gate does not bound
 //!
 //! * **The account's own published credential.** A request whose access key id neither STS
@@ -118,51 +129,71 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 ) -> Result<(), AccessDeniedException> {
     let action = format!("{ACTION_PREFIX}:{operation}");
     let caller = caller(engine, ctx);
+    match withheld(&caller, &action, resource) {
+        Some(refusal) => Err(AccessDeniedException {
+            message: Some(refusal),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The sentence IAM refuses `caller` performing `action` on `resource` with, or `None` when
+/// the documents in force on that principal permit it.
+///
+/// The ONE evaluation ORDER this crate takes, for every action it is asked about: this
+/// service's own `apigateway:<OperationName>` on one of its resources ([`authorize`]), and
+/// the `execute-api:Invoke` an `AWS_IAM` route's caller asks for on that route's own ARN
+/// ([`super::invoke::iam_invoke_authorization`]). Each gate states what its own caller is
+/// TOLD — a modelled refusal shape for a control-plane call, the data plane's own envelope for
+/// an invoke — while the precedence stays here, so the documents the IAM store holds cannot
+/// refuse a principal on one surface and admit it on another.
+///
+/// The order, as IAM reads it: an explicit `Deny` in a document that CAN be read refuses the
+/// request whatever else the principal carries; then a GRANT is needed, which is an
+/// identity-based allow or a caller this gate does not bound
+/// ([`Caller::identity_is_unbounded`]); then the permissions boundary caps it — "a permissions
+/// boundary sets the maximum permissions that an identity-based policy can grant" (IAM,
+/// permissions boundaries) — taking permissions away and granting none of its own.
+pub(super) fn withheld(caller: &Caller, action: &str, resource: &str) -> Option<String> {
     // The principal spellings travel with the request because that is what a statement's
     // `Principal` element would be matched against; an identity-based document states no
     // such element, and this service publishes no resource-based policy over these
     // resources, so the decision below rests on the action and the resource.
-    let request = iam::Request::new(&action, resource, &caller.principals);
+    let request = iam::Request::new(action, resource, &caller.principals);
     let identity_said = iam::identity_decision(&caller.documents, &request);
     // The decision is taken FIRST, so an explicit `Deny` in a document that CAN be read
     // refuses the request whatever else the principal carries — including a grant this
     // emulator cannot read, which only lifts the DEFAULT deny of a request no readable
     // statement allows (see the module docs).
     if identity_said == Decision::Denied {
-        return Err(not_authorized(
+        return Some(refusal_sentence(
             &caller.arn,
-            &action,
+            action,
             resource,
-            "with an explicit deny in an identity-based policy",
+            iam::IDENTITY_POLICY_EXPLICIT_DENY,
         ));
     }
     let granted =
         iam::is_allowed(identity_said, Decision::NotStated) || caller.identity_is_unbounded();
     if !granted {
-        return Err(not_authorized(
+        return Some(refusal_sentence(
             &caller.arn,
-            &action,
+            action,
             resource,
-            &format!("because no identity-based policy allows the {action} action"),
+            &iam::no_identity_policy_allows(action),
         ));
     }
-    // "A permissions boundary sets the maximum permissions that an identity-based policy
-    // can grant" (IAM, permissions boundaries): a grant the boundary does not also allow is
-    // not a permission the principal has. The account's own credential carries none.
-    if let Some(boundary) = &caller.boundary {
-        let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
-            Decision::Allowed => return Ok(()),
-            // An explicit deny is a fact about the boundary document, so the refusal names
-            // it; a boundary that merely states nothing withheld the grant the
-            // identity-based policies gave.
-            Decision::Denied => "with an explicit deny in a permissions boundary".to_string(),
-            Decision::NotStated => {
-                format!("because no permissions boundary allows the {action} action")
-            }
-        };
-        return Err(not_authorized(&caller.arn, &action, resource, &reason));
-    }
-    Ok(())
+    // The account's own credential carries no boundary.
+    let boundary = caller.boundary.as_ref()?;
+    let reason = match iam::identity_decision(::std::slice::from_ref(boundary), &request) {
+        Decision::Allowed => return None,
+        // An explicit deny is a fact about the boundary document, so the refusal names
+        // it; a boundary that merely states nothing withheld the grant the
+        // identity-based policies gave.
+        Decision::Denied => iam::PERMISSIONS_BOUNDARY_EXPLICIT_DENY.to_string(),
+        Decision::NotStated => iam::no_permissions_boundary_allows(action),
+    };
+    Some(refusal_sentence(&caller.arn, action, resource, &reason))
 }
 
 /// The refusal IAM states an authorization failure with: who was refused, which action, on
@@ -170,18 +201,14 @@ pub fn authorize<Eng: Send + Sync + 'static>(
 /// request and from the stored policies — the principal from the credential the request
 /// presented, the action from the operation it named, the resource from the ARN it
 /// addressed.
-fn not_authorized(
-    principal: &str,
-    action: &str,
-    resource: &str,
-    reason: &str,
-) -> AccessDeniedException {
-    AccessDeniedException {
-        message: Some(format!(
-            "User: {principal} is not authorized to perform: {action} on resource: \
-             {resource} {reason}"
-        )),
-    }
+///
+/// The tree's one wording of an identity-based authorization failure
+/// ([`::service_common::iam_authorization::not_authorized_by_identity_policy`]), called rather
+/// than written again, so one decision is worded one way wherever it is stated — as the text
+/// itself for a surface that answers no modelled shape ([`withheld`]), and inside the modelled
+/// refusal for the operations that declare one ([`authorize`]).
+fn refusal_sentence(principal: &str, action: &str, resource: &str, reason: &str) -> String {
+    iam::not_authorized_by_identity_policy(principal, action, resource, reason)
 }
 
 /// The principal a request speaks for, and everything the decision is made from.
@@ -327,7 +354,27 @@ pub(super) fn caller<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
 ) -> Caller {
     let access_key_id = ::engine::extract_akid(&ctx.parts().headers);
-    let resolved = PrincipalStores::of(engine).identity(&access_key_id, ctx.credential_store());
+    caller_in(
+        &PrincipalStores::of(engine),
+        &access_key_id,
+        ctx.credential_store(),
+    )
+}
+
+/// [`caller`] resolved through the two stores themselves rather than through an engine
+/// handle and a request's own context.
+///
+/// The question, the resolution and what each answer means are [`caller`]'s; only how the
+/// stores are reached differs. It is what lets a surface the core hands a BYTE STREAM — the
+/// socket a WEBSOCKET api's data plane is served on, which holds the stores it was opened
+/// with and no engine handle ([`PrincipalStores`]) — resolve the principal of a presented
+/// credential and what it may do through the SAME reading a named invoke takes.
+pub(super) fn caller_in(
+    stores: &PrincipalStores,
+    access_key_id: &str,
+    credential_store: &::emulator_server::CredentialStore,
+) -> Caller {
+    let resolved = stores.identity(access_key_id, credential_store);
     let Some(identity) = resolved else {
         // The session credential has expired, so it speaks for nobody: no documents, no
         // principal spelling, and every action it asks for falls to the default deny. The
@@ -355,7 +402,7 @@ pub(super) fn caller<Eng: Send + Sync + 'static>(
         boundary: None,
         unreadable_attachment: false,
     };
-    let Some(iam) = iam_store::service_state(engine) else {
+    let Some(iam) = stores.iam.as_ref() else {
         return caller;
     };
     let store = iam.lock();
@@ -488,8 +535,7 @@ mod tests {
         let resource = crate::state::portal_arn("us-west-2", ANY_MEMBER);
         let action = format!("{ACTION_PREFIX}:CreatePortal");
         let reason = "with an explicit deny in an identity-based policy";
-        let refusal = not_authorized(principal, &action, &resource, reason);
-        let message = refusal.message.unwrap_or_default();
+        let message = refusal_sentence(principal, &action, &resource, reason);
         assert_eq!(
             message,
             format!(
