@@ -71,28 +71,23 @@ pub const MAX_CREATE_CHANNEL_IDEMPOTENCY_RECORDS: usize = 4096;
 /// usual one — so the shared directory's default bound is this service's bound too.
 pub const MAX_TAGS_PER_RESOURCE: usize = ::service_common::chime_tags::MAX_TAGS_PER_RESOURCE;
 
-/// What the service states when an ARN cannot be resolved to the APP INSTANCE it is read
-/// against.
+/// What the service states when an `AppInstanceArn` MEMBER of a request cannot be read as
+/// an app instance at all ([`names_app_instance`]) — refused with the modelled
+/// `BadRequestException` (HTTP 400), the error every operation that takes one declares for
+/// an input it cannot read.
 ///
-/// The sentence is one sentence for two readings of the same rule, because an app instance
-/// is the scope every resource of this service hangs off:
-///
-/// * an `AppInstanceArn` member that names no app instance at all
-///   ([`names_app_instance`]) — refused with the modelled `BadRequestException` (HTTP 400),
-///   the error every operation that takes one declares for an input it cannot read;
-/// * a `ChannelFlowArn` this service holds no channel flow for, which is an app instance's
-///   ARN extended by `/channel-flow/<id>` (`CreateChannelFlow` derives it that way) and so
-///   names an app instance scope it cannot resolve for the caller — refused with the
-///   modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`), the only terminal client
-///   error either of the two operations that read a channel flow by ARN models for an ARN
-///   it cannot resolve (neither lists `NotFoundException`).
+/// This is an INPUT-validation sentence about that member, so only an operation that HAS
+/// one carries it. A request addressed by the ARN of a resource this service holds none of
+/// is a resolution refusal instead, worded by the error class it is answered with
+/// ([`ComAmazonawsChimesdkmessagingChimemessagingserviceState::resolve_channel`],
+/// [`ComAmazonawsChimesdkmessagingChimemessagingserviceState::resolve_channel_flow`]).
 ///
 /// The sentence is the one Amazon Chime SDK Messaging itself returns for it (observed in
 /// the AWS wire recordings this behaviour was implemented against). It names no value from
 /// the request, so it is the same sentence for every caller.
 ///
-/// Read by `ListChannels`, `ListChannelFlows`, `CreateChannel`, `CreateChannelFlow`,
-/// `DescribeChannelFlow` and `DeleteChannelFlow`, so no two sides of one rule can drift.
+/// Read by `ListChannels`, `ListChannelFlows`, `CreateChannel` and `CreateChannelFlow`, so
+/// no two sides of one rule can drift.
 pub const UNRESOLVABLE_APP_INSTANCE: &str =
     "An invalid App Instance ARN was supplied for the input parameter.";
 
@@ -471,6 +466,51 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
             .remember(key, channel_flow_arn);
     }
 
+    /// The channel flow `channel_flow_arn` names, or the `Message` the refusal owes when
+    /// this service holds no channel flow for it.
+    ///
+    /// Resolving a channel-flow ARN for the caller is the same ACCESS decision
+    /// [`Self::resolve_channel`] makes for a channel: an ARN this service holds no channel
+    /// flow for — one never created, one held elsewhere, or one a `DeleteChannelFlow`
+    /// removed — names a resource it cannot resolve for the caller, so the refusal is the
+    /// modelled `ForbiddenException` (HTTP 403, `Code` `Forbidden`) carrying that error
+    /// class's own [`INSUFFICIENT_ACCESS_MESSAGE`]. It is NOT the input-validation
+    /// sentence [`UNRESOLVABLE_APP_INSTANCE`], which belongs to a request whose
+    /// `AppInstanceArn` MEMBER cannot be read as an app instance at all
+    /// ([`names_app_instance`]): an operation addressed by `ChannelFlowArn` has no such
+    /// member, and the value it did send is a well-formed channel-flow ARN.
+    pub fn resolve_channel_flow(
+        &self,
+        channel_flow_arn: &str,
+    ) -> Result<&ChannelFlowRecord, &'static str> {
+        self.channel_flows
+            .get(channel_flow_arn)
+            .ok_or(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
+    /// [`Self::resolve_channel_flow`] for a caller that goes on to WRITE the channel flow
+    /// it resolves, so the unresolvable case is worded by the one rule either way.
+    pub fn resolve_channel_flow_mut(
+        &mut self,
+        channel_flow_arn: &str,
+    ) -> Result<&mut ChannelFlowRecord, &'static str> {
+        self.channel_flows
+            .get_mut(channel_flow_arn)
+            .ok_or(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
+    /// Remove the channel flow `channel_flow_arn` names, or the `Message` the refusal owes
+    /// when this service holds none for it — [`Self::resolve_channel_flow`]'s rule for the
+    /// operation that takes the record away.
+    pub fn remove_channel_flow(
+        &mut self,
+        channel_flow_arn: &str,
+    ) -> Result<ChannelFlowRecord, &'static str> {
+        self.channel_flows
+            .remove(channel_flow_arn)
+            .ok_or(INSUFFICIENT_ACCESS_MESSAGE)
+    }
+
     /// The channel `channel_arn` names, or the `Message` the refusal owes when this
     /// service holds no channel for it.
     ///
@@ -480,8 +520,8 @@ impl ComAmazonawsChimesdkmessagingChimemessagingserviceState {
     /// with `Code` `Forbidden` — carrying [`INSUFFICIENT_ACCESS_MESSAGE`]. That is also
     /// the only terminal client error most of the operations that resolve a channel
     /// model: all but one of them declare no `NotFoundException` at all, so a 404 is an
-    /// error they cannot raise. The same rule already governs this service's other
-    /// ARN-addressed resource ([`UNRESOLVABLE_APP_INSTANCE`]).
+    /// error they cannot raise. The same rule governs this service's other ARN-addressed
+    /// resource ([`Self::resolve_channel_flow`]).
     pub fn resolve_channel(&self, channel_arn: &str) -> Result<&ChannelRecord, &'static str> {
         self.channels
             .get(channel_arn)

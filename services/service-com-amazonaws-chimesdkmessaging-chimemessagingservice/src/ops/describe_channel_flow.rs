@@ -172,16 +172,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         let channel_flow = store
-            .channel_flows
-            .get(&input.channel_flow_arn)
-            .ok_or_else(|| {
+            .resolve_channel_flow(&input.channel_flow_arn)
+            .map_err(|message| {
                 // No `NotFoundException` is modelled for this operation, so an ARN that
-                // resolves to no channel flow of an app instance this caller can reach is
-                // the modelled client refusal below — a TERMINAL 403, not a retryable
-                // server fault.
+                // resolves to no channel flow — one never created, one held elsewhere, or
+                // one a `DeleteChannelFlow` removed — is the modelled client refusal below:
+                // a TERMINAL 403 carrying that error class's own sentence, not a retryable
+                // server fault and not the input-validation sentence of an `AppInstanceArn`
+                // member this operation does not have.
                 DescribeChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
                     code: Some("Forbidden".to_string()),
-                    message: Some(crate::state::UNRESOLVABLE_APP_INSTANCE.to_string()),
+                    message: Some(message.to_string()),
                 })
             })?;
 

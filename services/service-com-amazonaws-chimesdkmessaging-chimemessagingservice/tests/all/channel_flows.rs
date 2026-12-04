@@ -85,9 +85,6 @@ const FLOW_NOT_ASSOCIATED: &str =
 fn token_exception(operation: &str, reason: &str) -> String {
     format!("Pagination token exception in operation '{operation}': {reason}")
 }
-/// The `Message` an ARN this service holds no channel FLOW for is refused with.
-const UNRESOLVABLE_APP_INSTANCE: &str =
-    "An invalid App Instance ARN was supplied for the input parameter.";
 /// The `Message` an ARN that cannot name the resource KIND its member addresses is refused
 /// with, where the operation's wording does not name that kind: the whole sentence is fixed
 /// text, with no value from the request in it.
@@ -1142,7 +1139,7 @@ async fn an_update_naming_no_stored_channel_flow_is_forbidden() {
         );
         assert_eq!(
             reply.message(),
-            UNRESOLVABLE_APP_INSTANCE,
+            INSUFFICIENT_ACCESS,
             "case {case:?}: expected the Message AWS words this refusal with, got {:?}",
             reply.message()
         );
@@ -2009,9 +2006,9 @@ async fn an_association_is_refused_without_the_resources_and_the_role() {
     let refused = emulator.list_associated_channels(&unknown_flow, &[]).await;
     assert_eq!(
         (refused.status, refused.code(), refused.message()),
-        (403, "Forbidden", UNRESOLVABLE_APP_INSTANCE),
+        (403, "Forbidden", INSUFFICIENT_ACCESS),
         "case \"the listing for a flow nothing created\": expected HTTP 403 Forbidden \
-         {UNRESOLVABLE_APP_INSTANCE:?}, got {} {:?}",
+         {INSUFFICIENT_ACCESS:?}, got {} {:?}",
         refused.status,
         refused.body
     );

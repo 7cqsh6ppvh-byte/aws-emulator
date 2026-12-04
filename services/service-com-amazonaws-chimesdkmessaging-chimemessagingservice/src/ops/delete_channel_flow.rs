@@ -228,10 +228,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             })
             .into());
         }
-        if store.channel_flows.remove(&input.channel_flow_arn).is_none() {
+        if let Err(message) = store.remove_channel_flow(&input.channel_flow_arn) {
+            // An ARN this service holds no channel flow for names a resource it cannot
+            // resolve for the caller: the modelled 403 carrying that error class's own
+            // sentence, not the input-validation sentence of an `AppInstanceArn` member
+            // this operation has none of.
             return Err(DeleteChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
                 code: Some("Forbidden".to_string()),
-                message: Some(crate::state::UNRESOLVABLE_APP_INSTANCE.to_string()),
+                message: Some(message.to_string()),
             })
             .into());
         }

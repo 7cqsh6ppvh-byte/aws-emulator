@@ -193,12 +193,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
         let store = state.lock();
         let token_key = store.page_token_key();
-        // A `ChannelFlowArn` this service holds no channel flow for names an app instance
-        // scope it cannot resolve for the caller, which is this service's one answer for
-        // such an ARN — and the only terminal client error this operation declares for a
-        // channel flow it cannot read.
-        if !store.channel_flows.contains_key(&input.channel_flow_arn) {
-            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
+        // A `ChannelFlowArn` this service holds no channel flow for names a resource it
+        // cannot resolve for the caller, which is this service's one answer for such an
+        // ARN — and the only terminal client error this operation declares for a channel
+        // flow it cannot read. The sentence is the error class's own, not the
+        // input-validation sentence of an `AppInstanceArn` member this operation has none
+        // of.
+        if let Err(message) = store.resolve_channel_flow(&input.channel_flow_arn) {
+            return Err(forbidden(message));
         }
         // One stable ordered view of the channels that carry this channel flow: a
         // `HashMap` has no order of its own, so the ARN — unique per channel — is what

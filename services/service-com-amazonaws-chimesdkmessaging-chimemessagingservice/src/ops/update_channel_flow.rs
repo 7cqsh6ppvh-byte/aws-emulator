@@ -184,17 +184,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             return Err(bad_request(reason));
         }
 
-        // An ARN this service holds no channel flow for names an app instance scope it
-        // cannot resolve for the caller, which is the terminal client refusal this
-        // operation models for it — answered BEFORE any Lambda is resolved, because there
-        // is no resource to write whatever the processors say. The guard is a temporary:
-        // nothing is awaited while it is held.
-        if !state
-            .lock()
-            .channel_flows
-            .contains_key(&input.channel_flow_arn)
-        {
-            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
+        // An ARN this service holds no channel flow for names a resource it cannot resolve
+        // for the caller, which is the terminal client refusal this operation models for
+        // it — answered BEFORE any Lambda is resolved, because there is no resource to
+        // write whatever the processors say. The guard is a temporary: nothing is awaited
+        // while it is held.
+        if let Err(message) = state.lock().resolve_channel_flow(&input.channel_flow_arn) {
+            return Err(forbidden(message));
         }
 
         // A processor whose Lambda function cannot be resolved is refused and NOTHING is
@@ -213,9 +209,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // Resolved again under the write lock: the flow can have been deleted while the
         // processors above were being resolved, and a deleted channel flow is not written
         // back by an update.
-        let Some(channel_flow) = store.channel_flows.get_mut(&input.channel_flow_arn) else {
-            return Err(forbidden(crate::state::UNRESOLVABLE_APP_INSTANCE));
-        };
+        let channel_flow = store
+            .resolve_channel_flow_mut(&input.channel_flow_arn)
+            .map_err(forbidden)?;
 
         // Both attributes are `@required`, so an accepted update states the flow's name
         // and its WHOLE processor list: each replaces what the flow held, in the order the
@@ -241,10 +237,12 @@ fn bad_request(message: String) -> UpdateChannelFlowError {
 }
 
 /// Refuse the request with the modelled 403 and the sentence the refusal owes: a
-/// `ChannelFlowArn` this service cannot resolve names a scope the caller cannot reach,
+/// `ChannelFlowArn` this service cannot resolve names a resource the caller cannot reach,
 /// which is the only terminal client error this operation declares for a channel flow it
 /// will not write — it models no `NotFoundException`, exactly as `DescribeChannelFlow` and
-/// `DeleteChannelFlow` do not.
+/// `DeleteChannelFlow` do not. The sentence is the error class's own
+/// ([`crate::state`]'s channel-flow resolution words it), never the input-validation
+/// sentence of an `AppInstanceArn` member this operation has none of.
 fn forbidden(message: &str) -> UpdateChannelFlowError {
     UpdateChannelFlowErrorModeled::ForbiddenException(ForbiddenException {
         code: Some("Forbidden".to_string()),
