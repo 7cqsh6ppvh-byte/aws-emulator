@@ -45,7 +45,10 @@ const POLL_PAUSE: Duration = Duration::from_millis(50);
 
 /// The metadata service's own address, read from the service that publishes it to its guest
 /// rather than written here, with the scheme a documented read names it under.
-fn metadata() -> String {
+///
+/// Shared with the other suites that read a node's metadata service from inside its guest, so
+/// one reading of that address serves them all.
+pub(crate) fn metadata() -> String {
     format!("http://{}", ec2::state::metadata_address())
 }
 
