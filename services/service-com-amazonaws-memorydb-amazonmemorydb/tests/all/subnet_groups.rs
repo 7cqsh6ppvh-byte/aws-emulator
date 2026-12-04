@@ -25,12 +25,15 @@
 //!   subnet identifier that is not an Amazon EC2 subnet id is the modelled `InvalidSubnet`;
 //! * `DeleteSubnetGroup` removes the group from that state — it answers the record it
 //!   removed and both readers then answer the not-found fault for the name — while a group
-//!   a cluster still runs in is refused and left in place.
+//!   a cluster still runs in is refused and left in place;
+//! * `UpdateSubnetGroup` applies the mutable members the request carries, and a request
+//!   carrying NONE of them asks for no change at all, which is refused with the modelled
+//!   `InvalidParameterValueException` and leaves the stored group byte-identical.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_memorydb_amazonmemorydb::state::MAX_SUBNETS_PER_GROUP;
 
-use crate::cluster_lifecycle::{call, error_code, ok, router};
+use crate::cluster_lifecycle::{call, error_code, error_message, ok, router};
 
 /// The region every request of this suite is signed for, so each ARN it reads back must
 /// carry it rather than a constant baked into the service.
@@ -139,20 +142,26 @@ fn subnet_group_arn(name: &str) -> String {
 
 /// What the service must report for one case.
 fn expected_group(case: &Case) -> Value {
+    stored_record(case.stored_name, case.description, case.subnet_ids)
+}
+
+/// The record shape EVERY answer about a subnet group takes, for a group stored under
+/// `name` holding `description` and `subnet_ids`.
+///
+/// ONLY a description the group HAS. A group stored WITHOUT one has none, so the member is
+/// absent from every answer about it rather than carrying a value the service invented —
+/// which is what lets a client tell "no description" from a description that is the empty
+/// string.
+fn stored_record(name: &str, description: Option<&str>, subnet_ids: &[&str]) -> Value {
     let mut group = json!({
-        "Name": case.stored_name,
-        "Subnets": case
-            .subnet_ids
+        "Name": name,
+        "Subnets": subnet_ids
             .iter()
             .map(|identifier| json!({ "Identifier": identifier }))
             .collect::<Vec<Value>>(),
-        "ARN": subnet_group_arn(case.stored_name),
+        "ARN": subnet_group_arn(name),
     });
-    // ONLY a description the request supplied. A group created WITHOUT one has none, so
-    // the member is absent from every answer about it rather than carrying a value the
-    // service invented — which is what lets a client tell "no description" from a
-    // description that is the empty string, the row below it.
-    if let Some(description) = case.description {
+    if let Some(description) = description {
         group["Description"] = json!(description);
     }
     group
@@ -526,4 +535,238 @@ async fn a_deleted_subnet_group_is_gone_and_one_in_use_is_refused() {
         json!("used-subnets"),
         "a refused delete must leave the group in place, got {described}"
     );
+}
+
+/// What one `UpdateSubnetGroup` row must answer.
+#[derive(Debug, Clone, Copy)]
+enum Expected {
+    /// The request named no change: the modelled refusal, and a group left exactly as the
+    /// create left it.
+    Refused,
+    /// The change is applied: the description and the subnet identifiers the group holds
+    /// afterwards.
+    Applied {
+        description: Option<&'static str>,
+        subnet_ids: &'static [&'static str],
+    },
+}
+
+/// One stored subnet group, and one `UpdateSubnetGroup` against it.
+///
+/// The rows differ along everything the rule generalises over: WHICH of the two mutable
+/// members the update carries (neither, each alone, both), what the group already held
+/// (no description, a description, one subnet, several), whether the change widens or
+/// narrows the subnet set, and how the update spells the group's name.
+struct UpdateCase {
+    case: &'static str,
+    /// The name the seeding create uses; the group is stored under its folded form, which
+    /// is what the rows below spell in lower case.
+    name: &'static str,
+    /// How the UPDATE spells that name — the refusal is about the members the request
+    /// carries, not about how the group was addressed.
+    update_name: &'static str,
+    /// The description the seeding create supplies, if any.
+    seed_description: Option<&'static str>,
+    /// The subnets the seeding create lists.
+    seed_subnet_ids: &'static [&'static str],
+    /// `Description` as the update carries it, if at all.
+    update_description: Option<&'static str>,
+    /// `SubnetIds` as the update carries it, if at all.
+    update_subnet_ids: Option<&'static [&'static str]>,
+    expected: Expected,
+}
+
+const UPDATE_CASES: &[UpdateCase] = &[
+    UpdateCase {
+        case: "neither member, on a group with no description and one subnet",
+        name: "noop-plain",
+        update_name: "noop-plain",
+        seed_description: None,
+        seed_subnet_ids: &["subnet-0123456789abcdef0"],
+        update_description: None,
+        update_subnet_ids: None,
+        expected: Expected::Refused,
+    },
+    UpdateCase {
+        case: "neither member, on a group with a description and three subnets",
+        name: "noop-described",
+        update_name: "noop-described",
+        seed_description: Some("three zones"),
+        seed_subnet_ids: &[
+            "subnet-0aaaaaaaaaaaaaaa0",
+            "subnet-0bbbbbbbbbbbbbbb0",
+            "subnet-0ccccccccccccccc0",
+        ],
+        update_description: None,
+        update_subnet_ids: None,
+        expected: Expected::Refused,
+    },
+    UpdateCase {
+        case: "neither member, with the group named in another letter case",
+        name: "Noop-Folded",
+        update_name: "nOOp-fOLDED",
+        seed_description: Some("the private tier"),
+        seed_subnet_ids: &["subnet-1a2b3c4d"],
+        update_description: None,
+        update_subnet_ids: None,
+        expected: Expected::Refused,
+    },
+    UpdateCase {
+        case: "a description alone, on a group that had none",
+        name: "change-description",
+        update_name: "change-description",
+        seed_description: None,
+        seed_subnet_ids: &["subnet-0123456789abcdef0"],
+        update_description: Some("set by the update"),
+        update_subnet_ids: None,
+        expected: Expected::Applied {
+            description: Some("set by the update"),
+            subnet_ids: &["subnet-0123456789abcdef0"],
+        },
+    },
+    UpdateCase {
+        case: "the empty description alone, which IS a change",
+        name: "change-to-empty",
+        update_name: "change-to-empty",
+        seed_description: Some("the private tier"),
+        seed_subnet_ids: &["subnet-1a2b3c4d"],
+        update_description: Some(""),
+        update_subnet_ids: None,
+        expected: Expected::Applied {
+            description: Some(""),
+            subnet_ids: &["subnet-1a2b3c4d"],
+        },
+    },
+    UpdateCase {
+        case: "subnets alone, widening the set and keeping the description",
+        name: "change-widen",
+        update_name: "change-widen",
+        seed_description: Some("keep me"),
+        seed_subnet_ids: &["subnet-0123456789abcdef0"],
+        update_description: None,
+        update_subnet_ids: Some(&[
+            "subnet-0123456789abcdef0",
+            "subnet-00000000000000001",
+            "subnet-00000000000000002",
+        ]),
+        expected: Expected::Applied {
+            description: Some("keep me"),
+            subnet_ids: &[
+                "subnet-0123456789abcdef0",
+                "subnet-00000000000000001",
+                "subnet-00000000000000002",
+            ],
+        },
+    },
+    UpdateCase {
+        case: "subnets alone, narrowing to one",
+        name: "change-narrow",
+        update_name: "change-narrow",
+        seed_description: None,
+        seed_subnet_ids: &["subnet-0f0f0f0f0f0f0f0f0", "subnet-1a2b3c4d"],
+        update_description: None,
+        update_subnet_ids: Some(&["subnet-1a2b3c4d"]),
+        expected: Expected::Applied {
+            description: None,
+            subnet_ids: &["subnet-1a2b3c4d"],
+        },
+    },
+    UpdateCase {
+        case: "both members together",
+        name: "change-both",
+        update_name: "change-both",
+        seed_description: Some("before"),
+        seed_subnet_ids: &["subnet-0123456789abcdef0"],
+        update_description: Some("after"),
+        update_subnet_ids: Some(&["subnet-00000000000000001", "subnet-1a2b3c4d"]),
+        expected: Expected::Applied {
+            description: Some("after"),
+            subnet_ids: &["subnet-00000000000000001", "subnet-1a2b3c4d"],
+        },
+    },
+];
+
+/// RULE: `Description` and `SubnetIds` are the only members a subnet group update can
+/// change and both are optional, so a request carrying NEITHER of them asks for no change
+/// at all — the service refuses it with HTTP 400 `InvalidParameterValueException` and the
+/// sentence below, and the stored group is left exactly as it was; a request carrying
+/// either member, or both, is applied and read back through `DescribeSubnetGroups`.
+#[tokio::test]
+async fn an_update_that_names_no_change_is_refused_and_changes_nothing() {
+    let router = router();
+
+    for row in UPDATE_CASES {
+        let case = row.case;
+        let stored_name = row.name.to_ascii_lowercase();
+
+        let mut seed = json!({
+            "SubnetGroupName": row.name,
+            "SubnetIds": row.seed_subnet_ids,
+        });
+        if let Some(description) = row.seed_description {
+            seed["Description"] = json!(description);
+        }
+        ok(&router, "CreateSubnetGroup", &seed, case).await;
+
+        let mut body = json!({ "SubnetGroupName": row.update_name });
+        if let Some(description) = row.update_description {
+            body["Description"] = json!(description);
+        }
+        if let Some(subnet_ids) = row.update_subnet_ids {
+            body["SubnetIds"] = json!(subnet_ids);
+        }
+        let (status, answered) = call(&router, "UpdateSubnetGroup", &body).await;
+
+        // What the group must hold once the call is answered: the seed for a refused row,
+        // the change for an applied one.
+        let expected = match row.expected {
+            Expected::Refused => {
+                assert_eq!(
+                    (status, error_code(&answered).as_str()),
+                    (400, "InvalidParameterValueException"),
+                    "case {case:?}: expected the modelled refusal of a change-less update, \
+                     got {status} with {answered}"
+                );
+                assert_eq!(
+                    error_message(&answered, case),
+                    "No modifications were requested.",
+                    "case {case:?}: expected the service's change-less sentence, got \
+                     {answered}"
+                );
+                stored_record(&stored_name, row.seed_description, row.seed_subnet_ids)
+            }
+            Expected::Applied {
+                description,
+                subnet_ids,
+            } => {
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected the update to be applied, got {status} with \
+                     {answered}"
+                );
+                let expected = stored_record(&stored_name, description, subnet_ids);
+                assert_eq!(
+                    answered["SubnetGroup"], expected,
+                    "case {case:?}: the update must answer the record it persisted, got \
+                     {answered}"
+                );
+                expected
+            }
+        };
+
+        // And the store itself: a refused update left the group byte-identical, an applied
+        // one is what a later read reports.
+        let described = ok(
+            &router,
+            "DescribeSubnetGroups",
+            &json!({ "SubnetGroupName": row.name }),
+            case,
+        )
+        .await;
+        assert_eq!(
+            described["SubnetGroups"],
+            json!([expected]),
+            "case {case:?}: a later describe must report {expected}, got {described}"
+        );
+    }
 }

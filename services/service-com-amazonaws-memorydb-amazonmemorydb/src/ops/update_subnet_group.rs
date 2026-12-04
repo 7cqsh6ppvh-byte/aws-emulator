@@ -5,7 +5,8 @@
 //! [`crate::state`] holds under the FOLDED `SubnetGroupName` — its `Description`, the
 //! `SubnetIds` it places a cluster in, or both — and answers with the stored record as it
 //! now stands, so `DescribeSubnetGroups` reports exactly what was persisted. A member the
-//! request leaves out is left as it was. The change is recorded as a `subnet-group` event,
+//! request leaves out is left as it was, and a request that leaves out BOTH asks for no
+//! change at all, which is refused. The change is recorded as a `subnet-group` event,
 //! which `DescribeEvents` reports.
 //!
 //! ## Shape of an operation
@@ -87,7 +88,9 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-memorydb-amazonmemorydb
 //
 // `InvalidParameterValueException` — the shape this SERVICE models for a member whose VALUE
 // it cannot serve — is widened in through `extra_errors`, for the same condition the create
-// answers with it: `SubnetIds` entries that name no subnet of the account.
+// answers with it: `SubnetIds` entries that name no subnet of the account. It also carries
+// the refusal of a request that names no change at all, a VALUE problem with the request as
+// a whole rather than with one member.
 #[smithy_macros::operation_error(
     "com.amazonaws.memorydb#UpdateSubnetGroup",
     extra_errors = ["InvalidParameterValueException"]
@@ -169,6 +172,24 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &input.subnet_group_name,
         ) {
             return Err(crate::scaffolded::Scaffolded::validation(message));
+        }
+        // Then whether the request asks for a CHANGE at all. `Description` and `SubnetIds`
+        // are the only members an update can apply and both are optional, so a request can
+        // carry neither — which names nothing to update and is refused rather than answered
+        // with the group exactly as it already stood. Refused HERE, before the store is
+        // reached at all, so "a change-less update writes nothing" is structural rather
+        // than a property of the order of the branches below.
+        if input.description.is_none() && input.subnet_ids.is_none() {
+            return Err(
+                UpdateSubnetGroupErrorModeled::InvalidParameterValueException(
+                    InvalidParameterValueException {
+                        message: Some(
+                            crate::state::EMPTY_SUBNET_GROUP_UPDATE_MESSAGE.to_string(),
+                        ),
+                    },
+                )
+                .into(),
+            );
         }
         // Then the VALUES this request would store: a description longer than the service
         // keeps, and a subnet identifier that is no Amazon EC2 subnet id, are refused

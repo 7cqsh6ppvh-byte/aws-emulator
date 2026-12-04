@@ -3446,6 +3446,16 @@ pub fn undefined_parameters_message(names: &[&str]) -> String {
 pub const EMPTY_USER_UPDATE_MESSAGE: &str =
     "Update user needs to have at least one field specified.";
 
+/// What the service answers an `UpdateSubnetGroup` naming no change to the group with.
+///
+/// `Description` and `SubnetIds` are the only members a subnet group update can change and
+/// both are optional, so a request can carry neither — which asks for nothing at all and is
+/// refused rather than answered with the group as it already stood. Fixed text: the request
+/// carried no value to quote back. The caller maps it onto the
+/// `InvalidParameterValueException` this service answers a request whose values it cannot
+/// serve with.
+pub const EMPTY_SUBNET_GROUP_UPDATE_MESSAGE: &str = "No modifications were requested.";
+
 /// What the service answers a filter naming no engine version it offers with
 /// (`DescribeEngineVersions`' `EngineVersion` / `ParameterGroupFamily` / `Engine`).
 /// Fixed text: the rule is stated, not the value the request carried.
