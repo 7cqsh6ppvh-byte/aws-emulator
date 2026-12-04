@@ -19,8 +19,8 @@
 //!   and tokens that are no code, on the expression surface and the statement surface.
 //! * `an_index_a_request_adds_declares_its_key_attributes` — the key attributes of a new
 //!   index, declared and left out.
-//! * `a_statement_clause_states_one_action` — the repeated clause keyword, beside the
-//!   comma that separates no action of this grammar.
+//! * `a_statement_clause_states_a_list_of_actions` — the comma-separated action list and
+//!   the repeated clause keyword, beside the comma that opens no action at all.
 //! * `a_substitution_table_defines_something` — an empty table and an empty name, over
 //!   every operation that takes them.
 //! * `a_time_range_runs_forwards` — the two bounds in every order, and either alone.
@@ -546,15 +546,20 @@ async fn an_index_a_request_adds_declares_its_key_attributes() {
 }
 
 // ===========================================================================
-// 5. A statement clause states one action
+// 5. A statement clause states a list of actions
 // ===========================================================================
 
 /// AWS's fixed sentence for one token past a complete statement.
 const UNEXPECTED_TOKEN: &str =
     "Statement wasn't well formed, can't be processed: Unexpected token after expression";
 
+/// The same preamble over the parser's phrase for one of the dialect's KEYWORDS standing
+/// where only an action of the clause may stand.
+const UNEXPECTED_KEYWORD: &str =
+    "Statement wasn't well formed, can't be processed: Unexpected keyword";
+
 #[tokio::test]
-async fn a_statement_clause_states_one_action() {
+async fn a_statement_clause_states_a_list_of_actions() {
     let router = emulator();
     table(&router, "Clauses").await;
     ok(
@@ -566,9 +571,10 @@ async fn a_statement_clause_states_one_action() {
     .await;
 
     // Each row: the case, the statement, and the sentence it earns — `None` for a spelling
-    // the dialect states, which is served. ONE clause states ONE action and the keyword is
-    // repeated for each of them, so a comma after an action opens nothing the grammar
-    // states and is a token past the expression it follows.
+    // the dialect states, which is served. ONE clause states a comma-separated LIST of
+    // actions of its own kind and the keyword may be repeated to open a further list, so a
+    // comma followed by another action is read and a comma followed by anything else —
+    // here the predicate — opens no action at all.
     let rows: Vec<(&str, &str, Option<&str>)> = vec![
         (
             "one assignment per SET clause",
@@ -588,22 +594,22 @@ async fn a_statement_clause_states_one_action() {
         (
             "two assignments separated by a comma",
             "UPDATE Clauses SET c = 7, d = 8 WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            None,
         ),
         (
             "two removals separated by a comma",
             "UPDATE Clauses REMOVE e, f WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            None,
         ),
         (
             "a comma opening an assignment the statement never states",
             "UPDATE Clauses SET c = 7, WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            Some(UNEXPECTED_KEYWORD),
         ),
         (
             "a comma opening a removal the statement never states",
             "UPDATE Clauses REMOVE e, WHERE pk = 'one'",
-            Some(UNEXPECTED_TOKEN),
+            Some(UNEXPECTED_KEYWORD),
         ),
         (
             "a surplus word after a complete select",
@@ -631,8 +637,8 @@ async fn a_statement_clause_states_one_action() {
     }
 
     // Every action a served row stated is APPLIED and nothing a refused one stated is: the
-    // item carries what the repeated keywords left — the assignments and the removals — and
-    // no attribute a comma-separated list named.
+    // item carries what the repeated keywords and the comma-separated lists left — the
+    // assignments and the removals.
     let read = ok(
         &router,
         "GetItem",
@@ -642,8 +648,8 @@ async fn a_statement_clause_states_one_action() {
     for (attribute, expected) in [
         ("a", Value::Null),
         ("b", Value::Null),
-        ("c", Value::Null),
-        ("d", Value::Null),
+        ("c", json!({"N": "7"})),
+        ("d", json!({"N": "8"})),
         ("e", json!({"N": "9"})),
         ("f", json!({"N": "10"})),
     ] {

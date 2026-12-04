@@ -2514,15 +2514,20 @@ impl StatementParser<'_> {
         Ok(InsertStatement { table, item })
     }
 
-    /// `UPDATE source (SET assignment | REMOVE path)+ WHERE predicate
+    /// `UPDATE source (SET assignment[, assignment…] | REMOVE path[, path…])+ WHERE predicate
     /// [RETURNING values]`, and the same statement with its source stated first
     /// (`FROM source …`, read by [`Self::statement`]).
     ///
-    /// Each action carries its OWN clause keyword — "UPDATE "Music" SET AwardsWon=1 SET
-    /// AwardDetail={…} WHERE …" — and the statement states as many of them as it writes,
-    /// in the order it writes them. A clause states ONE action, so a comma after it opens
-    /// nothing the grammar states and is a token past the expression it follows
-    /// ([`ParseDefect::TrailingToken`]).
+    /// An action clause states a LIST of actions of its own kind, separated by commas, and
+    /// the clause keyword may also be written again for a further one — so
+    /// "SET AwardsWon=1, AwardDetail={…}" and "SET AwardsWon=1 SET AwardDetail={…}" state
+    /// the same two assignments, exactly as the update-expression grammar this clause is
+    /// rendered into states them ([`parsed_update`]). The statement states as many actions
+    /// as it writes, in the order it writes them, and every action of a `SET` list is an
+    /// assignment while every action of a `REMOVE` list is a path: a comma is followed by
+    /// another action OF THAT CLAUSE'S KIND, so a comma followed by anything else — the
+    /// predicate, the `RETURNING` clause, the end of the text, an action of the other kind —
+    /// states no action and is refused where that action does not read.
     ///
     /// WHERE the predicate may stand follows how the source was stated
     /// ([`StatedSource`]); a clause past what the statement may carry is a token after a
@@ -2544,16 +2549,18 @@ impl StatementParser<'_> {
         loop {
             if self.accept_word("set") {
                 clauses.push(self.assignment()?);
+                // The rest of the clause's list: each comma introduces one more action of
+                // the kind the keyword opened, which is read exactly as the first one was.
+                while self.accept(&Token::Comma) {
+                    clauses.push(self.assignment()?);
+                }
             } else if self.accept_word("remove") {
                 clauses.push(UpdateClause::Remove(self.path()?));
+                while self.accept(&Token::Comma) {
+                    clauses.push(UpdateClause::Remove(self.path()?));
+                }
             } else {
                 break;
-            }
-            if self.peek() == Some(&Token::Comma) {
-                // One action per clause keyword: the action just read is complete, so a
-                // comma after it opens nothing this grammar states and is a token past
-                // the expression it follows.
-                return Err(unexpected_token_after_statement());
             }
         }
         if clauses.is_empty() {
@@ -2570,6 +2577,19 @@ impl StatementParser<'_> {
                     // clause and the predicate name the items, and the action clauses then
                     // change them — so a predicate after them belongs to no clause of this
                     // statement and is a token past a complete one.
+                    return Err(unexpected_token_after_statement());
+                }
+                if !(self.at_end()
+                    || self.peek() == Some(&Token::Semicolon)
+                    || self.peek_word("where")
+                    || self.peek_word("returning"))
+                {
+                    // The action list is complete and the text carries on with a token
+                    // that opens no clause this statement may state next — the predicate
+                    // is the only one — so it is a token past the expression it follows
+                    // rather than a statement stating no predicate at all (which is what
+                    // text that STOPS here states, and earns the rule about the key the
+                    // predicate must pin).
                     return Err(unexpected_token_after_statement());
                 }
                 self.required_where_clause()?
