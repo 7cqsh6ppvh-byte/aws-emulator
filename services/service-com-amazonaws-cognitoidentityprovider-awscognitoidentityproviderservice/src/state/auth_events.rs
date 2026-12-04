@@ -436,6 +436,9 @@ pub struct Recorded {
     pub client_id: Option<String>,
     /// The user the event was logged for, as the pool holds its name.
     pub username: String,
+    /// The user's immutable id ([`super::User::sub`]), which is what identifies the user
+    /// across a rename of its name.
+    pub user_sub: String,
     /// The id the logged event is addressed by.
     pub event_id: String,
     /// `EventType`: what the call that logged it attempted.
@@ -470,11 +473,13 @@ pub fn record<Eng: Send + Sync + 'static>(
     }
     let user = pool.user_mut(logged.username)?;
     let username = user.username.clone();
+    let user_sub = user.sub.clone();
     let entry = log(user, logged, at);
     Some(Recorded {
         user_pool_id,
         client_id: logged.client_id.map(str::to_string),
         username,
+        user_sub,
         event_id: entry.event_id,
         event_type: entry.event_type,
         event_response: entry.event_response,

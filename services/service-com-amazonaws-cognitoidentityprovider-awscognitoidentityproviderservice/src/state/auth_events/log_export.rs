@@ -34,13 +34,29 @@
 //!
 //! # Where the records go
 //!
-//! Into the log group the destination's ARN names, through CloudWatch Logs' OWN ingest path
-//! ([`::service_common::cloudwatch_logs::delivered_into_held_group`], the one vended-logs
-//! write this tree makes into a group the ACCOUNT holds): the destination is a group of the
-//! account's, created by whoever owns it, so a pool delivers into it and creates none. An
-//! exported record is therefore an ingestion a reader of that group filters for, subject to
-//! every consumer the group is configured with, rather than a second copy of the trail kept
-//! here.
+//! Into EVERY destination the pool's `userAuthEvents` configuration names, whichever of the
+//! three kinds it is — "choose `INFO` with one of `CloudWatchLogsConfiguration`,
+//! `FirehoseConfiguration`, or `S3Configuration`" (`LogConfigurationType.LogLevel`) — because
+//! each of the three is a destination the account asked for the records in, and a
+//! configuration a client reads back as on that receives nothing is a trail that does not
+//! exist. Each kind is READ by its consumer in its own way, so the record has to arrive as
+//! that consumer reads it ([`Destination`]):
+//!
+//! * a LOG GROUP takes it as one log event, through CloudWatch Logs' OWN ingest path
+//!   ([`::service_common::cloudwatch_logs::delivered_into_held_group`], the one vended-logs
+//!   write this tree makes into a group the ACCOUNT holds), so an exported record is an
+//!   ingestion a reader of that group filters for;
+//! * a BUCKET takes it as the OBJECT a reader of a bucket of vended logs lists and fetches —
+//!   the gzipped newline-delimited log file this tree writes every such destination
+//!   ([`::service_common::vended_logs::delivered_object`]), under the published object layout
+//!   ([`delivered_object_key`]), which is the area the delivery's own grant on that bucket
+//!   covers (`crate::ops::set_log_delivery_configuration`);
+//! * a DELIVERY STREAM takes it as one PUT RECORD
+//!   ([`::service_common::vended_logs::delivered_to_stream`]), which that stream then delivers
+//!   to its own destination under its own buffering.
+//!
+//! Every destination is a resource of ANOTHER service, created by whoever owns it, so a pool
+//! delivers into it and creates none.
 //!
 //! Delivery is BEST EFFORT, as every vended-logs write is: the call that produced the event
 //! has already been answered, so a destination the account has since deleted loses the record
@@ -76,7 +92,7 @@ pub async fn record_and_export<Eng: Send + Sync + 'static>(
     let Some(recorded) = super::record(engine, logged, at) else {
         return;
     };
-    export(ctx, engine, &recorded).await;
+    export(ctx, engine, &recorded, at).await;
 }
 
 /// Write `recorded` into each `userAuthEvents` destination the pool it belongs to names.
@@ -84,6 +100,7 @@ async fn export<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     engine: &Eng,
     recorded: &Recorded,
+    at: SystemTime,
 ) {
     // An attempt a challenge is still outstanding for is not over: the call that answers
     // that challenge finishes this very event and exports its outcome, so exporting now
@@ -97,43 +114,98 @@ async fn export<Eng: Send + Sync + 'static>(
     }
     let record = exported_record(recorded).to_string();
     for destination in destinations {
-        let written = ::service_common::cloudwatch_logs::delivered_into_held_group(
-            ctx,
-            &destination.region,
-            &destination.log_group,
-            // The stream is the pool whose activity the records report, so two pools
-            // exporting to one group stay separable in it.
-            &recorded.user_pool_id,
-            ::std::slice::from_ref(&record),
-        )
-        .await;
+        let written = destination
+            .take(ctx, &recorded.user_pool_id, at, &record)
+            .await;
         if !written {
             ::tracing::warn!(
-                log_group = ?destination.log_group,
-                "the log group this user pool's userAuthEvents delivery names did not take an \
-                 exported authentication event"
+                destination = ?destination,
+                "the destination this user pool's userAuthEvents delivery names did not take \
+                 an exported authentication event"
             );
         }
     }
 }
 
-/// One CloudWatch Logs destination a pool's `userAuthEvents` configuration names.
+/// One destination a pool's `userAuthEvents` configuration names: the Region the service
+/// that owns it is addressed in, and the resource the records are written into.
 #[derive(Debug)]
 struct Destination {
-    /// The Region the group is held in, which is what the write is addressed to.
+    /// The Region the destination is held in, which is what the write is addressed to.
     region: String,
-    /// The NAME of the log group the records are written into.
-    log_group: String,
+    /// The resource the records are written into, and so how they are written.
+    receiver: Receiver,
 }
 
-/// The CloudWatch Logs destinations the pool `user_pool_id` exports its user-activity logs
-/// to, as its STORED configuration names them.
+/// WHAT receives the records, which decides how one record arrives: each kind is read by its
+/// consumer in its own way ([`super::log_export`]).
+#[derive(Debug)]
+enum Receiver {
+    /// A CloudWatch Logs log group, by NAME.
+    LogGroup(String),
+    /// An Amazon Data Firehose delivery stream, by NAME.
+    DeliveryStream(String),
+    /// An Amazon S3 bucket, by NAME.
+    Bucket(String),
+}
+
+impl Destination {
+    /// Write `record` — the export of one event of the pool `user_pool_id`, logged at `at` —
+    /// into this destination, as the consumer of this kind of destination reads one; `true`
+    /// once it is there.
+    ///
+    /// Call it with NO state guard of this service held — it awaits.
+    async fn take(
+        &self,
+        ctx: &::smithy_server_runtime::OperationContext<'_>,
+        user_pool_id: &str,
+        at: SystemTime,
+        record: &str,
+    ) -> bool {
+        let records = [record.to_string()];
+        match &self.receiver {
+            Receiver::LogGroup(log_group) => {
+                ::service_common::cloudwatch_logs::delivered_into_held_group(
+                    ctx,
+                    &self.region,
+                    log_group,
+                    // The stream is the pool whose activity the records report, so two pools
+                    // exporting to one group stay separable in it.
+                    user_pool_id,
+                    &records,
+                )
+                .await
+            }
+            Receiver::DeliveryStream(delivery_stream) => {
+                ::service_common::vended_logs::delivered_to_stream(
+                    ctx,
+                    &self.region,
+                    delivery_stream,
+                    &records,
+                )
+                .await
+            }
+            Receiver::Bucket(bucket) => {
+                let key = delivered_object_key(&self.region, user_pool_id, at, record);
+                ::service_common::vended_logs::delivered_object(
+                    ctx,
+                    &self.region,
+                    bucket,
+                    &key,
+                    &records,
+                )
+                .await
+            }
+        }
+    }
+}
+
+/// The destinations the pool `user_pool_id` exports its user-activity logs to, as its STORED
+/// configuration names them, in the order the configuration names them.
 ///
 /// Empty for a pool this service does not hold, for one whose feature plan does not include
 /// the source or whose threat protection is not active, and for one whose configuration names
-/// no CloudWatch Logs destination for the source — in each case the account has asked for no
-/// such export. A destination of another kind (an Amazon Data Firehose stream, an Amazon S3
-/// bucket) is not one this module writes: those are deliveries of their own.
+/// no destination for the source — in each case the account has asked for no such export.
 fn destinations<Eng: Send + Sync + 'static>(engine: &Eng, user_pool_id: &str) -> Vec<Destination> {
     let Some(state) = crate::state::service_state(engine) else {
         return Vec::new();
@@ -152,35 +224,148 @@ fn destinations<Eng: Send + Sync + 'static>(engine: &Eng, user_pool_id: &str) ->
     pool.log_configurations
         .iter()
         .filter(|configuration| configuration.event_source == USER_AUTH_EVENTS_SOURCE)
-        .filter_map(|configuration| configuration.cloud_watch_logs_configuration.as_ref())
-        .filter_map(|cloud_watch_logs| cloud_watch_logs.log_group_arn.as_deref())
-        .filter_map(|arn| {
-            // The one reading of a log group destination's ARN this tree makes, which
-            // accepts both forms of it — the group alone, and the group with everything
-            // under it.
-            let log_group = ::service_common::cloudwatch_logs::log_group_of_arn(arn)?;
-            Some(Destination {
-                // Which Region the destination is in is read where the set that ACCEPTED it
-                // reads it, so the accept path and this write cannot address one group
-                // differently.
-                region: crate::ops::set_log_delivery_configuration::log_destinations
-                    ::log_group_destination_region(arn, &pool.region)
-                    .to_string(),
-                log_group: log_group.to_string(),
-            })
-        })
+        .flat_map(|configuration| configured_destinations(configuration, &pool.region))
         .collect()
+}
+
+/// The destinations one `userAuthEvents` entry names — at most one per kind, which is all a
+/// configuration an accepted set stored can name.
+///
+/// WHICH resource each ARN names and WHICH Region it is addressed in are read where the set
+/// that ACCEPTED the destination reads them
+/// (`crate::ops::set_log_delivery_configuration::log_destinations`), so the accept path and
+/// this write cannot address one resource differently; an ARN naming no such resource names
+/// no destination here either.
+fn configured_destinations(
+    configuration: &crate::ops::types::LogConfigurationType,
+    pool_region: &str,
+) -> Vec<Destination> {
+    use crate::ops::set_log_delivery_configuration::log_destinations;
+
+    let mut destinations = Vec::new();
+    let log_group_arn = configuration
+        .cloud_watch_logs_configuration
+        .as_ref()
+        .and_then(|cloud_watch_logs| cloud_watch_logs.log_group_arn.as_deref());
+    if let Some(arn) = log_group_arn {
+        // The one reading of a log group destination's ARN this tree makes, which accepts
+        // both forms of it — the group alone, and the group with everything under it.
+        if let Some(log_group) = ::service_common::cloudwatch_logs::log_group_of_arn(arn) {
+            destinations.push(Destination {
+                region: log_destinations::log_group_destination_region(arn, pool_region)
+                    .to_string(),
+                receiver: Receiver::LogGroup(log_group.to_string()),
+            });
+        }
+    }
+    let stream_arn = configuration
+        .firehose_configuration
+        .as_ref()
+        .and_then(|firehose| firehose.stream_arn.as_deref());
+    if let Some(arn) = stream_arn {
+        if let Some((delivery_stream, region)) =
+            log_destinations::delivery_stream_destination(arn, pool_region)
+        {
+            destinations.push(Destination {
+                region: region.to_string(),
+                receiver: Receiver::DeliveryStream(delivery_stream.to_string()),
+            });
+        }
+    }
+    let bucket_arn = configuration
+        .s3_configuration
+        .as_ref()
+        .and_then(|s3| s3.bucket_arn.as_deref());
+    if let Some(arn) = bucket_arn {
+        if let Some((bucket, region)) = log_destinations::bucket_destination(arn, pool_region) {
+            destinations.push(Destination {
+                region: region.to_string(),
+                receiver: Receiver::Bucket(bucket.to_string()),
+            });
+        }
+    }
+    destinations
+}
+
+/// The first segment of every delivered log-file key, which is the prefix an audit pipeline
+/// reads a bucket of vended logs under.
+const LOG_FILE_ROOT_SEGMENT: &str = "AWSLogs";
+
+/// The segment naming WHOSE logs a prefix holds: the service namespace of the resource the
+/// records come from, which is what a vended-log delivery writes a sender's log files under
+/// (`AWSLogs/<account-id>/<service>/…`, `DeliverySource$service` being "the Amazon Web
+/// Services service that is sending logs").
+const LOG_FILE_SERVICE_SEGMENT: &str = "cognito-idp";
+
+/// What a delivered log file's name ends with: the exported records, gzipped — which is what
+/// the write that frames them produces
+/// ([`::service_common::vended_logs::delivered_object`]).
+const LOG_FILE_SUFFIX: &str = ".log.gz";
+
+/// The prefix every exported log file of this account's pools lands under in a destination
+/// bucket: `AWSLogs/<account-id>/cognito-idp/<region>/`, with a trailing separator.
+///
+/// The one place this layout is written, which is also inside the area the delivery's own
+/// grant on that bucket covers (`crate::ops::set_log_delivery_configuration`) — the area a
+/// client reads an exported trail under.
+fn delivered_object_prefix(region: &str) -> String {
+    format!(
+        "{LOG_FILE_ROOT_SEGMENT}/{account}/{LOG_FILE_SERVICE_SEGMENT}/{region}/",
+        account = ::engine::emulator_account_id(),
+    )
+}
+
+/// The key the object one exported record is delivered as takes: [`delivered_object_prefix`],
+/// then the HOUR the record belongs to as a path, then the file's own name —
+/// `<account-id>_cognito-idp_<region>_<user-pool-id>_<YYYYMMDDTHHmmZ>_<unique>.log.gz`.
+///
+/// The calendar fields are read as UTC by the maintained calendar crate, never by slicing a
+/// rendered stamp. The file name carries what identifies the file: the account, the sending
+/// service, the Region, the pool the records are of, the MINUTE they belong to, and a field
+/// that tells two files of one minute apart ([`unique_field`]).
+fn delivered_object_key(
+    region: &str,
+    user_pool_id: &str,
+    at: SystemTime,
+    record: &str,
+) -> String {
+    let account = ::engine::emulator_account_id();
+    let calendar = ::chrono::DateTime::<::chrono::Utc>::from(at);
+    let hour = calendar.format("%Y/%m/%d/%H");
+    let minute = calendar.format("%Y%m%dT%H%MZ");
+    let unique = unique_field(user_pool_id, at, record);
+    format!(
+        "{prefix}{hour}/\
+         {account}_{LOG_FILE_SERVICE_SEGMENT}_{region}_{user_pool_id}_{minute}_{unique}\
+         {LOG_FILE_SUFFIX}",
+        prefix = delivered_object_prefix(region),
+    )
+}
+
+/// The field one delivered object's name ends with, which tells two objects of the same
+/// minute apart: a stable mixing of the pool the records are of, the instant they were logged
+/// at and the record itself ([`::service_common::stable_hex_id`]).
+///
+/// DERIVED from those rather than drawn at random, so two records exported in the same minute
+/// are two objects and neither overwrites the other, while a record that could be written
+/// twice names one object rather than two copies of itself.
+fn unique_field(user_pool_id: &str, at: SystemTime, record: &str) -> String {
+    let nanos = at
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    ::service_common::stable_hex_id(&[user_pool_id, &nanos.to_string(), record])
 }
 
 /// The record one logged event is exported as.
 ///
 /// The fields are the ones a consumer of the trail reads an exported user-activity record by:
 /// the SOURCE of the records, the resource they are about, and the event itself — its id, what
-/// was attempted, the outcome it reached, the user, pool and app client it ran against, and
-/// the challenges that were checked, each as `<ChallengeName>:<ChallengeResponse>`. Every
-/// value comes from the stored event or the pool that holds it; nothing is reported that this
-/// service does not hold, which is why an event logged for a call that models no app client
-/// carries no `clientId` rather than an empty one.
+/// was attempted, the outcome it reached, the user it was attempted for (by name and by the
+/// immutable id that identifies the user across a rename of that name), the pool and app
+/// client it ran against, and the challenges that were checked, each as
+/// `<ChallengeName>:<ChallengeResponse>`. Every value comes from the stored event or the pool
+/// that holds it; nothing is reported that this service does not hold, which is why an event
+/// logged for a call that models no app client carries no `clientId` rather than an empty one.
 fn exported_record(recorded: &Recorded) -> ::serde_json::Value {
     let challenges: Vec<String> = recorded
         .challenge_responses
@@ -197,6 +382,7 @@ fn exported_record(recorded: &Recorded) -> ::serde_json::Value {
         ("eventType", &recorded.event_type),
         ("eventResponse", &recorded.event_response),
         ("userName", &recorded.username),
+        ("userSub", &recorded.user_sub),
         ("userPoolId", &recorded.user_pool_id),
     ] {
         message.insert(member.to_string(), ::serde_json::json!(value));
@@ -230,6 +416,7 @@ mod tests {
             user_pool_id: "us-east-1_exported".to_string(),
             client_id: client_id.map(str::to_string),
             username: "marker-user".to_string(),
+            user_sub: "7f3b5e1a-0c2d-4f6b-8a91-2d3e4f5a6b7c".to_string(),
             event_id: "11111111-2222-3333-4444-555555555555".to_string(),
             event_type: super::super::EventType::SignIn.as_str().to_string(),
             event_response: event_response.to_string(),
@@ -308,6 +495,7 @@ mod tests {
                 ("eventType", Some(recorded.event_type.as_str())),
                 ("eventResponse", Some(recorded.event_response.as_str())),
                 ("userName", Some(recorded.username.as_str())),
+                ("userSub", Some(recorded.user_sub.as_str())),
                 ("userPoolId", Some(recorded.user_pool_id.as_str())),
                 ("clientId", recorded.client_id.as_deref()),
             ] {

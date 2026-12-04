@@ -307,6 +307,38 @@ pub(crate) fn log_group_destination_region<'a>(arn: &'a str, pool_region: &'a st
     destination_region(arn, LOGS_ARN_NAMESPACE, pool_region)
 }
 
+/// The Amazon Data Firehose stream `arn` names and the Region it is addressed in, for the
+/// export path that WRITES to an accepted stream.
+///
+/// `None` for a value that names no delivery stream ([`named_resource`]), which is a value
+/// no accepted collection carries. Read here for the same reason
+/// [`log_group_destination_region`] is: the accept path and the write path ask one question
+/// about one ARN, so neither can address a stream the other would not.
+pub(crate) fn delivery_stream_destination<'a>(
+    arn: &'a str,
+    pool_region: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let stream = named_resource(arn, FIREHOSE_ARN_NAMESPACE, DELIVERY_STREAM_RESOURCE_TYPE)?;
+    Some((
+        stream,
+        destination_region(arn, FIREHOSE_ARN_NAMESPACE, pool_region),
+    ))
+}
+
+/// The Amazon S3 bucket `arn` names and the Region it is addressed in, for the export path
+/// that WRITES into an accepted bucket.
+///
+/// `None` for a value that names no bucket ([`s3_destination`]), which is a value no
+/// accepted collection carries. Read here for the same reason
+/// [`delivery_stream_destination`] is.
+pub(crate) fn bucket_destination<'a>(
+    arn: &'a str,
+    pool_region: &'a str,
+) -> Option<(&'a str, &'a str)> {
+    let bucket = s3_destination(arn)?.bucket;
+    Some((bucket, destination_region(arn, S3_ARN_NAMESPACE, pool_region)))
+}
+
 /// Trace a destination this emulator could not ask the owning service about, which is a
 /// deployment with no such service mounted rather than a destination reported missing.
 ///

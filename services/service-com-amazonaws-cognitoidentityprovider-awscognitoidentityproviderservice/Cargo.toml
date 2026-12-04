@@ -135,6 +135,12 @@ infer = "0.22"
 # for an issued signing certificate, so the two instants are converted from the pool's
 # `SystemTime`s into the date-time type rcgen takes.
 time = { version = "0.3.55", default-features = false, features = ["std"] }
+# `chrono`: the UTC calendar fields of the key an exported user-activity record is delivered
+# under in a destination bucket (`src/state/auth_events/log_export.rs`) — the published
+# `AWSLogs/<account>/<service>/<region>/<yyyy>/<MM>/<dd>/<HH>/` layout — read from the
+# maintained calendar crate this tree composes every other vended-log key with rather than
+# by slicing a rendered stamp.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [build-dependencies]
 emulator-core-build-support = { workspace = true }
@@ -169,6 +175,10 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 service-com-amazonaws-cloudwatchlogs-logs-20140328 = { workspace = true }
 service-com-amazonaws-firehose-firehose-20150804 = { workspace = true }
 service-com-amazonaws-s3-amazons3 = { workspace = true }
+# The log-delivery suite reads an exported record back out of a destination bucket the way a
+# reader of a bucket of vended logs does: it fetches the object and decompresses it, with the
+# gzip codec this workspace already frames those log files with.
+flate2 = "1"
 # The authorization suite makes the principals it calls as through IAM's own operations,
 # so the documents the gate reads are the ones that service wrote.
 service-com-amazonaws-iam-awsidentitymanagementv20100508 = { workspace = true }
