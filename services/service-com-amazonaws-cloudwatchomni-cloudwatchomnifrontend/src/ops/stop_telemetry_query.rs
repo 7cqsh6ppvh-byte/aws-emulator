@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StopTelemetryQuery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StopTelemetryQuery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StopTelemetryQuery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Ends the run of the query the request addresses. A run of this store finished when the
+//! query was submitted, so a stop finds nothing in flight: the record keeps the status and
+//! the results that run produced, because stopping a query that is over changes nothing
+//! about what it produced, which is why its results stay readable afterwards.
+//! `@idempotent`, so a stop repeated on a query the caller submitted answers the same
+//! success and leaves the record exactly as the first one did.
 //!
 //! ## Shape of an operation
 //!
@@ -141,18 +139,55 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StopTelemetryQuery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StopTelemetryQueryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StopTelemetryQuery"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StopTelemetryQueryError::from(StopTelemetryQueryErrorModeled::InternalServerException(
+                InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                },
+            ))
+        })?;
+
+        // Which queries this `queryId` can name: the ones the calling principal submitted.
+        let owner = crate::state::caller_principal(ctx);
+        let store = state.lock();
+        let found = store.telemetry_query(&owner, &input.query_id).is_some();
+        drop(store);
+
+        if !found {
+            audit(ctx, &input.query_id, "refused_unknown_query");
+            return Err(
+                StopTelemetryQueryErrorModeled::ResourceNotFoundException(
+                    ResourceNotFoundException {
+                        message: crate::state::TELEMETRY_QUERY_NOT_FOUND_MESSAGE.to_string(),
+                        resource_type: Some(
+                            crate::state::TELEMETRY_QUERY_RESOURCE_TYPE.to_string(),
+                        ),
+                        resource_id: Some(input.query_id.clone()),
+                        error_code: None,
+                    },
+                )
+                .into(),
+            );
+        }
+
+        audit(ctx, &input.query_id, "stopped");
+        Ok(StopTelemetryQueryOutput {})
     }
+}
+
+/// Record this state change, or the refusal of one, the way this service's other telemetry
+/// query operations do: which access key id the request presented, what it asked for, and
+/// the outcome.
+///
+/// No secret is logged — an access key id is the public half the request already carries in
+/// its SigV4 credential scope.
+fn audit(ctx: &smithy_server_runtime::OperationContext<'_>, query_id: &str, outcome: &str) {
+    ::tracing::info!(
+        operation = "StopTelemetryQuery",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        query_id = %query_id,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }

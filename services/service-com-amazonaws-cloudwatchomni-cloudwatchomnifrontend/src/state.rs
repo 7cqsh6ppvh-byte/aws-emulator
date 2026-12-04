@@ -421,6 +421,12 @@ pub struct ComAmazonawsCloudwatchomniCloudwatchomnifrontendState {
     /// backend minted for it — which is what `StartTelemetryQuery` and
     /// `StopTelemetryQuerySession` address a session by.
     pub query_sessions: HashMap<String, StoredQuerySession>,
+    /// Every telemetry query the store holds, keyed by the `queryId` the backend minted
+    /// for it — which is what `GetTelemetryQueryResults` and `StopTelemetryQuery` address
+    /// a query by. Bounded by [`TELEMETRY_QUERY_RETAINED`]: a submission past that count
+    /// drops the oldest record rather than being refused, because `StartTelemetryQuery`
+    /// models no quota failure (see [`telemetry_query`]).
+    pub telemetry_queries: HashMap<String, StoredTelemetryQuery>,
     /// The LIVE sets of temporary data-access credentials, keyed by the access key id of
     /// each. A set expires, and every issue drops the records whose expiry has passed, so
     /// this map holds only the credentials of one lifetime's worth of calls — above that,
@@ -1590,6 +1596,14 @@ mod dashboard_body;
 /// definition applies the same rule to it.
 mod view_definition;
 
+/// Reading caller-supplied text as the ONE SQL query it has to be, which is what both
+/// SQL-taking surfaces of this service admit. It lives beside the store because the view
+/// definition a create stores and the query string a start submits are read the same way,
+/// and each maps that one reading to its own wording.
+mod one_query;
+
+pub use one_query::{one_query_of, parser_detail, read_one_query, OneQuery};
+
 /// The Identity Center users and groups a principal search reports, which belong to the
 /// identity store service rather than to this one. It lives beside the store because it
 /// is a READ of another service's state through the same shared engine, the same way the
@@ -1627,6 +1641,22 @@ mod resource_conflict;
 /// and how a listing walks the ones one caller owns. It lives beside the store because
 /// the start that mints a session and the listing that reports it read the same record.
 mod query_session;
+
+/// The telemetry query record, what a query may READ and what a run answers. It lives
+/// beside the store because the start that submits a query, the stop that ends it and the
+/// poll that reports it read the same record, and because what a query may read is what the
+/// STORE holds.
+mod telemetry_query;
+
+pub use telemetry_query::{
+    decode_telemetry_query_row_page_token, encode_telemetry_query_row_page_token,
+    mint_telemetry_query_id, table_not_found_message, StoredTelemetryQuery, TelemetryScan,
+    DEFAULT_DATASTORE, DEFAULT_RESULT_ROWS_PER_PAGE, INVALID_SQL, INVALID_SQL_VALIDATION,
+    QUERY_MUST_BE_A_SELECT_QUERY, QUERY_MUST_BE_ONE_STATEMENT, QUERY_MUST_BOUND_ITS_TIME_RANGE,
+    QUERY_MUST_NAME_A_DATASTORE, QUERY_STATUS_COMPLETE, SESSION_ID_NOT_VALID_MESSAGE,
+    SESSION_TERMINATED_MESSAGE, TELEMETRY_DATASTORES, TELEMETRY_QUERY_NOT_FOUND_MESSAGE,
+    TELEMETRY_QUERY_RESOURCE_TYPE, TELEMETRY_QUERY_RETAINED,
+};
 
 pub use query_session::{
     decode_query_session_page_token, encode_query_session_page_token, mint_query_session_id,

@@ -27,10 +27,6 @@
 //! Neither fixed sentence carries a variable part, so a client that matches or surfaces
 //! one of them reads the same text whichever definition earned it.
 
-use ::sqlparser::ast::Statement;
-use ::sqlparser::dialect::GenericDialect;
-use ::sqlparser::parser::Parser;
-
 /// The fixed text a refusal of text that is not SQL opens with; the parser's own rendering
 /// of what is wrong with the definition follows it verbatim.
 pub const INVALID_VIEW_DEFINITION: &str = "Invalid view definition: ";
@@ -46,26 +42,25 @@ pub const VIEW_DEFINITION_MUST_BE_ONE_STATEMENT: &str =
 
 /// Why `definition` is not a view definition, or `None` when it is one.
 ///
-/// The parse is bounded twice over: `ViewDefinition`'s modelled `@length(1..10000)` caps
-/// the text the tokenizer walks, and the parser's own recursion limit ends a deeply
-/// nested expression with an error rather than a deep stack. Nothing here can panic on
-/// caller text: the parser returns its failures, and they are what classes the refusal.
+/// WHICH of these a definition earns is the one reading both SQL-taking surfaces of this
+/// service share ([`super::read_one_query`]); this maps that reading to the wording a
+/// refused view definition carries. The parse is bounded twice over: `ViewDefinition`'s
+/// modelled `@length(1..10000)` caps the text the tokenizer walks, and the parser's own
+/// recursion limit ends a deeply nested expression with an error rather than a deep stack.
 pub fn view_definition_rejection(definition: &str) -> Option<String> {
-    let dialect = GenericDialect {};
-    let statements = match Parser::parse_sql(&dialect, definition) {
-        Ok(statements) => statements,
-        // Text no SQL parser can read as statements at all. ITS diagnosis is the
-        // refusal: the expectation, the offending token and that token's position are
-        // all facts about the submitted text, which is what the caller has to fix.
-        Err(error) => return Some(format!("{INVALID_VIEW_DEFINITION}{error}")),
-    };
-    match statements.as_slice() {
+    match super::read_one_query(definition) {
         // One query: the definition IS a view definition.
-        [Statement::Query(_)] => None,
+        super::OneQuery::Query(_) => None,
         // One statement of another kind — a mutation, a definition, a transaction
         // control. A view is the query it is defined by, so the kind is the defect.
-        [_] => Some(VIEW_DEFINITION_MUST_BE_A_SELECT_QUERY.to_string()),
+        super::OneQuery::NotAQuery => Some(VIEW_DEFINITION_MUST_BE_A_SELECT_QUERY.to_string()),
         // Any other count: more than one statement, or text that carries none at all.
-        _ => Some(VIEW_DEFINITION_MUST_BE_ONE_STATEMENT.to_string()),
+        super::OneQuery::NotOneStatement => Some(VIEW_DEFINITION_MUST_BE_ONE_STATEMENT.to_string()),
+        // Text no SQL parser can read as statements at all. ITS diagnosis is the refusal:
+        // the expectation, the offending token and that token's position are all facts
+        // about the submitted text, which is what the caller has to fix.
+        super::OneQuery::Unreadable(diagnosis) => {
+            Some(format!("{INVALID_VIEW_DEFINITION}{diagnosis}"))
+        }
     }
 }

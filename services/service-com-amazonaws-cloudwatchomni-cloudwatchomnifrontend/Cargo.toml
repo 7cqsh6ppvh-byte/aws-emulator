@@ -25,8 +25,11 @@ tracing = { workspace = true }
 # pagination cursor ListSpaces hands back.
 hex = { workspace = true }
 # `sqlparser`: a view's `definition` is a SQL query, so it is PARSED with it rather than
-# inspected as text — see `state::view_definition`.
-sqlparser = "0.59"
+# inspected as text — see `state::view_definition`. A telemetry query string is read with the
+# same parser, and the `visitor` feature is what walks the parsed statement's relations and
+# expressions at every depth — so a table named inside a join, a sub-query or a common table
+# expression is bound like any other — see `state::telemetry_query`.
+sqlparser = { version = "0.59", features = ["visitor"] }
 # `url`: a `redirectUrl` a deep-link request carries is PARSED with it rather than split as
 # text, so its scheme, origin, path, query and fragment are read the way a browser reads
 # them — see `state::deep_link`. At least 2.5.9, the first release whose `Url::origin()`

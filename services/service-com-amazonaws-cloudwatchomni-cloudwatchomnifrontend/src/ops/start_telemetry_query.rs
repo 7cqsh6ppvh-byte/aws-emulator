@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op StartTelemetryQuery
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `StartTelemetryQuery`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`StartTelemetryQuery::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Submits one query string for execution in one session: the session has to be one the
+//! caller holds OPEN, the query string has to be one SQL query that names where to read
+//! telemetry from, every name its `FROM` clauses carry has to resolve against what this
+//! account holds — its telemetry datastores and the views it has defined, each view read
+//! through its definition as that definition now stands — and the reading has to bound the
+//! window it scans. What each rule is and why it is what it is is stated once, beside the
+//! store, in `crate::state`'s telemetry query module; this file decides none of them on its
+//! own.
+//!
+//! An admitted query is RECORDED: that record is what `GetTelemetryQueryResults` reports and
+//! `StopTelemetryQuery` addresses, and submitting it is the latest activity in its session.
+//! The run is the scan, over telemetry that is in this process, so it happens here: the
+//! record this call leaves is complete before the call answers.
 //!
 //! ## Shape of an operation
 //!
@@ -147,18 +152,112 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `StartTelemetryQuery` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(StartTelemetryQueryErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("StartTelemetryQuery"))
+        let state = crate::state::service_state(&*self.engine).ok_or_else(|| {
+            StartTelemetryQueryError::from(
+                StartTelemetryQueryErrorModeled::InternalServerException(InternalServerException {
+                    message: "the CloudWatchOmni store is unavailable".to_string(),
+                    error_code: None,
+                }),
+            )
+        })?;
+
+        // A query belongs to the principal that submitted it, which is also what scopes the
+        // sessions this `sessionId` can name: a session is owned by the caller that started
+        // it.
+        let owner = crate::state::caller_principal(ctx);
+        let submitted_at = crate::state::now();
+
+        let mut store = state.lock();
+
+        // This operation models no `ResourceNotFoundException`, so a session the caller
+        // cannot submit a query in is a parameter specified incorrectly: a session it
+        // stopped is over and says so, while an id it never held a session under — an id of
+        // another caller's session among them — says only that the id is not valid.
+        if let Some(reason) = store.query_session_rejection(&owner, &input.session_id) {
+            drop(store);
+            audit(ctx, &input.session_id, "", "refused_unusable_session");
+            return Err(StartTelemetryQueryErrorModeled::ValidationException(
+                ValidationException {
+                    message: reason.to_string(),
+                    error_code: None,
+                },
+            )
+            .into());
+        }
+
+        // What a query may read is what this ACCOUNT holds — its datastore and the views it
+        // has defined, which are account-scoped resources ("View names must be unique within
+        // the account and region"), not the calling principal's own — so the query string is
+        // read against the store: a name that resolves to nothing, and a scan with no
+        // bounded window, are refused rather than recorded as a run that could never have
+        // produced anything. What IS the caller's own is checked above (the session) and
+        // below (the record this run is stored under), so no caller reads another caller's
+        // query or its rows.
+        let scan = match store.admit_telemetry_query(&input.query_string) {
+            Ok(scan) => scan,
+            Err(reason) => {
+                drop(store);
+                audit(ctx, &input.session_id, "", "refused_unbindable_query");
+                return Err(StartTelemetryQueryErrorModeled::ValidationException(
+                    ValidationException {
+                        message: reason,
+                        error_code: None,
+                    },
+                )
+                .into());
+            }
+        };
+
+        let seq = store.next_seq();
+        let query_id = crate::state::mint_telemetry_query_id();
+        store.insert_telemetry_query(crate::state::StoredTelemetryQuery {
+            seq,
+            query_id: query_id.clone(),
+            session_id: input.session_id.clone(),
+            owner,
+            query_string: input.query_string,
+            submitted_at,
+            // The scan finished, so the run this record holds is complete.
+            status: crate::state::QUERY_STATUS_COMPLETE.to_string(),
+            rows: scan.rows,
+            bytes_scanned: scan.bytes_scanned,
+            records_scanned: scan.records_scanned,
+            records_matched: scan.records_matched,
+        });
+        // Submitting a query is activity in the session it was submitted in, which is what
+        // a session listing reports as the latest activity in it.
+        if let Some(session) = store.query_sessions.get_mut(&input.session_id) {
+            session.last_activity_at = submitted_at;
+        }
+        drop(store);
+
+        audit(ctx, &input.session_id, &query_id, "started");
+        Ok(StartTelemetryQueryOutput {
+            query_id,
+            session_id: input.session_id,
+        })
     }
+}
+
+/// Record this state change, or the refusal of one, the way this service's other session
+/// operations do: which access key id the request presented, what it asked for, and the
+/// outcome.
+///
+/// The query STRING is not logged — it is the caller's own text, and the record in the store
+/// is where it belongs. No secret is logged either: an access key id is the public half the
+/// request already carries in its SigV4 credential scope.
+fn audit(
+    ctx: &smithy_server_runtime::OperationContext<'_>,
+    session_id: &str,
+    query_id: &str,
+    outcome: &str,
+) {
+    ::tracing::info!(
+        operation = "StartTelemetryQuery",
+        access_key_id = %::emulator_server::extract_akid(&ctx.parts().headers),
+        session_id = %session_id,
+        query_id = %query_id,
+        outcome = %outcome,
+        "cloudwatchomni state change"
+    );
 }
