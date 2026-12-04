@@ -234,6 +234,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A workspace whose deletion has already been accepted is on its way out of the
+        // store, so a token minted onto one of its accounts is one no later caller can
+        // read back: the inconsistent state during a deletion `ConflictException` is
+        // modelled for. Taken after the request's own validation and before anything is
+        // written.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(
+                CreateWorkspaceServiceAccountTokenErrorModeled::ConflictException(conflict)
+                    .into(),
+            );
+        }
+
         // The account must be one this workspace holds: an id naming none has nothing
         // to mint a token for.
         if workspace.service_account(&input.service_account_id).is_none() {

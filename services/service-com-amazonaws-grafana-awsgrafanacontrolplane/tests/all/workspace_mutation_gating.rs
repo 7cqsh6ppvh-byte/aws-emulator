@@ -23,12 +23,20 @@
 //!    the status it is in, and stores nothing — the one exception being the `@idempotent`
 //!    operation meeting the very change it asks for, rule 1's repeated delete; once the
 //!    clock has settled the workspace the same call is accepted.
+//! 3. **No write lands on a workspace whose deletion has been accepted.** The record is
+//!    on its way out of the store, so a change written to it is one no later caller can
+//!    read back: every operation that WRITES to the record and that the model gives a
+//!    `ConflictException` — the synchronous writers of the workspace's authentication,
+//!    API keys, service accounts and their tokens as well as the asynchronous mutators of
+//!    rule 2 — refuses it with HTTP 409 `ConflictException` naming `DELETING` and stores
+//!    nothing, while rule 1's reads keep reporting the record until the removal falls due.
 //!
 //! The tables span what the rules generalise over: the in-flight status the workspace is
 //! in (`CREATING`, `UPDATING`, `DELETING`, each reached through the call that leaves it
 //! there), the mutating operation (all three of them), the settled status a change is
-//! accepted in, and — for the delete lifecycle — every workspace operation that reads or
-//! changes the record.
+//! accepted in, every writer of the record the model gives a `ConflictException` (with
+//! several request bodies for the one this rule was found on), and — for the delete
+//! lifecycle — every workspace operation that reads or changes the record.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -712,6 +720,354 @@ async fn every_other_read_of_a_workspace_also_follows_the_removal() {
              got {} with {:?}",
             gone.status,
             gone.body
+        );
+    }
+}
+
+/// The resources one row of the write tables drives its call against: a workspace, and the
+/// API key, service account and service-account token it was given while it was still
+/// settled, so the rows that REMOVE one of those have something to remove.
+struct Fixture {
+    workspace: String,
+    key_name: String,
+    account: String,
+    token: String,
+}
+
+/// One write under rule 3: the request that carries it, and the status the same request
+/// answers while no deletion is in flight.
+struct Write {
+    case: &'static str,
+    method: &'static str,
+    /// The request URI, addressed at the resources the row's own [`Fixture`] holds.
+    uri: fn(&Fixture) -> String,
+    /// The request body, and `None` for the writes that carry none.
+    body: Option<fn() -> Value>,
+    /// The success status this operation's model declares — 200 for the synchronous
+    /// writers, 202 for the two that accept a change they have not finished.
+    accepted: u16,
+}
+
+/// Create a workspace, settle it, and give it one API key, one service account and one
+/// token of that account.
+async fn fixture(router: &MultiServiceRouter) -> Fixture {
+    let created = create(router).await;
+    assert_eq!(
+        created.status, 202,
+        "the fixture create must be accepted, got {} with {:?}",
+        created.status, created.body
+    );
+    let workspace = created.id();
+    await_status(router, &workspace, "ACTIVE", "the fixture workspace").await;
+
+    let key = call(
+        router,
+        "POST",
+        &format!("/workspaces/{workspace}/apikeys"),
+        Some(json!({"keyName": "held", "keyRole": "ADMIN", "secondsToLive": 3_600})),
+    )
+    .await;
+    assert_eq!(
+        key.status, 200,
+        "the fixture API key must be created, got {} with {:?}",
+        key.status, key.body
+    );
+
+    let account = call(
+        router,
+        "POST",
+        &format!("/workspaces/{workspace}/serviceaccounts"),
+        Some(json!({"name": "held", "grafanaRole": "ADMIN"})),
+    )
+    .await;
+    assert_eq!(
+        account.status, 200,
+        "the fixture service account must be created, got {} with {:?}",
+        account.status, account.body
+    );
+    let account_id = account.body["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the create must answer an account id: {:?}", account.body))
+        .to_string();
+
+    let token = call(
+        router,
+        "POST",
+        &format!("/workspaces/{workspace}/serviceaccounts/{account_id}/tokens"),
+        Some(json!({"name": "held", "secondsToLive": 3_600})),
+    )
+    .await;
+    assert_eq!(
+        token.status, 200,
+        "the fixture token must be created, got {} with {:?}",
+        token.status, token.body
+    );
+    let token_id = token.body["serviceAccountToken"]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the create must answer a token id: {:?}", token.body))
+        .to_string();
+
+    Fixture {
+        workspace,
+        key_name: "held".to_string(),
+        account: account_id,
+        token: token_id,
+    }
+}
+
+/// A SAML configuration whose IdP metadata is inline XML: one of the two `IdpMetadata`
+/// variants the model admits, carried by a row that varies the request body.
+fn saml_configuration() -> Value {
+    json!({"idpMetadata": {"xml": "<EntityDescriptor entityID=\"https://idp.example.com\"/>"}})
+}
+
+/// Every write of this service that reaches the workspace RECORD and that the model gives
+/// a `ConflictException` (`smithy_query(query="digest")`): the authentication writer, the
+/// API-key and service-account writers, the token writers, and the two asynchronous
+/// mutators of rule 2. The rows for the authentication writer differ along the request
+/// body — which providers, how many of them, and whether a SAML configuration comes with
+/// them — because the rule is about the workspace's state and not about what is being
+/// written.
+///
+/// The operations that write to a workspace and model NO `ConflictException`
+/// (`TagResource`, `UntagResource`, `UpdatePermissions`, `AssociateLicense`,
+/// `DisassociateLicense`) are not here: 409 is not an answer their modelled error set
+/// admits.
+fn writes() -> Vec<Write> {
+    vec![
+        Write {
+            case: "UpdateWorkspaceAuthentication, one provider",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/authentication", held.workspace),
+            body: Some(|| json!({"authenticationProviders": ["SAML"]})),
+            accepted: 200,
+        },
+        Write {
+            case: "UpdateWorkspaceAuthentication, both providers",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/authentication", held.workspace),
+            body: Some(|| json!({"authenticationProviders": ["AWS_SSO", "SAML"]})),
+            accepted: 200,
+        },
+        Write {
+            case: "UpdateWorkspaceAuthentication with a SAML configuration",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/authentication", held.workspace),
+            body: Some(|| {
+                json!({
+                    "authenticationProviders": ["SAML"],
+                    "samlConfiguration": saml_configuration(),
+                })
+            }),
+            accepted: 200,
+        },
+        Write {
+            case: "UpdateWorkspaceAuthentication with the providers it already holds",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/authentication", held.workspace),
+            body: Some(|| json!({"authenticationProviders": ["AWS_SSO"]})),
+            accepted: 200,
+        },
+        Write {
+            case: "CreateWorkspaceApiKey",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/apikeys", held.workspace),
+            body: Some(|| {
+                json!({"keyName": "late", "keyRole": "VIEWER", "secondsToLive": 600})
+            }),
+            accepted: 200,
+        },
+        Write {
+            case: "DeleteWorkspaceApiKey",
+            method: "DELETE",
+            uri: |held| format!("/workspaces/{}/apikeys/{}", held.workspace, held.key_name),
+            body: None,
+            accepted: 200,
+        },
+        Write {
+            case: "CreateWorkspaceServiceAccount",
+            method: "POST",
+            uri: |held| format!("/workspaces/{}/serviceaccounts", held.workspace),
+            body: Some(|| json!({"name": "late", "grafanaRole": "VIEWER"})),
+            accepted: 200,
+        },
+        Write {
+            case: "DeleteWorkspaceServiceAccount",
+            method: "DELETE",
+            uri: |held| {
+                format!(
+                    "/workspaces/{}/serviceaccounts/{}",
+                    held.workspace, held.account
+                )
+            },
+            body: None,
+            accepted: 200,
+        },
+        Write {
+            case: "CreateWorkspaceServiceAccountToken",
+            method: "POST",
+            uri: |held| {
+                format!(
+                    "/workspaces/{}/serviceaccounts/{}/tokens",
+                    held.workspace, held.account
+                )
+            },
+            body: Some(|| json!({"name": "late", "secondsToLive": 600})),
+            accepted: 200,
+        },
+        Write {
+            case: "DeleteWorkspaceServiceAccountToken",
+            method: "DELETE",
+            uri: |held| {
+                format!(
+                    "/workspaces/{}/serviceaccounts/{}/tokens/{}",
+                    held.workspace, held.account, held.token
+                )
+            },
+            body: None,
+            accepted: 200,
+        },
+        Write {
+            case: "UpdateWorkspace",
+            method: "PUT",
+            uri: |held| format!("/workspaces/{}", held.workspace),
+            body: Some(|| json!({"workspaceName": "written-by-the-case"})),
+            accepted: 202,
+        },
+        Write {
+            case: "UpdateWorkspaceConfiguration",
+            method: "PUT",
+            uri: |held| format!("/workspaces/{}/configuration", held.workspace),
+            body: Some(|| json!({"configuration": "{\"written\":\"by-the-case\"}"})),
+            accepted: 202,
+        },
+    ]
+}
+
+/// Everything a refused write could have changed, read back through the operations that
+/// report it: the authentication record, the service accounts of the workspace and the
+/// tokens of the fixture's account. `Value::Null` once the removal the clock owes the
+/// store has fallen due, because from that instant the record is gone and there is no
+/// state left to compare.
+///
+/// The API keys have no read operation in this service, so for the two key rows the
+/// refusal itself is what is asserted.
+async fn written_record(router: &MultiServiceRouter, fixture: &Fixture) -> Value {
+    let id = &fixture.workspace;
+    let account = &fixture.account;
+    let authentication =
+        call(router, "GET", &format!("/workspaces/{id}/authentication"), None).await;
+    if authentication.status == 404 {
+        return Value::Null;
+    }
+    let accounts = call(router, "GET", &format!("/workspaces/{id}/serviceaccounts"), None).await;
+    let tokens = call(
+        router,
+        "GET",
+        &format!("/workspaces/{id}/serviceaccounts/{account}/tokens"),
+        None,
+    )
+    .await;
+    json!({
+        "authentication": authentication.body["authentication"],
+        "serviceAccounts": accounts.body["serviceAccounts"],
+        "tokens": tokens.body["serviceAccountTokens"],
+    })
+}
+
+/// THE RULE: once a deletion has been accepted for a workspace the record is on its way
+/// out of the store, so every write to it that the model gives a `ConflictException` is
+/// refused with HTTP 409 naming the status the workspace is in, and stores nothing.
+#[tokio::test]
+async fn no_write_lands_on_a_workspace_whose_deletion_was_accepted() {
+    for write in writes() {
+        // A fresh store per row: no row can pass on another's write, and each decides the
+        // workspace's state from the delete it accepted itself.
+        let router = emulator();
+        let held = fixture(&router).await;
+        let case = write.case;
+
+        // Read what the store holds while the workspace is still settled: the delete
+        // itself touches none of it.
+        let before = written_record(&router, &held).await;
+
+        let accepted = delete(&router, &held.workspace).await;
+        assert_eq!(
+            (accepted.status, accepted.status_member()),
+            (202, "DELETING"),
+            "case {case:?}: the delete this row needs must be accepted with the workspace \
+             DELETING, got {} with {:?}",
+            accepted.status,
+            accepted.body
+        );
+
+        let refused = call(
+            &router,
+            write.method,
+            &(write.uri)(&held),
+            write.body.map(|body| body()),
+        )
+        .await;
+        assert_eq!(
+            (refused.status, refused.error_code()),
+            (409, CONFLICT_CODE),
+            "case {case:?}: a write to a workspace whose deletion was accepted must answer \
+             409 {CONFLICT_CODE}, got {} with {:?}",
+            refused.status,
+            refused.body
+        );
+        assert_eq!(
+            refused.message(),
+            "Workspace operation failed. Workspace is currently in the DELETING state.",
+            "case {case:?}: expected the conflict to name the status, got {:?}",
+            refused.message()
+        );
+        assert_eq!(
+            (
+                refused.body["resourceId"].as_str().unwrap_or_default(),
+                refused.body["resourceType"].as_str().unwrap_or_default(),
+            ),
+            (held.workspace.as_str(), WORKSPACE_TYPE),
+            "case {case:?}: the conflict must name the workspace in the way, got {:?}",
+            refused.body
+        );
+
+        // Nothing was written. Once the removal falls due the record is gone instead,
+        // which is the same answer from the other side: there was never a change to read
+        // back.
+        let after = written_record(&router, &held).await;
+        if !after.is_null() {
+            assert_eq!(
+                before, after,
+                "case {case:?}: a refused write must leave the stored record untouched, got \
+                 {after:?}"
+            );
+        }
+    }
+}
+
+/// THE SAME RULE from the other side: every one of those writes is ACCEPTED, with the
+/// success status its model declares, on a workspace no deletion is tearing down — so the
+/// gate refuses the state and not the request.
+#[tokio::test]
+async fn the_same_writes_are_accepted_while_no_deletion_is_in_flight() {
+    for write in writes() {
+        let router = emulator();
+        let held = fixture(&router).await;
+        let case = write.case;
+
+        let answer = call(
+            &router,
+            write.method,
+            &(write.uri)(&held),
+            write.body.map(|body| body()),
+        )
+        .await;
+        assert_eq!(
+            answer.status, write.accepted,
+            "case {case:?}: the same write on a settled workspace must answer HTTP {}, got \
+             {} with {:?}",
+            write.accepted, answer.status, answer.body
         );
     }
 }

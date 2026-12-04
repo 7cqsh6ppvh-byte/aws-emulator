@@ -187,6 +187,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A workspace whose deletion has already been accepted is on its way out of the
+        // store, and the keys go with the record: removing one from it is a change no
+        // later caller can read back, which is the inconsistent state during a deletion
+        // `ConflictException` is modelled for. Taken before anything is written, so the
+        // refused call leaves the stored keys as they were.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(DeleteWorkspaceApiKeyErrorModeled::ConflictException(conflict).into());
+        }
+
         if workspace.api_keys.remove(&input.key_name).is_none() {
             return Err(DeleteWorkspaceApiKeyErrorModeled::ResourceNotFoundException(
                 crate::state::api_key_not_found(&input.key_name),

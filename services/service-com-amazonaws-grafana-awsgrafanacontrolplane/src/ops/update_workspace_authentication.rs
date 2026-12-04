@@ -8,6 +8,11 @@
 //! `samlConfigurationStatus` from `NOT_CONFIGURED` to `CONFIGURED`.
 //! `DescribeWorkspaceAuthentication` reports that same record.
 //!
+//! A workspace whose deletion has already been accepted is no longer a target for
+//! that write: the clock owes the store its removal, so the change would be one no
+//! later caller could read back, and it is refused with the modelled
+//! `ConflictException` instead ([`crate::state::workspace_deletion_accepted`]).
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -196,6 +201,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into(),
             );
         };
+
+        // A workspace whose deletion has already been accepted is on its way out of
+        // the store: the clock owes the store its removal, after which the id names
+        // nothing — so a change written here is one no later caller can read back,
+        // which is the inconsistent state during a deletion `ConflictException` is
+        // modelled for. Taken before anything is written, so the refused call leaves
+        // the stored authentication exactly as it was.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(
+                UpdateWorkspaceAuthenticationErrorModeled::ConflictException(conflict).into(),
+            );
+        }
 
         // `authenticationProviders` is `@required`, so it REPLACES the stored
         // list: it "specifies whether this workspace uses SAML 2.0, IAM Identity

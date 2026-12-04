@@ -226,6 +226,16 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A workspace whose deletion has already been accepted is on its way out of
+        // the store, so a key minted onto it is one no later caller can read back:
+        // the inconsistent state during a deletion `ConflictException` is modelled
+        // for. Taken before anything is written and before the key's own checks,
+        // because the workspace being torn down is a fact about the resource the
+        // request addresses rather than about the key it names.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(CreateWorkspaceApiKeyErrorModeled::ConflictException(conflict).into());
+        }
+
         // "Keynames must be unique to the workspace": a name this workspace still
         // holds is refused rather than replacing the key that holds it.
         if workspace.api_keys.contains_key(&input.key_name) {

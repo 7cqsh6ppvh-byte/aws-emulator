@@ -197,6 +197,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let workspace_id = workspace.id.clone();
 
+        // A workspace whose deletion has already been accepted is on its way out of the
+        // store, and its service accounts go with the record: removing one from it is a
+        // change no later caller can read back, which is the inconsistent state during a
+        // deletion `ConflictException` is modelled for. Taken before anything is written,
+        // so the refused call leaves the stored accounts as they were.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(
+                DeleteWorkspaceServiceAccountErrorModeled::ConflictException(conflict).into(),
+            );
+        }
+
         // Removing the stored record is the whole effect, and it takes the account's
         // tokens with it: the delete "will delete any tokens created for the service
         // account, as well", and the workspace's own Grafana HTTP API recognises a

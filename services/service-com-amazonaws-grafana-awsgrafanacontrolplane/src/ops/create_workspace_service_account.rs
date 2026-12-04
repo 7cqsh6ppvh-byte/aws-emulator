@@ -227,6 +227,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             );
         }
 
+        // A workspace whose deletion has already been accepted is on its way out of
+        // the store, so an account minted onto it is one no later caller can read
+        // back: the inconsistent state during a deletion `ConflictException` is
+        // modelled for. Taken after the request's own validation and before anything
+        // is written.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(
+                CreateWorkspaceServiceAccountErrorModeled::ConflictException(conflict).into(),
+            );
+        }
+
         // `name` "must be unique within the workspace, as it determines the ID
         // associated with the service account", so a repeated name is refused instead
         // of minting a second account under it.

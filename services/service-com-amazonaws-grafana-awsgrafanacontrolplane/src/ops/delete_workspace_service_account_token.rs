@@ -205,6 +205,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         let workspace_id = workspace.id.clone();
 
+        // A workspace whose deletion has already been accepted is on its way out of the
+        // store, and the tokens of its service accounts go with the record: removing one
+        // from it is a change no later caller can read back, which is the inconsistent
+        // state during a deletion `ConflictException` is modelled for. Taken before
+        // anything is written, so the refused call leaves the stored tokens as they were.
+        if let Some(conflict) = crate::state::workspace_deletion_accepted(workspace) {
+            return Err(
+                DeleteWorkspaceServiceAccountTokenErrorModeled::ConflictException(conflict)
+                    .into(),
+            );
+        }
+
         // The account must be one this workspace holds: an id naming none holds no
         // token either. A workspace below the documented Grafana floor for service
         // accounts can hold no account at all, so this same refusal covers it.
