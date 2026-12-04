@@ -274,8 +274,8 @@ impl<Eng: Send + Sync + 'static> IcebergCatalog<Eng> {
     /// endpoint takes, and `None` when nothing refuses it.
     ///
     /// The three pieces are the modelled gate's ([`super::authorization`]): the
-    /// resource the request acts on, the resource-based document in force on the
-    /// table bucket holding it, and the shared decision
+    /// resource the request acts on, every resource-based document in force on
+    /// it, and the shared decision
     /// ([`crate::state::authorization::refusal`]) which words the refusal. The
     /// store is read ONCE, under one guard, nothing in it is written, and the
     /// guard is released before the decision is asked — the decision reads other
@@ -286,32 +286,35 @@ impl<Eng: Send + Sync + 'static> IcebergCatalog<Eng> {
         req: &RtRequest,
     ) -> Option<String> {
         let addressed = governed(req.method(), req.uri())?;
-        let (resource, policy) = {
+        let (resource, policies) = {
             let state = crate::state::service_state(&*self.engine)?;
             let store = state.lock();
             let bucket = store.table_buckets.get(&addressed.table_bucket_arn);
-            // A table's permission is granted ON the table, under the policy of
-            // the bucket holding it; a request naming a table this account does
-            // not hold is decided against the bucket, which is the only resource
-            // such a request names.
-            let resource = addressed
-                .table
-                .as_ref()
-                .and_then(|(namespace, name)| {
-                    bucket
-                        .and_then(|bucket| bucket.namespaces.get(namespace))
-                        .and_then(|namespace| namespace.tables.get(name))
-                        .map(|table| table.table_arn.clone())
-                })
+            // A table's permission is granted ON the table, under the table's own
+            // policy and the policy of the bucket holding it; a request naming a
+            // table this account does not hold is decided against the bucket,
+            // which is the only resource such a request names.
+            let table = addressed.table.as_ref().and_then(|(namespace, name)| {
+                bucket
+                    .and_then(|bucket| bucket.namespaces.get(namespace))
+                    .and_then(|namespace| namespace.tables.get(name))
+            });
+            let resource = table
+                .map(|table| table.table_arn.clone())
                 .unwrap_or_else(|| addressed.table_bucket_arn.clone());
-            (resource, bucket.and_then(|bucket| bucket.policy.clone()))
+            let policies: Vec<String> = table
+                .and_then(|table| table.policy.clone())
+                .into_iter()
+                .chain(bucket.and_then(|bucket| bucket.policy.clone()))
+                .collect();
+            (resource, policies)
         };
         crate::state::authorization::refusal(
             &*self.engine,
             ctx,
             addressed.operation,
             &resource,
-            policy.as_deref(),
+            &policies,
         )
     }
 

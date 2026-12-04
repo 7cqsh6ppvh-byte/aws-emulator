@@ -6,11 +6,13 @@
 //! Every operation of this service documents the permission it takes ("You must
 //! have the s3tables:GetTableBucketEncryption permission to use this
 //! operation"), so a signed call is decided against the CALLER's own
-//! identity-based policies before the service reads or writes anything. And a
-//! table bucket policy is not a document the control plane merely stores and
-//! reads back: "a table bucket policy is a resource-based AWS Identity and Access
-//! Management (IAM) policy" and it is part of the authorization decision for
-//! every call that acts on that bucket or on anything inside it.
+//! identity-based policies before the service reads or writes anything. And
+//! neither a table bucket policy nor a table policy is a document the control
+//! plane merely stores and reads back: "a table bucket policy is a resource-based
+//! AWS Identity and Access Management (IAM) policy" and it is part of the
+//! authorization decision for every call that acts on that bucket or on anything
+//! inside it, and a TABLE policy is the same kind of document attached to one
+//! table.
 //!
 //! Both halves are one decision, and it belongs here, in front of the handler,
 //! for every operation: IAM reads the two sides together — "an explicit deny in
@@ -32,10 +34,13 @@
 //!    table's permission being granted on the table, which "Actions, resources,
 //!    and condition keys for Amazon S3 Tables" publishes as a resource of its
 //!    own under its bucket's ARN;
-//! 2. **the resource-based document in force** — the policy that bucket carries,
-//!    read through this service's own store, so the document a decision is taken
-//!    on is the one `PutTableBucketPolicy` wrote and `DeleteTableBucketPolicy`
-//!    removed; `None` for a resource whose bucket carries none, which withholds
+//! 2. **the resource-based documents in force** — every policy attached to what
+//!    the request acts on and to the container holding it: for a table, the
+//!    table's OWN policy together with the policy of the table bucket that holds
+//!    it; for a table bucket, the policy that bucket carries. Each is read
+//!    through this service's own store, so a decision is taken on the documents
+//!    `PutTablePolicy` and `PutTableBucketPolicy` wrote and their deletes
+//!    removed; an empty list is a resource carrying none, which withholds
 //!    nothing;
 //! 3. **the decision and the sentence**
 //!    ([`crate::state::authorization::refusal`]), which is the shared evaluation
@@ -60,19 +65,19 @@ use smithy_server_runtime::{BoxFuture, ErasedOperation, Operation, OperationCont
 
 use super::addressing::Addressing;
 
-/// The resource a request acts on and the resource-based policy in force on the
-/// table bucket that holds it.
+/// The resource a request acts on and the resource-based policies in force on it.
 struct Governed {
     /// The ARN of what the operation acts on, as this service mints it.
     resource: String,
-    /// The table bucket's policy document, as the store reads at this instant,
-    /// and `None` when that bucket carries none — or when the store holds no
-    /// bucket at the ARN the request addressed, which carries no document
-    /// either.
-    policy: Option<String>,
+    /// Every resource-based document in force on it, as the store reads at this
+    /// instant: a table's own policy and the policy of the table bucket holding
+    /// it, each present only when it is attached. Empty when nothing is — or when
+    /// the store holds no resource at the ARN the request addressed, which
+    /// carries no document either.
+    policies: Vec<String>,
 }
 
-/// The resource the request addresses and the resource-based policy in force on
+/// The resource the request addresses and the resource-based policies in force on
 /// it, or `None` when it names no resource of this service at all (the create of
 /// a table bucket, a listing of them), which leaves this decision nothing to be
 /// taken on.
@@ -92,63 +97,91 @@ fn addressed<Eng: Send + Sync + 'static>(
     let text = |member: &str| addressed.text(member).map(str::to_string);
     let state = crate::state::service_state(engine)?;
     let store = state.lock();
-    // The policy of the bucket a table ARN names: a table's permissions are
-    // decided against the table, under the policy of the bucket holding it.
-    let policy_of_bucket_holding = |arn: &str| -> Option<String> {
-        let bucket = &store.tables_by_arn.get(arn)?.table_bucket_arn;
-        store.table_buckets.get(bucket)?.policy.clone()
+    // The documents in force on a table: the table's OWN policy, and the policy
+    // of the bucket that holds it — a table's permissions are decided against the
+    // table, under both documents attached to it.
+    let policies_on_table = |arn: &str| -> Vec<String> {
+        let own = store.table_by_arn(arn).and_then(|table| table.policy.clone());
+        let holding = store
+            .tables_by_arn
+            .get(arn)
+            .and_then(|location| store.table_buckets.get(&location.table_bucket_arn))
+            .and_then(|bucket| bucket.policy.clone());
+        [own, holding].into_iter().flatten().collect()
+    };
+    // The document a table bucket carries, as the one-element list a resource
+    // with nothing attached reports empty.
+    let policies_on_bucket = |arn: &str| -> Vec<String> {
+        store
+            .table_buckets
+            .get(arn)
+            .and_then(|bucket| bucket.policy.clone())
+            .into_iter()
+            .collect()
     };
     if let Some(arn) = text("resourceArn") {
-        let policy = match crate::state::taggable_resource_kind(&arn) {
-            Some(crate::state::TaggableResourceKind::TableBucket) => store
-                .table_buckets
-                .get(&arn)
-                .and_then(|bucket| bucket.policy.clone()),
-            Some(crate::state::TaggableResourceKind::Table) => policy_of_bucket_holding(&arn),
+        let policies = match crate::state::taggable_resource_kind(&arn) {
+            Some(crate::state::TaggableResourceKind::TableBucket) => policies_on_bucket(&arn),
+            Some(crate::state::TaggableResourceKind::Table) => policies_on_table(&arn),
             // A Storage Lens configuration is not held in a table bucket, so no
             // resource-based policy of this service is in force on it; it is
             // still what the request addressed.
-            Some(crate::state::TaggableResourceKind::StorageLensConfiguration) => None,
+            Some(crate::state::TaggableResourceKind::StorageLensConfiguration) => Vec::new(),
             // An ARN of neither kind names no resource this service holds a
             // document for; it is still what the request addressed.
-            None => None,
+            None => Vec::new(),
         };
         return Some(Governed {
             resource: arn,
-            policy,
+            policies,
         });
     }
     if let Some(arn) = text("tableArn") {
-        let policy = policy_of_bucket_holding(&arn);
+        let policies = policies_on_table(&arn);
         return Some(Governed {
             resource: arn,
-            policy,
+            policies,
         });
     }
     // The same thing under the other spelling this model uses for a table's own
     // ARN, which the migration operations address a destination table by.
     if let Some(arn) = text("tableARN") {
-        let policy = policy_of_bucket_holding(&arn);
+        let policies = policies_on_table(&arn);
         return Some(Governed {
             resource: arn,
-            policy,
+            policies,
         });
     }
     let bucket_arn = text("tableBucketARN")?;
     let bucket = store.table_buckets.get(&bucket_arn);
-    let policy = bucket.and_then(|bucket| bucket.policy.clone());
     // A table operation addresses the table by name inside the bucket; the
-    // decision is taken on the table's OWN ARN, and falls back to the bucket for
-    // a request naming a table this account does not hold — which is the only
-    // resource such a request names.
-    let resource = match (text("namespace"), text("name")) {
+    // decision is taken on the table's OWN ARN under the documents attached to
+    // it, and falls back to the bucket for a request naming a table this account
+    // does not hold — which is the only resource such a request names.
+    let addressed_table = match (text("namespace"), text("name")) {
         (Some(namespace), Some(name)) => bucket
             .and_then(|bucket| bucket.namespaces.get(&namespace))
             .and_then(|namespace| namespace.tables.get(&name))
-            .map_or(bucket_arn, |table| table.table_arn.clone()),
-        _ => bucket_arn,
+            .map(|table| (table.table_arn.clone(), table.policy.clone())),
+        _ => None,
     };
-    Some(Governed { resource, policy })
+    let (resource, policies) = match addressed_table {
+        Some((table_arn, own)) => {
+            let policies = own
+                .into_iter()
+                .chain(bucket.and_then(|bucket| bucket.policy.clone()))
+                .collect();
+            (table_arn, policies)
+        }
+        None => {
+            let policies = policies_on_bucket(&bucket_arn);
+            (bucket_arn, policies)
+        }
+    };
+    Some(Governed {
+        resource,
+        policies,
+    })
 }
 
 /// The sentence a request to `operation` is refused with when the policies in
@@ -171,7 +204,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         ctx,
         operation,
         &governed.resource,
-        governed.policy.as_deref(),
+        &governed.policies,
     )
 }
 

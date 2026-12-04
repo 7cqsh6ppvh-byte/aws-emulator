@@ -207,8 +207,8 @@ pub const BAD_REQUEST_STATUS: u16 = 400;
 pub enum Scaffolded<E> {
     /// The operation is generated but has no implementation. Renders as HTTP 501.
     NotImplemented(NotImplemented),
-    /// The resource-based policy on the table bucket the request addresses does not
-    /// let the caller perform the action it asked for: HTTP 403 with the error code
+    /// The policies in force on the resource the request addresses do not let the
+    /// caller perform the action it asked for: HTTP 403 with the error code
     /// `AccessDeniedException`, in the shape THIS service's model declares for it
     /// (`crate::ops::types::shared_types::AccessDeniedException`, whose `message`
     /// member carries IAM's own sentence).

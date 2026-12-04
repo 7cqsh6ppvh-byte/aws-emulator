@@ -37,9 +37,11 @@
 //!    IAM service's OWN accessors (`principal_policies`,
 //!    `permissions_boundary_document`), where the collection rule itself lives —
 //!    so a document `iam:PutRolePolicy` wrote takes effect on the next request
-//!    and deleting it lifts it again; beside them, the resource-based document
-//!    the gate hands in, which is the one `PutTableBucketPolicy` wrote on the
-//!    table bucket the request addresses and `DeleteTableBucketPolicy` removed;
+//!    and deleting it lifts it again; beside them, the resource-based documents
+//!    the gate hands in, which are the ones attached to the resource the request
+//!    acts on and to the container holding it — a table's own policy
+//!    (`PutTablePolicy`) together with the policy of the table bucket that holds
+//!    it (`PutTableBucketPolicy`), each lifted again by its own delete;
 //! 3. **the decision** — [`::service_common::iam_authorization`], the one shared
 //!    evaluation of those documents against `(action, resource, principal)`, so
 //!    this service and every other one handed the same documents answer alike;
@@ -114,10 +116,11 @@ pub fn action_for(operation: &str) -> String {
 /// perform `s3tables:<operation>` on `resource` — the sentence the refusal
 /// carries — and `None` when they do.
 ///
-/// `resource` is the ARN of what the operation acts on and `resource_policy` the
-/// resource-based document in force on it (the policy of the table bucket that
-/// holds it), both as the gate resolved them off the request's own input;
-/// `None` is a resource carrying no such document, which withholds nothing.
+/// `resource` is the ARN of what the operation acts on and `resource_policies`
+/// EVERY resource-based document in force on it (a table's own policy and the
+/// policy of the table bucket that holds it), both as the gate resolved them off
+/// the request's own input; an empty list is a resource carrying no such
+/// document, which withholds nothing.
 ///
 /// IAM's order, in the order it is decided here:
 ///
@@ -142,7 +145,7 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     ctx: &::smithy_server_runtime::OperationContext<'_>,
     operation: &str,
     resource: &str,
-    resource_policy: Option<&str>,
+    resource_policies: &[String],
 ) -> Option<String> {
     let action = action_for(operation);
     let caller = caller(engine, ctx);
@@ -157,10 +160,13 @@ pub fn refusal<Eng: Send + Sync + 'static>(
     // refuses each of its principals — so the DENY is decided with the account's
     // spellings beside the principal's own, and the GRANT with the principal's
     // alone.
+    // Several documents can be in force on one resource at once, and IAM reads
+    // them TOGETHER: what they say jointly is [`combined`].
     let said_about = |named: &[String]| {
-        resource_policy.map_or(Decision::NotStated, |policy| {
-            iam::resource_decision(policy, &iam::Request::new(&action, resource, named))
-        })
+        resource_policies
+            .iter()
+            .map(|policy| iam::resource_decision(policy, &iam::Request::new(&action, resource, named)))
+            .fold(Decision::NotStated, combined)
     };
     let mut denied_by_name = caller.principals.clone();
     denied_by_name.extend(iam::account_principals(&caller.arn));
@@ -187,6 +193,21 @@ pub fn refusal<Eng: Send + Sync + 'static>(
         Decision::NotStated => iam::no_permissions_boundary_allows(&action),
     };
     Some(refused(&reason))
+}
+
+/// What two resource-based documents in force on one resource say TOGETHER.
+///
+/// IAM takes one decision from every policy that applies, in the order
+/// [`refusal`] states: "an explicit deny in any policy overrides any allow", so a
+/// `Deny` in either document is the joint answer; otherwise an `Allow` in either
+/// is enough, since each document is a grant in its own right; and two documents
+/// that both state nothing about the request state nothing jointly.
+fn combined(reached: Decision, said: Decision) -> Decision {
+    match (reached, said) {
+        (Decision::Denied, _) | (_, Decision::Denied) => Decision::Denied,
+        (Decision::Allowed, _) | (_, Decision::Allowed) => Decision::Allowed,
+        (Decision::NotStated, Decision::NotStated) => Decision::NotStated,
+    }
 }
 
 /// The ARN of the principal this request speaks for, as `sts:GetCallerIdentity`

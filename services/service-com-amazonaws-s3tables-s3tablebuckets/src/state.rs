@@ -42,7 +42,7 @@ pub use replication_status::*;
 pub mod replication_role;
 
 /// Whether the policies in force — the calling principal's own identity-based
-/// IAM documents and the resource-based policy on what the request addresses —
+/// IAM documents and the resource-based policies on what the request addresses —
 /// allow the action a request asks for. Named rather than glob-imported, so the
 /// gate that asks it reads `crate::state::authorization::refusal(..)` and is
 /// visible at the call site.
