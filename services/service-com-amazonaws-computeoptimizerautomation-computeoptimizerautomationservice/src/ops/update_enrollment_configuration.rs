@@ -254,16 +254,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // status the account already reports updates nothing, so it moves no
         // timestamp. Entry creation counts as a change, so the first call for an
         // account stamps the instant it was stored.
-        guard.set_enrollment_status(&account_id, &input.status, stored_at);
-
+        //
         // "Active - Enables the Automation feature for your account": opting in
         // is what starts the analysis of the account's resources, and a
-        // recommended action is what that analysis produces, so the account's
-        // inventory is recorded here — the one store `ListRecommendedActions`,
-        // the preview lists and `StartAutomationEvent` all read. Idempotent, so
-        // opting in again neither duplicates nor rewrites an action.
+        // recommended action is what that analysis produces, so an opt-in goes
+        // through the ONE write that enables Automation for an account
+        // (`crate::state::…::enable_automation`) — the status plus that
+        // account's inventory, the one store `ListRecommendedActions`, the
+        // preview lists and `StartAutomationEvent` all read — the same write an
+        // association and an organization enrollment configuration perform.
+        // Idempotent, so opting in again neither duplicates nor rewrites an
+        // action. Any other status enables nothing, so it is only stored.
         if input.status == crate::state::ENROLLED_STATUS {
-            guard.ensure_recommended_action_inventory(&account_id);
+            guard.enable_automation(&account_id, stored_at);
+        } else {
+            guard.set_enrollment_status(&account_id, &input.status, stored_at);
         }
 
         // "Inactive - Disables the Automation feature for your account and stops

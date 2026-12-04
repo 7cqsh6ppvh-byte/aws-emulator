@@ -4,8 +4,9 @@
 //!
 //! IMPLEMENTED. Stores the organization rule mode the request names on the ONE
 //! target it names — a member account, an organizational unit (OU) or the
-//! organization root — as that target's organization enrollment configuration.
-//! Every reader of an organization rule mode resolves it through those stored
+//! organization root — as that target's organization enrollment configuration,
+//! and ENABLES Automation for the member accounts that target affects. Every
+//! reader of an organization rule mode resolves it through those stored
 //! configurations ([`crate::state::ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceState::effective_rule_mode_for_account`]),
 //! so a configuration takes effect for every account its target covers,
 //! including accounts the organization places under it later.
@@ -253,6 +254,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                         crate::state::organization_configuration_limit_exceeded_message(),
                     ));
                 }
+                // Stores the configuration AND enables Automation for the
+                // member accounts the target affects — the two halves of the
+                // documented sentence, written together so no reader can report
+                // a node whose configuration enables Automation beside an
+                // account under it for which it is off
+                // (`crate::state::…::put_organization_enrollment_configuration`).
                 guard.put_organization_enrollment_configuration(
                     &hierarchy,
                     &target_id,

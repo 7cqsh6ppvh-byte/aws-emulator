@@ -50,6 +50,11 @@ pub use organization_enrollment::*;
 mod event_selection;
 pub use event_selection::*;
 
+// The one write that ENABLES Automation for an account, which the paths
+// documented as enabling it perform. It adds an inherent method to this
+// service's state, so there is nothing to re-export.
+mod automation_enablement;
+
 /// The ARN namespace this service stamps on a rule ARN, from the model's
 /// `aws.api#service` trait (`arnNamespace: compute-optimizer`). The `RuleArn`
 /// pattern (`^arn:aws:compute-optimizer::[0-9]{12}:automation-rule/[a-zA-Z0-9_-]+$`)

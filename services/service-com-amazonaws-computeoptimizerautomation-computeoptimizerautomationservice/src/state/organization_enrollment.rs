@@ -300,6 +300,40 @@ impl OrganizationHierarchy {
         ancestors
     }
 
+    /// The organization's member accounts a configuration on `target_id`
+    /// AFFECTS, in ascending account id order.
+    ///
+    /// The accounts the documented sentence enables Automation for: the target
+    /// itself when it names one of the organization's member accounts, and every
+    /// member account the organization places at or under the target when it
+    /// names an OU or the organization root — the same reach every other reader
+    /// of a configuration resolves ([`Self::ancestors_of`]).
+    ///
+    /// NEVER the management account: a configuration "can't be created for the
+    /// management account"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`),
+    /// and an account reached THROUGH the hierarchy is not the management
+    /// account either — "The rule doesn't apply to the management account when
+    /// the account is reached through an OU or the organization root"
+    /// (`smithy_query(query="doc",shape="OrganizationConfiguration",member="organizationalUnitIds")`).
+    ///
+    /// Read from the organization's own records, so an account this hierarchy
+    /// does not hold is no member account of it and no target reaches it.
+    pub fn member_accounts_affected_by(&self, target_id: &str) -> Vec<String> {
+        self.account_parents
+            .keys()
+            .filter(|account_id| !self.is_management_account(account_id))
+            .filter(|account_id| {
+                account_id.as_str() == target_id
+                    || self
+                        .ancestors_of(account_id)
+                        .iter()
+                        .any(|ancestor| ancestor == target_id)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Is `account_id` in any of the OUs or organization roots `node_ids` names,
     /// or in a CHILD OU of one of them?
     ///
@@ -466,9 +500,26 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
     /// — so the rule mode an association set on each account this target covers
     /// is DROPPED here rather than shadowed: from now on the mode of those
     /// accounts comes from the configuration, and removing the configuration
-    /// leaves them with no mode of their own. Each account's enrollment STATUS is
-    /// untouched, which is what "Automation stays enabled for affected accounts"
-    /// after a delete means.
+    /// leaves them with no mode of their own.
+    ///
+    /// And the configuration ENABLES Automation for the member accounts it
+    /// affects — "sets the organization rule mode on the specified account,
+    /// organizational unit (OU), or organization root and enables Automation for
+    /// affected member accounts"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfiguration")`)
+    /// — whichever of the two modes it names: "An organization enrollment
+    /// configuration with either `AnyAllowed` or `NoneAllowed` enables Automation
+    /// for affected member accounts"
+    /// (`smithy_query(query="doc",shape="PutOrganizationEnrollmentConfigurationRequest",member="organizationRuleMode")`).
+    /// So every affected member account ([`OrganizationHierarchy::member_accounts_affected_by`])
+    /// is enabled through the one write that enabling Automation for an account
+    /// consists of ([`Self::enable_automation`]), which `UpdateEnrollmentConfiguration`
+    /// performs for the caller's own account and which `AssociateAccounts`
+    /// records for a member account it associates — which is why a node a
+    /// configuration applies to reports `autoEnrollMemberAccounts: All` and the
+    /// accounts under it report the enabled status rather than contradicting it.
+    /// A later DELETE leaves those statuses alone, which is what "Automation
+    /// stays enabled for affected accounts" after a delete means.
     ///
     /// Answers whether the stored configuration CHANGED. `at` is stamped only
     /// when it did, so a put that repeats the configuration the target already
@@ -481,6 +532,16 @@ impl ComAmazonawsComputeoptimizerautomationComputeoptimizerautomationserviceStat
         mode: &str,
         at: ::aws_smithy_types::DateTime,
     ) -> bool {
+        // The enabling half of the documented sentence. The accounts come from
+        // the organization's own records rather than from the request, so this
+        // grows the enrollment store by no more than the member accounts that
+        // organization holds.
+        for account_id in hierarchy.member_accounts_affected_by(target_id) {
+            self.enable_automation(&account_id, at);
+        }
+        // The rule-mode half: the setting an association wrote on each account
+        // the target covers is dropped, the configuration supplying it from now
+        // on.
         for account_id in self.accounts_covered_by(hierarchy, target_id) {
             if let Some(enrollment) = self.enrollments.get_mut(&account_id) {
                 if enrollment.organization_rule_mode.take().is_some() {
