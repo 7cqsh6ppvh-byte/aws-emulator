@@ -31,15 +31,32 @@ use crate::wire::{call, emulator, encode_label, read_until, Answer};
 
 /// `POST /clusters/{name}/identity-provider-configs/disassociate` for one
 /// `(type, name)` pair.
-async fn disassociate_in(
+///
+/// `pub(crate)` beside the describe drivers, so no suite needs a second copy of it.
+pub(crate) async fn disassociate_in(
     router: &MultiServiceRouter,
     region: &str,
     cluster: &str,
     config_name: &str,
 ) -> Answer {
-    let body = serde_json::json!({
+    disassociate_with_token_in(router, region, cluster, config_name, None).await
+}
+
+/// The same request with `clientRequestToken` spelled out — the `@idempotencyToken`
+/// an SDK mints once per call and resends on a retry.
+pub(crate) async fn disassociate_with_token_in(
+    router: &MultiServiceRouter,
+    region: &str,
+    cluster: &str,
+    config_name: &str,
+    client_request_token: Option<&str>,
+) -> Answer {
+    let mut body = serde_json::json!({
         "identityProviderConfig": { "type": "oidc", "name": config_name },
     });
+    if let Some(token) = client_request_token {
+        body["clientRequestToken"] = serde_json::json!(token);
+    }
     call(
         router,
         region,
