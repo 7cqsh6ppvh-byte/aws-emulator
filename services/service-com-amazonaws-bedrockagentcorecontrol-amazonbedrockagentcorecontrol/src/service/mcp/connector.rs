@@ -334,6 +334,74 @@ const CONNECTORS: &[Connector] = &[Connector {
     operations: STEP_FUNCTIONS_OPERATIONS,
 }];
 
+/// The path through the request to the `name` of the per-tool configuration at `index`, as
+/// the `fieldList` of a refusal names it: a caller is told WHICH entry of its own list
+/// failed, not only that one did.
+fn configuration_name_member(index: usize) -> String {
+    format!("targetConfiguration.mcp.connector.configurations[{index}].name")
+}
+
+/// Why a per-tool configuration naming an operation outside the connector's set is refused,
+/// in the `fieldList` entry the refusal carries for it.
+const OPERATION_NOT_PROVIDED: &str = "names a tool the connector does not provide";
+
+/// The modelled validation error for a target backed by a built-in connector whose per-tool
+/// configurations name an operation that connector does not provide, and `None` for a
+/// configuration every entry of which it does.
+///
+/// A per-tool configuration is what a tool is "provisioned" with, so an entry naming an
+/// operation outside the connector's own set asks for a tool the connector could never
+/// serve: RECORDED, such a create is refused where the configuration is submitted rather
+/// than stored, so the defect does not surface only when an agent calls a tool that is not
+/// there. A `connectorId` naming no connector this emulator carries is judged on nothing —
+/// which operations it provides is not known here — so such a configuration is left alone,
+/// exactly as [`projected_tools`] leaves it.
+///
+/// The refusal names the FIRST entry outside the set: `configurations` carries no modelled
+/// length (`smithy_query query=shape shape=ConnectorConfigurations`), so one request's
+/// refusal states one subject whatever a caller submits. No recording of AWS's own sentence
+/// is at hand, so it is worded the way this service words its other refusal of a member
+/// whose value names nothing ([`crate::state::lambda_function_not_found`]): what is not
+/// there, then the one remedy the caller has, with the member's own path in the `fieldList`
+/// the shape declares for exactly that, and `reason` saying a field failed validation.
+pub(crate) fn unprovided_operation_refusal(
+    configuration: &crate::ops::types::TargetConfiguration,
+) -> Option<crate::ops::types::ValidationException> {
+    let crate::ops::types::TargetConfiguration::Mcp(
+        crate::ops::types::McpTargetConfiguration::Connector(wired),
+    ) = configuration
+    else {
+        return None;
+    };
+    let connector = CONNECTORS
+        .iter()
+        .find(|connector| connector.id == wired.source.connector_id)?;
+    let (index, named) = wired
+        .configurations
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+        .find(|(_, configured)| {
+            !connector
+                .operations
+                .iter()
+                .any(|operation| operation.name == configured.name)
+        })?;
+    Some(crate::ops::types::ValidationException {
+        message: format!(
+            "Connector {} does not provide a tool named {}. Verify the tool name is one the \
+             connector provides and retry.",
+            connector.id, named.name
+        ),
+        reason: crate::state::VALIDATION_REASON_FIELD_VALIDATION_FAILED.to_string(),
+        field_list: Some(vec![crate::ops::types::ValidationExceptionField {
+            name: configuration_name_member(index),
+            message: OPERATION_NOT_PROVIDED.to_string(),
+        }]),
+    })
+}
+
 /// One tool a connector target contributes to its gateway's MCP surface.
 #[derive(Debug)]
 pub(super) struct ConnectorTool {

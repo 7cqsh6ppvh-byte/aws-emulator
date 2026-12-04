@@ -264,6 +264,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     crate::state::field_validation_failed("name", "is required"),
                 )
             })?;
+            // A target backed by a built-in connector is provisioned with one tool per
+            // configured operation, so a configuration naming an operation that connector
+            // does not provide asks for a tool nothing could ever serve and is refused
+            // here rather than stored. The judgement is the request's alone, and it is
+            // worded by the ONE reading of what each connector provides, which the
+            // gateway's own projection of those tools reads too.
+            if let Some(refusal) = crate::service::mcp::unprovided_operation_refusal(
+                &input.target_configuration,
+            ) {
+                return Err(
+                    CreateGatewayTargetErrorModeled::ValidationException(refusal).into(),
+                );
+            }
             // A target is served BY the gateway, so the gateway has to be ready
             // to serve it: while the gateway is still in the transient status the
             // clock owes a transition for (`CREATING` after a create, `UPDATING`

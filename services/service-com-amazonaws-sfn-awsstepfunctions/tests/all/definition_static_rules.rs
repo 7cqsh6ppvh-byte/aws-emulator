@@ -39,8 +39,8 @@
 use serde_json::{json, Value};
 
 use service_com_amazonaws_sfn_awsstepfunctions::state::asl::{
-    EXPRESS_CALLBACK_UNSUPPORTED, EXPRESS_RUN_A_JOB_UNSUPPORTED, POSSIBLY_UNDEFINED_VARIABLE,
-    UNDEFINED_VARIABLE,
+    express_pattern_diagnostic, EXPRESS_CALLBACK_UNSUPPORTED, EXPRESS_RUN_A_JOB_UNSUPPORTED,
+    POSSIBLY_UNDEFINED_VARIABLE, UNDEFINED_VARIABLE,
 };
 use service_com_amazonaws_sfn_awsstepfunctions::state::{
     INVALID_STATE_MACHINE_DEFINITION, VALIDATION_RESULT_FAIL, VALIDATION_RESULT_OK,
@@ -378,31 +378,33 @@ fn retrying(members: Value) -> Value {
 /// that asked.
 #[tokio::test]
 async fn an_express_definition_is_refused_the_patterns_only_standard_performs() {
-    // (case, the state name, the Resource, the sentence the refusal states)
-    let rows: Vec<(&str, &str, &str, &str)> = vec![
+    // (case, the state name, the Resource, the sentence the refusal states — as a
+    // DIAGNOSTIC of the submitted document states it, which is not how the same sentence
+    // reads as the cause of a failed execution)
+    let rows: Vec<(&str, &str, &str, String)> = vec![
         (
             "a queue through the callback pattern",
             "SendMessage",
             "arn:aws:states:::sqs:sendMessage.waitForTaskToken",
-            EXPRESS_CALLBACK_UNSUPPORTED,
+            express_pattern_diagnostic(EXPRESS_CALLBACK_UNSUPPORTED),
         ),
         (
             "a function through the callback pattern, at a state of another name",
             "HandOverTheToken",
             "arn:aws:states:::lambda:invoke.waitForTaskToken",
-            EXPRESS_CALLBACK_UNSUPPORTED,
+            express_pattern_diagnostic(EXPRESS_CALLBACK_UNSUPPORTED),
         ),
         (
             "a container task through the run-a-job pattern",
             "RunTask",
             "arn:aws:states:::ecs:runTask.sync",
-            EXPRESS_RUN_A_JOB_UNSUPPORTED,
+            express_pattern_diagnostic(EXPRESS_RUN_A_JOB_UNSUPPORTED),
         ),
         (
             "a query of an unmounted service through the run-a-job pattern's second revision",
             "RunQuery",
             "arn:aws:states:::athena:startQueryExecution.sync:2",
-            EXPRESS_RUN_A_JOB_UNSUPPORTED,
+            express_pattern_diagnostic(EXPRESS_RUN_A_JOB_UNSUPPORTED),
         ),
     ];
 

@@ -3042,7 +3042,10 @@ fn diagnose_task_resource(
     into.push(error(
         SCHEMA_VALIDATION_FAILED,
         at(here, &format!("/{RESOURCE_MEMBER}")),
-        unsupported,
+        // The create-time refusal of an unsupported pattern is rendered the way the
+        // service renders it ([`super::express_pattern_diagnostic`]), which is not how
+        // the same sentence reads as the cause of a failed execution.
+        super::express_pattern_diagnostic(unsupported),
     ));
 }
 

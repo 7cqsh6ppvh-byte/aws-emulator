@@ -271,6 +271,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 .into());
             }
 
+            // The judgement `CreateGatewayTarget` makes of a connector-backed
+            // configuration, for the same reason: this call writes the target's whole
+            // configuration, so an entry naming an operation the connector does not
+            // provide is refused here rather than written over a working one.
+            if let Some(refusal) = crate::service::mcp::unprovided_operation_refusal(
+                &input.target_configuration,
+            ) {
+                return Err(
+                    UpdateGatewayTargetErrorModeled::ValidationException(refusal).into(),
+                );
+            }
+
             // A target is served BY the gateway, so the gateway has to be ready
             // to serve it: while the gateway is still in the transient status the
             // clock owes a transition for (`CREATING`, `UPDATING`), or on its way

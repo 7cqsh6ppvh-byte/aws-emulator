@@ -391,6 +391,40 @@ fn express_callback_refusal(name: &str, entered_at: i64) -> Failure {
     runtime(executing_state(name, entered_at, EXPRESS_CALLBACK_UNSUPPORTED))
 }
 
+/// What CLOSES the sentence of an unsupported integration pattern where that sentence is a
+/// DIAGNOSTIC of the submitted document: a single space.
+///
+/// RECORDED text: the refusal of an EXPRESS definition asking for the callback pattern reads
+/// `Invalid State Machine Definition: 'SCHEMA_VALIDATION_FAILED: Express state machine does
+/// not support '.waitForTaskToken' service integration  at /States/<state>/Resource'`, so the
+/// ` at <location>` clause every subject ends with ([`diagnose::Diagnostic::stated`]) follows
+/// a sentence that already closes with a space — two where every other diagnostic of a
+/// definition has one.
+const PATTERN_DIAGNOSTIC_CLOSE: &str = " ";
+
+/// The sentence `unsupported` states as a DIAGNOSTIC of the submitted document: the sentence
+/// itself, closed as the service closes it ([`PATTERN_DIAGNOSTIC_CLOSE`]).
+///
+/// Both patterns are worded through here, because ONE sentence states both rules
+/// ([`EXPRESS_CALLBACK_UNSUPPORTED`], [`EXPRESS_RUN_A_JOB_UNSUPPORTED`]) and one reading of
+/// the document refuses both ([`diagnose`]), so the create-time refusal of either cannot be
+/// rendered two ways.
+///
+/// It is the DOCUMENT's diagnostic alone. The same sentence reported for a state an
+/// EXECUTION reaches ([`express_callback_refusal`], [`express_run_a_job_refusal`]) is the
+/// `cause` of a failure rather than a subject located in a document, so it carries no such
+/// clause and ends at its last word.
+///
+/// It is the diagnostic's `message` — the one text both reports of a diagnostic read, since
+/// the subject an `InvalidDefinition` quotes IS that message followed by the place
+/// ([`diagnose::Diagnostic::stated`]) and a `ValidateStateMachineDefinition` diagnostic
+/// reports the message and the place as two members of the same record. No recording states
+/// the two differently, so the one rendering serves both rather than one rendering per
+/// reader.
+pub fn express_pattern_diagnostic(unsupported: &str) -> String {
+    format!("{unsupported}{PATTERN_DIAGNOSTIC_CLOSE}")
+}
+
 /// The clause that follows the member's own name in the diagnosis of a member whose
 /// value cannot be read as the WHOLE NUMBER that member carries
 /// ([`field_not_an_integer`]).
