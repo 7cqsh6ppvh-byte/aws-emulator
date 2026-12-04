@@ -306,6 +306,10 @@ const USAGE_METRIC_SERVICE_NAMES: &[(&str, &str)] = &[
     ("cognito-idp", "Cognito User Pool"),
     ("directconnect", "Direct Connect"),
     ("dynamodb", "DynamoDB"),
+    // `AWS/Usage` publishes Amazon Aurora DSQL's resource counts under the service's name
+    // with no space and no `Amazon` prefix, which is the dimension value the recorded
+    // default-quota listing of `dsql` carries on its metered cluster planes.
+    ("dsql", "AuroraDSQL"),
     // Amazon EBS's API call counts and Amazon ECR's are published under each
     // service's short display name, and the file-system and load-balancing counts
     // under the names `AWS/Usage` publishes those services as.

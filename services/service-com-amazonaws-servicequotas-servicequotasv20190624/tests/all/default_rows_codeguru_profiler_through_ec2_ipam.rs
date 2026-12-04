@@ -260,6 +260,8 @@ const ROWS: &[Row] = &[
         period: Some((5, "MINUTE")),
         context_scope_type: Some("AWS::DSQL::Cluster"),
     },
+    // The storage plane of the same cluster resource: a quota counted on the RESOURCE
+    // plane too, measured in gigabytes and published over the window its usage is read at.
     Row {
         service_code: "dsql",
         service_name: "Amazon Aurora DSQL",
@@ -268,8 +270,8 @@ const ROWS: &[Row] = &[
         value: 10_000.0,
         unit: "Gigabytes",
         adjustable: true,
-        period: None,
-        context_scope_type: None,
+        period: Some((5, "MINUTE")),
+        context_scope_type: Some("AWS::DSQL::Cluster"),
     },
     // The IP Address Manager plane of EC2, listed under the bare feature name: the
     // contiguous-block plane of the IPv4 space, and the depth one pool may be nested to.
