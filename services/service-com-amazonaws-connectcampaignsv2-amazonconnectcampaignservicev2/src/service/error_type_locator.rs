@@ -28,25 +28,20 @@
 //! keeps this service's modelled `ValidationException` and the clause that names the member
 //! and the requirement ([`super::validation`]).
 //!
-//! The rule, the error type, the bodiless answer and the wrapper that completes it all live
-//! in [`service_common::serialization_refusal`], which is where this wire family's one
+//! The rule, the error type, the bodiless answer and the response the payload is dropped from
+//! all live in [`service_common::serialization_refusal`], which is where this wire family's one
 //! statement of that split lives — the framework's own walk reports absence and a bad value
 //! as ONE refusal, so a service whose wire shows two layers has to tell them apart again, and
 //! the sibling ConnectCampaigns v1 API, served by the same front door, tells them apart at
 //! the same place. What this module holds is this service's own mounting of it: the refusal
 //! seam renders a JSON envelope around whatever code and message it is handed, so the payload
-//! is dropped at the layer every routed request is served through.
+//! is dropped from the rendered response, at the layer every routed request is served through
+//! ([`super::served_operation`]).
 //!
 //! Nothing else about a response changes: the status, the other headers and every byte of
 //! every other response stay as the renderer wrote them.
 
-/// One layer of this service served exactly as it serves a request, with the payload of a
-/// reading-layer refusal dropped — the shared wrapper, which is where that plumbing lives.
-pub type ServingTheRequestLayerRefusal<O> =
-    ::service_common::serialization_refusal::ServingWithoutThePayload<O>;
-
-/// `inner` served so that a refusal the READING layer answered carries its error type and
-/// nothing else, as this service's wire shows it.
-pub fn serving<O>(inner: O) -> ServingTheRequestLayerRefusal<O> {
-    ServingTheRequestLayerRefusal::new(inner)
-}
+/// `resp` with the modelled payload of a reading-layer refusal dropped, and every other
+/// response handed back exactly as its producer wrote it — the shared rule, re-exported
+/// rather than restated, so this service and its sibling drop one payload one way.
+pub use ::service_common::serialization_refusal::without_the_payload;

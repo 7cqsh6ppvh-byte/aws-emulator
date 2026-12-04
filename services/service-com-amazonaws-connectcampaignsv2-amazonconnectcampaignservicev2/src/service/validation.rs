@@ -37,8 +37,11 @@
 //!   which the shared renderer reads off this service's own input schemas
 //!   ([`input_schemas`]);
 //!
-//! and one operation's refusal body is double-encoded: `PutOutboundRequestBatch` carries the
-//! whole envelope nested in a `{ "message": … }` JSON document ([`in_json_document`]).
+//! and one operation's refusal body is double-encoded: every validation failure of
+//! `PutOutboundRequestBatch` carries the whole envelope nested in a `{ "message": … }` JSON
+//! document ([`in_json_document`]), whichever member of its input failed — the envelope is a
+//! fact of the OPERATION that was addressed, so the choice is keyed on the operation the
+//! request was routed to ([`double_encodes_its_refusal`]) and on nothing a violation carries.
 
 use ::aws_smithy_schema::Schema;
 use ::service_common::validation::{list_of_element, rendered_list};
@@ -69,16 +72,17 @@ fn carries_connect_instance_id(path: &str) -> bool {
     path == INSTANCE_ID_FILTER_VALUE || path.rsplit('.').next() == Some(CONNECT_INSTANCE_ID_MEMBER)
 }
 
-/// `PutOutboundRequestBatch`' own list member, the one member no other operation of this
-/// model declares (`smithy_query(query="operation", operation="PutOutboundRequestBatch")`).
+/// The operation whose refusal body AWS double-encodes, as this service's routing table
+/// names it (`smithy_query(query="operation", operation="PutOutboundRequestBatch")`).
 ///
-/// It is how a refusal of THAT operation is told from every other one's: the boundary seam
-/// is handed the violations and not the operation they came from, and this operation is the
-/// one whose refusal body AWS double-encodes. Keying the choice on the operation itself
-/// would take the refusal seam in the agent-immutable `smithy-server-runtime` carrying that
-/// identity, which a service crate cannot change; until it does, the member this model
-/// declares exactly once is what names the operation.
-const OUTBOUND_REQUESTS_MEMBER: &str = "outboundRequests";
+/// The envelope belongs to the OPERATION and not to a member of its input: a refusal of its
+/// `id` path label and a refusal of a member inside its batch are the same operation
+/// answering the same `ValidationException`, so a client that decodes `Error.Message` to
+/// reach the clause decodes both. Which operation a request was routed to is read off the
+/// scope the layer this service serves every routed request through opens
+/// ([`crate::service::served_operation`]), because the refusal seam itself is handed the
+/// violations alone.
+const DOUBLE_ENCODED_REFUSAL_OPERATION: &str = "PutOutboundRequestBatch";
 
 /// Every INPUT shape of this service, as the generated schema statics.
 ///
@@ -162,19 +166,21 @@ fn quoted_collection(collection: &str, violations: &[Violation]) -> Option<Strin
     Some(rendered_list(&rendered))
 }
 
-/// Whether `violations` belong to the outbound-request batch, the one operation whose
-/// refusal body is double-encoded.
-fn belongs_to_outbound_batch(violations: &[Violation]) -> bool {
-    violations
-        .iter()
-        .any(|violation| violation.path.split('.').next() == Some(OUTBOUND_REQUESTS_MEMBER))
+/// Whether a refusal of `operation` is the one whose body this service double-encodes.
+///
+/// `None` — a refusal raised where no operation was being served, which the router answers
+/// before this service is asked anything — keeps the bare envelope: no operation's wording
+/// applies to it.
+fn double_encodes_its_refusal(operation: Option<&str>) -> bool {
+    operation == Some(DOUBLE_ENCODED_REFUSAL_OPERATION)
 }
 
 /// `message` as the body this service double-encodes a refusal in: the envelope nested in a
 /// one-member JSON document, with the padding AWS writes around it.
 ///
 /// `PutOutboundRequestBatch` is the one operation whose validation failures carry this
-/// envelope, so a client reading its refusal decodes `Error.Message` to reach the clause.
+/// envelope — all of them, whichever member of its input failed — so a client reading any
+/// refusal of that operation decodes `Error.Message` to reach the clause.
 ///
 /// The nesting is the INTERPOLATION the recorded refusal of this operation shows, not a
 /// second serialization of the message: the recorded document carries the `@pattern`'s own
@@ -243,6 +249,19 @@ fn withholds_value_at(violations: &[Violation]) -> HashSet<&str> {
 /// Only a refusal of the request's VALUES is reworded; an authentication refusal says
 /// nothing about a member and is left to the framework, which the shared renderer decides.
 pub fn refusal(refusal: &Refusal) -> Option<Refused> {
+    // The operation the request being served was routed to, which is what decides the
+    // envelope ([`double_encodes_its_refusal`]) and is the one thing about a refusal this
+    // seam is not handed; the wording itself is the violations' alone, so it is stated by
+    // [`refusal_of`] for an operation named rather than read.
+    refusal_of(
+        refusal,
+        ::service_common::restated_refusal::served_operation().as_deref(),
+    )
+}
+
+/// [`refusal`] for a request routed to `operation`, or `None` to keep the framework's own
+/// wording.
+fn refusal_of(refusal: &Refusal, operation: Option<&str>) -> Option<Refused> {
     let Refusal::Invalid(violations) = refusal else {
         return None;
     };
@@ -266,7 +285,7 @@ pub fn refusal(refusal: &Refusal) -> Option<Refused> {
             |collection| quoted_collection(collection, violations),
             |path| withheld.contains(path) || carries_connect_instance_id(path),
         )?;
-    if belongs_to_outbound_batch(violations) {
+    if double_encodes_its_refusal(operation) {
         return Some(Refused {
             message: in_json_document(&stated.message),
             ..stated
@@ -383,34 +402,128 @@ mod tests {
         );
     }
 
-    /// RULE: the outbound-request batch's refusal is nested in a JSON document; no other
-    /// operation's is.
-    #[test]
-    fn only_the_outbound_batch_refusal_is_double_encoded() {
-        let batch = stated(&[violation(
-            "outboundRequests.1.member.clientToken",
-            ViolationKind::Pattern(r"^[a-zA-Z0-9_\-.]*$".to_string()),
-            Some("bad token!"),
-        )])
-        .expect("a refusal is stated");
-        assert_eq!(
-            batch,
-            "{ \"message\": \"1 validation error detected: Value 'bad token!' at \
-             'outboundRequests.1.member.clientToken' failed to satisfy constraint: Member must \
-             satisfy regular expression pattern: [a-zA-Z0-9_\\-.]*\" }",
-            "case \"a bad client token\": got {batch:?}"
-        );
+    /// The message this service states for `violations` on a request routed to `operation`
+    /// — [`stated`] for an operation NAMED rather than read off the scope a served request
+    /// opens, which is what lets these rows span the operations.
+    fn stated_for(operation: Option<&str>, violations: &[Violation]) -> String {
+        refusal_of(&Refusal::Invalid(violations.to_vec()), operation)
+            .expect("a refusal is stated")
+            .message
+    }
 
-        let profile_batch = stated(&[violation(
-            "profileOutboundRequests.1.member.clientToken",
-            ViolationKind::Pattern(r"^[a-zA-Z0-9_\-.]*$".to_string()),
-            Some("bad token!"),
-        )])
-        .expect("a refusal is stated");
-        assert!(
-            !profile_batch.starts_with('{'),
-            "case \"the profile batch\": expected the bare envelope, got {profile_batch:?}"
-        );
+    /// `ClientToken`'s modelled `@pattern`, as the model anchors it.
+    const CLIENT_TOKEN_PATTERN: &str = r"^[a-zA-Z0-9_\-.]*$";
+
+    /// One row of [`the_double_encoded_envelope_follows_the_served_operation`]: the
+    /// operation the request was routed to, the one member its refusal names with the value
+    /// it carried and the anchored `@pattern` it failed, and whether that operation's
+    /// refusal body is the JSON document.
+    struct Row {
+        case: &'static str,
+        operation: Option<&'static str>,
+        path: &'static str,
+        value: &'static str,
+        pattern: &'static str,
+        double_encoded: bool,
+    }
+
+    /// RULE: EVERY validation failure of the one operation whose refusal body AWS
+    /// double-encodes arrives nested in a `{ "message": … }` JSON document — whichever
+    /// member of that operation's input the clause names — and no other operation's does.
+    ///
+    /// The rows differ along what the rule generalises over: the operation that was served,
+    /// and which member of its input the refusal names (a `@httpLabel` resolved from the
+    /// URI, and a member inside the batch the body carries). The last row is a refusal
+    /// raised where no operation was being served at all.
+    #[test]
+    fn the_double_encoded_envelope_follows_the_served_operation() {
+        // (the operation served, the member the clause names, its value, the anchored
+        // pattern it failed, whether the refusal is double-encoded)
+        let rows: [Row; 6] = [
+            Row {
+                case: "the batch's id path label",
+                operation: Some("PutOutboundRequestBatch"),
+                path: "id",
+                value: "not!an!id",
+                pattern: crate::state::CAMPAIGN_ID_PATTERN,
+                double_encoded: true,
+            },
+            Row {
+                case: "the batch's client token",
+                operation: Some("PutOutboundRequestBatch"),
+                path: "outboundRequests.1.member.clientToken",
+                value: "bad token!",
+                pattern: CLIENT_TOKEN_PATTERN,
+                double_encoded: true,
+            },
+            Row {
+                case: "the profile batch's id path label",
+                operation: Some("PutProfileOutboundRequestBatch"),
+                path: "id",
+                value: "not!an!id",
+                pattern: crate::state::CAMPAIGN_ID_PATTERN,
+                double_encoded: false,
+            },
+            Row {
+                case: "the profile batch's client token",
+                operation: Some("PutProfileOutboundRequestBatch"),
+                path: "profileOutboundRequests.1.member.clientToken",
+                value: "bad token!",
+                pattern: CLIENT_TOKEN_PATTERN,
+                double_encoded: false,
+            },
+            Row {
+                case: "a campaign read's id path label",
+                operation: Some("DescribeCampaign"),
+                path: "id",
+                value: "not!an!id",
+                pattern: crate::state::CAMPAIGN_ID_PATTERN,
+                double_encoded: false,
+            },
+            Row {
+                case: "no operation served",
+                operation: None,
+                path: "outboundRequests.1.member.clientToken",
+                value: "bad token!",
+                pattern: CLIENT_TOKEN_PATTERN,
+                double_encoded: false,
+            },
+        ];
+
+        for row in rows {
+            let Row {
+                case,
+                operation,
+                path,
+                value,
+                pattern,
+                double_encoded,
+            } = row;
+            let stated = stated_for(
+                operation,
+                &[violation(
+                    path,
+                    ViolationKind::Pattern(pattern.to_string()),
+                    Some(value),
+                )],
+            );
+            // The clause itself, spelled out here rather than read back out of the
+            // implementation, so a row pins the wording and not merely the nesting.
+            let clause = format!(
+                "1 validation error detected: Value '{value}' at '{path}' failed to satisfy \
+                 constraint: Member must satisfy regular expression pattern: {}",
+                pattern.trim_start_matches('^').trim_end_matches('$')
+            );
+            let expected = if double_encoded {
+                format!("{{ \"message\": \"{clause}\" }}")
+            } else {
+                clause
+            };
+            assert_eq!(
+                stated, expected,
+                "case {case:?}: expected {expected:?}, got {stated:?}"
+            );
+        }
     }
 
     /// RULE: nothing to state is no refusal, and an authentication refusal keeps the

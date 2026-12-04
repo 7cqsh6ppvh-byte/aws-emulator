@@ -47,12 +47,12 @@
 //! front door — success and refusal alike, across both of its planes — announce
 //! `application/x-amz-json-1.1`: that front end labels its JSON bodies with that media type
 //! whatever the modelled protocol is, and the media type a client reads is what it keys its
-//! parsing and content negotiation off. The rule, the one function that applies it and the
-//! operation-seam wrapper that reaches the refusal tail with it all live in
+//! parsing and content negotiation off. The rule and the one function that applies it live in
 //! [`service_common::response_media_type`]; [`RESPONSE_MEDIA_TYPE`] is this service's
 //! own pair, and the seams it is applied at are `override_operation` (every routed
-//! request, including the refusal the framework renders inside the request walk),
-//! `override_routing_error` and `override_framework_error`.
+//! request, including the refusal the framework renders inside the request walk, reached
+//! through the layer in [`served_operation`]), `override_routing_error` and
+//! `override_framework_error`.
 //!
 //! This service's wire shows a SECOND announcer in front of that front door, and then which
 //! layer answered decides the value: the refusals of its TAG operations are recorded under
@@ -76,7 +76,16 @@
 //! layer that READS a request answers it with its own type and nothing else, while a value
 //! the WEIGHING layer refused carries this service's modelled `ValidationException` and its
 //! clause. See [`error_type_locator`], where that split is stated and mounted over the layer
-//! `override_operation` serves a routed request through.
+//! `override_operation` serves a routed request through ([`served_operation`]).
+//!
+//! ## Which operation was addressed
+//!
+//! One thing a refusal of this service states is a fact about the OPERATION the request was
+//! routed to rather than about the values it carried: the refusal body of
+//! `PutOutboundRequestBatch` is double-encoded, and of every other operation is not
+//! ([`validation`]). `override_refusal` is handed the violations alone, so the operation is
+//! put in scope by the layer every routed request is served through and read back there; see
+//! [`served_operation`].
 //!
 //! ## The form a timestamp travels in
 //!
@@ -91,7 +100,7 @@
 //! out by hand — `Schedule` and the two outbound-request batch inputs — keep answering and
 //! parsing exactly as before.
 
-use service_common::response_media_type::{ResponseMediaType, ResponseMediaTypeOperation};
+use service_common::response_media_type::ResponseMediaType;
 use smithy_server_runtime::{
     http, ErasedOperation, Refusal, Refused, Service,
 };
@@ -100,6 +109,8 @@ use std::sync::Arc;
 pub mod validation;
 
 mod error_type_locator;
+
+mod served_operation;
 
 /// The media type the `restJson1` protocol trait this service's model declares implies,
 /// which the framework's renderers stamp on every response — the one value
@@ -179,12 +190,6 @@ fn can_handle_parts(parts: &http::request::Parts) -> bool {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
-    /// The wrapper every routable request is served through, so a refusal raised
-    /// inside the request walk announces this service's media type too and carries the
-    /// payload the LAYER that refused it carries ([`error_type_locator`]). Held in a
-    /// field, built once, because [`Service::override_operation`] hands back a borrow
-    /// of it.
-    media_type: error_type_locator::ServingTheRequestLayerRefusal<ResponseMediaTypeOperation>,
     /// This service's wire protocol: its model's `restJson1` with every timestamp in the
     /// `date-time` form that model declares (see the module header). Held in a field,
     /// built once, because [`Service::override_protocol`] hands back a borrow of it.
@@ -198,10 +203,6 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
-            media_type: error_type_locator::serving(ResponseMediaTypeOperation::announcing(
-                RESPONSE_MEDIA_TYPE,
-                announced_by_the_modelled_front_door,
-            )),
             protocol: ::service_common::date_time_json::DateTimeRestJson::new(),
         }
     }
@@ -230,18 +231,22 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Every request the generated routing table can serve is served through the
-        // shared media-type wrapper, which delegates to that same table entry and then
-        // re-announces the media type of what it answered — reaching the refusal the
-        // framework renders inside the request walk — for the responses this service's own
-        // front door produced ([`announced_by_the_modelled_front_door`]); a refusal of the
-        // TAG tier keeps the media type its own producer stamped (see the module header).
-        // The routing stays the model's: a request whose routing key names no modelled
-        // operation is declined here, so the framework answers it as the unroutable
-        // request it is — through `override_routing_error` below, which re-announces that
-        // answer too.
-        service_common::response_media_type::routes(&self.entry, req)
-            .then_some(&self.media_type as _)
+        // Every request the generated routing table can serve is served through the shared
+        // layer ([`served_operation`]), which delegates to that same table entry with the
+        // operation it named in scope, and then answers what the walk rendered: the media
+        // type re-announced — reaching the refusal the framework renders inside the request
+        // walk — for the responses this service's own front door produced
+        // ([`announced_by_the_modelled_front_door`]), while a refusal of the TAG tier keeps
+        // the media type its own producer stamped (see the module header), and the payload
+        // of a reading-layer refusal dropped ([`error_type_locator`]). The operation in
+        // scope is what the refusal seam below reads: the envelope one operation's refusal
+        // body is double-encoded in is a fact about THAT operation, and the seam is handed
+        // no request. The routing stays the model's: a request whose routing key names no
+        // modelled operation is declined here, so the framework answers it as the
+        // unroutable request it is — through `override_routing_error` below, which
+        // re-announces that answer too.
+        service_common::restated_refusal::routes(&self.entry, req)
+            .then_some(&served_operation::SERVED_OPERATION_LAYER as _)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -254,6 +259,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // cannot reach reads it too, so the two layers refuse a value with the one
         // sentence. The code goes with it: this service's own `ValidationException`,
         // which every operation of the model declares.
+        //
+        // This seam is handed the violations ALONE, so the one thing about such a refusal
+        // that is a fact about the OPERATION rather than about a value — the JSON document
+        // one operation's refusal body is double-encoded in — is read off the scope the
+        // layer above opens ([`served_operation`]) inside [`validation::refusal`].
         validation::refusal(refusal)
     }
 

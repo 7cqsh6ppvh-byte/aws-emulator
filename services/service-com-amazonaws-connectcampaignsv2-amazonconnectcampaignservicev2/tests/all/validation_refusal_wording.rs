@@ -20,9 +20,11 @@
 //!   of that parameter and nothing else, so neither the resource the call addresses nor
 //!   the value that made the parameter required is echoed back.
 //!
-//! and one operation's refusal body is double-encoded: `PutOutboundRequestBatch`
-//! carries the clause nested in a `{ "message": … }` JSON document, which its sibling
-//! `PutProfileOutboundRequestBatch` does not.
+//! and one operation's refusal body is double-encoded: EVERY validation failure of
+//! `PutOutboundRequestBatch` carries the clause nested in a `{ "message": … }` JSON
+//! document — whichever member of that operation's input the clause names — while no
+//! other operation's does, its sibling `PutProfileOutboundRequestBatch` and the other
+//! calls on the same `/v2/campaigns/{id}` path family included.
 //!
 //! Every row is HTTP 400 `ValidationException`, and every expected message is spelled
 //! out here rather than taken from the crate, so the assertions pin the wording and
@@ -343,8 +345,9 @@ async fn a_scalar_lists_elements_are_reported_against_the_list() {
 /// nested in a `{ "message": … }` JSON document. Its sibling batch operation's does
 /// not, so the envelope belongs to that one operation and not to every batch.
 ///
-/// The rows differ along which constraint of the batch failed, so the envelope is not
-/// an artefact of one member.
+/// The rows here differ along which element of the batch failed; that the envelope is not
+/// an artefact of the member the clause names is
+/// [`every_refusal_of_the_double_encoded_operation_is_stated_in_the_document`]'s rows.
 #[tokio::test]
 async fn the_outbound_batch_states_its_refusal_in_a_json_document() {
     let router = router();
@@ -440,6 +443,194 @@ async fn the_outbound_batch_states_its_refusal_in_a_json_document() {
         message.starts_with("1 validation error detected:"),
         "case \"the profile batch's client token\": expected a bare clause, got {message:?}"
     );
+}
+
+/// A well-formed one-request batch: every member of `OutboundRequest` inside its own
+/// shape, so the only thing a row below refuses is the member that row varies.
+fn well_formed_batch() -> Value {
+    json!({"outboundRequests": [{
+        "clientToken": "well-formed-token",
+        "expirationTime": FAR_FUTURE,
+        "channelSubtypeParameters": {"telephony": {
+            "destinationPhoneNumber": "+15555550100",
+            "attributes": {},
+        }},
+    }]})
+}
+
+/// The same for the sibling batch: `ProfileOutboundRequest`'s own required members, its
+/// `profileId` within that member's `^[a-f0-9]{32}$`.
+fn well_formed_profile_batch() -> Value {
+    json!({"profileOutboundRequests": [{
+        "clientToken": "well-formed-token",
+        "profileId": "0123456789abcdef0123456789abcdef",
+        "expirationTime": FAR_FUTURE,
+    }]})
+}
+
+/// A batch whose one request's `clientToken` is outside `ClientToken`'s `@pattern`, with
+/// every other member inside its own shape.
+fn batch_with_a_bad_token() -> Value {
+    json!({"outboundRequests": [{
+        "clientToken": BAD_CLIENT_TOKEN,
+        "expirationTime": FAR_FUTURE,
+        "channelSubtypeParameters": {"telephony": {
+            "destinationPhoneNumber": "+15555550100",
+            "attributes": {},
+        }},
+    }]})
+}
+
+/// The same for the sibling batch.
+fn profile_batch_with_a_bad_token() -> Value {
+    json!({"profileOutboundRequests": [{
+        "clientToken": BAD_CLIENT_TOKEN,
+        "profileId": "0123456789abcdef0123456789abcdef",
+        "expirationTime": FAR_FUTURE,
+    }]})
+}
+
+/// A client token outside `ClientToken`'s `@pattern`, shared by the rows that refuse one.
+const BAD_CLIENT_TOKEN: &str = "bad token! not allowed";
+
+/// A campaign id inside `CampaignId`'s whole shape that no campaign answers to: every row
+/// below is refused by the layer that WEIGHS a request, before any campaign is resolved,
+/// so no row needs a stored one.
+const WELL_FORMED_ID: &str = "000000000000";
+
+/// A campaign id outside `CampaignId`'s `@pattern`, carrying no `/` so it travels as one
+/// path label.
+const BAD_ID: &str = "not!an!id";
+
+/// EVERY validation failure of the one operation whose refusal body is double-encoded
+/// arrives nested in a `{ "message": … }` JSON document, and no other operation's does.
+///
+/// The rows differ along what the rule generalises over: WHICH MEMBER of the input the
+/// clause names (the `id` path label resolved from the URI, and a member inside the list
+/// the body carries), which constraint of that member failed (its `@pattern`, its
+/// `@length` maximum), whether the refusal echoes the rejected value or withholds it, and
+/// — for the control rows — which operation was addressed, across the sibling batch on
+/// the same path family and two other calls that take the same `id` label.
+#[tokio::test]
+async fn every_refusal_of_the_double_encoded_operation_is_stated_in_the_document() {
+    let router = router();
+
+    // An id one character past `CampaignId`'s `@length` maximum, whose value a refusal
+    // states not at all: it is past the ceiling a clause echoes, so the clause names the
+    // member and the requirement alone.
+    let too_long_id = "a".repeat((CAMPAIGN_ID_MAX_LENGTH + 1) as usize);
+    let bad_id_clause = clause(
+        BAD_ID,
+        "id",
+        &pattern_requirement(CAMPAIGN_ID_PATTERN_BODY),
+    );
+    let too_long_id_clause = format!(
+        "Value at 'id' failed to satisfy constraint: Member must have length less than or \
+         equal to {CAMPAIGN_ID_MAX_LENGTH}"
+    );
+    let token_clause = |member: &str| {
+        clause(
+            BAD_CLIENT_TOKEN,
+            &format!("{member}.1.member.clientToken"),
+            &pattern_requirement(CLIENT_TOKEN_PATTERN_BODY),
+        )
+    };
+
+    // (case, method, path, body, the clause the refusal states, whether the body the
+    // clause travels in is the JSON document)
+    let rows: Vec<(&str, &str, String, Value, String, bool)> = vec![
+        (
+            "the batch's id path label outside the pattern",
+            "PUT",
+            format!("/v2/campaigns/{BAD_ID}/outbound-requests"),
+            well_formed_batch(),
+            bad_id_clause.clone(),
+            true,
+        ),
+        (
+            "the batch's id past the length maximum",
+            "PUT",
+            format!("/v2/campaigns/{too_long_id}/outbound-requests"),
+            well_formed_batch(),
+            too_long_id_clause.clone(),
+            true,
+        ),
+        (
+            "the batch's client token",
+            "PUT",
+            format!("/v2/campaigns/{WELL_FORMED_ID}/outbound-requests"),
+            batch_with_a_bad_token(),
+            token_clause("outboundRequests"),
+            true,
+        ),
+        (
+            "the profile batch's id path label outside the pattern",
+            "PUT",
+            format!("/v2/campaigns/{BAD_ID}/profile-outbound-requests"),
+            well_formed_profile_batch(),
+            bad_id_clause.clone(),
+            false,
+        ),
+        (
+            "the profile batch's id past the length maximum",
+            "PUT",
+            format!("/v2/campaigns/{too_long_id}/profile-outbound-requests"),
+            well_formed_profile_batch(),
+            too_long_id_clause,
+            false,
+        ),
+        (
+            "the profile batch's client token",
+            "PUT",
+            format!("/v2/campaigns/{WELL_FORMED_ID}/profile-outbound-requests"),
+            profile_batch_with_a_bad_token(),
+            token_clause("profileOutboundRequests"),
+            false,
+        ),
+        (
+            "a campaign read's id path label",
+            "GET",
+            format!("/v2/campaigns/{BAD_ID}"),
+            Value::Null,
+            bad_id_clause.clone(),
+            false,
+        ),
+        (
+            "a campaign rename's id path label",
+            "POST",
+            format!("/v2/campaigns/{BAD_ID}/name"),
+            json!({"name": "renamed"}),
+            bad_id_clause,
+            false,
+        ),
+    ];
+
+    for (case, method, path, body, clause, double_encoded) in rows {
+        let (status, response) = call(&router, REGION, method, &path, &body).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} {response}"
+        );
+        assert!(
+            error_code(&response).ends_with("ValidationException"),
+            "case {case:?}: expected ValidationException, got {}",
+            error_code(&response)
+        );
+        let envelope = one_error(&clause);
+        // The document, spelled out here rather than taken from the crate: the envelope
+        // nested in a one-member JSON document, with the padding the recorded refusal of
+        // that operation shows around it.
+        let expected = if double_encoded {
+            format!("{{ \"message\": \"{envelope}\" }}")
+        } else {
+            envelope
+        };
+        let message = error_message(&response);
+        assert_eq!(
+            message, expected,
+            "case {case:?}: expected {expected:?}, got {message:?}"
+        );
+    }
 }
 
 /// The positive control: a request every one of those constraints admits is SERVED, so
