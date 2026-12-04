@@ -321,6 +321,21 @@ fn create(
         .into());
     }
 
+    // And the create has to carry the parameter it is idempotent ON. The member is
+    // `@idempotencyToken` and not `@required`, which is why a code-generated client fills it
+    // in, and a create of a resource ON a bus that carries no value in it is refused for that
+    // parameter in the missing-parameter wording of this error class
+    // ([`crate::state::carries_no_idempotency_token`]) — the last of the readings decided from
+    // the request alone, so a request that is invalid in itself is refused for what it states
+    // before this, and a request that states nothing wrong but cannot be made idempotent is
+    // refused here: either way, before the bus below is resolved.
+    if crate::state::carries_no_idempotency_token(input.client_token.as_deref()) {
+        return Err(CreateSubscriberErrorModeled::InvalidInputException(
+            crate::state::idempotency_token_required(),
+        )
+        .into());
+    }
+
     state.settle_lifecycles(now);
 
     // The bus the subscriber is created on has to exist, and "The bus must
@@ -402,10 +417,9 @@ fn create(
     // one that is gone replays nothing and its name is free again. The lookup
     // is per region, because a subscriber belongs to the region of its bus.
     //
-    // A request carrying no value in the member is refused for it at this
-    // service's front door (`crate::service::validation`), so a create that
-    // reaches here states one and this lookup is what matches a retry to the
-    // record.
+    // A request carrying no value in the member was refused above, for the
+    // parameter it does not state, so a create that reaches here states one and
+    // this lookup is what matches a retry to the record.
     if let Some(token) = crate::state::idempotency_token_of(input.client_token.as_deref()) {
         if let Some(subscriber) = state.subscriber_by_client_token(&region, token) {
             if !matches_stored(subscriber, input) {

@@ -4,8 +4,11 @@
 //! the whole rule about this service's `ClientToken` member.
 //!
 //! The model marks the member `@idempotencyToken` and not `@required`, which is why a
-//! code-generated client fills it in — and why a request that OMITS it is served: the call is
-//! simply not idempotent on a token. A request that STATES the member with a value of zero
+//! code-generated client fills it in — and why the create of an event bus that OMITS it is
+//! served: the call is simply not idempotent on a token. A create of a resource ON a bus
+//! requires the parameter it is idempotent on and is refused for it
+//! (`crate::a_create_on_a_bus_requires_an_idempotency_token`). A request that STATES the
+//! member with a value of zero
 //! length states no value for the parameter the call is idempotent ON, which is that
 //! parameter missing: `400` `InvalidInputException` with the whole `Message`
 //! `ClientToken is required`, before the resource the request names is resolved. That suite

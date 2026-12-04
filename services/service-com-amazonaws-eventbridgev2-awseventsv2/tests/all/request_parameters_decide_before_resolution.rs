@@ -23,9 +23,12 @@
 //! `Message` is the fixed text of that class naming the member, `ClientToken is required`.
 //! Its two neighbours stay as they are: a value that does carry characters the member's
 //! grammar excludes is a value that is not valid, stated in AWS's constraint envelope like
-//! every other bad value, and the member OMITTED is no parameter fault at all — the member is
-//! not `@required`, so such a call is served as the non-idempotent call it asks for
-//! (`crate::an_idempotency_token_is_required` spans the rule over every call
+//! every other bad value, and the member OMITTED states no idempotency at all rather than a
+//! parameter with nothing in it — the member is not `@required`, so the create of a BUS
+//! serves such a call as the non-idempotent create it asks for, while a create of a resource
+//! ON a bus requires the parameter and is refused for it
+//! (`crate::an_idempotency_token_is_required` and
+//! `crate::a_create_on_a_bus_requires_an_idempotency_token` span the rule over every call
 //! taking the member). A create refused under this rule mints nothing, whichever create it
 //! is, and the refusal is reached before the bus the request names is resolved.
 //!
@@ -446,8 +449,8 @@ async fn a_bad_parameter_is_refused_whether_or_not_the_bus_it_names_resolves() {
 
 /// RULE 2 over every create of this service and over each class of value a request can state
 /// for the token: empty (the parameter is missing), outside the member's grammar and past its
-/// length maximum (the value is not valid), the member omitted and a usable value (both
-/// served).
+/// length maximum (the value is not valid), a usable value, and the member omitted from the
+/// create that does not require it (both served).
 #[tokio::test]
 async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter() {
     let wire = Wire::new();
@@ -531,8 +534,8 @@ async fn an_idempotency_token_stating_no_value_is_refused_as_a_missing_parameter
         ),
         (
             // The member OMITTED states no idempotency at all rather than a parameter with
-            // nothing in it: the member is not `@required`, so such a create is SERVED as
-            // the non-idempotent call it asks for.
+            // nothing in it: the member is not `@required`, so the create of a BUS is SERVED
+            // as the non-idempotent call it asks for.
             "a bus create omitting the member altogether",
             CreateEventBus::<InMemoryEngine>::NAME,
             encoded::<CreateEventBus<InMemoryEngine>>(&bus_create("tokenless-bus", None)),

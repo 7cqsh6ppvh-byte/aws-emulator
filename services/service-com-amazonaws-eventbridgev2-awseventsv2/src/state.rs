@@ -183,19 +183,39 @@ pub const CLIENT_TOKEN_MEMBER: &str = "ClientToken";
 /// `@length` starts at one — so the member omitted and the member stated empty are
 /// the same request to this reading: neither call is idempotent on anything.
 ///
-/// It decides REPLAY and nothing else. Whether a request is SERVED at all is decided
-/// at this service's front door: the member is `@idempotencyToken` and not
-/// `@required`, which is why a code-generated client fills it in, so a request that
-/// OMITS it states no idempotency and is a legal non-idempotent call — while a
-/// request that STATES the member with no value in it ([`states_no_token`]) states a
-/// parameter that is MISSING and is refused before any handler runs, in the one
-/// wording of that refusal ([`idempotency_token_required`], raised by
-/// [`crate::service::validation`]). A handler therefore sees either no member at all
-/// or a token the member can carry, and this reading is what matches the second
-/// against the record.
+/// It decides REPLAY and nothing else: a call this reading finds a token on is
+/// idempotent on that token, and one it does not is not. Whether a call that carries
+/// no token is SERVED at all is a separate question, and the calls of this service
+/// answer it two ways ([`carries_no_idempotency_token`]): the member is
+/// `@idempotencyToken` and not `@required`, which is why a code-generated client fills
+/// it in, and a request that STATES the member with no value in it
+/// ([`states_no_token`]) states a parameter that is MISSING and is refused before any
+/// handler runs, in the one wording of that refusal ([`idempotency_token_required`],
+/// raised by [`crate::service::validation`]).
 #[must_use]
 pub fn idempotency_token_of(client_token: Option<&str>) -> Option<&str> {
     client_token.filter(|token| !token.is_empty())
+}
+
+/// Whether a call that REQUIRES the parameter it is idempotent on carries no value in
+/// it: the member omitted, or stated with no value it could carry
+/// ([`idempotency_token_of`]).
+///
+/// The calls that require it are the creates of a resource ON an event bus — of an
+/// EventSource and of a subscriber — which recorded behaviour shows refused for the
+/// token when they carry none, in the wording of the missing-parameter class
+/// ([`idempotency_token_required`]), whatever else the request names. The create of
+/// the BUS is deliberately NOT held to it: recorded behaviour has a bus create
+/// carrying no token served and the bus minted, so the requirement stops where the
+/// recordings stop, and the bus create keeps reading the member for replay alone.
+///
+/// Decided from the REQUEST alone, which is what puts the refusal ahead of every
+/// resource the request goes on to name: a create whose own parameters cannot carry it
+/// is refused for them and never resolves the event bus it names, so it mints nothing
+/// and reports nothing about a resource it never looked for.
+#[must_use]
+pub fn carries_no_idempotency_token(client_token: Option<&str>) -> bool {
+    idempotency_token_of(client_token).is_none()
 }
 
 /// Whether a value STATED in the idempotency-token member states no token at all:
@@ -214,7 +234,9 @@ pub fn states_no_token(stated: &str) -> bool {
 }
 
 /// The `InvalidInputException` a call that takes an idempotency token answers
-/// when the request STATES that member with no value in it ([`states_no_token`]).
+/// when the request carries no value in that member — stating it with no value in
+/// it ([`states_no_token`]), or, on a call that REQUIRES the parameter it is
+/// idempotent on, omitting it ([`carries_no_idempotency_token`]).
 ///
 /// Such a parameter is MISSING rather than carrying a value that is not valid, so
 /// the refusal is the missing-parameter wording of that error class: fixed text

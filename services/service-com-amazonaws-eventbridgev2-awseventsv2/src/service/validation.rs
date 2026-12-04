@@ -48,14 +48,18 @@
 //! The model's rules are not quite the WHOLE of what this door enforces: one requirement of
 //! this service's own is decided here too, because every call that takes the idempotency token
 //! reads it the same way. The member is `@idempotencyToken` and not `@required`, which is why
-//! a code-generated client fills it in — and the service REQUIRES the parameter it is
-//! idempotent ON: a request that carries no value in the member, OMITTING it or stating it
-//! with a value of zero length, states no value for that parameter, which is that parameter
-//! MISSING rather than a value that is not valid, and that is what this door refuses for it
-//! ([`carries_no_token`] and [`crate::state::idempotency_token_required`], the ONE wording of
-//! that refusal), decided from the REQUEST alone — ahead of any resource the request goes on
-//! to name. Every other value the model's constraints exclude keeps the constraint envelope,
-//! and an operation whose input declares no such member is held to nothing of the sort.
+//! a code-generated client fills it in — and a request that STATES the member with a value of
+//! zero length states no value for the parameter the call is idempotent ON, which is that
+//! parameter MISSING rather than a value that is not valid, and that is what this door refuses
+//! for it ([`carries_no_token`] and [`crate::state::idempotency_token_required`], the ONE
+//! wording of that refusal), decided from the REQUEST alone — ahead of any resource the
+//! request goes on to name. A request that OMITS the member states no idempotency at all, and
+//! what that earns is decided by the CALL rather than here: the creates of a resource on an
+//! event bus require the parameter and refuse such a request in the same wording
+//! ([`crate::state::carries_no_idempotency_token`]), and the calls that do not require it
+//! serve the non-idempotent call it asks for. Every other value the model's constraints
+//! exclude keeps the constraint envelope, and an operation whose input declares no such member
+//! is held to nothing of the sort.
 
 use aws_smithy_runtime_api::http::{Request as WireRequest, Response as RtResponse};
 use aws_smithy_schema_server::constraints::{path, Violation};
