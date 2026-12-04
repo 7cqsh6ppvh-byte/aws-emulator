@@ -178,7 +178,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "The ID of the configuration you want to delete from CloudFront": whether the value
         // is WRITTEN as an identifier of this service's mint at all decides which of the one
         // code's two sentences the refusal carries
-        // ([`crate::state::unresolved_field_level_encryption_config`]).
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`]).
         // Nothing is removed and the delete says so rather than reporting a removal it never
         // performed.
         let Some(current_etag) = store
@@ -187,7 +187,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         else {
             return Err(
                 DeleteFieldLevelEncryptionConfigErrorModeled::NoSuchFieldLevelEncryptionConfig(
-                    crate::state::unresolved_field_level_encryption_config(&input.id),
+                    store.unresolved_field_level_encryption_config_id(&input.id),
                 )
                 .into(),
             );

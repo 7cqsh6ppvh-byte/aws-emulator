@@ -156,11 +156,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // configuration is resolved — a value outside the identifier alphabet is the identifier
         // the route reports it cannot read, and every value written in it that the store holds
         // no configuration under is the configuration that is absent
-        // ([`crate::state::unresolved_field_level_encryption_config`]).
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`]).
         let Some(stored) = store.field_level_encryption_config(&input.id) else {
             return Err(
                 GetFieldLevelEncryptionConfigErrorModeled::NoSuchFieldLevelEncryptionConfig(
-                    crate::state::unresolved_field_level_encryption_config(&input.id),
+                    store.unresolved_field_level_encryption_config_id(&input.id),
                 )
                 .into(),
             );

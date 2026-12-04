@@ -21,7 +21,10 @@
 //! * HOW MUCH of the value a route reads is the addressed kind's own recorded contract: the
 //!   field-level encryption records' routes and the distribution's read the identifier ALPHABET
 //!   instead, so a value written OUTSIDE it is the identifier they report they cannot read, while
-//!   a value written in it — another kind's issued identifier included — reaches their store;
+//!   a value written in it — another kind's issued identifier included — reaches their store,
+//!   except for a value this account really HOLDS another kind's record under, which the
+//!   field-level encryption records' routes report they cannot read as well: it NAMES that
+//!   record, and an identifier CloudFront issued names exactly one;
 //! * every other value is carried through to the STORE — WHICH identifier of a kind was ever
 //!   issued is a property of the store rather than of the value, the width this service
 //!   issues at is one width CloudFront writes an identifier in rather than the only one, so a
@@ -138,6 +141,16 @@ impl Kind {
         self == Self::PublicKey
     }
 
+    /// Whether this kind's routes refuse a value this account really HOLDS a record of ANOTHER
+    /// kind under: the value NAMES that record, and an identifier CloudFront issued names exactly
+    /// one, so no record of the addressed kind could ever answer to it. The public key's routes do
+    /// (every such value is also an identifier issued for another kind, which they refuse on its
+    /// form) and so do the field-level encryption records'; the distribution's read the ALPHABET
+    /// alone, as `distribution_identifier_reads_no_form.rs` pins from their own recorded answers.
+    fn refuses_another_kinds_record(self) -> bool {
+        self != Self::Distribution
+    }
+
     /// Whether this kind's routes refuse a value written OUTSIDE the alphabet CloudFront writes
     /// an identifier in, as their recorded answers report: the distribution's and the field-level
     /// encryption records' do, while the public key's carry such a value through to the store and
@@ -205,6 +218,14 @@ impl Live {
             Kind::FieldLevelEncryptionConfig => &self.public_key,
             Kind::Distribution => &self.public_key,
         }
+    }
+
+    /// Whether this account really holds a record of a kind OTHER than `kind` under `id`, which
+    /// is what makes the value NAME that record rather than merely look like an identifier.
+    fn names_another_kinds_record(&self, kind: Kind, id: &str) -> bool {
+        KINDS
+            .iter()
+            .any(|other| *other != kind && self.minted(*other) == id)
     }
 }
 
@@ -460,7 +481,10 @@ fn rows(kind: Kind, live: &Live) -> Vec<Row> {
 /// it is outside the alphabet an entity identifier is written in: the routes that read the
 /// alphabet refuse it, and the public key's, which read the namespace alone, find nothing in it
 /// to contradict the addressed kind and carry it through to the store.
-fn expected(kind: Kind, row: &Row) -> &'static str {
+fn expected(kind: Kind, row: &Row, live: &Live) -> &'static str {
+    if live.names_another_kinds_record(kind, &row.id) && kind.refuses_another_kinds_record() {
+        return UNREADABLE_IDENTIFIER;
+    }
     if row.issued_for_another_kind && kind.refuses_another_kinds_identifier() {
         return UNREADABLE_IDENTIFIER;
     }
@@ -484,7 +508,7 @@ async fn an_unresolvable_identifier_earns_the_sentence_its_own_form_decides() {
 
     for kind in KINDS {
         for row in rows(*kind, &live) {
-            let expected = expected(*kind, &row);
+            let expected = expected(*kind, &row, &live);
             let case = format!("{kind:?} with {} ({:?})", row.case, row.id);
             let answer = kind.read(&router, &row.id).await;
             // The status, the code and the sentence are asserted by the crate's own refusal
@@ -539,30 +563,38 @@ async fn every_minted_identifier_is_served_before_and_after_every_refusal() {
     }
 }
 
-/// RULE, at the boundary the two contracts differ on: the distribution's configuration read and
-/// the field-level encryption records' reads carry an identifier another kind of this account
-/// really holds through to the store, because they read the identifier ALPHABET and nothing more,
-/// while the public key's read, whose recorded answers read that one claim, reports the same
-/// class of value as the identifier it cannot read.
+/// RULE, at the boundary the two contracts differ on: the distribution's configuration read
+/// carries an identifier another kind of this account
+/// really holds through to the store, because it reads the identifier ALPHABET and nothing more,
+/// while the public key's read and the field-level encryption records', whose recorded answers
+/// read that claim, report the same
+/// class of value as the identifier they cannot read.
 #[tokio::test]
 async fn another_kinds_identifier_is_refused_only_where_the_kind_reads_that_claim() {
     let router = emulator();
     let live = live(&router).await;
 
     let crossed = live.public_key.clone();
-    for kind in [
+    let answer = Kind::Distribution.read(&router, &crossed).await;
+    let message = answer.root().find_text("Message").unwrap_or_default();
+    assert_eq!(
+        message,
+        Kind::Distribution.absent(),
+        "case {:?} with a public key identifier ({crossed:?}): expected the sentence {:?}, got \
+         {message:?}",
         Kind::Distribution,
+        Kind::Distribution.absent()
+    );
+    for kind in [
         Kind::FieldLevelEncryptionProfile,
         Kind::FieldLevelEncryptionConfig,
     ] {
         let answer = kind.read(&router, &crossed).await;
         let message = answer.root().find_text("Message").unwrap_or_default();
         assert_eq!(
-            message,
-            kind.absent(),
+            message, UNREADABLE_IDENTIFIER,
             "case {kind:?} with a public key identifier ({crossed:?}): expected the sentence \
-             {:?}, got {message:?}",
-            kind.absent()
+             {UNREADABLE_IDENTIFIER:?}, got {message:?}"
         );
     }
 

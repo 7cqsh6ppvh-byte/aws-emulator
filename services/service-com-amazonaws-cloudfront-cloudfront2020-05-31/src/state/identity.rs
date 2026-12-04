@@ -1405,11 +1405,14 @@ pub fn could_be_an_issued_identifier(value: &str) -> bool {
 /// answer to it, whichever route is addressed by it — which is the whole of what the public
 /// key's routes read of an identifier before they resolve it
 /// ([`super::unresolved_public_key`]). A kind whose recorded answers read the identifier's own
-/// FORM reads this not at all: within the form an identifier is issued in
+/// FORM reads this of the VALUE not at all: within the form an identifier is issued in
 /// ([`could_be_an_issued_identifier`]) it carries every value through to the store, whatever
 /// letter it opens with, and reports the record the store holds none under as the record that is
 /// ABSENT ([`super::unresolved_field_level_encryption_config`],
-/// [`super::unresolved_field_level_encryption_profile`]).
+/// [`super::unresolved_field_level_encryption_profile`]) — except for the one value the STORE
+/// settles, a value this account really HOLDS another kind's record under
+/// ([`super::ComAmazonawsCloudfrontCloudfront20200531State::names_another_kinds_record`]), which
+/// names that record on any route addressed by an identifier.
 pub fn is_issued_for_another_kind(prefix: char, value: &str) -> bool {
     ID_NAMESPACE_LETTERS
         .iter()

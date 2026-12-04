@@ -32,10 +32,11 @@
 //!   CloudFront writes an identifier in rather than the only one: so those routes read whether
 //!   the value could be an identifier CloudFront ISSUED at all — the identifier alphabet at the
 //!   width one is issued at or narrower — and report every such value they cannot resolve as the
-//!   record that is ABSENT, another kind's really-minted identifier included, while a
+//!   record that is ABSENT, while a
 //!   value written OUTSIDE that alphabet — a UUID, a lower-cased identifier or a word — or in it
-//!   wider than any identifier this service issues claims no namespace of this mint at all and
-//!   is the identifier they report they cannot READ.
+//!   wider than any identifier this service issues claims no namespace of this mint at all, and a
+//!   value this account really HOLDS a record of another kind under names that record, so each is
+//!   the identifier they report they cannot READ.
 //!
 //! The rows are the CROSSOVER: four resource kinds are created through their own APIs, and
 //! each one's really-minted identifier is then submitted to every other kind's route, beside
@@ -148,26 +149,31 @@ impl Route {
     /// How much of the value a route reads is the resource kind's own recorded contract, and
     /// both families read the identifier ALPHABET before the store: a value written outside the
     /// characters CloudFront writes an identifier in was never an identifier of this mint and
-    /// is unreadable to them. What each family reads BESIDE it differs. The origin access
-    /// control's routes read the RECORDS, because its identifiers come from the namespace its
-    /// kind SHARES with the distributions: a value this account really HOLDS a record of
-    /// another kind under (`held`) NAMES that record, so no control could ever answer to it,
-    /// while every other value of the alphabet is carried through to the store at any width and
-    /// under any leading letter — WHICH identifier was ever issued is a property of the STORE
-    /// rather than of the value — and reported ABSENT. The field-level encryption routes read
-    /// the WIDTH instead: a value of the alphabet at the width one is issued at or narrower
-    /// could be an identifier CloudFront issued, so it is carried through to the store whatever
-    /// leading letter it opens with and the record the store holds none under is reported
-    /// ABSENT, while one wider than any identifier this service issues could never have been
-    /// one and is unreadable to them.
+    /// is unreadable to them. Both read the RECORDS as well: a value this account really HOLDS a
+    /// record of another kind under (`held`) NAMES that record — an identifier CloudFront issued
+    /// names exactly one — so no resource of the addressed kind could ever answer to it. What
+    /// each family reads BESIDE that differs. The origin access
+    /// control's routes read nothing more, because its identifiers come from the namespace its
+    /// kind SHARES with the distributions: every other value of the alphabet is carried through to
+    /// the store at any width and under any leading letter — WHICH identifier was ever issued is a
+    /// property of the STORE rather than of the value — and reported ABSENT. The field-level
+    /// encryption routes read the WIDTH too: a value of the alphabet at the width one is issued at
+    /// or narrower could be an identifier CloudFront issued, so it is carried through to the store
+    /// whatever leading letter it opens with and the record the store holds none under is reported
+    /// ABSENT, while one wider than any identifier this service issues could never have been one
+    /// and is unreadable to them.
     fn expected(self, id: &str, held: bool) -> &'static str {
+        if held {
+            // A value naming another kind's really-held record could never have named the
+            // addressed resource, whichever family is addressed.
+            return UNREADABLE_IDENTIFIER;
+        }
         if self.own_namespace().is_none() {
-            // The shared-namespace family: a value naming another kind's really-held record,
-            // and a value written outside the alphabet, could never have named a control.
-            return if held || !in_the_identifier_alphabet(id) {
-                UNREADABLE_IDENTIFIER
-            } else {
+            // The shared-namespace family: within the alphabet only the records rule a value out.
+            return if in_the_identifier_alphabet(id) {
                 self.absent()
+            } else {
+                UNREADABLE_IDENTIFIER
             };
         }
         if in_the_identifier_alphabet(id) && id.len() <= MINTED_ID_WIDTH {

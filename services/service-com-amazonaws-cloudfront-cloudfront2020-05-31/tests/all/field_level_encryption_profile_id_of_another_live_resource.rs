@@ -4,28 +4,27 @@
 //! field-level encryption profile's belongs, end to end over HTTP.
 //!
 //! The rule under test: an operation addressed by a field-level encryption profile `Id` decides
-//! from the VALUE ALONE, before it consults the store, whether the value could ever be an
-//! identifier CloudFront issued for a profile. These routes model one not-found code and no
-//! argument error
+//! from the VALUE and from what the ACCOUNT holds, before it resolves the profile, whether the
+//! value could ever be an identifier CloudFront issued for a profile. These routes model one
+//! not-found code and no argument error
 //! (`smithy_query(query="operation",operation="GetFieldLevelEncryptionProfile,GetFieldLevelEncryptionProfileConfig,UpdateFieldLevelEncryptionProfile,DeleteFieldLevelEncryptionProfile")`
 //! reports `NoSuchFieldLevelEncryptionProfile` and `AccessDenied` and nothing else, over an `Id`
 //! that is a plain `string` `@httpLabel` carrying no `@pattern` and no `@length`), so the
-//! MESSAGE is the whole of what tells the two conditions apart, and the ALPHABET is what decides
-//! it:
+//! MESSAGE is the whole of what tells the two conditions apart:
 //!
 //! * a value that could be an identifier CloudFront ISSUED — written in the identifier alphabet
 //!   (decimal digits and uppercase letters, no separator and no lower case), at the width one is
-//!   issued at or narrower — is carried
+//!   issued at or narrower — and that names no record of another KIND is carried
 //!   through to the store and the profile the store holds none under is the profile that is
 //!   simply ABSENT ("The specified field level encryption profile does not exist.") — under any
 //!   namespace LETTER, the letter another kind's identifiers are ISSUED under
 //!   included, because WHICH profile identifier was ever issued is a property of the store rather
-//!   than of the value. That the account really holds a live resource of another kind under the
-//!   value changes nothing about the profile route: the profile is what is absent;
-//! * a value that could be no identifier of this mint — written OUTSIDE that alphabet, or in it
-//!   wider than any identifier this service issues — could never have named a profile, so the
-//!   route reports the identifier it cannot READ ("Id
-//!   format is invalid").
+//!   than of the value;
+//! * a value this account really HOLDS a record of ANOTHER kind under NAMES that record — an
+//!   identifier CloudFront issued names exactly one — so no profile could ever have answered to
+//!   it, and the route reports the identifier it cannot READ ("Id format is invalid");
+//! * and so does a value that could be no identifier of this mint — written OUTSIDE that
+//!   alphabet, or in it wider than any identifier this service issues.
 //!
 //! The rows vary what the rule generalises over:
 //!
@@ -33,13 +32,13 @@
 //!   encryption configuration, a distribution and an origin access control, each created
 //!   through its OWN API in this account and each confirmed LIVE through its own reader first,
 //!   so every crossed value here is a working identifier of another kind rather than a value
-//!   made up to look like one;
+//!   made up to look like one — each the identifier the routes report they cannot read;
 //! * the ROUTE addressed by a profile identifier: both of the profile's readers, its update and
 //!   its delete — the update and the delete carrying a live profile's own version token in
 //!   `If-Match`, so no refusal below can be the precondition's;
-//! * the NAMESPACE LETTER and the WIDTH of further values of the alphabet: the profile's own
-//!   letter over a body never minted, a letter no kind of this service issues one under, and
-//!   another kind's letter one character short of the issued width —
+//! * the NAMESPACE LETTER and the WIDTH of further values of the alphabet the account holds no
+//!   record under: the profile's own letter over a body never minted, a letter no kind of this
+//!   service issues one under, and another kind's letter one character short of the issued width —
 //!   each the profile reported ABSENT — against another kind's letter one character PAST it,
 //!   which no identifier is issued at;
 //! * and the values written OUTSIDE the alphabet: the profile's own letter over a lower-cased
@@ -175,12 +174,13 @@ fn assert_served(answer: &Answer, case: &str) {
     );
 }
 
-/// RULE: every route addressed by a field-level encryption profile `Id` carries a value written
-/// in the identifier alphabet through to the store — one issued as ANOTHER kind's identifier
-/// included, whatever that kind is and even while the account really holds that resource — and
-/// reports the identifier it cannot read only for a value written outside that alphabet.
+/// RULE: every route addressed by a field-level encryption profile `Id` reports the identifier it
+/// cannot read for a value this account really holds ANOTHER kind's record under — whatever that
+/// kind is — and for a value written outside the alphabet CloudFront writes an identifier in,
+/// while it carries every other value of that alphabet through to the store and reports the
+/// profile that is absent.
 #[tokio::test]
-async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_store() {
+async fn an_identifier_live_for_another_kind_is_refused_by_the_profile_routes() {
     let router = emulator();
 
     // One public key, which a profile's encryption entities need anyway, and the live profile
@@ -328,9 +328,9 @@ async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_sto
         );
     }
 
-    // An identifier issued for another kind is still written as an identifier of this mint, so
-    // every route addressed by a profile identifier carries it through to the store and reports
-    // the profile that is absent.
+    // An identifier issued for another kind NAMES that kind's record, so no profile could ever
+    // have answered to it and every route addressed by a profile identifier reports the identifier
+    // it cannot read.
     for (case, id) in live
         .iter()
         .map(|row| (row.case.to_string(), row.id.clone()))
@@ -340,13 +340,14 @@ async fn an_identifier_live_for_another_kind_is_resolved_against_the_profile_sto
             assert_refusal(
                 &answer,
                 &format!("{route:?} with {case} ({id:?})"),
-                NO_SUCH_PROFILE,
+                UNREADABLE_IDENTIFIER,
             );
         }
     }
 
-    // And the same for every other value that could be an identifier of this mint the store holds
-    // no profile under. The rows vary the namespace letter and the width.
+    // And the contrast within the alphabet: every value the account holds no record of any kind
+    // under is carried through to the profile store. The rows vary the namespace letter and the
+    // width.
     let profile_letter = profile_id.chars().next().expect("a minted identifier");
     let other_letter = live[0].id.chars().next().expect("a minted identifier");
     let body = "A".repeat(issued_width - 1);

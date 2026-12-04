@@ -20,10 +20,10 @@
 //!
 //! Beyond that one claim, how much of a value a route reads is the addressed kind's own recorded
 //! contract: the field-level encryption records' routes read whether the value could be an
-//! identifier this mint ISSUED at all, so an identifier another kind really holds reaches their
-//! store too and reports their own record absent, while a value written outside the identifier
+//! identifier this mint ISSUED at all, so a value written outside the identifier
 //! alphabet, and one of that alphabet wider than any identifier is issued at, are the identifier
-//! they report they cannot read; the public
+//! they report they cannot read, as is an identifier another kind really HOLDS, which names that
+//! record; the public
 //! key's routes read the one claim above and nothing else, and resolve every other value against
 //! the store whatever characters it carries.
 //!
@@ -370,9 +370,10 @@ async fn a_public_key_route_refuses_only_another_kinds_identifier() {
 
 /// RULE, on the field-level encryption records' reads: these routes read whether the value could
 /// be an identifier CloudFront ISSUED, so every value of the identifier alphabet no wider than
-/// the issued width — under any letter, an identifier issued for another kind included — is
+/// the issued width — under any letter — is
 /// resolved against the store and reports the record that is absent, while a value written
-/// outside that alphabet, or in it wider than any identifier is issued at, is the identifier they
+/// outside that alphabet, one in it wider than any identifier is issued at, and one this account
+/// really HOLDS another kind's record under are each the identifier they
 /// report they cannot read.
 #[tokio::test]
 async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
@@ -407,9 +408,11 @@ async fn a_field_level_encryption_route_reads_the_identifier_alphabet_alone() {
                 .map(|(case, id)| (case, id, UNREADABLE_IDENTIFIER)),
         );
         rows.push((
+            // The value NAMES that key's record, and an identifier CloudFront issued names
+            // exactly one, so no record of the addressed kind could ever answer to it.
             "the public key this account holds".to_string(),
             another_kinds,
-            absent,
+            UNREADABLE_IDENTIFIER,
         ));
         rows.push((
             "a lower-case hyphenated name of no identifier form".to_string(),

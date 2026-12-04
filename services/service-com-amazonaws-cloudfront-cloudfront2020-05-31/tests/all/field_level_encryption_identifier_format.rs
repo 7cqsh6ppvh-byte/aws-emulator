@@ -20,7 +20,9 @@
 //! does not exist."). A value written OUTSIDE that alphabet — in lower case, around a separator,
 //! as a UUID or as a word — and a value of that alphabet written WIDER than any identifier this
 //! service issues could never have been one, so no stored record could
-//! answer to either and each earns the unreadable-identifier sentence ("Id format is invalid").
+//! answer to either and each earns the unreadable-identifier sentence ("Id format is invalid"),
+//! and so does a value this account really HOLDS a record of ANOTHER kind under, which NAMES that
+//! record.
 //! `GetFieldLevelEncryption`, the
 //! configuration's RESOURCE read, reads NO form of the value at all — its own recorded contract
 //! — so there every value is carried through to the store and the absent resource is the only
@@ -41,10 +43,12 @@
 //!   still have been issued — against one
 //!   character too long and an unminted namespace letter over a far longer body, each the
 //!   identifier the route cannot read, since no identifier of this mint is written that wide;
-//! * the values of the alphabet at the ISSUED width that were issued for ANOTHER kind: the
-//!   sibling kind's own minted id, a public key id and the `E`-prefixed namespace the other
-//!   CloudFront entity ids are drawn from — each carried through to the store too, since the
-//!   letter says nothing about which identifier of the ADDRESSED kind was ever issued;
+//! * the values of the alphabet at the ISSUED width under ANOTHER kind's namespace letter: the
+//!   `E`-prefixed namespace the other CloudFront entity ids are drawn from, which this account
+//!   holds no record under — carried through to the store, since the letter says nothing about
+//!   which identifier of the ADDRESSED kind was ever issued — against the sibling kind's own
+//!   record and a public key this account really HOLDS, each the identifier the route cannot
+//!   read, since the value names that record;
 //! * the value of the alphabet at the issued width under a letter no kind of this service mints
 //!   under, which says nothing about the kind that issued it — carried through to the store;
 //! * and the values written outside the alphabet: a minted id in lower case, a body outside the
@@ -316,7 +320,8 @@ impl Shape {
     }
 
     /// A value written in the identifier alphabet at the ISSUED width under the namespace letter
-    /// of ANOTHER kind this service issues identifiers under: WHICH identifier of the addressed
+    /// of ANOTHER kind this service issues identifiers under, which this account holds no record
+    /// under: WHICH identifier of the addressed
     /// kind was ever issued is a property of the STORE rather than of the value, so the letter
     /// keeps it from no lookup and every route carries it through to the store.
     fn another_kinds_identifier(
@@ -328,6 +333,23 @@ impl Shape {
             case: case.into(),
             id: id.into(),
             expected: absent,
+            absent,
+        }
+    }
+
+    /// A value this account really HOLDS a record of ANOTHER kind under: an identifier CloudFront
+    /// issued names exactly one record, so such a value NAMES that record and no record of the
+    /// addressed kind could ever have answered to it — every route that reads the identifier
+    /// before resolving it reports the identifier it cannot read.
+    fn another_kinds_record(
+        case: impl Into<String>,
+        id: impl Into<String>,
+        absent: &'static str,
+    ) -> Self {
+        Self {
+            case: case.into(),
+            id: id.into(),
+            expected: UNREADABLE_IDENTIFIER,
             absent,
         }
     }
@@ -436,13 +458,14 @@ fn shapes(kind: Kind, stored: &Stored, public_key: &str) -> Vec<Shape> {
             absent,
         ),
         // Values of the alphabet at the ISSUED width under another kind's namespace letter.
-        Shape::another_kinds_identifier(
-            "the sibling field-level encryption kind's own minted id",
+        // The identifiers of other kinds this account really HOLDS, which name those records.
+        Shape::another_kinds_record(
+            "the sibling field-level encryption record this account really holds",
             sibling,
             absent,
         ),
-        Shape::another_kinds_identifier(
-            "a public key id this service minted",
+        Shape::another_kinds_record(
+            "a public key this account really holds",
             public_key,
             absent,
         ),

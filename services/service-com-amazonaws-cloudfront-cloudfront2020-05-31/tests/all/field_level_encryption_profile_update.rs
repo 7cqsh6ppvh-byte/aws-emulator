@@ -749,9 +749,12 @@ async fn an_id_no_profile_holds_is_refused() {
             UNREADABLE_PROFILE_ID_MESSAGE,
         ),
         (
-            "a public key's issued identifier, of another kind's namespace",
+            // A public key this account really holds: the value NAMES that key's record, and an
+            // identifier CloudFront issued names exactly one, so no profile could ever have
+            // answered to it and the route reports the identifier it cannot read.
+            "a public key this account really holds, where a profile id belongs",
             keys[0].clone(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE,
+            UNREADABLE_PROFILE_ID_MESSAGE,
         ),
     ];
 

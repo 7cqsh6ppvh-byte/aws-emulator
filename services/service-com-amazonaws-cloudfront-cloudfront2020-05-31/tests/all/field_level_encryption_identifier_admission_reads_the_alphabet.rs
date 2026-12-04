@@ -21,7 +21,8 @@
 //! * a value written OUTSIDE that alphabet — in lower case, around a separator, as a UUID, as a
 //!   caller reference — and a value of that alphabet written WIDER than any identifier this
 //!   service issues could never have been one, so no stored record could answer to either and the
-//!   route reports the identifier it cannot READ ("Id format is invalid").
+//!   route reports the identifier it cannot READ ("Id format is invalid") — and so is a value
+//!   this account really HOLDS a record of ANOTHER kind under, which NAMES that record.
 //!
 //! Both sentences are fixed text for their class: neither interpolates anything from the request
 //! or from the store, so no row's value appears in the answer.
@@ -35,8 +36,8 @@
 //!   against the store;
 //! * the LEADING LETTER at each of those widths: the addressed kind's own, the sibling
 //!   field-level encryption kind's, a letter no kind of this service issues an identifier under,
-//!   and a leading digit — so the letter decides nothing within the alphabet, the sibling kind's
-//!   really-minted identifier included;
+//!   and a leading digit — so the letter decides nothing within the alphabet — against the
+//!   sibling kind's really-minted identifier, which names that kind's own record;
 //! * the values written OUTSIDE the alphabet: a lower-cased hyphenated name, the minted
 //!   identifier recased, a UUID, the record's own caller reference and a body broken by a
 //!   separator — each the identifier the route reports it cannot read;
@@ -150,8 +151,9 @@ fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
         id: format!("NONEXISTENTRECORD{}", body(issued - 1)),
         expected: UNREADABLE_IDENTIFIER,
     });
-    // The sibling record's really-minted identifier: of the alphabet, and this kind's store holds
-    // no record under it, so only the store can say nothing answers to it.
+    // The sibling record's really-minted identifier: it NAMES that record, and an identifier
+    // CloudFront issued names exactly one, so no record of this kind could ever have answered to
+    // it and the routes that read the identifier report the one they cannot read.
     rows.push(Row {
         case: "the sibling field-level encryption kind's really-minted identifier".to_string(),
         id: seeded
@@ -160,7 +162,7 @@ fn values_of_the_alphabet(kind: Kind, seeded: &Seeded) -> Vec<Row> {
                 Kind::Profile => Kind::Config,
             })
             .to_string(),
-        expected: absent,
+        expected: UNREADABLE_IDENTIFIER,
     });
     // The kind's own really-minted identifier with its last character changed: of the kind's own
     // issued form, so only the store can say nothing answers to it.

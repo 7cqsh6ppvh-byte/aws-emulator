@@ -3819,6 +3819,12 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_PROFILE_MESSAGE: &str =
 /// record could answer to it and the route reports the identifier it cannot READ
 /// ([`id_format_invalid_message`]).
 ///
+/// This is the whole of what the VALUE settles. The one thing the STORE adds is read beside it,
+/// by the route's own reading
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]):
+/// a value this account really holds a record of another KIND under NAMES that record, so no
+/// profile could ever answer to it either.
+///
 /// Only an identifier that ADDRESSES the operation is judged this way: a profile id borne by a
 /// submitted CONFIGURATION (a query-arg or content-type mapping's `ProfileId`) addresses
 /// nothing, so it is resolved against the store alone and reports the absent profile whatever
@@ -3956,7 +3962,11 @@ pub const NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE: &str =
 /// the STORE and the configuration the store holds none under is the configuration reported
 /// ABSENT; a value written outside that alphabet, or in it but wider than any identifier this
 /// service issues, could never have been one, so no stored record could answer to it and the
-/// route reports the identifier it cannot READ ([`id_format_invalid_message`]).
+/// route reports the identifier it cannot READ ([`id_format_invalid_message`]). The one thing the
+/// STORE adds is read beside that form, by the route's own reading
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`]):
+/// a value this account really holds a record of another KIND under names that record, so no
+/// configuration could ever answer to it either.
 ///
 /// The RESOURCE read of the same kind (`GetFieldLevelEncryption`, `GET
 /// /2020-05-31/field-level-encryption/{Id}`) reads NO form of the value at all, as its own

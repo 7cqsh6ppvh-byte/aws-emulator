@@ -178,13 +178,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // "Request the ID of the profile you want to delete from CloudFront": whether the
         // value is WRITTEN as an identifier of this service's mint at all decides which of the
         // one code's two sentences the refusal carries
-        // ([`crate::state::unresolved_field_level_encryption_profile`]).
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]).
         // Nothing is removed and the delete says so rather than reporting a removal it never
         // performed.
         if store.field_level_encryption_profile(&input.id).is_none() {
             return Err(
                 DeleteFieldLevelEncryptionProfileErrorModeled::NoSuchFieldLevelEncryptionProfile(
-                    crate::state::unresolved_field_level_encryption_profile(&input.id),
+                    store.unresolved_field_level_encryption_profile_id(&input.id),
                 )
                 .into(),
             );

@@ -21,7 +21,8 @@
 //! * a value that could be none — written OUTSIDE that alphabet, or in it WIDER than any
 //!   identifier this service issues — could never have named a profile, so the route reports the
 //!   identifier it cannot READ ("Id format
-//!   is invalid").
+//!   is invalid"), and neither could a value this account really HOLDS another kind's record
+//!   under, which names that record.
 //!
 //! What this suite adds to the siblings that state the same rule is the AGREEMENT: the profile's
 //! CONFIGURATION read (`GET /2020-05-31/field-level-encryption-profile/{Id}/config`) is driven
@@ -40,7 +41,8 @@
 //! * the LEADING CHARACTER at the issued width: the profile kind's own letter, each other
 //!   namespace letter this service issues an identifier under, a letter no kind issues under and
 //!   a leading digit — each resolved against the store;
-//! * an identifier another kind of this account REALLY holds (an uploaded public key's);
+//! * an identifier another kind of this account REALLY holds (an uploaded public key's), which
+//!   names that key's record, so the routes report the identifier they cannot read;
 //! * and the forms written outside the alphabet: the minted identifier recased, a UUID, a
 //!   lower-case hyphenated name, a body broken by a separator and a lower-cased word wider than
 //!   the issued width — each the identifier the routes report they cannot read.
@@ -237,9 +239,12 @@ fn rows(seeded: &Seeded) -> Vec<Row> {
         });
     }
     rows.push(Row {
+        // A public key this account really holds: the value NAMES that key's record, and an
+        // identifier CloudFront issued names exactly one, so no profile could ever have answered
+        // to it.
         case: "a public key identifier this account really holds".to_string(),
         id: seeded.public_key_id.clone(),
-        expected: NO_SUCH_PROFILE,
+        expected: UNREADABLE_IDENTIFIER,
     });
     for (opening, opening_case) in [
         (

@@ -221,14 +221,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // record this id names, and nothing is written for an id the store does not hold.
         // Whether the `Id` is WRITTEN as an identifier of this service's mint at all decides
         // which of the one code's two sentences the refusal carries
-        // ([`crate::state::unresolved_field_level_encryption_profile`]).
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]).
         let Some(current) = store
             .field_level_encryption_profile(&input.id)
             .map(|stored| (stored.etag.clone(), stored.config.caller_reference.clone()))
         else {
             return Err(
                 UpdateFieldLevelEncryptionProfileErrorModeled::NoSuchFieldLevelEncryptionProfile(
-                    crate::state::unresolved_field_level_encryption_profile(&input.id),
+                    store.unresolved_field_level_encryption_profile_id(&input.id),
                 )
                 .into(),
             );

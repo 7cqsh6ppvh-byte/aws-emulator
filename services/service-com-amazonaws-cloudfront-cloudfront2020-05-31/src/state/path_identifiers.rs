@@ -22,16 +22,18 @@
 //!   alphabet was ever issued is a property of the STORE alone — while a value written outside
 //!   that alphabet is the identifier the route reports it cannot READ;
 //! * the field-level encryption CONFIGURATION DOCUMENT routes and every route addressed by a
-//!   field-level encryption PROFILE id read the ALPHABET and nothing more
-//!   ([`super::unresolved_field_level_encryption_config`],
-//!   [`super::unresolved_field_level_encryption_profile`]), the way the distribution does and
-//!   for the same reason: a value written in that alphabet is written as an identifier of this
-//!   mint, at any width and under any leading letter, and WHICH identifier was ever issued is a
-//!   property of the STORE, so one no stored record answers to is the record reported ABSENT,
-//!   while a value written outside that alphabet was issued for nothing at all and is the
-//!   identifier the route reports it cannot READ; that configuration's resource read reads no
-//!   form at all and reports every id it cannot resolve as the configuration that is absent
-//!   ([`super::no_such_field_level_encryption_config`]);
+//!   field-level encryption PROFILE id read the ALPHABET, and then whether the value NAMES a
+//!   record of another kind
+//!   ([`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_config_id`],
+//!   [`ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]):
+//!   a value written in that alphabet, no wider than the width one is issued at, is written as an
+//!   identifier of this mint and WHICH identifier was ever issued is a property of the STORE, so
+//!   one no stored record answers to is the record reported ABSENT — while a value written
+//!   outside that alphabet was issued for nothing at all, and a value this account really HOLDS
+//!   another kind's record under NAMES that record, so neither could ever have named the
+//!   addressed record and each is the identifier the route reports it cannot READ; that
+//!   configuration's resource read reads no form at all and reports every id it cannot resolve as
+//!   the configuration that is absent ([`super::no_such_field_level_encryption_config`]);
 //! * the PUBLIC KEY routes read ONE of those two things: an identifier ISSUED FOR ANOTHER KIND
 //!   is the identifier they report they cannot read, and every other value — in any characters,
 //!   at any width — is carried through to the store ([`unresolved_public_key`]);
@@ -136,7 +138,7 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///   and is the identifier the route reports it cannot READ
     ///   ([`id_format_invalid_message`]);
     /// * whether this account really holds a record of ANOTHER kind of the same mint under it
-    ///   ([`Self::names_another_kinds_minted_record`]), which NAMES that record — the one
+    ///   ([`Self::names_another_kinds_record`]), which NAMES that record — the one
     ///   thing the store adds, because this kind's identifiers come from the namespace it
     ///   SHARES with the distributions, the streaming distributions and the origin access
     ///   identities, so the namespace letter alone cannot say which kind issued the value.
@@ -154,7 +156,9 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
     ///
     /// Reporting either condition reads the store and writes nothing.
     pub fn unresolved_origin_access_control_id(&self, id: &str) -> NoSuchOriginAccessControl {
-        if !is_entity_id_form(id) || self.names_another_kinds_minted_record(id) {
+        if !is_entity_id_form(id)
+            || self.names_another_kinds_record(MintedRecordKind::OriginAccessControl, id)
+        {
             return NoSuchOriginAccessControl {
                 message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
             };
@@ -162,27 +166,129 @@ impl ComAmazonawsCloudfrontCloudfront20200531State {
         no_such_origin_access_control()
     }
 
-    /// Whether this account really holds a record of a kind OTHER than the origin access
-    /// control under `id`, among the kinds whose identifiers are drawn from the SAME mint a
-    /// control's is — a namespace letter over a body of the identifier alphabet: a distribution,
-    /// a streaming distribution, an origin access identity, a public key, a field-level
-    /// encryption profile and a field-level encryption configuration.
+    /// The modelled `NoSuchFieldLevelEncryptionProfile` (HTTP 404) an operation ADDRESSED by a
+    /// field-level encryption profile `Id` in its path answers an `Id` it cannot resolve: the
+    /// FORM the value is written in ([`super::unresolved_field_level_encryption_profile`]) and,
+    /// beside it, the one thing the STORE settles.
+    ///
+    /// A value this account really holds a record of ANOTHER kind under
+    /// ([`Self::names_another_kinds_record`]) NAMES that record — an identifier this service
+    /// issued names exactly one — so no profile could ever have answered to it and the route
+    /// reports the identifier it cannot READ ([`id_format_invalid_message`]), the same reading
+    /// [`Self::unresolved_origin_access_control_id`] gives a value that names another kind's
+    /// record and the public key's routes give an identifier issued for another kind
+    /// ([`unresolved_public_key`]). Every other identifier the store holds no profile under is
+    /// the profile reported ABSENT.
+    ///
+    /// Reporting either condition reads the store and writes nothing.
+    pub fn unresolved_field_level_encryption_profile_id(
+        &self,
+        id: &str,
+    ) -> crate::ops::types::NoSuchFieldLevelEncryptionProfile {
+        if self.names_another_kinds_record(MintedRecordKind::FieldLevelEncryptionProfile, id) {
+            return crate::ops::types::NoSuchFieldLevelEncryptionProfile {
+                message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
+            };
+        }
+        unresolved_field_level_encryption_profile(id)
+    }
+
+    /// The modelled `NoSuchFieldLevelEncryptionConfig` (HTTP 404) the operations addressed by a
+    /// field-level encryption configuration `Id` that read or write the CONFIGURATION DOCUMENT
+    /// answer an `Id` they cannot resolve: the SAME two readings
+    /// [`Self::unresolved_field_level_encryption_profile_id`] gives the other field-level
+    /// encryption record's identifiers — the value's own form
+    /// ([`super::unresolved_field_level_encryption_config`]) and whether it NAMES a record of
+    /// another kind.
+    ///
+    /// The RESOURCE read of this kind (`GetFieldLevelEncryption`) reads neither, as its own
+    /// recorded answers report: it carries every `Id` through to the store and reports the
+    /// configuration that is absent ([`no_such_field_level_encryption_config`]).
+    pub fn unresolved_field_level_encryption_config_id(
+        &self,
+        id: &str,
+    ) -> crate::ops::types::NoSuchFieldLevelEncryptionConfig {
+        if self.names_another_kinds_record(MintedRecordKind::FieldLevelEncryptionConfig, id) {
+            return crate::ops::types::NoSuchFieldLevelEncryptionConfig {
+                message: Some(id_format_invalid_message(ADDRESSED_BY_ID)),
+            };
+        }
+        unresolved_field_level_encryption_config(id)
+    }
+
+    /// Whether this account really holds a record of a kind OTHER than `addressed` under `id`,
+    /// among the kinds whose identifiers are drawn from the SAME mint ([`MintedRecordKind`]).
     ///
     /// An identifier this service issued names exactly one record, so a route addressed by a
     /// resource of one kind can tell a value that was issued for a DIFFERENT kind from a value
     /// that names nothing at all, which is the whole of what separates the two sentences the one
-    /// not-found code carries on the routes whose kind shares its namespace letter. The origin
-    /// access control's own records are deliberately NOT among the kinds read here: a control's
-    /// own identifier resolves through the control's own read.
-    pub fn names_another_kinds_minted_record(&self, id: &str) -> bool {
+    /// not-found code carries. The ADDRESSED kind's own records are deliberately not among the
+    /// ones read: a record's own identifier resolves through its own read.
+    pub fn names_another_kinds_record(&self, addressed: MintedRecordKind, id: &str) -> bool {
         !id.is_empty()
-            && (self.distribution(id).is_some()
-                || self.streaming_distribution(id).is_some()
-                || self.origin_access_identity(id).is_some()
-                || self.public_key(id).is_some()
-                || self.field_level_encryption_profile(id).is_some()
-                || self.field_level_encryption_config(id).is_some())
+            && MintedRecordKind::ALL
+                .iter()
+                .any(|kind| *kind != addressed && self.holds_minted_record(*kind, id))
     }
+
+    /// Whether this account holds a record of `kind` under `id` — the one place each kind's
+    /// own reader is named, so [`Self::names_another_kinds_record`] adds no second lookup
+    /// path beside them.
+    fn holds_minted_record(&self, kind: MintedRecordKind, id: &str) -> bool {
+        match kind {
+            MintedRecordKind::Distribution => self.distribution(id).is_some(),
+            MintedRecordKind::StreamingDistribution => self.streaming_distribution(id).is_some(),
+            MintedRecordKind::OriginAccessIdentity => self.origin_access_identity(id).is_some(),
+            MintedRecordKind::OriginAccessControl => self.origin_access_control(id).is_some(),
+            MintedRecordKind::PublicKey => self.public_key(id).is_some(),
+            MintedRecordKind::FieldLevelEncryptionProfile => {
+                self.field_level_encryption_profile(id).is_some()
+            }
+            MintedRecordKind::FieldLevelEncryptionConfig => {
+                self.field_level_encryption_config(id).is_some()
+            }
+        }
+    }
+}
+
+/// One kind of this service whose identifiers are drawn from the SAME mint — a namespace letter
+/// over a body of the identifier alphabet ([`is_entity_id_form`]) — so that an identifier issued
+/// for any one of them can be submitted where another's belongs, and the record it really names
+/// is what says it could never have named the addressed kind
+/// ([`ComAmazonawsCloudfrontCloudfront20200531State::names_another_kinds_record`]).
+///
+/// The kinds keyed by a UUID (a cache policy, a key group, a key value store) and the ones keyed
+/// under a namespace LABEL (a distribution tenant, a connection group) are not of this mint, so
+/// no identifier of theirs is in this family at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MintedRecordKind {
+    /// A distribution (`E` + body).
+    Distribution,
+    /// A streaming distribution (`E` + body).
+    StreamingDistribution,
+    /// A CloudFront origin access identity (`E` + body).
+    OriginAccessIdentity,
+    /// An origin access control (`E` + body).
+    OriginAccessControl,
+    /// A public key (`K` + body).
+    PublicKey,
+    /// A field-level encryption profile (`P` + body).
+    FieldLevelEncryptionProfile,
+    /// A field-level encryption configuration (`C` + body).
+    FieldLevelEncryptionConfig,
+}
+
+impl MintedRecordKind {
+    /// Every kind of this mint, the set a crossed identifier is looked for among.
+    pub const ALL: [Self; 7] = [
+        Self::Distribution,
+        Self::StreamingDistribution,
+        Self::OriginAccessIdentity,
+        Self::OriginAccessControl,
+        Self::PublicKey,
+        Self::FieldLevelEncryptionProfile,
+        Self::FieldLevelEncryptionConfig,
+    ];
 }
 
 /// The model's name for the member the operations addressed by the distribution a resource is

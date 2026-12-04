@@ -358,17 +358,20 @@ async fn every_path_that_reports_a_missing_profile_sends_the_wire_sentence() {
     );
 }
 
-/// A READ of a profile answers its one not-found code for every `Id` it cannot resolve, and
-/// whether the value is written in the ALPHABET this service writes an identifier in decides the
-/// sentence: such a value is carried through to the STORE whatever width it runs to and whatever
-/// letter it opens with, so it reports the profile that is ABSENT — while a value written
-/// OUTSIDE that alphabet, a UUID, a lower-cased identifier or a bare word, claims no namespace of
-/// this mint at all and is the identifier reported UNREADABLE.
+/// A READ of a profile answers its one not-found code for every `Id` it cannot resolve, and two
+/// things about the value decide the sentence: whether it is written in the ALPHABET this service
+/// writes an identifier in, and whether this account really holds a record of another KIND under
+/// it. A value of the alphabet that names no other kind's record is carried through to the STORE
+/// whatever width it runs to and whatever letter it opens with, so it reports the profile that is
+/// ABSENT — while a value written OUTSIDE that alphabet, a UUID, a lower-cased identifier or a
+/// bare word, claims no namespace of this mint at all, and one that NAMES another kind's record
+/// names that record, so each is the identifier reported UNREADABLE.
 ///
 /// The rows span the shapes an `Id` takes outside a profile id's: the namespaces of this
-/// service a profile id's is disjoint from, taking two of them from ids this emulator really
-/// minted, a stored id in another case, a bare word and the profile's own caller reference —
-/// beside a well-formed profile id that was never minted.
+/// service a profile id's is disjoint from, taking two of them from records this emulator really
+/// HOLDS, a stored id in another case, a bare word and the profile's own caller reference —
+/// beside a well-formed profile id that was never minted and another kind's namespace nothing was
+/// ever minted under.
 #[tokio::test]
 async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
     let router = emulator();
@@ -387,14 +390,16 @@ async fn a_profile_read_answers_one_sentence_for_every_id_it_cannot_resolve() {
     // `(case, the Id submitted, the sentence the read answers)`
     let rows: [(&str, String, &str); 9] = [
         (
-            "the sibling configuration's own id",
+            // A record of another kind this account really holds: the value names that record,
+            // so no profile could ever have answered to it.
+            "the sibling configuration this account really holds",
             config_id.clone(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
-            "a public key id this service minted",
+            "a public key this account really holds",
             key.clone(),
-            NO_SUCH_PROFILE_MESSAGE,
+            UNREADABLE_IDENTIFIER,
         ),
         (
             "a distribution id's namespace",

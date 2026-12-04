@@ -1021,9 +1021,12 @@ async fn an_id_no_configuration_holds_is_refused() {
             UNREADABLE_ID_MESSAGE,
         ),
         (
-            "a profile id where a configuration id belongs",
+            // A profile this account really holds: the value NAMES that profile's record, and an
+            // identifier CloudFront issued names exactly one, so no configuration could ever have
+            // answered to it and the route reports the identifier it cannot read.
+            "a profile this account really holds, where a configuration id belongs",
             profile.clone(),
-            NO_SUCH_FIELD_LEVEL_ENCRYPTION_CONFIG_MESSAGE,
+            UNREADABLE_ID_MESSAGE,
         ),
         (
             "an id of this mint's alphabet wider than the issued width",

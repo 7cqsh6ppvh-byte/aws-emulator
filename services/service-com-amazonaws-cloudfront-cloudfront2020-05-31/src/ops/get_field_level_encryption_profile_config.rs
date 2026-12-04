@@ -147,11 +147,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // before the profile is resolved — a value outside the identifier alphabet is the
         // identifier the route reports it cannot read, and every value written in it that the
         // store holds no profile under is the profile that is absent
-        // ([`crate::state::unresolved_field_level_encryption_profile`]).
+        // ([`crate::state::ComAmazonawsCloudfrontCloudfront20200531State::unresolved_field_level_encryption_profile_id`]).
         let Some(stored) = store.field_level_encryption_profile(&input.id) else {
             return Err(
                 GetFieldLevelEncryptionProfileConfigErrorModeled::NoSuchFieldLevelEncryptionProfile(
-                    crate::state::unresolved_field_level_encryption_profile(&input.id),
+                    store.unresolved_field_level_encryption_profile_id(&input.id),
                 )
                 .into(),
             );
