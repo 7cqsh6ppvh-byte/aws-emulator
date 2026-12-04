@@ -1,15 +1,28 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op BatchDetectTargetedSentiment
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `BatchDetectTargetedSentiment`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! IMPLEMENTED. Each document in `TextList` is analysed by the SAME in-process
+//! targeted-sentiment analyser the single-document sibling `DetectTargetedSentiment`
+//! runs ([`crate::ops::detect_targeted_sentiment::analyse`]), so a batch answers,
+//! document by document, exactly what that operation answers for the same text:
+//! every mention's offsets, surface form, type and confidences, and the sentiment of
+//! the words that bear on it, are computed from THAT document alone. The result of
+//! document `i` carries `Index` `i`, so `ResultList` is aligned with the input list
+//! and "sorted in ascending order by the Index field" — submitting the same
+//! documents in another order moves each document's entities to that document's new
+//! position rather than changing them.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`BatchDetectTargetedSentiment::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! Every documented batch PRECONDITION is a precondition OF THE REQUEST, checked
+//! before any document is analysed and refusing the call whole: a `TextList` longer
+//! than [`MAX_BATCH_DOCUMENTS`] with `BatchSizeLimitExceededException`, and a
+//! `TextList` carrying any document past [`MAX_DOCUMENT_BYTES`] — a count of UTF-8
+//! bytes, not of characters — with `TextSizeLimitExceededException`. A `LanguageCode`
+//! outside the set targeted sentiment reads is refused the way the single-document
+//! sibling refuses it, as a request-validation constraint.
+//!
+//! The operation holds NO state: the answer is a function of `TextList` and
+//! `LanguageCode` alone, so repeating the call returns the same entities in the same
+//! order and nothing a later caller reads is changed by calling it.
 //!
 //! ## Shape of an operation
 //!
@@ -87,6 +100,39 @@
 #[allow(unused_imports)]
 use super::types::*;
 
+// Batching changes how many documents one request carries, never how a document is
+// analysed or which languages targeted sentiment reads: the per-document analysis
+// and that language set live with `DetectTargetedSentiment`, and the batch quotas
+// live with the state module, so the two operations cannot drift apart.
+use super::detect_targeted_sentiment::{analyse, ANALYSABLE_LANGUAGES};
+
+/// The most documents one `BatchDetectTargetedSentiment` request may carry: the ONE
+/// ceiling the whole `BatchDetect*` family shares,
+/// [`crate::state::MAX_BATCH_DOCUMENTS`], documented twice in this operation's own
+/// model (`BatchDetectTargetedSentimentRequest$TextList` says "The list can contain a
+/// maximum of 25 documents", and the `BatchSizeLimitExceededException` it declares
+/// says "The number of documents in the request exceeds the limit of 25"). The
+/// model's `@length` trait states only the floor of 1, so the ceiling is enforced
+/// here, with the error the operation declares for it.
+const MAX_BATCH_DOCUMENTS: usize = crate::state::MAX_BATCH_DOCUMENTS;
+
+/// The largest single document in the batch, in UTF-8 bytes.
+///
+/// The per-document real-time quota the whole batch family enforces,
+/// [`crate::state::REALTIME_TEXT_QUOTA_BYTES`]. The member documentation rounds it
+/// to "5 KB" and states it of the "UTF-8 encoded text of the input documents", so
+/// the enforced quota is a count of BYTES rather than of characters: a document
+/// written in a multi-byte script is measured by the bytes it encodes to, not by how
+/// short it reads.
+///
+/// The quota is measured per document and enforced over the REQUEST: a batch
+/// carrying any document past it is refused in its entirety with the modelled
+/// `TextSizeLimitExceededException`, through
+/// [`crate::state::batch_text_size_refusal`], rather than answered with a per-index
+/// `BatchItemError` — the modelled `ErrorList` describes documents a call that was
+/// ACCEPTED could not analyse, and a document the quota refuses was never accepted.
+const MAX_DOCUMENT_BYTES: usize = crate::state::REALTIME_TEXT_QUOTA_BYTES;
+
 // `#[operation_error]` below expands to an invocation of the LOCAL declarative
 // `smithy!` macro, which this line is what emits into the module. Without it the
 // expansion fails with `cannot find macro 'smithy' in this scope` and the
@@ -159,18 +205,88 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `BatchDetectTargetedSentiment` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(BatchDetectTargetedSentimentErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("BatchDetectTargetedSentiment"))
+        // Synchronous inference holds no state: the entities are a function of
+        // `TextList` and `LanguageCode` alone, so repeating a call returns the same
+        // mentions at the same offsets.
+        let _ = (ctx, &self.engine);
+
+        // The batch quota is checked BEFORE any document is looked at, and refuses
+        // the whole request: no partial `ResultList`/`ErrorList` travels with it,
+        // because the batch was never accepted.
+        if input.text_list.len() > MAX_BATCH_DOCUMENTS {
+            return Err(
+                BatchDetectTargetedSentimentErrorModeled::BatchSizeLimitExceededException(
+                    BatchSizeLimitExceededException {
+                        message: Some(crate::state::batch_size_limit_refusal()),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // The documented per-document ceiling. The model's `@length` floor of 1 on
+        // the list members is enforced at the boundary; this byte ceiling is stated
+        // in prose only, so it is enforced here — over the whole request, through the
+        // ONE size check and the ONE size-report sentence every real-time inference
+        // operation of this service shares, which names the quota and the offending
+        // document's UTF-8 byte length.
+        if let Some(message) = crate::state::batch_text_size_refusal(
+            input.text_list.iter().map(String::as_str),
+            MAX_DOCUMENT_BYTES,
+        ) {
+            return Err(
+                BatchDetectTargetedSentimentErrorModeled::TextSizeLimitExceededException(
+                    TextSizeLimitExceededException {
+                        message: Some(message),
+                    },
+                )
+                .into(),
+            );
+        }
+
+        // Membership of the `LanguageCode` enum the member targets is enforced at the
+        // boundary; the narrower set targeted sentiment itself reads is not. One
+        // `LanguageCode` covers the whole batch, so a value outside that set refuses
+        // the call rather than failing each document in turn, and it is refused
+        // exactly as the single-document sibling refuses it — a value the operation
+        // does not admit at all is a request-validation refusal naming the member
+        // path, the submitted value and the accepted set, where the modelled
+        // `UnsupportedLanguageException` reports a language the service cannot
+        // PROCESS. Checked after the two quotas AWS states for the batch itself.
+        if !ANALYSABLE_LANGUAGES.contains(&input.language_code.as_str()) {
+            return Err(crate::scaffolded::Scaffolded::validation(
+                crate::state::enum_value_set_refusal(
+                    crate::state::LANGUAGE_CODE_PATH,
+                    &input.language_code,
+                    ANALYSABLE_LANGUAGES,
+                ),
+            ));
+        }
+
+        // Every precondition holds, so the whole batch is analysed: `ResultList` is
+        // built in input order, so it is "sorted in ascending order by the Index
+        // field" and every entry's `Index` is its document's own zero-based position
+        // — the only mapping a caller has back to its input.
+        let result_list = input
+            .text_list
+            .iter()
+            .enumerate()
+            .map(|(position, text)| BatchDetectTargetedSentimentItemResult {
+                index: i32::try_from(position).ok(),
+                entities: Some(analyse(text, &input.language_code)),
+            })
+            .collect();
+
+        Ok(BatchDetectTargetedSentimentOutput {
+            result_list,
+            // "List of errors that the operation can return": a document an ACCEPTED
+            // call could not analyse. Every condition this operation can detect — the
+            // batch size, a document's size, the language — refuses the request
+            // instead, and the analyser answers for any accepted document, so an
+            // accepted batch leaves no document unanalysed and the list is empty. A
+            // document mentioning no entity is a result with an empty `Entities` list
+            // rather than an error.
+            error_list: Vec::new(),
+        })
     }
 }
