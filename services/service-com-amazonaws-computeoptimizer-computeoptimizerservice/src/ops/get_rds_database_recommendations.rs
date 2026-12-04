@@ -299,14 +299,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // worded as the whole crate words that refusal
         // ([`crate::state::INVALID_NEXT_TOKEN_MESSAGE`]), so no two readers of this service
         // refuse the same token differently. Every member goes in as the SELECTION it names
-        // rather than as it arrived, so two spellings of one selection mint interchangeable
-        // tokens.
+        // rather than as it arrived — `cpuVendorArchitectures` as the set of architectures an
+        // option is admitted by ([`crate::state::selected_architectures`]) — so two spellings
+        // of one selection mint interchangeable tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
             &selected_resources,
             &account_id,
             &filters,
-            &requested_architectures,
+            crate::state::selected_architectures(&requested_architectures),
             &region,
         ));
         let Some(offset) =

@@ -1556,6 +1556,21 @@ pub fn architecture_admitted(requested: &[String], architecture: &str) -> bool {
     requested.is_empty() || requested.iter().any(|value| value == architecture)
 }
 
+/// The CPU vendor architectures a request asks for as the SELECTION they name: the SET an
+/// option's architecture is admitted by ([`architecture_admitted`]), empty when the request
+/// restricts nothing.
+///
+/// This is the value a reader digests into [`fingerprint`], for the same reason
+/// [`selected_identifiers`] exists: admission is MEMBERSHIP in this list, so the order the
+/// architectures arrived in and a repeated architecture admit the same options and report the
+/// same sequence, and must therefore mint the same page token. Digesting the list as it
+/// arrived renders two spellings of ONE selection differently, and a token one of them minted
+/// is then refused when the walk is resumed with the other instead of resuming the same
+/// sequence.
+pub fn selected_architectures(requested: &[String]) -> BTreeSet<&str> {
+    requested.iter().map(String::as_str).collect()
+}
+
 /// The `cpuVendorArchitectures` an answer states for a resource whose admitted options are
 /// `options`: "describes the CPU vendor and architecture for … recommendations" — the
 /// architectures the reported options actually consist of, each once, in option order.

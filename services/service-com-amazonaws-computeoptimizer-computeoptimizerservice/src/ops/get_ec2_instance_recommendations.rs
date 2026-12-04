@@ -232,16 +232,17 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // boundary ARN — and one this reader issued for a different selection are both
         // refused rather than resolved against a sequence they name no position in. Every
         // member goes in as the SELECTION it names rather than as it arrived — `filters`
-        // through [`crate::state::selected_list`], and `instanceArns` as the instances it
-        // RESOLVES to ([`requested_instance_ids`]), the values this handler reads the members
-        // through and selects by below, so two spellings of one selection mint interchangeable
-        // tokens.
+        // through [`crate::state::selected_list`], `instanceArns` as the instances it
+        // RESOLVES to ([`requested_instance_ids`]) and `cpuVendorArchitectures` as the set of
+        // architectures an option is admitted by ([`crate::state::selected_architectures`]),
+        // the values this handler reads the members through and selects by below, so two
+        // spellings of one selection mint interchangeable tokens.
         let selection_fingerprint = crate::state::fingerprint(&(
             Self::NAME,
             &account_id,
             &requested_instances,
             crate::state::selected_list(input.filters.as_deref()),
-            &requested_architectures,
+            crate::state::selected_architectures(&requested_architectures),
         ));
         // A `nextToken` this service did not issue cannot name a page boundary.
         let resume_at = match input.next_token.as_deref() {

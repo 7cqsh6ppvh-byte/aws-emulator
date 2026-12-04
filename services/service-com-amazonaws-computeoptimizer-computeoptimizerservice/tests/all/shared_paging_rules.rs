@@ -54,10 +54,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 use service_com_amazonaws_computeoptimizer_computeoptimizerservice::state::{
-    service_state, AnalysedResource, MemberAccountEnrollment, DEFAULT_PAGE_SIZE,
-    ENROLLMENT_STATUSES_MAX_PAGE_SIZE, IDLE_MAX_PAGE_SIZE, INVALID_NEXT_TOKEN_MESSAGE,
-    MAX_PAGE_SIZE, ORDER_DESC, RESOURCE_TYPE_EBS_VOLUME, SCOPE_ACCOUNT_ID, SCOPE_ORGANIZATION,
-    SCOPE_RESOURCE_ARN, SOURCE_TYPE_RDS_DB_INSTANCE,
+    service_state, AnalysedResource, MemberAccountEnrollment, CPU_ARCHITECTURE_AWS_ARM64,
+    CPU_ARCHITECTURE_CURRENT, DEFAULT_PAGE_SIZE, ENROLLMENT_STATUSES_MAX_PAGE_SIZE,
+    IDLE_MAX_PAGE_SIZE, INVALID_NEXT_TOKEN_MESSAGE, MAX_PAGE_SIZE, ORDER_DESC,
+    RESOURCE_TYPE_EBS_VOLUME, SCOPE_ACCOUNT_ID, SCOPE_ORGANIZATION, SCOPE_RESOURCE_ARN,
+    SOURCE_TYPE_RDS_DB_INSTANCE,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -1115,6 +1116,194 @@ async fn every_spelling_of_one_named_selection_resumes_the_same_walk() {
         let request = spelled_request(reader, row.member, &narrower, Some(1), Some(token));
         let (status, body) = call(&router, row.operation, request.clone()).await;
         assert_one_invalid_token_refusal(&case, row.operation, status, &body, reader.items);
+    }
+}
+
+/// The readers whose answer the `cpuVendorArchitectures` recommendation preference narrows:
+/// the ones whose input carries a `RecommendationPreferences` with that member
+/// (`smithy_query(query="operation",operation="GetAutoScalingGroupRecommendations,GetEC2InstanceRecommendations,GetRDSDatabaseRecommendations")`).
+/// Every other reader of the table above takes no architecture preference at all.
+const ARCHITECTURE_SELECTING_READERS: &[&str] = &[
+    "GetAutoScalingGroupRecommendations",
+    "GetEC2InstanceRecommendations",
+    "GetRDSDatabaseRecommendations",
+];
+
+/// One CPU vendor architecture selection, with every spelling of it a request can send.
+struct ArchitectureSelection {
+    /// What the selection is, for the assertion message.
+    name: &'static str,
+    /// The `recommendationPreferences` values that all name it.
+    spellings: Vec<Value>,
+}
+
+/// The architecture selections the rows below span, each with the spellings naming it.
+///
+/// The architectures are the `CpuVendorArchitecture` values this crate reads that enum as
+/// (`CPU_ARCHITECTURE_CURRENT` and `CPU_ARCHITECTURE_AWS_ARM64`,
+/// `smithy_query(query="shape",shape="CpuVendorArchitecture")`), and the spellings of one
+/// selection differ along what membership in a list generalises over: the ORDER the
+/// architectures arrived in, a REPEATED entry, and how many entries carry a one-architecture
+/// set.
+fn architecture_selections() -> Vec<ArchitectureSelection> {
+    vec![
+        ArchitectureSelection {
+            name: "both architectures the enum declares",
+            spellings: vec![
+                json!({"cpuVendorArchitectures": [CPU_ARCHITECTURE_CURRENT, CPU_ARCHITECTURE_AWS_ARM64]}),
+                json!({"cpuVendorArchitectures": [CPU_ARCHITECTURE_AWS_ARM64, CPU_ARCHITECTURE_CURRENT]}),
+                json!({"cpuVendorArchitectures": [
+                    CPU_ARCHITECTURE_CURRENT,
+                    CPU_ARCHITECTURE_AWS_ARM64,
+                    CPU_ARCHITECTURE_CURRENT,
+                ]}),
+            ],
+        },
+        ArchitectureSelection {
+            name: "the Graviton architecture alone",
+            spellings: vec![
+                json!({"cpuVendorArchitectures": [CPU_ARCHITECTURE_AWS_ARM64]}),
+                json!({"cpuVendorArchitectures": [CPU_ARCHITECTURE_AWS_ARM64, CPU_ARCHITECTURE_AWS_ARM64]}),
+            ],
+        },
+    ]
+}
+
+/// EVERY SPELLING OF ONE REQUESTED ARCHITECTURE SET IS ONE WALK: a reader resumes a `nextToken`
+/// minted for the architectures its `recommendationPreferences` names, however that list
+/// spelled them.
+///
+/// A reported option is admitted by MEMBERSHIP in `cpuVendorArchitectures`, so the order the
+/// architectures arrived in and a repeated entry admit the same options and report the same
+/// sequence: they are ONE selection, and the token any of them mints names a boundary of every
+/// other's walk instead of being refused as a token of some other selection. Asserted over
+/// every reader whose answer that preference narrows, crossed with the selections and spellings
+/// of [`architecture_selections`], with the OTHER architecture set as the control row: that one
+/// is a different selection, so the token is refused there.
+#[tokio::test]
+async fn every_spelling_of_one_requested_architecture_set_resumes_the_same_walk() {
+    let (router, _engine) = paged_emulator().await;
+    let readers = readers();
+    let selections = architecture_selections();
+
+    for &operation in ARCHITECTURE_SELECTING_READERS {
+        let reader = readers
+            .iter()
+            .find(|reader| reader.operation == operation)
+            .unwrap_or_else(|| {
+                panic!("case {operation:?}: the row must name a reader of the table")
+            });
+
+        // One token per selection, to cross the selections with each other below.
+        let mut minted_per_selection: Vec<(&'static str, String)> = Vec::new();
+
+        for selection in &selections {
+            // Every spelling of this selection reports the SAME sequence, and each hands out
+            // the token of its own one-item page.
+            let mut sequence: Option<Vec<String>> = None;
+            let mut minted: Vec<(String, String)> = Vec::new();
+            for form in &selection.spellings {
+                let case = format!("{operation} asking for {} as {form}", selection.name);
+                let request =
+                    spelled_request(reader, "recommendationPreferences", form, None, None);
+                let (status, body) = call(&router, operation, request.clone()).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200 from {request}, got {status}: {body}"
+                );
+                let reported = page_of(&body, reader);
+                assert!(
+                    reported.len() >= 2,
+                    "case {case:?}: this fixture must hold at least two items for a page \
+                     boundary to be observable, got {reported:?}"
+                );
+                match &sequence {
+                    None => sequence = Some(reported),
+                    Some(expected) => assert_eq!(
+                        &reported, expected,
+                        "case {case:?}: expected the sequence this selection names, \
+                         {expected:?}, got {reported:?}"
+                    ),
+                }
+
+                let request =
+                    spelled_request(reader, "recommendationPreferences", form, Some(1), None);
+                let (status, body) = call(&router, operation, request.clone()).await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: expected 200 from {request}, got {status}: {body}"
+                );
+                let token = body["nextToken"]
+                    .as_str()
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "case {case:?}: a one-item page of a longer sequence must hand out a \
+                             nextToken, got {body}"
+                        )
+                    })
+                    .to_string();
+                minted.push((case, token));
+            }
+            let whole = sequence.expect("every selection carries at least one spelling");
+            let expected = whole[1..2].to_vec();
+
+            // So each spelling's token resumes the walk of every spelling of the same
+            // selection, at the item after the page that minted it.
+            for (minted_by, token) in &minted {
+                for form in &selection.spellings {
+                    let case = format!(
+                        "{operation} asking for {} as {form}, resuming the token {minted_by:?} \
+                         minted",
+                        selection.name
+                    );
+                    let request = spelled_request(
+                        reader,
+                        "recommendationPreferences",
+                        form,
+                        Some(1),
+                        Some(token),
+                    );
+                    let (status, body) = call(&router, operation, request.clone()).await;
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: expected {request} to resume the walk with 200, got \
+                         {status}: {body}"
+                    );
+                    let page = page_of(&body, reader);
+                    assert_eq!(
+                        page, expected,
+                        "case {case:?}: expected the page {expected:?}, got {page:?}"
+                    );
+                }
+            }
+            minted_per_selection.push((selection.name, minted[0].1.clone()));
+        }
+
+        // The control: another architecture SET is another selection, so a token minted for one
+        // names no boundary of the other's walk, however either of them was spelled.
+        for (minted_for, token) in &minted_per_selection {
+            for selection in selections
+                .iter()
+                .filter(|selection| selection.name != *minted_for)
+            {
+                for form in &selection.spellings {
+                    let case = format!(
+                        "{operation} asking for {} as {form}, resuming the token minted for \
+                         {minted_for:?}",
+                        selection.name
+                    );
+                    let request = spelled_request(
+                        reader,
+                        "recommendationPreferences",
+                        form,
+                        Some(1),
+                        Some(token),
+                    );
+                    let (status, body) = call(&router, operation, request).await;
+                    assert_one_invalid_token_refusal(&case, operation, status, &body, reader.items);
+                }
+            }
+        }
     }
 }
 
