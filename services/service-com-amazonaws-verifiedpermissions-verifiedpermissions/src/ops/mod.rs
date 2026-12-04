@@ -1433,7 +1433,10 @@ fn refused_token(
 /// builds entities of too — and the ones the store's schema declares
 /// ([`crate::state::cedar::schema_principal_entity_types`]), and an entity of any of
 /// them is refused ([`crate::state::cedar::check_token_request_entities`]). Only
-/// then do the token's own entities join the slice, so the check never sees them.
+/// then do the token's own entities join the slice, so the check never sees them —
+/// and what the SERVICE builds is checked on the OTHER arm: a principal whose
+/// stored entity type Cedar cannot read is a fault in state no member of this
+/// request reaches ([`unreadable_identity_entity_type`]).
 ///
 /// Shared by the two operations that take their principal from a token, so the types
 /// they refuse, the member the refusal names and the entities the decision is made
@@ -1457,8 +1460,44 @@ pub fn add_token_identity_entities(
     )?);
     crate::state::cedar::check_token_request_entities(supplied, &principal_entity_types)
         .map_err(crate::state::cedar::Refusal::InvalidInput)?;
+    // The entities joining the slice here are the SERVICE's to build, out of the stored
+    // identity source, so a stored value Cedar cannot read is reported on the
+    // server-fault arm rather than as a refusal naming the caller's `entities`.
+    unreadable_identity_entity_type(identity)?;
     supplied.extend(identity.entities());
     Ok(())
+}
+
+/// Refuse a token identity whose PRINCIPAL carries an entity type Cedar cannot read, as
+/// the service-side fault it is.
+///
+/// The principal of such a call is the service's to build and its type is the identity
+/// source's stored `principalEntityType`, a member whose modelled pattern is `^.*$`
+/// (`smithy_query(query="shape", shape="PrincipalEntityType")`): every string of the
+/// modelled length is stored, Cedar's entity-type grammar included or not. So the entity
+/// built from it may be no Cedar entity at all, and when it is not, there is no entity for
+/// the decision to be made over and no member of the request that repairs it.
+///
+/// The group entities the same identity contributes need no such check: `GroupEntityType`
+/// is modelled with the entity-type grammar as its `pattern`, so a value Cedar cannot read
+/// is refused at the boundary by every writer that takes one, and the Amazon Cognito
+/// default ([`crate::state::DEFAULT_COGNITO_GROUP_ENTITY_TYPE`]) is a name of that grammar
+/// too.
+///
+/// The message names WHICH stored value could not be read rather than its value: the
+/// member holding it is `@sensitive`, and the fault is fully described without it.
+fn unreadable_identity_entity_type(
+    identity: &crate::state::token::TokenIdentity,
+) -> Result<(), crate::state::cedar::Refusal> {
+    if crate::state::cedar::is_entity_type_name(&identity.principal.entity_type) {
+        return Ok(());
+    }
+    Err(crate::state::cedar::Refusal::ServiceFault(
+        "the identity source that issued the token generates principals of an entity type \
+         that is not a valid Cedar entity type, so the entities this authorization decision \
+         is made over cannot be built"
+            .to_string(),
+    ))
 }
 
 /// Emit the structured audit record for a state-changing or destructive

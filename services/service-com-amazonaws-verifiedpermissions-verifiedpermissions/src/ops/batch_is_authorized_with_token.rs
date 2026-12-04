@@ -415,7 +415,8 @@ fn invalid_members(
 ///
 /// The same split the other authorization operations make: a member the caller can fix is
 /// the modelled `ValidationException`, and service-side state it cannot — a stored schema
-/// that will not parse, a store holding more Cedar than one request evaluates — is a server
+/// that will not parse, a store holding more Cedar than one request evaluates, an identity
+/// source whose stored entity type Cedar will not read — is a server
 /// fault. An authorization request carries no policy content, so reasons reaching the
 /// schema arm are about content the store already holds, which is service-side state too.
 fn refused_by_cedar(refusal: crate::state::cedar::Refusal) -> BatchIsAuthorizedWithTokenError {

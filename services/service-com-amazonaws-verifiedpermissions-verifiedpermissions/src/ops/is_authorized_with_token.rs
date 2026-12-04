@@ -39,7 +39,9 @@
 //! the modelled `InternalServerException`, because nothing was decided about the token.
 //! A provider an `openIdConnectConfiguration` names is not that case: it publishes its key
 //! set outside the emulator, so there is no signature to check here and the decision
-//! follows the rules the token's own value settles. A failure
+//! follows the rules the token's own value settles. An identity source whose stored entity
+//! type Cedar cannot read is that same `InternalServerException`: the principal and group
+//! entities built from it are the SERVICE's, so no member of the request repairs them. A failure
 //! raised while EVALUATING is reported in-band on the 200, in `errors`, for the reason
 //! [`crate::ops::is_authorized`] states. The policy store the request names is resolved
 //! BEFORE any of the request's own payload — the presented tokens included — is read, so
@@ -354,7 +356,8 @@ fn invalid_members(
 ///
 /// The same split `IsAuthorized` makes: a member the caller can fix is the modelled
 /// `ValidationException`, and service-side state it cannot — a stored schema that will
-/// not parse, a store holding more Cedar than one request evaluates — is a server fault.
+/// not parse, a store holding more Cedar than one request evaluates, an identity source
+/// whose stored entity type Cedar will not read — is a server fault.
 /// An authorization request carries no policy content, so reasons reaching the schema arm
 /// are about content the store already holds, which is service-side state too.
 fn refused_by_cedar(refusal: crate::state::cedar::Refusal) -> IsAuthorizedWithTokenError {

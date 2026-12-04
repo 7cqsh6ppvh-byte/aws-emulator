@@ -1320,6 +1320,19 @@ pub fn entity_uid(
     ))
 }
 
+/// Whether Cedar reads `entity_type` as an entity type NAME — which is what an
+/// entity carrying it needs to be an entity at all.
+///
+/// The grammar is Cedar's own and is read off its parser rather than restated
+/// here, so what this service counts as an entity type name is decided in the one
+/// place [`entity_uid`] decides it. It answers the question for a type that did
+/// not arrive in a member of the request, where there is no member for a refusal
+/// to name: a caller that supplied the type gets [`entity_uid`]'s `InvalidInput`
+/// instead.
+pub fn is_entity_type_name(entity_type: &str) -> bool {
+    cedar_policy::EntityTypeName::from_str(entity_type).is_ok()
+}
+
 /// Refuse a value that nests past [`MAX_VALUE_DEPTH`], so the conversions below
 /// never recurse further than that many frames.
 fn check_depth(depth: usize, path: &str) -> Result<(), InvalidInput> {

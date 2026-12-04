@@ -22,14 +22,31 @@
 //! and only a sequence can tell the two apart. Every assertion goes over the wire
 //! through the shared [`crate::harness`], so a refusal only counts when nothing
 //! reached state behind it.
+//!
+//! The second rule here is about READING the same stored member back: the member
+//! admits any string (`^.*$`), so a store can hold an entity type Cedar will not
+//! read, and the principal entity a token-based authorization call builds out of
+//! it is the SERVICE's own contribution to the entity store it evaluates. Such a
+//! value therefore leaves the call unanswerable for reasons no member of the
+//! request carries, which is the modelled `InternalServerException` and not a
+//! `ValidationException` naming the caller's `entities` — while an entity type the
+//! CALLER supplied in that member stays its own 400, naming the member it arrived
+//! in. The sibling member `groupEntityType` needs none of this: its modelled
+//! `pattern` IS the entity-type grammar, so every writer refuses a value Cedar
+//! cannot read at the boundary.
 
 use serde_json::{json, Value};
 use service_com_amazonaws_verifiedpermissions_verifiedpermissions::state::DEFAULT_COGNITO_PRINCIPAL_ENTITY_TYPE;
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::harness::{
-    call, error_code, field_list, ok, router, store_with_validation_off, user_pool_arn,
+    call, error_code, fault_message, field_list, ok, router, store_with_validation_off,
+    user_pool_arn,
 };
+// The suite that owns this test crate's policy writer, and the one that owns the compact
+// JWS an external OIDC provider mints and the `exp` claim that keeps it live.
+use crate::is_authorized_with_token::policy;
+use crate::oidc_identity_source_authorization::{live, token};
 
 /// The region every request in this suite is signed for, so a pool ARN and the
 /// emulator agree on the region.
@@ -427,4 +444,421 @@ async fn both_writers_refuse_an_oidc_source_without_an_entity_type_identically()
         "expected the refusal to name {PRINCIPAL_ENTITY_TYPE_POINTER}, got {:?}",
         field_list(&create_body)
     );
+}
+
+/// The subject every token below claims, so the principal entity the service builds out of
+/// a stored type carries this entity id.
+const SUBJECT: &str = "alice";
+
+/// The action every authorization call below asks about.
+const ACTION: (&str, &str) = ("MyCorp::Action", "read");
+
+/// The resource every authorization call below asks about.
+const RESOURCE: (&str, &str) = ("MyCorp::Doc", "doc-1");
+
+/// The claim the group-mapping sources below read group membership from — the
+/// `groupConfiguration.groupClaim` they were created with.
+const GROUP_CLAIM: &str = "groups";
+
+/// The group those tokens claim membership of.
+const CLAIMED_GROUP: &str = "engineering";
+
+/// A stored `principalEntityType` Cedar reads, for a row whose subject is some OTHER
+/// stored value.
+const READABLE_PRINCIPAL_TYPE: &str = "MyCorp::User";
+
+/// A stored group entity type Cedar reads.
+const READABLE_GROUP_TYPE: &str = "MyCorp::UserGroup";
+
+/// Stored `principalEntityType` values Cedar will NOT read as an entity type name: a name
+/// is a `::`-separated path of Cedar identifiers, each beginning with a letter or `_` and
+/// carrying only letters, digits and `_` — the grammar the model spells out as the
+/// `pattern` of the sibling member `GroupEntityType`,
+/// `^([_a-zA-Z][_a-zA-Z0-9]*::)*[_a-zA-Z][_a-zA-Z0-9]*$`
+/// (`smithy_query(query="shape", shape="GroupEntityType,PrincipalEntityType")`).
+/// `PrincipalEntityType` itself carries `"pattern": "^.*$"` instead, so every value here
+/// is one a write really accepts and a store really holds.
+const UNREADABLE_ENTITY_TYPES: [(&str, &str); 5] = [
+    ("a space inside the name", "My Principal"),
+    ("nothing after the namespace separator", "MyCorp::"),
+    ("a segment beginning with a digit", "9Lives::User"),
+    ("one colon where the separator is two", "MyCorp:User"),
+    ("punctuation no identifier may carry", "MyCorp::User!"),
+];
+
+/// Values of the same member Cedar DOES read, so a call against such a store decides: a
+/// bare identifier, a namespaced path and a deeper one.
+const READABLE_ENTITY_TYPES: [(&str, &str); 3] = [
+    ("a bare identifier", "User"),
+    ("a namespaced type", READABLE_PRINCIPAL_TYPE),
+    ("a deeper namespace path", "MyCorp::Staff::Permanent::User"),
+];
+
+/// An OIDC source configuration for [`OIDC_ISSUER`], mapping its group claim to
+/// `group_entity_type` where it has one.
+fn oidc_mapping_groups(group_entity_type: Option<&str>) -> Value {
+    let mut configuration = oidc(OIDC_ISSUER);
+    if let Some(group_entity_type) = group_entity_type {
+        configuration["openIdConnectConfiguration"]["groupConfiguration"] = json!({
+            "groupClaim": GROUP_CLAIM,
+            "groupEntityType": group_entity_type,
+        });
+    }
+    configuration
+}
+
+/// A store holding ONE identity source that generates principals of
+/// `principal_entity_type`, proven to hold that member by a read-back, and the store's id.
+async fn store_with_source(
+    router: &MultiServiceRouter,
+    principal_entity_type: &str,
+    configuration: &Value,
+) -> String {
+    let store_id = store_with_validation_off(router).await;
+    let created = ok(
+        router,
+        "CreateIdentitySource",
+        &json!({
+            "policyStoreId": store_id,
+            "principalEntityType": principal_entity_type,
+            "configuration": configuration,
+        }),
+    )
+    .await;
+    let source_id = created["identitySourceId"]
+        .as_str()
+        .expect("identitySourceId is required on the CreateIdentitySource response")
+        .to_string();
+    let read_back = ok(
+        router,
+        "GetIdentitySource",
+        &json!({ "policyStoreId": store_id, "identitySourceId": source_id }),
+    )
+    .await;
+    assert_eq!(
+        read_back["principalEntityType"], json!(principal_entity_type),
+        "the store must really hold the entity type an authorization call then reads, \
+         expected {principal_entity_type:?}, got {read_back}"
+    );
+    store_id
+}
+
+/// A token the OIDC provider outside this emulator minted for [`SUBJECT`], claiming
+/// `groups` where a row's source maps them.
+fn presented_token(groups: Option<&[&str]>) -> Value {
+    let mut claims = json!({ "iss": OIDC_ISSUER, "sub": SUBJECT, "exp": live() });
+    if let Some(groups) = groups {
+        claims[GROUP_CLAIM] = json!(groups);
+    }
+    json!(token(&claims))
+}
+
+/// The one triple a row asks about, as each of the two operations that take their principal
+/// from a token carries it — they share the entity-store assembly under test, so every row
+/// is sent through both.
+fn token_requests(
+    store: &str,
+    access_token: &Value,
+    entities: &Value,
+) -> [(&'static str, Value); 2] {
+    let action = json!({ "actionType": ACTION.0, "actionId": ACTION.1 });
+    let resource = json!({ "entityType": RESOURCE.0, "entityId": RESOURCE.1 });
+    let mut single = json!({
+        "policyStoreId": store,
+        "accessToken": access_token,
+        "action": action,
+        "resource": resource,
+    });
+    let mut batch = json!({
+        "policyStoreId": store,
+        "accessToken": access_token,
+        "requests": [{ "action": action, "resource": resource }],
+    });
+    if !entities.is_null() {
+        single["entities"] = entities.clone();
+        batch["entities"] = entities.clone();
+    }
+    [
+        ("IsAuthorizedWithToken", single),
+        ("BatchIsAuthorizedWithToken", batch),
+    ]
+}
+
+/// The decision and the determining policies one answer carries, whichever of the two
+/// outputs it is: a single call reports them at the top level, a batch inside its one
+/// result.
+fn decided(operation: &str, body: &Value) -> (Value, Value) {
+    let answered = if operation == "BatchIsAuthorizedWithToken" {
+        &body["results"][0]
+    } else {
+        body
+    };
+    (
+        answered["decision"].clone(),
+        answered["determiningPolicies"].clone(),
+    )
+}
+
+/// Assert `body` is the modelled server fault for a stored entity type Cedar cannot read:
+/// it names which stored value could not be read, no member of the request, and not the
+/// value itself — the member that holds it is `@sensitive`.
+fn assert_stored_entity_type_fault(
+    case: &str,
+    operation: &str,
+    status: u16,
+    body: &Value,
+    stored: &str,
+) {
+    assert_eq!(
+        status, 500,
+        "case {case:?}: expected {operation} to answer HTTP 500, got {status} with {body}"
+    );
+    assert_eq!(
+        error_code(body),
+        "InternalServerException",
+        "case {case:?}: expected {operation} to answer an InternalServerException, got {body}"
+    );
+    assert!(
+        field_list(body).is_empty(),
+        "case {case:?}: a fault in stored state names no request member, got {:?} from \
+         {operation}",
+        field_list(body)
+    );
+    let message = fault_message(body);
+    assert!(
+        message.contains("generates principals of")
+            && message.contains("not a valid Cedar entity type"),
+        "case {case:?}: expected {operation} to report that the entity type the source \
+         generates principals of cannot be read, got {message:?}"
+    );
+    assert!(
+        !message.contains(stored),
+        "case {case:?}: the stored entity type is sensitive, so {operation} must not report \
+         its value, got {message:?}"
+    );
+}
+
+/// Assert `body` is a decision computed for the principal the stored entity type and the
+/// token's subject name together, determined by `determining`.
+fn assert_decided_for(
+    case: &str,
+    operation: &str,
+    status: u16,
+    body: &Value,
+    entity_type: &str,
+    determining: &str,
+) {
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected {operation} to decide, got {status} with {body}"
+    );
+    let (decision, policies) = decided(operation, body);
+    assert_eq!(
+        decision,
+        json!("ALLOW"),
+        "case {case:?}: expected {operation} to report ALLOW, got {body}"
+    );
+    assert_eq!(
+        policies,
+        json!([{ "policyId": determining }]),
+        "case {case:?}: expected {operation} to be determined by {determining:?}, got {body}"
+    );
+    assert_eq!(
+        body["principal"],
+        json!({ "entityType": entity_type, "entityId": SUBJECT }),
+        "case {case:?}: expected {operation} to report the principal the stored entity type \
+         names, got {body}"
+    );
+}
+
+/// RULE: the Cedar an authorization call evaluates that the SERVICE built out of its own
+/// persisted configuration — the principal entity whose type is the identity source's
+/// stored `principalEntityType` — is service-side state no request member carries, so a
+/// stored value Cedar cannot read as an entity type name answers the modelled
+/// `InternalServerException` and names no member of the request; a stored value Cedar reads
+/// decides the call.
+///
+/// The rows differ along what the rule generalises over: which part of Cedar's entity-type
+/// grammar the stored value breaks, whether it breaks it at all, how deep a readable path
+/// is, which `entities` member the request carried (none at all, the modelled `entityList`
+/// arm, the `cedarJson` arm), and which of the two operations that take their principal
+/// from a token is called.
+#[tokio::test]
+async fn a_stored_principal_entity_type_cedar_cannot_read_is_a_server_fault() {
+    let router = router();
+    // The `entities` member the rows cycle through, so no row's answer can depend on the
+    // caller having sent one: the first is the shape the report was filed for, a request
+    // with no `entities` member at all.
+    let slices = [
+        Value::Null,
+        json!({
+            "entityList": [
+                { "identifier": { "entityType": RESOURCE.0, "entityId": RESOURCE.1 } },
+            ],
+        }),
+        json!({
+            "cedarJson": json!([{
+                "uid": { "type": RESOURCE.0, "id": RESOURCE.1 },
+                "attrs": {},
+                "parents": [],
+            }])
+            .to_string(),
+        }),
+    ];
+
+    for (index, (case, entity_type)) in UNREADABLE_ENTITY_TYPES.iter().enumerate() {
+        let store = store_with_source(&router, entity_type, &oidc(OIDC_ISSUER)).await;
+        let entities = slices[index % slices.len()].clone();
+        for (operation, request) in token_requests(&store, &presented_token(None), &entities) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_stored_entity_type_fault(case, operation, status, &body, entity_type);
+        }
+    }
+
+    for (case, entity_type) in READABLE_ENTITY_TYPES {
+        let store = store_with_source(&router, entity_type, &oidc(OIDC_ISSUER)).await;
+        let permit = policy(
+            &router,
+            &store,
+            format!(
+                "permit(principal == {entity_type}::\"{SUBJECT}\", \
+                 action == {}::\"{}\", resource == {}::\"{}\");",
+                ACTION.0, ACTION.1, RESOURCE.0, RESOURCE.1
+            ),
+        )
+        .await;
+        for (operation, request) in token_requests(&store, &presented_token(None), &Value::Null) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_decided_for(case, operation, status, &body, entity_type, &permit);
+        }
+    }
+}
+
+/// RULE (the same one, where the source also maps GROUPS): the entities such a call builds
+/// out of the stored source are the principal's and one per group the token claims, so an
+/// unreadable stored `principalEntityType` is the same fault whatever else the source
+/// configures — and a source whose stored types Cedar reads decides the call over the group
+/// entities the service really built, which is how the two answers stay distinguishable.
+///
+/// A group entity type Cedar cannot read has no row here because it is not reachable: the
+/// model gives `GroupEntityType` the entity-type grammar as its `pattern`
+/// (`smithy_query(query="shape", shape="GroupEntityType")`), so every writer that takes one
+/// refuses it at the boundary.
+#[tokio::test]
+async fn a_source_that_maps_groups_faults_on_its_unreadable_principal_entity_type() {
+    let router = router();
+    let (unreadable_case, unreadable_type) = UNREADABLE_ENTITY_TYPES[0];
+    let store = store_with_source(
+        &router,
+        unreadable_type,
+        &oidc_mapping_groups(Some(READABLE_GROUP_TYPE)),
+    )
+    .await;
+
+    // The token claims a group, so the service builds a principal entity of the stored type
+    // AND one entity per group it is in.
+    for (operation, request) in token_requests(
+        &store,
+        &presented_token(Some(&[CLAIMED_GROUP])),
+        &Value::Null,
+    ) {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_stored_entity_type_fault(
+            unreadable_case,
+            operation,
+            status,
+            &body,
+            unreadable_type,
+        );
+    }
+
+    // A readable principal type under the same group mapping: the group entity really joins
+    // the slice, so a policy written over the group is what determines the call.
+    let group_store = store_with_source(
+        &router,
+        READABLE_PRINCIPAL_TYPE,
+        &oidc_mapping_groups(Some(READABLE_GROUP_TYPE)),
+    )
+    .await;
+    let group_permit = policy(
+        &router,
+        &group_store,
+        format!(
+            "permit(principal in {READABLE_GROUP_TYPE}::\"{CLAIMED_GROUP}\", \
+             action == {}::\"{}\", resource == {}::\"{}\");",
+            ACTION.0, ACTION.1, RESOURCE.0, RESOURCE.1
+        ),
+    )
+    .await;
+    for (operation, request) in token_requests(
+        &group_store,
+        &presented_token(Some(&[CLAIMED_GROUP])),
+        &Value::Null,
+    ) {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_decided_for(
+            "a group of a readable type decides the call",
+            operation,
+            status,
+            &body,
+            READABLE_PRINCIPAL_TYPE,
+            &group_permit,
+        );
+    }
+}
+
+/// RULE (the other arm of the same split): an entity type the CALLER supplied in `entities`
+/// is a member of the request, so a value Cedar cannot read there stays the modelled 400
+/// `ValidationException` naming that member — the fault arm above is for stored state
+/// alone.
+#[tokio::test]
+async fn an_entity_type_the_caller_supplied_still_refuses_the_entities_member() {
+    let router = router();
+    let store = store_with_source(&router, READABLE_PRINCIPAL_TYPE, &oidc(OIDC_ISSUER)).await;
+    let rows: Vec<(&str, Value)> = vec![
+        (
+            "an unreadable entity type in the modelled entityList arm",
+            json!({
+                "entityList": [
+                    { "identifier": { "entityType": "My Resource", "entityId": "r1" } },
+                ],
+            }),
+        ),
+        (
+            "an unreadable entity type in the cedarJson arm",
+            json!({
+                "cedarJson": json!([{
+                    "uid": { "type": "My Resource", "id": "r1" },
+                    "attrs": {},
+                    "parents": [],
+                }])
+                .to_string(),
+            }),
+        ),
+    ];
+
+    for (case, entities) in rows {
+        for (operation, request) in token_requests(&store, &presented_token(None), &entities) {
+            let (status, body) = call(&router, operation, &request).await;
+            assert_eq!(
+                status, 400,
+                "case {case:?}: expected {operation} to refuse the caller's member with HTTP \
+                 400, got {status} with {body}"
+            );
+            assert_eq!(
+                error_code(&body),
+                "ValidationException",
+                "case {case:?}: expected {operation} to answer a ValidationException, got \
+                 {body}"
+            );
+            let refused = field_list(&body);
+            assert!(
+                refused
+                    .iter()
+                    .any(|(path, _)| path.starts_with("/entities")),
+                "case {case:?}: expected {operation} to name the entities member the caller \
+                 sent, got {refused:?}"
+            );
+        }
+    }
 }
