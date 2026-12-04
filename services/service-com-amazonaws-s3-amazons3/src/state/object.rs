@@ -1238,10 +1238,15 @@ pub const REPLICATION_STATUS_REPLICA: &str = "REPLICA";
 ///
 /// Replication is asynchronous — "Amazon S3 replicates objects asynchronously"
 /// (`PutBucketReplication`'s own documentation), with no published duration — so the span a
-/// source object spends in [`REPLICATION_STATUS_PENDING`] is this emulator's own, chosen
-/// short enough that a caller polling the status sees it settle and long enough that a
-/// caller reading straight after the write still sees the transient state.
-pub const REPLICATION_SETTLES_AFTER: Duration = Duration::from_secs(3);
+/// source object spends in [`REPLICATION_STATUS_PENDING`] is this emulator's own. It is
+/// SUB-SECOND, the same span every other asynchronous completion this crate owes an object
+/// falls due in ([`RESTORE_COMPLETION_DELAY`], and the metadata table's
+/// `METADATA_TABLE_ACTIVATION_DELAY`): the copy is already made by the write that recorded
+/// the version ([`ComAmazonawsS3Amazons3State::replicate_write`]), so all that is still
+/// owed is the status, and a client that writes an object and waits for its replication to
+/// be reported done gets its answer on its first look rather than several seconds later.
+/// Non-zero, so a caller reading straight after the write still sees the transient state.
+pub const REPLICATION_SETTLES_AFTER: Duration = Duration::from_millis(500);
 
 /// What replication did with one stored object version: the status it settles on, and when
 /// that status is reported.
