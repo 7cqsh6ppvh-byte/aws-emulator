@@ -34,10 +34,11 @@ pub const DOMAIN_EXECUTION_ROLE_MEMBER: &str = "domainExecutionRole";
 /// `ValidationException` envelope over one violation, naming the member and nothing else.
 ///
 /// The envelope and the clause are the framework's own rendering of an absent required
-/// member (`::aws_smithy_schema_server::missing_member_message`), which is what the request
-/// boundary answers for a member the MODEL marks `@required` — so a member the SERVICE
-/// requires is refused in exactly the same words, and the only variable part is the member's
-/// name.
+/// member (`::aws_smithy_schema_server::missing_member_message`), which is the wording
+/// DataZone is recorded answering for a member the MODEL leaves optional and the SERVICE
+/// requires — the only variable part is the member's name. (A member the model itself marks
+/// `@required` is refused by the request boundary, which words its clause in
+/// `crate::service::validation_message`.)
 #[must_use]
 pub fn required_member_message(member: &str) -> String {
     ::aws_smithy_schema_server::missing_member_message(member)
