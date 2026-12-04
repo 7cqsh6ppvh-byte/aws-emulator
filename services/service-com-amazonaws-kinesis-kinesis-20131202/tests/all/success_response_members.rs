@@ -60,7 +60,8 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::channel_lifecycle::{
-    poll_until_channel_active, role_arn, storage_configuration, stream_configuration,
+    dead_letter_queue, poll_until_channel_active, role_arn, schema_arn, storage_configuration,
+    stream_configuration, table_bucket_arn,
 };
 use crate::shard_scaling::{shard_id, shard_map};
 use crate::stream_tags::{
@@ -625,6 +626,35 @@ fn channel_body(name: &str, stream: &str) -> Value {
     })
 }
 
+/// The `CreateChannel` body for a channel named `name` sourcing the stream `stream` names and
+/// delivering to STREAMING TABLES.
+///
+/// A stream carries one channel per destination type, so a row that attaches two channels to
+/// ONE stream names the two kinds.
+fn tables_channel_body(name: &str, stream: &str) -> Value {
+    json!({
+        "ChannelName": name,
+        "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+        "StreamConfigurationList": [stream_configuration(
+            stream,
+            "GSR_JSON",
+            Some(schema_arn("records", "iceberg")),
+        )],
+        "S3TablesDestinationConfiguration": {
+            "DeadLetterQueueS3Configuration": dead_letter_queue("summary-counters-dlq", "tables/"),
+            "S3TablesConfigurationList": [{
+                "TableBucketARN": table_bucket_arn("summary-counters-tables"),
+                "Namespace": "events",
+                "TableName": "records",
+                "CompressionType": "SNAPPY",
+                "PartitionSpec": {
+                    "PartitionFields": [{ "Transform": "TIME_HOUR", "SourceName": "written_at" }],
+                },
+            }],
+        },
+    })
+}
+
 /// Look at the queue `arn` until it reports `ACTIVE` — the state its create owes it — through
 /// the crate's one poll loop.
 async fn poll_until_queue_active(emulator: &Emulator, case: &str, arn: &str) {
@@ -741,13 +771,15 @@ async fn attach(emulator: &Emulator, row: &CounterRow, stream: &str) -> (Vec<Str
     }
     let mut channels = Vec::new();
     for index in 0..row.channels {
-        let created = emulator
-            .ok(
-                case,
-                "CreateChannel",
-                &channel_body(&format!("{case}-channel-{index}"), stream),
-            )
-            .await;
+        let name = format!("{case}-channel-{index}");
+        // The second channel on ONE stream delivers to streaming tables: a stream carries one
+        // channel per destination type, and what a counter counts is the channels on it.
+        let body = if index == 0 {
+            channel_body(&name, stream)
+        } else {
+            tables_channel_body(&name, stream)
+        };
+        let created = emulator.ok(case, "CreateChannel", &body).await;
         channels.push(
             created["ChannelDescription"]["ChannelARN"]
                 .as_str()

@@ -30,18 +30,20 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    channel_arn, CHANNEL_ACTIVE, CHANNEL_CREATING, CHANNEL_UPDATING, STREAM_MODE_ON_DEMAND,
+    channel_arn, channel_name_in, CHANNEL_ACTIVE, CHANNEL_CREATING, CHANNEL_UPDATING,
+    STREAM_MODE_ON_DEMAND,
 };
 
 // The one wire harness this crate's suites share, and the channel-building helpers the create
 // suite already carries — this suite adds the deletion steps rather than a second copy of them.
 use crate::channel_lifecycle::{
-    dead_letter_queue, description, member, past_channel_activation, poll_until_channel_active,
+    dead_letter_queue, description, member, poll_until_channel_active,
     poll_until_channel_active_in, role_arn, schema_arn, storage_configuration,
     stream_configuration, table_bucket_arn,
 };
 use crate::stream_tags::{
-    error_code, error_message, past_activation, stream_arn, Emulator, REGION,
+    error_code, error_message, held_channel_arn, poll_until_active_in, stream_arn, Emulator,
+    REGION,
 };
 
 /// A second region, so a case can show that a delete reaches the channels of the region the
@@ -103,7 +105,8 @@ async fn listed_names(emulator: &Emulator, case: &str, region: &str) -> Vec<Stri
 }
 
 /// An `ACTIVE` on-demand stream named `name` in each of `regions` — the source every channel
-/// case reads from. One create per region and ONE wait for all of them.
+/// case reads from. One create per region, and each is then LOOKED at until it reports the
+/// `ACTIVE` its create owes it, so a loaded host only makes the case look again.
 async fn on_demand_source_in(emulator: &Emulator, regions: &[&str], name: &str) {
     for region in regions {
         emulator
@@ -118,7 +121,9 @@ async fn on_demand_source_in(emulator: &Emulator, regions: &[&str], name: &str) 
             )
             .await;
     }
-    tokio::time::sleep(past_activation()).await;
+    for region in regions {
+        poll_until_active_in(emulator, name, region, name).await;
+    }
 }
 
 /// One row of the deletion table: the channel `body` creates in `region`, whose removal must
@@ -132,7 +137,8 @@ struct Row {
 /// The rows every deletion case runs: the destination kind, the record format inside the
 /// catalog that destination admits, which optional members the create names, and the region the
 /// request is signed for all differ between them.
-fn rows(source_here: &str, source_there: &str) -> Vec<Row> {
+fn rows(sources_here: &[String], source_there: &str) -> Vec<Row> {
+    let source_here = &sources_here[0];
     vec![
         Row {
             case: "s3-minimal",
@@ -152,7 +158,7 @@ fn rows(source_here: &str, source_there: &str) -> Vec<Row> {
             body: json!({
                 "ChannelName": "s3-logged-tagged-encrypted",
                 "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-                "StreamConfigurationList": [stream_configuration(source_here, "STRING", None)],
+                "StreamConfigurationList": [stream_configuration(&sources_here[1], "STRING", None)],
                 "S3DestinationConfiguration": {
                     "DataFreshnessInSeconds": 450,
                     "DeadLetterQueueS3Configuration": dead_letter_queue("removal-dlq", "failed/"),
@@ -214,8 +220,17 @@ fn rows(source_here: &str, source_there: &str) -> Vec<Row> {
 async fn a_deleted_channel_is_gone_and_its_name_is_free() {
     let emulator = Emulator::new();
     let source = "removal-source";
+    // The two channels of this region that deliver to a BUCKET need a source stream each: a
+    // stream carries one channel per destination type.
     on_demand_source_in(&emulator, &[REGION, OTHER_REGION], source).await;
-    let rows = rows(&stream_arn(REGION, source), &stream_arn(OTHER_REGION, source));
+    on_demand_source_in(&emulator, &[REGION], "removal-source-two").await;
+    let rows = rows(
+        &[
+            stream_arn(REGION, source),
+            stream_arn(REGION, "removal-source-two"),
+        ],
+        &stream_arn(OTHER_REGION, source),
+    );
 
     // Every channel the table names is created first and waited for ONCE, so each delete
     // arrives at an `ACTIVE` channel in a region that holds more than it. Each is waited for by
@@ -230,14 +245,14 @@ async fn a_deleted_channel_is_gone_and_its_name_is_free() {
             &emulator,
             row.case,
             row.region,
-            &channel_arn(row.region, row.case),
+            &held_channel_arn(&emulator, row.region, row.case),
         )
         .await;
     }
 
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
-        let arn = channel_arn(row.region, case);
+        let arn = held_channel_arn(&emulator, row.region, case);
         let held_before = listed_names(&emulator, case, row.region).await;
         assert!(
             held_before.contains(&case.to_string()),
@@ -285,7 +300,10 @@ async fn a_deleted_channel_is_gone_and_its_name_is_free() {
                 .await;
         assert_eq!(
             (code.as_str(), message.as_str()),
-            ("ResourceNotFoundException", not_found_message(case).as_str()),
+            (
+                "ResourceNotFoundException",
+                not_found_message(channel_name_in(&arn)).as_str()
+            ),
             "case {case}: expected a second delete to be refused as a channel this account does \
              not hold, got {code} with message {message:?}"
         );
@@ -293,8 +311,12 @@ async fn a_deleted_channel_is_gone_and_its_name_is_free() {
         // Every channel the delete did not name still stands, in its own region.
         for other in rows.iter().skip(index + 1) {
             assert_eq!(
-                channel_status(&emulator, other.region, &channel_arn(other.region, other.case))
-                    .await,
+                channel_status(
+                    &emulator,
+                    other.region,
+                    &held_channel_arn(&emulator, other.region, other.case)
+                )
+                .await,
                 Ok(CHANNEL_ACTIVE.to_string()),
                 "case {case}: expected deleting it to leave {other_case} exactly as it was",
                 other_case = other.case
@@ -361,7 +383,7 @@ async fn a_channel_inside_a_transition_is_deleted_too() {
             },
         });
         emulator.ok(case, "CreateChannel", &body).await;
-        let arn = channel_arn(REGION, case);
+        let arn = held_channel_arn(&emulator, REGION, case);
         if through_update {
             poll_until_channel_active(&emulator, case, &arn).await;
             emulator
@@ -424,36 +446,40 @@ async fn a_delete_of_a_channel_this_region_does_not_hold_is_refused() {
             )
             .await;
     }
-    tokio::time::sleep(past_channel_activation()).await;
+    // Each region's channel is LOOKED at until it reports the `ACTIVE` its create owes it.
+    for region in [REGION, OTHER_REGION] {
+        let arn = held_channel_arn(&emulator, region, held);
+        poll_until_channel_active_in(&emulator, held, region, &arn).await;
+    }
 
     // (the case, the region the delete is signed for, the ARN it names, the channel name the
     // refusal must name). The rows differ along why no channel answers to the identifier: a
     // name nothing created, a name held only in ANOTHER region, an ARN of another region's
     // endpoint, and a name differing from a held one by one character.
-    let rows: [(&str, &str, String, &str); 4] = [
+    let rows: [(&str, &str, String, String); 4] = [
         (
             "never-created",
             REGION,
             channel_arn(REGION, "no-such-channel"),
-            "no-such-channel",
+            "no-such-channel".to_string(),
         ),
         (
             "held-only-elsewhere",
             REGION,
-            channel_arn(OTHER_REGION, held),
-            held,
+            held_channel_arn(&emulator, OTHER_REGION, held),
+            channel_name_in(&held_channel_arn(&emulator, OTHER_REGION, held)).to_string(),
         ),
         (
             "held-only-here",
             OTHER_REGION,
-            channel_arn(REGION, held),
-            held,
+            held_channel_arn(&emulator, REGION, held),
+            channel_name_in(&held_channel_arn(&emulator, REGION, held)).to_string(),
         ),
         (
             "one-character-off",
             REGION,
             channel_arn(REGION, "held_channel"),
-            "held_channel",
+            "held_channel".to_string(),
         ),
     ];
 
@@ -476,7 +502,7 @@ async fn a_delete_of_a_channel_this_region_does_not_hold_is_refused() {
     // Nothing was removed: both regions still hold their channel.
     for region in [REGION, OTHER_REGION] {
         assert_eq!(
-            channel_status(&emulator, region, &channel_arn(region, held)).await,
+            channel_status(&emulator, region, &held_channel_arn(&emulator, region, held)).await,
             Ok(CHANNEL_ACTIVE.to_string()),
             "case {region}: expected every refused delete to leave the held channel as it was"
         );
@@ -510,9 +536,10 @@ async fn overlapping_deletes_of_one_channel_admit_exactly_one() {
             }),
         )
         .await;
-    tokio::time::sleep(past_channel_activation()).await;
-
-    let body = json!({ "ChannelARN": channel_arn(REGION, case) });
+    let arn = held_channel_arn(&emulator, REGION, case);
+    // The channel is LOOKED at until it reports the `ACTIVE` its create owes it.
+    poll_until_channel_active(&emulator, case, &arn).await;
+    let body = json!({ "ChannelARN": arn });
     let answers = tokio::join!(
         emulator.call("DeleteChannel", &body),
         emulator.call("DeleteChannel", &body),
@@ -537,7 +564,7 @@ async fn overlapping_deletes_of_one_channel_admit_exactly_one() {
         );
         assert_eq!(
             error_message(response),
-            not_found_message(case),
+            not_found_message(channel_name_in(&arn)),
             "case {case}: expected the loser's refusal to name the channel and the account, got \
              {response}"
         );

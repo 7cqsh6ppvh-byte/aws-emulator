@@ -482,6 +482,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             deleted_at: None,
             updating_until: None,
             reshards: Vec::new(),
+            // The capacity mode the create named is the stream's first, not a switch of one,
+            // so no switch counts towards the rolling-window ceiling yet.
+            mode_switches: Vec::new(),
             // Nothing has changed encryption on the stream either, so no change of it
             // counts towards the rolling-window ceiling yet.
             encryption_starts: Vec::new(),

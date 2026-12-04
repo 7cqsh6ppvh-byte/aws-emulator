@@ -9,6 +9,57 @@
 
 use super::*;
 
+/// How many source streams one channel carries, and how many table configurations a
+/// streaming table destination carries: "Currently, one stream is supported per channel"
+/// (`CreateChannelInput$StreamConfigurationList`). Both lists are modelled as lists whose
+/// `@length` leaves room above, so the cardinality is a RUNTIME rule, refused with the
+/// sentence the service states for it ([`exactly_one_message`]).
+pub const CHANNEL_LIST_CARDINALITY: usize = 1;
+
+/// How a create refuses a list that carries anything other than the one entry the rule
+/// admits: the sentence names the MEMBER and the thing one entry of it is.
+///
+/// FIXED text apart from those two: the sentence carries no count and no value from the
+/// request, so a request naming two entries and one naming ten are refused identically.
+pub fn exactly_one_message(member: &str, entry: &str) -> String {
+    format!("{member} should contain exactly {CHANNEL_LIST_CARDINALITY} {entry}.")
+}
+
+/// How a create refuses a `StreamConfigurationList` naming more source streams than one
+/// channel carries ([`exactly_one_message`]).
+pub fn one_stream_per_channel_message() -> String {
+    exactly_one_message("StreamConfigurationList", "stream")
+}
+
+/// How a create refuses an `S3TablesConfigurationList` naming more tables than one
+/// streaming table destination carries ([`exactly_one_message`]).
+pub fn one_table_configuration_message() -> String {
+    exactly_one_message("S3TablesConfigurationList", "table configuration")
+}
+
+/// How many channels of ONE destination type may be associated with one source stream: a
+/// stream delivers to a given destination type through a single channel, which is what the
+/// refusal below states the limit of.
+pub const MAX_CHANNELS_PER_STREAM_DESTINATION: usize = 1;
+
+/// How a create refuses a channel whose destination type the source stream it names already
+/// has one for: the error class the model declares for "the requested resource exceeds the
+/// maximum number allowed" (`LimitExceededException`).
+///
+/// Built FROM the request and the store: the destination type the create asked for, the ARN
+/// of the source stream the channels are associated with, and the limit itself; everything
+/// else is fixed text.
+pub fn channels_per_stream_limit_exceeded_message(
+    destination_type: &str,
+    stream_arn: &str,
+) -> String {
+    format!(
+        "This request exceeds the limit on the number of channels with destination type \
+         {destination_type} that can be associated with stream {stream_arn}. Limit: \
+         {MAX_CHANNELS_PER_STREAM_DESTINATION}."
+    )
+}
+
 /// One stored Kinesis channel: the authoritative record every channel operation reads.
 /// `CreateChannel` inserts it and `DescribeChannel` projects it onto its output shape.
 ///

@@ -52,7 +52,9 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     STREAM_CREATING, STREAM_DELETING, STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
 };
 
-use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    call_past_the_rate, error_code, error_message, stream_arn, Emulator, REGION,
+};
 
 /// Every value `RecordDistributionStrategy` admits
 /// (`smithy_query(query="shape",shape="com.amazonaws.kinesis#RecordDistributionStrategy")` ->
@@ -624,17 +626,26 @@ async fn sequence_numbers_of(
     name: &str,
     shard: &str,
 ) -> Vec<String> {
-    let iterator = emulator
-        .ok(
-            case,
-            "GetShardIterator",
-            &json!({
-                "StreamName": name,
-                "ShardId": shard,
-                "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
-            }),
-        )
-        .await["ShardIterator"]
+    // The shard's own published rate of iterator handouts is five transactions a second, so
+    // the ask is repeated while it refuses one
+    // ([`crate::stream_tags::call_past_the_rate`]).
+    let (status, answered) = call_past_the_rate(
+        emulator,
+        case,
+        "GetShardIterator",
+        &json!({
+            "StreamName": name,
+            "ShardId": shard,
+            "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case}: expected GetShardIterator to answer 200, got {status} with body \
+         {answered}"
+    );
+    let iterator = answered["ShardIterator"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case}: expected a ShardIterator"))
         .to_string();

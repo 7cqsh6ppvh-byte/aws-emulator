@@ -36,7 +36,34 @@ use crate::request_authorization::{
     Emulator, ACCESS_DENIED_EXCEPTION, ACCESS_DENIED_STATUS, ACCOUNT, ACCOUNT_KEY_ID,
     SESSION_KEY_ID,
 };
-use crate::stream_tags::{error_code, error_message, REGION};
+use crate::stream_tags::{
+    error_code, error_message, BETWEEN_LOOKS, POLL_DEADLINE, THROUGHPUT_EXCEEDED, REGION,
+};
+
+/// Call `operation` as `access_key_id`, looking AGAIN for as long as the shard it addresses
+/// answers the per-shard RATE refusal ("GetShardIterator has a limit of five transactions per
+/// second per account per open shard"): a case that drives every call of a row against one
+/// shard is metered like any client, and the throttle is never the decision it is about.
+async fn call_past_the_rate(
+    emulator: &Emulator,
+    case: &str,
+    access_key_id: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, response) = emulator.call_as(access_key_id, operation, body).await;
+        if status != 400 || error_code(&response) != THROUGHPUT_EXCEEDED {
+            return (status, response);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case:?}: {operation} was still past the shard's rate at the deadline"
+        );
+        tokio::time::sleep(BETWEEN_LOOKS).await;
+    }
+}
 
 /// WHICH document decided the call, and so which clause the refusal carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,17 +133,23 @@ async fn detach(emulator: &Emulator, case: &str, arn: &str) {
 /// `GetRecords` names its stream only inside the iterator it was handed, which is where the
 /// resource that call is decided against comes from.
 async fn fresh_iterator(emulator: &Emulator, case: &str, name: &str, shard_id: &str) -> String {
-    let handed = emulator
-        .ok(
-            case,
-            "GetShardIterator",
-            &json!({
-                "StreamName": name,
-                "ShardId": shard_id,
-                "ShardIteratorType": "TRIM_HORIZON",
-            }),
-        )
-        .await;
+    let (status, handed) = call_past_the_rate(
+        emulator,
+        case,
+        ACCOUNT_KEY_ID,
+        "GetShardIterator",
+        &json!({
+            "StreamName": name,
+            "ShardId": shard_id,
+            "ShardIteratorType": "TRIM_HORIZON",
+        }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case {case:?}: expected GetShardIterator to answer 200, got {status} with body \
+         {handed}"
+    );
     handed["ShardIterator"]
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a ShardIterator, got {handed}"))
@@ -159,7 +192,7 @@ async fn assert_outcome(
     resource: &str,
     expect: Expect,
 ) {
-    let (status, response) = emulator.call_as(SESSION_KEY_ID, operation, body).await;
+    let (status, response) = call_past_the_rate(emulator, case, SESSION_KEY_ID, operation, body).await;
     if expect == Expect::Served {
         assert_eq!(
             status, 200,

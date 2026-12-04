@@ -6,6 +6,14 @@
 //! far behind the tip of the shard the page is. This is the ONLY file to touch for this
 //! operation.
 //!
+//! An iterator names the stream its position is in and the INCARNATION of it, so a reader
+//! holding one after its stream is gone is answered about the SHARD it asked for
+//! ([`crate::state::shard_not_found_message`]), and one holding an iterator of an earlier
+//! stream of the same name against the stream that replaced it is told the position it
+//! carries did not come from this stream
+//! ([`crate::state::foreign_stream_message`]) — a value the reader's checkpoint is wrong
+//! about rather than a resource that is missing.
+//!
 //! ## Shape of an operation
 //!
 //! Each operation is a struct that owns the shared engine and implements
@@ -345,10 +353,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         };
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no stream
         // carries one and a request naming only that member names no stream.
-        let stream = store
-            .stream_by_arn(now, &region, &token.stream_arn)
-            .filter(|stream| token.names(stream))
-            .ok_or_else(|| not_found(crate::state::stream_not_found_message(&token.stream_arn)))?;
+        //
+        // The iterator names the stream its position is in AND the incarnation of it: a
+        // `DeleteStream` released that ARN, so a stream this account and region no longer
+        // hold is a SHARD this read cannot find — worded at the shard the read asked for
+        // ([`crate::state::shard_not_found_message`]), which is the one sentence this service
+        // words that class with.
+        let Some(stream) = store.stream_by_arn(now, &region, &token.stream_arn) else {
+            return Err(not_found(crate::state::shard_not_found_message(
+                &token.shard_id,
+                &token.stream_arn,
+            )));
+        };
+        // A stream the SAME name was created again under is another stream: its shards mint
+        // their own sequence numbers, so the position this iterator carries came from no
+        // shard of it — the provenance refusal, not a lookup miss
+        // ([`crate::state::foreign_stream_message`]). The sequence number itself is inside
+        // the opaque iterator, so there is no submitted value to name.
+        if !token.names(stream) {
+            return Err(invalid_argument(crate::state::foreign_stream_message(
+                None,
+                Self::NAME,
+                &token.shard_id,
+                &stream.name,
+            )));
+        }
         // The iterator already names the stream, so a `StreamARN` beside it has to name the
         // same one rather than silently reading another stream's shard.
         if let Some(stream_arn) = input.stream_arn.as_deref() {

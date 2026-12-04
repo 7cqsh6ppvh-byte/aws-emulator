@@ -27,7 +27,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     partition_key_hash, shard_id, ShardIteratorToken, ShardPosition,
-    DEFAULT_MAX_RECORD_SIZE_KI_B, ENCRYPTION_TYPE_NONE,
+    DEFAULT_MAX_RECORD_SIZE_KI_B,
     SHARD_ITERATOR_TYPE_AFTER_SEQUENCE_NUMBER, SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER,
     SHARD_ITERATOR_TYPE_AT_TIMESTAMP, SHARD_ITERATOR_TYPE_LATEST, SHARD_ITERATOR_TYPE_TRIM_HORIZON,
     SHARD_ITERATOR_TTL,
@@ -37,7 +37,9 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 // over one shared engine, with the request-signing and error-body helpers around it. The
 // data-plane helpers this suite needs are added to it below rather than beside a second
 // copy of it.
-use crate::stream_tags::{error_code, error_message, past_activation, Emulator};
+use crate::stream_tags::{
+    call_past_the_rate, error_code, error_message, past_activation, Emulator,
+};
 
 /// The payloads one table row writes, chosen along what `Record$Data` admits ("The data in
 /// the blob is both opaque and immutable to Kinesis Data Streams, which does not inspect,
@@ -122,8 +124,18 @@ impl Emulator {
     }
 
     /// An iterator of `shard` in `stream`, of the type `iterator_type`.
+    ///
+    /// Asked for AGAIN while the shard's published rate refuses the transaction
+    /// ([`crate::stream_tags::call_past_the_rate`]): a case that walks every iterator type of
+    /// ONE shard asks for more than the five transactions a second that shard admits, exactly
+    /// as a client would, so the throttle is a look-again rather than a failure.
     async fn iterator(&self, case: &str, body: &Value) -> String {
-        let answer = self.ok(case, "GetShardIterator", body).await;
+        let (status, answer) = call_past_the_rate(self, case, "GetShardIterator", body).await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected GetShardIterator to answer 200, got {status} with body \
+             {answer}"
+        );
         answer["ShardIterator"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a ShardIterator, got {answer}"))
@@ -388,9 +400,13 @@ async fn every_iterator_type_reads_the_records_its_position_names() {
             "case {case}: a record reads back the partition key its producer sent, got {record}"
         );
         assert_eq!(
-            record["EncryptionType"].as_str(),
-            Some(ENCRYPTION_TYPE_NONE),
-            "case {case}: a record of an unencrypted stream reads back NONE, got {record}"
+            record.get("EncryptionType"),
+            None,
+            // `Record$EncryptionType` reports the encryption APPLIED to the record, so a
+            // record of an unencrypted stream carries no member at all — the value its write
+            // was acknowledged with.
+            "case {case}: a record of an unencrypted stream carries no EncryptionType, got \
+             {record}"
         );
         assert!(
             record["ApproximateArrivalTimestamp"].is_number(),

@@ -11,6 +11,13 @@
 //! modelled `ResourceInUseException` and leaves the stored mode exactly as it was: of two
 //! overlapping calls on one stream, exactly one is accepted.
 //!
+//! A switch between the two capacity modes is bounded per stream: at most
+//! [`crate::state::MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW`] of them inside
+//! [`crate::state::CAPACITY_MODE_SWITCH_WINDOW`], counted over the switches that succeeded,
+//! so a further switch is refused with the modelled `LimitExceededException` and the stored
+//! mode survives the refusal. A call naming the mode the stream already carries switches
+//! nothing, so it counts towards nothing.
+//!
 //! The engine is held on `self` (constructor-injected), NOT passed per request. `ctx`
 //! ([`smithy_server_runtime::OperationContext`]) carries request metadata only.
 //!
@@ -293,11 +300,34 @@ fn update_stream_mode(
         .into());
     }
 
+    // A stream's capacity mode may be switched at most twice inside a rolling 24-hour
+    // window, so a further switch is refused rather than applied — the error the model
+    // declares for "the requested resource exceeds the maximum number allowed". Counted over
+    // the switches that SUCCEEDED ([`crate::state::Stream::mode_switches_in_window`]), and
+    // only for a request that switches the mode at all: naming the mode the stream already
+    // carries changes nothing and so counts towards nothing.
+    let switches = stream.mode_switches_in_window(now);
+    if stream.stream_mode != stream_mode
+        && switches >= crate::state::MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW
+    {
+        return Err(UpdateStreamModeErrorModeled::LimitExceededException(
+            LimitExceededException {
+                message: Some(
+                    crate::state::capacity_mode_switch_window_exceeded_message(&stream.name),
+                ),
+            },
+        )
+        .into());
+    }
+
     // The capacity mode is what changes: an on-demand stream's shard count is the service's
     // to manage from here on, so the shard map the stream already holds is carried over
     // rather than re-tiled, and the records in it stay readable. UPDATING is not terminal:
     // the stream is owed the `ACTIVE` it goes back to, and the instant that is due is stored
     // rather than slept on.
+    if stream.stream_mode != stream_mode {
+        stream.record_mode_switch(now);
+    }
     stream.stream_mode = stream_mode.to_string();
     if let Some(warm_throughput_mi_bps) = input.warm_throughput_mi_bps {
         stream.warm_throughput_mi_bps = Some(warm_throughput_mi_bps);

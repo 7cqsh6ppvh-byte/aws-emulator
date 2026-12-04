@@ -5,6 +5,16 @@
 //! stream, computed from the stored shard map and the request's `ShardIteratorType`. This
 //! is the ONLY file to touch for this operation.
 //!
+//! The shard a request addresses is METERED: "GetShardIterator has a limit of five
+//! transactions per second per account per open shard", so a transaction past that rate is
+//! refused with the modelled `ProvisionedThroughputExceededException` and the sentence this
+//! service refuses a per-shard rate with ([`crate::state::rate_exceeded_message`]), and the
+//! identical request is served again once the rate has refilled
+//! ([`crate::state::IteratorRateQuota`]). A `StartingSequenceNumber` no shard of the stream
+//! ever minted — one of a deleted stream, or of an earlier incarnation of a reused stream
+//! name — is refused as the value it is, naming this operation, the shard, the stream and
+//! the account ([`crate::state::foreign_stream_message`]).
+//!
 //! A 501 from this operation means "nobody has written it yet", never "the emulator is
 //! broken". Replace the `Err(..)` in [`GetShardIterator::handle`] with real behaviour and
 //! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
@@ -256,10 +266,11 @@ fn lookup_refusal(
 }
 
 /// The members a `GetShardIterator` request spells a starting position with, as its refusals
-/// name them: this operation carries them as three members of its own input.
+/// name them: this operation carries them as members of its own input, and a refusal about the
+/// sequence number names the member AWS words that class with.
 const POSITION_MEMBERS: crate::state::PositionMembers = crate::state::PositionMembers {
+    operation: "GetShardIterator",
     position_type: "ShardIteratorType",
-    sequence_number: "StartingSequenceNumber",
     timestamp: "Timestamp",
 };
 
@@ -272,13 +283,14 @@ const POSITION_MEMBERS: crate::state::PositionMembers = crate::state::PositionMe
 /// `StartingPosition`. What this operation adds is the modelled error the refusal travels in
 /// — "A specified parameter exceeds its restrictions, is not supported, or can't be used".
 ///
-/// `map` is the stream's whole shard map, which is what names the shard a `StartingSequenceNumber`
-/// of ANOTHER shard of the same stream was minted on.
+/// `stream` is the stream being read, whose shard map is what names the shard a
+/// `StartingSequenceNumber` of ANOTHER shard of the same stream was minted on and tells a
+/// value no shard of it ever minted — one of a deleted or re-created stream — from one of its
+/// own.
 fn requested_position(
     input: &GetShardIteratorInput,
     shard: &crate::state::ShardRecord,
-    map: &[crate::state::ShardRecord],
-    trim_horizon: ::std::time::SystemTime,
+    stream: &crate::state::PositionStream<'_>,
 ) -> Result<crate::state::ShardPosition, GetShardIteratorError> {
     crate::state::requested_shard_position(
         POSITION_MEMBERS,
@@ -286,10 +298,23 @@ fn requested_position(
         input.starting_sequence_number.as_deref(),
         input.timestamp,
         shard,
-        map,
-        trim_horizon,
+        stream,
     )
     .map_err(invalid_argument)
+}
+
+/// Refuse the request because the shard it addresses is past the rate it hands out iterators
+/// at: "GetShardIterator has a limit of five transactions per second per account per open
+/// shard", refused with the error the model declares for "the request rate for the stream is
+/// too high" and the one sentence this service refuses a per-shard rate with
+/// ([`crate::state::rate_exceeded_message`]).
+fn rate_exceeded(stream_name: &str, shard_id: &str) -> GetShardIteratorError {
+    GetShardIteratorErrorModeled::ProvisionedThroughputExceededException(
+        ProvisionedThroughputExceededException {
+            message: Some(crate::state::rate_exceeded_message(stream_name, shard_id)),
+        },
+    )
+    .into()
 }
 
 impl<Eng> GetShardIterator<Eng> {
@@ -328,12 +353,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         })?;
 
         let now = ::std::time::SystemTime::now();
-        let store = state.lock();
+        // The per-shard transaction rate is read on the MONOTONIC clock, which is the clock a
+        // rate has to be read on: a wall-clock jump must not hand out capacity.
+        let asked_at = ::std::time::Instant::now();
+        // The shard this request addresses is METERED by it ("GetShardIterator has a limit of
+        // five transactions per second per account per open shard"), so the store is taken
+        // mutably: the only thing written is that rate accounting, which is what the
+        // throttling refusal below is decided from.
+        let mut store = state.lock();
 
         // `StreamId` is documented "Not Implemented. Reserved for future use", so no stream
         // carries one and a request naming only that member names no stream.
         let stream = store
-            .resolve_stream(
+            .resolve_stream_mut(
                 now,
                 &region,
                 input.stream_name.as_deref(),
@@ -355,10 +387,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         }
 
-        let Some(shard) = stream
+        let Some(index) = stream
             .shards
             .iter()
-            .find(|shard| shard.shard_id == input.shard_id)
+            .position(|shard| shard.shard_id == input.shard_id)
         else {
             return Err(not_found(could_not_find_shard_message(
                 &input.shard_id,
@@ -368,8 +400,31 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )));
         };
 
-        let trim_horizon = stream.trim_horizon(now);
-        let position = requested_position(&input, shard, &stream.shards, trim_horizon)?;
+        let position = {
+            let reading = crate::state::PositionStream::of(stream, now);
+            let Some(shard) = stream.shards.get(index) else {
+                return Err(not_found(could_not_find_shard_message(
+                    &input.shard_id,
+                    &stream.name,
+                )));
+            };
+            requested_position(&input, shard, &reading)?
+        };
+
+        // The shard is metered once the request is known to address it and to name a position
+        // in it: the transaction is what the published rate counts, so the one the rate does
+        // not admit is refused with the modelled throttling error — and the identical request
+        // is served again once the rate has refilled. A request the shard does not admit
+        // spends nothing.
+        let stream_name = stream.name.clone();
+        let shard_id = input.shard_id.clone();
+        let admitted = stream
+            .shards
+            .get_mut(index)
+            .is_some_and(|shard| shard.admits_iterator_request(asked_at));
+        if !admitted {
+            return Err(rate_exceeded(&stream_name, &shard_id));
+        }
 
         // "Checks if your request will succeed. DryRun is an optional parameter"
         // (`GetShardIteratorInput$DryRun`): the request is judged in full above and then
@@ -385,11 +440,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
 
         // Every part of the position travels inside the iterator, so handing one out writes
-        // nothing a later caller could see.
+        // nothing about the shard's records a later caller could see.
         Ok(GetShardIteratorOutput {
             shard_iterator: Some(
-                crate::state::ShardIteratorToken::new(stream, &shard.shard_id, position, now)
-                    .encode(),
+                crate::state::ShardIteratorToken::new(stream, &shard_id, position, now).encode(),
             ),
         })
     }

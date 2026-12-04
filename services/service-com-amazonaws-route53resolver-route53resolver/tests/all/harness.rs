@@ -397,6 +397,7 @@ impl Emulator {
                 deleted_at: None,
                 updating_until: None,
                 reshards: Vec::new(),
+                mode_switches: Vec::new(),
                 encryption_starts: Vec::new(),
                 encryption_stops: Vec::new(),
                 tags: Default::default(),

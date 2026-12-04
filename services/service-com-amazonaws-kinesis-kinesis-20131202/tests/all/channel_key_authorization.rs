@@ -266,6 +266,45 @@ impl Emulator {
         stream_arn(REGION, name)
     }
 
+    /// `count` `ACTIVE` on-demand streams named `<prefix>-<index>`, answering their ARNs in
+    /// that order: a source stream carries ONE channel of a given destination type, so a case
+    /// that creates several channels needs a source each. Every stream is created first and
+    /// waited for afterwards, so the case waits for the one activation span they all reach
+    /// `ACTIVE` in.
+    async fn on_demand_streams(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
+        let names: Vec<String> = (0..count).map(|index| format!("{prefix}-{index}")).collect();
+        for name in &names {
+            self.ok(
+                case,
+                "CreateStream",
+                &json!({
+                    "StreamName": name,
+                    "StreamModeDetails": { "StreamMode": STREAM_MODE_ON_DEMAND },
+                }),
+            )
+            .await;
+        }
+        for name in &names {
+            poll_until(
+                case,
+                &format!("the stream {name} reports {STREAM_ACTIVE}"),
+                || async {
+                    let (status, response) = self
+                        .call("DescribeStreamSummary", &json!({ "StreamName": name }))
+                        .await;
+                    status == 200
+                        && response["StreamDescriptionSummary"]["StreamStatus"].as_str()
+                            == Some(STREAM_ACTIVE)
+                },
+            )
+            .await;
+        }
+        names
+            .iter()
+            .map(|name| stream_arn(REGION, name))
+            .collect()
+    }
+
     /// Whether `ListChannels` shows a channel named `name`.
     async fn lists_channel(&self, case: &str, name: &str) -> bool {
         let listed = self.ok(case, "ListChannels", &json!({})).await;
@@ -453,11 +492,13 @@ fn rows() -> Vec<Row> {
 #[tokio::test]
 async fn a_create_is_served_only_where_the_documents_let_the_role_use_the_key() {
     let emulator = Emulator::new();
-    let source = emulator
-        .on_demand_stream("channel-key-source", "channel-key-source")
+    let rows = rows();
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("channel-key-source", "channel-key-source", rows.len())
         .await;
 
-    for row in rows() {
+    for (index, row) in rows.into_iter().enumerate() {
         let case = row.case;
         let role = emulator.role(case, case, &row.role_policy).await;
         // The row whose key policy names the role can only be written once that role's ARN
@@ -476,7 +517,7 @@ async fn a_create_is_served_only_where_the_documents_let_the_role_use_the_key() 
         let body = json!({
             "ChannelName": case,
             "ServiceExecutionRoleARN": role,
-            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "StreamConfigurationList": [stream_configuration(&sources[index], "JSON", None)],
             "S3DestinationConfiguration": {
                 "StorageConfiguration": storage_configuration("channel-key-bucket"),
             },
@@ -569,12 +610,13 @@ async fn the_refusal_lifts_once_the_role_is_granted_the_actions() {
          actions, got {created}"
     );
     // The channel the second create minted is a real one: it settles and can be read back.
+    let arn = channel_arn_of(case, &created);
     poll_until(case, "the channel reports ACTIVE", || async {
         let (status, response) = emulator
             .send(
                 KINESIS_TARGET_PREFIX,
                 "DescribeChannel",
-                &json!({ "ChannelARN": channel_arn_of(case) }),
+                &json!({ "ChannelARN": arn }),
             )
             .await;
         status == 200
@@ -587,12 +629,11 @@ async fn the_refusal_lifts_once_the_role_is_granted_the_actions() {
     );
 }
 
-/// The ARN a channel named `name` of this account and region is addressed by.
-fn channel_arn_of(name: &str) -> String {
-    format!(
-        "arn:aws:kinesis:{REGION}:{}:channel/{name}",
-        engine::EMULATOR_ACCOUNT_ID
-    )
+/// The `ChannelARN` the create that answered `created` minted: a channel's ARN names it by
+/// the `ChannelId` that create derived, so a case addresses the channel it created by the ARN
+/// the service gave it rather than by one built from the name.
+fn channel_arn_of(case: &str, created: &Value) -> String {
+    member(case, &description(case, created), "ChannelARN")
 }
 
 /// One row of the KEY KIND table: the kind of key the create names, and whether a channel can
@@ -694,8 +735,10 @@ fn kind_rows() -> Vec<KindRow> {
 #[tokio::test]
 async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
     let emulator = Emulator::new();
-    let source = emulator
-        .on_demand_stream("channel-kind-source", "channel-kind-source")
+    let rows = kind_rows();
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("channel-kind-source", "channel-kind-source", rows.len())
         .await;
     // ONE role for every row, granted both delivery actions on every key: the only thing a
     // row varies is the KIND of the key, so an authorization refusal cannot stand in for the
@@ -708,7 +751,7 @@ async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
         )
         .await;
 
-    for row in kind_rows() {
+    for (index, row) in rows.into_iter().enumerate() {
         let case = row.case;
         let (key_id, key_arn) = emulator
             .key_of_kind(case, row.key_spec, row.key_usage, None)
@@ -718,7 +761,7 @@ async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
         let body = json!({
             "ChannelName": case,
             "ServiceExecutionRoleARN": role,
-            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "StreamConfigurationList": [stream_configuration(&sources[index], "JSON", None)],
             "S3DestinationConfiguration": {
                 "StorageConfiguration": storage_configuration("channel-kind-bucket"),
             },
@@ -745,12 +788,13 @@ async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
                 "case {case}: expected the key the create named echoed back, got {response}"
             );
             // The channel is a real one: it settles and reports the same key on a read back.
+            let arn = channel_arn_of(case, &response);
             poll_until(case, "the channel reports ACTIVE", || async {
                 let (status, response) = emulator
                     .send(
                         KINESIS_TARGET_PREFIX,
                         "DescribeChannel",
-                        &json!({ "ChannelARN": channel_arn_of(case) }),
+                        &json!({ "ChannelARN": arn }),
                     )
                     .await;
                 status == 200
@@ -762,7 +806,7 @@ async fn a_create_is_served_only_where_its_key_is_a_symmetric_encryption_key() {
                 .ok(
                     case,
                     "DescribeChannel",
-                    &json!({ "ChannelARN": channel_arn_of(case) }),
+                    &json!({ "ChannelARN": arn }),
                 )
                 .await;
             assert_eq!(
@@ -940,8 +984,10 @@ fn form_rows() -> Vec<FormRow> {
 #[tokio::test]
 async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
     let emulator = Emulator::new();
-    let source = emulator
-        .on_demand_stream("channel-form-source", "channel-form-source")
+    let rows = form_rows();
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("channel-form-source", "channel-form-source", rows.len())
         .await;
     // ONE role for every row, granted both delivery actions on every key: a row varies only
     // the KIND of the key and the FORM it is named in, so no authorization refusal can stand
@@ -954,7 +1000,7 @@ async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
         )
         .await;
 
-    for row in form_rows() {
+    for (index, row) in rows.into_iter().enumerate() {
         let case = row.case;
         let (key_id, key_arn) = emulator
             .key_of_kind(case, row.key_spec, row.key_usage, None)
@@ -964,7 +1010,7 @@ async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
         let body = json!({
             "ChannelName": case,
             "ServiceExecutionRoleARN": role,
-            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "StreamConfigurationList": [stream_configuration(&sources[index], "JSON", None)],
             "S3DestinationConfiguration": {
                 "StorageConfiguration": storage_configuration("channel-form-bucket"),
             },
@@ -986,12 +1032,13 @@ async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
                  {response}"
             );
             // The channel is a real one: it settles and reports the identifier on a read back.
+            let arn = channel_arn_of(case, &response);
             poll_until(case, "the channel reports ACTIVE", || async {
                 let (status, response) = emulator
                     .send(
                         KINESIS_TARGET_PREFIX,
                         "DescribeChannel",
-                        &json!({ "ChannelARN": channel_arn_of(case) }),
+                        &json!({ "ChannelARN": arn }),
                     )
                     .await;
                 status == 200
@@ -1003,7 +1050,7 @@ async fn the_kind_of_the_key_an_identifier_resolves_to_decides_the_create() {
                 .ok(
                     case,
                     "DescribeChannel",
-                    &json!({ "ChannelARN": channel_arn_of(case) }),
+                    &json!({ "ChannelARN": arn }),
                 )
                 .await;
             assert_eq!(
@@ -1190,8 +1237,10 @@ async fn the_kind_is_read_before_the_documents_over_the_key() {
 #[tokio::test]
 async fn the_delegated_half_is_weighed_about_the_key_the_identifier_resolves_to() {
     let emulator = Emulator::new();
-    let source = emulator
-        .on_demand_stream("channel-scope-source", "channel-scope-source")
+    // One source stream per form: each form creates a channel that is SERVED, and a stream
+    // carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("channel-scope-source", "channel-scope-source", 4)
         .await;
     // Two symmetric encryption keys, both under the default key policy KMS writes, which
     // delegates to the account — so what decides each create below is the role's own document
@@ -1216,20 +1265,24 @@ async fn the_delegated_half_is_weighed_about_the_key_the_identifier_resolves_to(
         )
         .await;
 
-    for (form, label) in [
+    for (index, (form, label)) in [
         (NamedBy::KeyId, "key-id"),
         (NamedBy::KeyArn, "key-arn"),
         (NamedBy::AliasName, "alias-name"),
         (NamedBy::AliasArn, "alias-arn"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let case = format!("channel-scope-{label}");
         let case = case.as_str();
         let identifier = named_by(&emulator, case, form, case, &key_id, &key_arn).await;
+        let source = &sources[index];
         let request = |channel: &str, role: &str| {
             json!({
                 "ChannelName": channel,
                 "ServiceExecutionRoleARN": role,
-                "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+                "StreamConfigurationList": [stream_configuration(source, "JSON", None)],
                 "S3DestinationConfiguration": {
                     "StorageConfiguration": storage_configuration("channel-scope-bucket"),
                 },
@@ -1248,12 +1301,13 @@ async fn the_delegated_half_is_weighed_about_the_key_the_identifier_resolves_to(
             "case {case}: expected the create naming the key as {identifier} served for a role \
              granted the delivery actions on that key's ARN, got {status} with body {response}"
         );
+        let arn = channel_arn_of(case, &response);
         poll_until(case, "the channel reports ACTIVE", || async {
             let (status, response) = emulator
                 .send(
                     KINESIS_TARGET_PREFIX,
                     "DescribeChannel",
-                    &json!({ "ChannelARN": channel_arn_of(&allowed) }),
+                    &json!({ "ChannelARN": arn }),
                 )
                 .await;
             status == 200
@@ -1264,7 +1318,7 @@ async fn the_delegated_half_is_weighed_about_the_key_the_identifier_resolves_to(
             .ok(
                 case,
                 "DescribeChannel",
-                &json!({ "ChannelARN": channel_arn_of(&allowed) }),
+                &json!({ "ChannelARN": arn }),
             )
             .await;
         assert_eq!(

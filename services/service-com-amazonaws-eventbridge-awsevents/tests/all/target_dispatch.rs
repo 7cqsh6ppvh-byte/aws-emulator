@@ -261,26 +261,40 @@ pub(crate) async fn cloudwatch(emulator: &Emulator, operation: &str, body: &Valu
 
 /// One Kinesis call, asserting a 200 and answering the body: the data plane a
 /// stream target's records are read back from (`Kinesis_20131202`, awsJson1_1).
+///
+/// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a
+/// limit of five transactions per second per account per open shard"), and a case that reads
+/// one shard back repeatedly asks for more than that: the rate's refusal is a LOOK AGAIN for
+/// the condition of that rate refilling, never a duration the case measures.
 pub(crate) async fn kinesis(
     emulator: &Emulator,
     case: &str,
     operation: &str,
     body: &Value,
 ) -> Value {
-    let (status, answer) = rpc(
-        emulator,
-        "kinesis",
-        "Kinesis_20131202",
-        "1.1",
-        operation,
-        body,
-    )
-    .await;
-    assert_eq!(
-        status, 200,
-        "case {case}: {operation} answered {status} {answer}"
-    );
-    answer
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (status, answer) = rpc(
+            emulator,
+            "kinesis",
+            "Kinesis_20131202",
+            "1.1",
+            operation,
+            body,
+        )
+        .await;
+        if status == 200 {
+            return answer;
+        }
+        let throttled = answer["__type"]
+            .as_str()
+            .is_some_and(|code| code.ends_with("ProvisionedThroughputExceededException"));
+        assert!(
+            throttled && std::time::Instant::now() < deadline,
+            "case {case}: {operation} answered {status} {answer}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 /// Publish one entry per `details` text, each with the source and detail type the

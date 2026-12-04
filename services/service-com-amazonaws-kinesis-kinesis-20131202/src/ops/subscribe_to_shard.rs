@@ -88,6 +88,16 @@
 //! when the contested stream ends, so a later `SubscribeToShard` for the same consumer and
 //! shard is served again from the position it names.
 //!
+//! ## A shard that goes away under a live subscription
+//!
+//! The shard a subscription is reading can be removed while that stream is open — its stream
+//! deleted, or its consumer deregistered. That is NOT the clean end of a shard a consumer
+//! resubscribes after: the output union carries `ResourceNotFoundException` as an in-band
+//! member for exactly this, so the stream states it at the shard
+//! ([`crate::state::shard_not_found_message`]) as its LAST event and delivers no record
+//! beside it — which is how an enhanced fan-out consumer tells "the shard is gone" from "my
+//! window elapsed, renew from my checkpoint".
+//!
 //! ## Input
 //!
 //! * `ConsumerARN` (ConsumerARN, len 1..2048, pattern
@@ -189,11 +199,19 @@ const KMS_ACCESS_DENIED_EVENT: &str = "KMSAccessDeniedException";
 /// the call being refused.
 const RESOURCE_IN_USE_EVENT: &str = "ResourceInUseException";
 
+/// The `SubscribeToShardEventStream` member the DISAPPEARANCE of the shard a live
+/// subscription is reading is framed as (same source): the stream it belongs to was deleted,
+/// or the consumer deregistered, while the subscription was open, so the subscription ends
+/// with that error in band rather than with the clean end of a shard.
+const RESOURCE_NOT_FOUND_EVENT: &str = "ResourceNotFoundException";
+
 /// The members a `SubscribeToShard` request spells a starting position with, as its refusals
-/// name them: this operation carries all three inside its `StartingPosition` structure.
+/// name them: this operation carries them inside its `StartingPosition` structure, and a
+/// refusal about the sequence number names the member AWS words that class with
+/// (`crate::state::STARTING_SEQUENCE_NUMBER_MEMBER`).
 const POSITION_MEMBERS: crate::state::PositionMembers = crate::state::PositionMembers {
+    operation: "SubscribeToShard",
     position_type: "StartingPosition.Type",
-    sequence_number: "StartingPosition.SequenceNumber",
     timestamp: "StartingPosition.Timestamp",
 };
 
@@ -441,15 +459,14 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
 
         // Where in the shard the subscription starts, by this service's one rule for naming a
         // position in a shard — the rule `GetShardIterator` resolves its iterator with.
-        let trim_horizon = stream.trim_horizon(now);
+        let reading = crate::state::PositionStream::of(stream, now);
         let position = crate::state::requested_shard_position(
             POSITION_MEMBERS,
             input.starting_position.r#type.as_str(),
             input.starting_position.sequence_number.as_deref(),
             input.starting_position.timestamp,
             shard,
-            &stream.shards,
-            trim_horizon,
+            &reading,
         )
         .map_err(invalid_argument)?;
 
@@ -1020,9 +1037,35 @@ impl<Eng: Send + Sync + 'static> SubscribeToShard<Eng> {
             }
             match again {
                 Some(again) => pushed = again,
-                // The stream, the consumer or the shard is gone: the event stream is over,
-                // which is what a consumer reading a resource that was removed under it sees.
-                None => break,
+                // The stream, the consumer or the shard is GONE while the subscription was
+                // being served. That is not the clean end of a shard a consumer resubscribes
+                // after: the shard it was reading does not exist any more, which the output
+                // UNION carries as an in-band `ResourceNotFoundException`
+                // (`SubscribeToShardEventStream`), so this stream states it as its LAST event
+                // — worded at the shard, in the one sentence this service words that class
+                // with ([`crate::state::shard_not_found_message`]) — and delivers no record
+                // beside it.
+                None => {
+                    let event = ResourceNotFoundException {
+                        message: Some(crate::state::shard_not_found_message(
+                            &input.shard_id,
+                            crate::state::stream_arn_of_consumer(&input.consumer_arn),
+                        )),
+                    };
+                    if let Ok(frames) = framed.as_mut() {
+                        match frame_event(
+                            protocol,
+                            RESOURCE_NOT_FOUND_EVENT,
+                            true,
+                            &event,
+                            &SCHEMA_RESOURCE_NOT_FOUND_EXCEPTION,
+                        ) {
+                            Ok(fault) => frames.extend(fault),
+                            Err(error) => framed = Err(error),
+                        }
+                    }
+                    break;
+                }
             }
         }
 

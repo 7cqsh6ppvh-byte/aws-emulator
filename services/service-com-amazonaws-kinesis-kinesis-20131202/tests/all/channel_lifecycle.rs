@@ -34,15 +34,15 @@
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
 //! bodies and modelled errors asserted here are the ones a client sees.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    channel_arn, CHANNEL_ACTIVATION_DELAY, CHANNEL_ACTIVE, MAX_CHANNELS_PER_REGION,
-    STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
+    channel_arn, channel_name_in, CHANNEL_ACTIVE, MAX_CHANNELS_PER_REGION, STREAM_MODE_ON_DEMAND,
+    STREAM_MODE_PROVISIONED,
 };
 
-use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    active_streams_in, error_code, error_message, held_channel_arn, stream_arn, Emulator, REGION,
+};
 
 /// The status a freshly created channel reports: "CREATING - The channel is being created"
 /// (`smithy_query(query="shape",shape="ChannelSummary")` -> `ChannelStatus`).
@@ -74,12 +74,6 @@ const DEFAULT_ERROR_PREFIX: &str = "errors/";
 /// "Master key owned by Kinesis Data Streams: alias/aws/kinesis"
 /// (`StartStreamEncryptionInput$KeyId`).
 const SERVICE_KEY_ALIAS: &str = "alias/aws/kinesis";
-
-/// How long a case waits before treating a freshly created channel as ready: past the instant
-/// the create armed the `CREATING` -> `ACTIVE` transition for.
-pub(crate) fn past_channel_activation() -> Duration {
-    CHANNEL_ACTIVATION_DELAY + Duration::from_millis(400)
-}
 
 /// Look at the channel `arn` through `region`'s endpoint until it reports `ACTIVE` — the state
 /// its create or its last accepted change owes it — through the crate's one poll loop
@@ -229,6 +223,40 @@ pub(crate) async fn on_demand_stream(emulator: &Emulator, name: &str) -> String 
     on_demand_stream_in(emulator, REGION, name).await
 }
 
+/// `count` `ACTIVE` on-demand streams named `<prefix>-<index>`, answering their ARNs in that
+/// order.
+///
+/// A source stream carries ONE channel of a given destination type, so a case that creates
+/// several channels of one kind needs a source stream each. Every stream is created first and
+/// waited for afterwards, so the case waits for the ONE activation span they all reach
+/// `ACTIVE` in rather than for one span per stream.
+pub(crate) async fn on_demand_streams(
+    emulator: &Emulator,
+    prefix: &str,
+    count: usize,
+) -> Vec<String> {
+    let names: Vec<String> = (0..count).map(|index| format!("{prefix}-{index}")).collect();
+    for name in &names {
+        emulator
+            .ok(
+                name,
+                "CreateStream",
+                &json!({
+                    "StreamName": name,
+                    "StreamModeDetails": { "StreamMode": STREAM_MODE_ON_DEMAND },
+                }),
+            )
+            .await;
+    }
+    for name in &names {
+        crate::stream_tags::poll_until_active(emulator, name, name).await;
+    }
+    names
+        .iter()
+        .map(|name| stream_arn(REGION, name))
+        .collect()
+}
+
 /// The `ChannelDescription` a `CreateChannel` or `DescribeChannel` response carries.
 pub(crate) fn description(case: &str, response: &Value) -> Value {
     response
@@ -277,7 +305,10 @@ struct Row {
 #[tokio::test]
 async fn a_created_channel_is_what_a_describe_reports() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "channel-source").await;
+    // One source stream per row: a stream carries ONE channel of a given destination type, so
+    // the five channels below need five sources.
+    let sources = on_demand_streams(&emulator, "channel-source", 5).await;
+    let source = sources[0].clone();
 
     // The rows differ along the destination kind, the record format inside the catalog that
     // destination admits, and which optional members the create names.
@@ -313,7 +344,7 @@ async fn a_created_channel_is_what_a_describe_reports() {
             body: json!({
                 "ChannelName": "s3-string-explicit",
                 "ServiceExecutionRoleARN": role_arn("channel/delivery.role-2"),
-                "StreamConfigurationList": [stream_configuration(&source, "STRING", None)],
+                "StreamConfigurationList": [stream_configuration(&sources[1], "STRING", None)],
                 "S3DestinationConfiguration": {
                     "DataFreshnessInSeconds": 450,
                     "DeadLetterQueueS3Configuration": dead_letter_queue("channel-dlq", "failed/"),
@@ -348,7 +379,7 @@ async fn a_created_channel_is_what_a_describe_reports() {
             body: json!({
                 "ChannelName": "s3-byte-array-encrypted",
                 "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-                "StreamConfigurationList": [stream_configuration(&source, "BYTE_ARRAY", None)],
+                "StreamConfigurationList": [stream_configuration(&sources[2], "BYTE_ARRAY", None)],
                 "S3DestinationConfiguration": {
                     "StorageConfiguration": storage_configuration("channel-bucket-three"),
                 },
@@ -394,7 +425,7 @@ async fn a_created_channel_is_what_a_describe_reports() {
                 "ChannelName": "tables-gsr-json",
                 "ServiceExecutionRoleARN": role_arn("channel-delivery"),
                 "StreamConfigurationList": [stream_configuration(
-                    &source,
+                    &sources[3],
                     "GSR_JSON",
                     Some(schema_arn("records", "iceberg")),
                 )],
@@ -440,7 +471,7 @@ async fn a_created_channel_is_what_a_describe_reports() {
                 "ChannelName": "tables-json-alias-key",
                 "ServiceExecutionRoleARN": role_arn("channel-delivery"),
                 "StreamConfigurationList": [stream_configuration(
-                    &source,
+                    &sources[4],
                     "JSON",
                     Some(schema_arn("records", "json")),
                 )],
@@ -509,24 +540,25 @@ async fn a_created_channel_is_what_a_describe_reports() {
             "case {case}: expected the channel to report the name it was created under, \
              got {description}"
         );
+
+        // "The unique identifier of the channel" (`ChannelDescription$ChannelId`), inside
+        // its modelled `@length` of 1..64 — and the ARN names the channel BY that id, so the
+        // two identifiers the description reports name the same thing.
+        let id = member(case, &description, "ChannelId");
+        assert!(
+            !id.is_empty() && id.chars().count() <= 64,
+            "case {case}: expected a ChannelId inside its modelled length, got {id:?}"
+        );
         assert_eq!(
             member(case, &description, "ChannelARN"),
-            channel_arn(REGION, case),
-            "case {case}: expected the ARN of the channel created in {REGION}, got \
-             {description}"
+            channel_arn(REGION, &id),
+            "case {case}: expected the ARN of the channel created in {REGION} to name it by \
+             its ChannelId {id:?}, got {description}"
         );
         assert_eq!(
             member(case, &description, "ServiceExecutionRoleARN"),
             row.body["ServiceExecutionRoleARN"].as_str().unwrap_or_default(),
             "case {case}: expected the role the create named, got {description}"
-        );
-
-        // "The unique identifier of the channel" (`ChannelDescription$ChannelId`), inside
-        // its modelled `@length` of 1..64.
-        let id = member(case, &description, "ChannelId");
-        assert!(
-            !id.is_empty() && id.chars().count() <= 64,
-            "case {case}: expected a ChannelId inside its modelled length, got {id:?}"
         );
         assert!(
             description
@@ -552,8 +584,8 @@ async fn a_created_channel_is_what_a_describe_reports() {
         );
         let stream = &streams[0];
         assert_eq!(
-            stream.get("StreamARN").and_then(Value::as_str),
-            Some(source.as_str()),
+            stream.get("StreamARN"),
+            row.body["StreamConfigurationList"][0].get("StreamARN"),
             "case {case}: expected the source stream's ARN, got {stream}"
         );
         assert!(
@@ -625,7 +657,7 @@ async fn a_created_channel_is_what_a_describe_reports() {
             .ok(
                 case,
                 "DescribeChannel",
-                &json!({ "ChannelARN": channel_arn(REGION, case) }),
+                &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, case) }),
             )
             .await;
         assert_eq!(
@@ -642,7 +674,9 @@ async fn a_created_channel_is_what_a_describe_reports() {
 #[tokio::test]
 async fn every_documented_kms_key_form_is_accepted() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "kms-form-source").await;
+    // One source stream per channel: a stream carries ONE channel of a given destination
+    // type.
+    let sources = on_demand_streams(&emulator, "kms-form-source", 4).await;
 
     // The four forms `KeyId` documents: "a globally unique identifier, a fully specified ARN
     // to either an alias or a key, or an alias name prefixed by 'alias/'"
@@ -654,7 +688,7 @@ async fn every_documented_kms_key_form_is_accepted() {
         ("alias-name", "alias/channel_alias.2-x".to_string()),
     ];
 
-    for (case, key_id) in &keys {
+    for (index, (case, key_id)) in keys.iter().enumerate() {
         let created = emulator
             .ok(
                 case,
@@ -662,7 +696,7 @@ async fn every_documented_kms_key_form_is_accepted() {
                 &json!({
                     "ChannelName": case,
                     "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-                    "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+                    "StreamConfigurationList": [stream_configuration(&sources[index], "JSON", None)],
                     "S3DestinationConfiguration": {
                         "StorageConfiguration": storage_configuration("channel-kms-bucket"),
                     },
@@ -681,7 +715,7 @@ async fn every_documented_kms_key_form_is_accepted() {
             .ok(
                 case,
                 "DescribeChannel",
-                &json!({ "ChannelARN": channel_arn(REGION, case) }),
+                &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, case) }),
             )
             .await;
         let described = description(case, &described);
@@ -716,7 +750,7 @@ async fn a_created_channel_becomes_active_when_the_transition_falls_due() {
             }),
         )
         .await;
-    let read = json!({ "ChannelARN": channel_arn(REGION, case) });
+    let read = json!({ "ChannelARN": held_channel_arn(&emulator, REGION, case) });
 
     // A caller that reads the channel straight after creating it still observes the
     // transient state.
@@ -727,7 +761,10 @@ async fn a_created_channel_becomes_active_when_the_transition_falls_due() {
         "case {case}: expected the channel to still be {CREATING}, got {described}"
     );
 
-    tokio::time::sleep(past_channel_activation()).await;
+    // The channel is LOOKED at until it reports the `ACTIVE` its create owes it, so a loaded
+    // host only makes the case look again.
+    let arn = held_channel_arn(&emulator, REGION, case);
+    poll_until_channel_active(&emulator, case, &arn).await;
     let described = emulator.ok(case, "DescribeChannel", &read).await;
     assert_eq!(
         member(case, &description(case, &described), "ChannelStatus"),
@@ -848,8 +885,8 @@ async fn a_refused_create_stores_nothing() {
                     ],
                 }),
             ),
-            "InvalidArgumentException",
-            "currently 1 stream is supported per channel".to_string(),
+            "ValidationException",
+            "StreamConfigurationList should contain exactly 1 stream.".to_string(),
         ),
         (
             "unheld-source-stream",
@@ -1098,7 +1135,7 @@ async fn a_channel_name_is_unique_within_a_region() {
         .ok(
             case,
             "DescribeChannel",
-            &json!({ "ChannelARN": channel_arn(REGION, case) }),
+            &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, case) }),
         )
         .await;
     assert_eq!(
@@ -1111,11 +1148,12 @@ async fn a_channel_name_is_unique_within_a_region() {
     // Another region holds no channel under that name, and its own create is another
     // channel with its own ARN.
     let elsewhere = "us-west-2";
+    let held = held_channel_arn(&emulator, REGION, case);
     let (status, response) = emulator
         .call_in(
             elsewhere,
             "DescribeChannel",
-            &json!({ "ChannelARN": channel_arn(REGION, case) }),
+            &json!({ "ChannelARN": held }),
         )
         .await;
     assert_eq!(
@@ -1129,7 +1167,8 @@ async fn a_channel_name_is_unique_within_a_region() {
         "case {case}: expected ResourceNotFoundException, got {response}"
     );
     let says = format!(
-        "Channel {case} under account {} not found.",
+        "Channel {} under account {} not found.",
+        channel_name_in(&held),
         engine::EMULATOR_ACCOUNT_ID
     );
     assert!(
@@ -1153,9 +1192,13 @@ async fn a_channel_name_is_unique_within_a_region() {
             }),
         )
         .await;
+    let created_elsewhere = description(case, &created);
     assert_eq!(
-        member(case, &description(case, &created), "ChannelARN"),
-        channel_arn(elsewhere, case),
+        member(case, &created_elsewhere, "ChannelARN"),
+        channel_arn(
+            elsewhere,
+            &member(case, &created_elsewhere, "ChannelId")
+        ),
         "case {case}: expected the channel created in {elsewhere} to carry that region's \
          ARN, got {created}"
     );
@@ -1209,25 +1252,40 @@ async fn overlapping_creates_of_one_name_admit_exactly_one() {
 #[tokio::test]
 async fn a_create_past_the_region_ceiling_is_refused() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "ceiling-source").await;
-    let create = |name: &str| {
+    // A source stream carries ONE channel of a given destination type, so the channels that
+    // fill the region's ceiling need a source stream each
+    // ([`crate::stream_tags::active_streams_in`]).
+    let sources = active_streams_in(
+        &emulator,
+        REGION,
+        "ceiling-source",
+        MAX_CHANNELS_PER_REGION,
+    )
+    .await;
+    let create = |name: &str, source: &str| {
         json!({
             "ChannelName": name,
             "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "StreamConfigurationList": [stream_configuration(source, "JSON", None)],
             "S3DestinationConfiguration": {
                 "StorageConfiguration": storage_configuration("ceiling-bucket"),
             },
         })
     };
 
-    for held in 0..MAX_CHANNELS_PER_REGION {
+    for (held, source) in sources.iter().enumerate() {
         let name = format!("ceiling-{held}");
-        emulator.ok(&name, "CreateChannel", &create(&name)).await;
+        emulator
+            .ok(&name, "CreateChannel", &create(&name, source))
+            .await;
     }
 
+    // The ceiling is read before the source streams the request names are, so the create past
+    // it is refused for the ceiling whichever stream it would have sourced.
     let case = "ceiling-past";
-    let (status, response) = emulator.call("CreateChannel", &create(case)).await;
+    let (status, response) = emulator
+        .call("CreateChannel", &create(case, &sources[0]))
+        .await;
     assert_eq!(
         status, 400,
         "case {case}: expected a client error once the region is full, got {status} with \
@@ -1263,7 +1321,437 @@ async fn a_create_past_the_region_ceiling_is_refused() {
         .ok(
             first,
             "DescribeChannel",
-            &json!({ "ChannelARN": channel_arn(REGION, first) }),
+            &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, first) }),
+        )
+        .await;
+}
+
+/// RULE: a channel's `ChannelARN` names it by the `ChannelId` this service minted for it —
+/// `arn:aws:kinesis:<region>:<account>:channel/<ChannelId>` — so the ARN and the id every
+/// read reports name the same thing, and a name created again after a delete is a DIFFERENT
+/// channel with its own ARN.
+///
+/// The rows differ along what the rule generalises over: the name the create carried (its
+/// length and the characters its charset admits), the destination kind, and the region the
+/// request was signed for — none of which the ARN's resource segment carries.
+#[tokio::test]
+async fn a_channels_arn_names_it_by_its_channel_id() {
+    let emulator = Emulator::new();
+    let elsewhere = "eu-west-1";
+    let here_sources = active_streams_in(&emulator, REGION, "id-arn-source", 4).await;
+    let there_sources = active_streams_in(&emulator, elsewhere, "id-arn-source", 1).await;
+
+    // (case, the region the create is signed for, the channel name, the source stream, whether
+    // the destination is the streaming table one)
+    let longest = "a".repeat(128);
+    let rows: Vec<(&str, &str, String, &String, bool)> = vec![
+        ("a short name", REGION, "c".to_string(), &here_sources[0], false),
+        (
+            "a name of every character the charset admits",
+            REGION,
+            "Channel_0.name-9".to_string(),
+            &here_sources[1],
+            false,
+        ),
+        (
+            "a name at the modelled maximum",
+            REGION,
+            longest.clone(),
+            &here_sources[2],
+            false,
+        ),
+        (
+            "a streaming table destination",
+            REGION,
+            "tables-id-arn".to_string(),
+            &here_sources[3],
+            true,
+        ),
+        (
+            "another region",
+            elsewhere,
+            "elsewhere-id-arn".to_string(),
+            &there_sources[0],
+            false,
+        ),
+    ];
+
+    for (case, region, name, source, tables) in &rows {
+        let body = if *tables {
+            json!({
+                "ChannelName": name,
+                "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+                "StreamConfigurationList": [stream_configuration(
+                    source,
+                    "GSR_JSON",
+                    Some(schema_arn("records", "iceberg")),
+                )],
+                "S3TablesDestinationConfiguration": {
+                    "DeadLetterQueueS3Configuration": dead_letter_queue("id-arn-dlq", "tables/"),
+                    "S3TablesConfigurationList": [{
+                        "TableBucketARN": table_bucket_arn("id-arn-tables"),
+                        "Namespace": "events",
+                        "TableName": "records",
+                        "CompressionType": "SNAPPY",
+                        "PartitionSpec": {
+                            "PartitionFields": [
+                                { "Transform": "TIME_HOUR", "SourceName": "written_at" },
+                            ],
+                        },
+                    }],
+                },
+            })
+        } else {
+            json!({
+                "ChannelName": name,
+                "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+                "StreamConfigurationList": [stream_configuration(source, "JSON", None)],
+                "S3DestinationConfiguration": {
+                    "StorageConfiguration": storage_configuration("id-arn-bucket"),
+                },
+            })
+        };
+        let created = description(
+            case,
+            &emulator.ok_in(case, region, "CreateChannel", &body).await,
+        );
+        let id = member(case, &created, "ChannelId");
+        let arn = member(case, &created, "ChannelARN");
+        assert_eq!(
+            arn,
+            channel_arn(region, &id),
+            "case {case}: expected the create's ARN to name the channel by its ChannelId \
+             {id:?}, got {created}"
+        );
+        assert_ne!(
+            id, *name,
+            "case {case}: expected the id to be the one this service minted rather than the \
+             name the create carried, got {created}"
+        );
+
+        // Every other read of the channel reports the same pair, and the ARN the create
+        // answered is the identifier they are reached by.
+        let described = description(
+            case,
+            &emulator
+                .ok_in(case, region, "DescribeChannel", &json!({ "ChannelARN": arn }))
+                .await,
+        );
+        assert_eq!(
+            (
+                member(case, &described, "ChannelARN"),
+                member(case, &described, "ChannelId")
+            ),
+            (arn.clone(), id.clone()),
+            "case {case}: expected a read to report the stored ARN and id, got {described}"
+        );
+        let listed = emulator.ok_in(case, region, "ListChannels", &json!({})).await;
+        let summary = listed["ChannelSummaries"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {case}: ListChannels answers ChannelSummaries"))
+            .iter()
+            .find(|summary| summary["ChannelName"].as_str() == Some(name.as_str()))
+            .cloned()
+            .unwrap_or_else(|| panic!("case {case}: the listing must carry the channel"));
+        assert_eq!(
+            (
+                member(case, &summary, "ChannelARN"),
+                member(case, &summary, "ChannelId")
+            ),
+            (arn.clone(), id.clone()),
+            "case {case}: expected the listing to report the same ARN and id, got {summary}"
+        );
+
+        // The name is an identifier of its own: a channel created again under it after a
+        // delete is another channel, with its own id and so its own ARN.
+        emulator
+            .ok_in(case, region, "DeleteChannel", &json!({ "ChannelARN": arn }))
+            .await;
+        let again = description(
+            case,
+            &emulator.ok_in(case, region, "CreateChannel", &body).await,
+        );
+        let second_arn = member(case, &again, "ChannelARN");
+        assert_eq!(
+            second_arn,
+            channel_arn(region, &member(case, &again, "ChannelId")),
+            "case {case}: expected the re-created channel's ARN to name its own id, got {again}"
+        );
+        assert_ne!(
+            second_arn, arn,
+            "case {case}: expected a channel created again under a freed name to carry its own \
+             ARN, got {again}"
+        );
+    }
+}
+
+/// RULE: the two lists a create carries are each admitted with exactly ONE entry — the source
+/// streams of a channel and the table configurations of a streaming table destination — so a
+/// list of any other length is refused with the modelled `ValidationException` and the fixed
+/// sentence the service states for it, and stores no channel.
+///
+/// The rows differ along which list is at fault and how many entries it carries.
+#[tokio::test]
+async fn each_list_a_create_carries_is_admitted_with_exactly_one_entry() {
+    let emulator = Emulator::new();
+    let sources = active_streams_in(&emulator, REGION, "cardinality-source", 10).await;
+    let table_configuration = |table: &str| {
+        json!({
+            "TableBucketARN": table_bucket_arn("cardinality-tables"),
+            "Namespace": "events",
+            "TableName": table,
+            "CompressionType": "SNAPPY",
+            "PartitionSpec": {
+                "PartitionFields": [{ "Transform": "TIME_HOUR", "SourceName": "written_at" }],
+            },
+        })
+    };
+
+    // (case, the create body, the sentence it earns)
+    let streams_say = "StreamConfigurationList should contain exactly 1 stream.";
+    let tables_say = "S3TablesConfigurationList should contain exactly 1 table configuration.";
+    let streams_body = |name: &str, count: usize| {
+        json!({
+            "ChannelName": name,
+            "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+            "StreamConfigurationList": sources[..count]
+                .iter()
+                .map(|source| stream_configuration(source, "JSON", None))
+                .collect::<Vec<Value>>(),
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("cardinality-bucket"),
+            },
+        })
+    };
+    let tables_body = |name: &str, tables: Vec<Value>| {
+        json!({
+            "ChannelName": name,
+            "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+            "StreamConfigurationList": [stream_configuration(
+                &sources[0],
+                "GSR_JSON",
+                Some(schema_arn("records", "iceberg")),
+            )],
+            "S3TablesDestinationConfiguration": {
+                "DeadLetterQueueS3Configuration": dead_letter_queue("cardinality-dlq", "t/"),
+                "S3TablesConfigurationList": tables,
+            },
+        })
+    };
+    let rows: Vec<(&str, Value, &str)> = vec![
+        (
+            "two source streams",
+            streams_body("cardinality-two-streams", 2),
+            streams_say,
+        ),
+        (
+            "three source streams",
+            streams_body("cardinality-three-streams", 3),
+            streams_say,
+        ),
+        (
+            "ten source streams",
+            streams_body("cardinality-ten-streams", 10),
+            streams_say,
+        ),
+        (
+            "two table configurations",
+            tables_body(
+                "cardinality-two-tables",
+                vec![
+                    table_configuration("records_primary"),
+                    table_configuration("records_secondary"),
+                ],
+            ),
+            tables_say,
+        ),
+        (
+            "three table configurations",
+            tables_body(
+                "cardinality-three-tables",
+                vec![
+                    table_configuration("records_one"),
+                    table_configuration("records_two"),
+                    table_configuration("records_three"),
+                ],
+            ),
+            tables_say,
+        ),
+    ];
+
+    for (case, body, says) in &rows {
+        let name = body["ChannelName"].as_str().unwrap_or_default().to_string();
+        let (status, response) = emulator.call("CreateChannel", body).await;
+        assert_eq!(
+            status, 400,
+            "case {case}: expected a client error, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "ValidationException",
+            "case {case}: expected ValidationException, got {response}"
+        );
+        assert_eq!(
+            error_message(&response),
+            *says,
+            "case {case}: expected the sentence the service states for the list, got {response}"
+        );
+        // A refused create stores nothing, so the region holds no channel under the name it
+        // asked for.
+        let listed = emulator.ok(case, "ListChannels", &json!({})).await;
+        let held: Vec<&str> = listed["ChannelSummaries"]
+            .as_array()
+            .map(|summaries| {
+                summaries
+                    .iter()
+                    .filter_map(|summary| summary["ChannelName"].as_str())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            !held.contains(&name.as_str()),
+            "case {case}: expected the refused create to have stored no channel, got {held:?}"
+        );
+    }
+
+    // The positive control: the same creates carrying ONE entry each are served.
+    emulator
+        .ok(
+            "one source stream",
+            "CreateChannel",
+            &streams_body("cardinality-one-stream", 1),
+        )
+        .await;
+    emulator
+        .ok(
+            "one table configuration",
+            "CreateChannel",
+            &tables_body(
+                "cardinality-one-table",
+                vec![table_configuration("records_only")],
+            ),
+        )
+        .await;
+}
+
+/// RULE: a source stream carries at most ONE channel per destination type, so a create naming
+/// a stream that already has a channel of the destination type it asks for is refused with the
+/// modelled `LimitExceededException` naming that stream's ARN and the limit — while the OTHER
+/// destination type on the same stream, and the same destination type on another stream, are
+/// served, and deleting the channel that holds the limit releases it.
+#[tokio::test]
+async fn a_stream_carries_one_channel_per_destination_type() {
+    let emulator = Emulator::new();
+    let sources = active_streams_in(&emulator, REGION, "one-channel-source", 2).await;
+    let s3_body = |name: &str, source: &str| {
+        json!({
+            "ChannelName": name,
+            "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+            "StreamConfigurationList": [stream_configuration(source, "JSON", None)],
+            "S3DestinationConfiguration": {
+                "StorageConfiguration": storage_configuration("one-channel-bucket"),
+            },
+        })
+    };
+    let tables_body = |name: &str, source: &str| {
+        json!({
+            "ChannelName": name,
+            "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+            "StreamConfigurationList": [stream_configuration(
+                source,
+                "GSR_JSON",
+                Some(schema_arn("records", "iceberg")),
+            )],
+            "S3TablesDestinationConfiguration": {
+                "DeadLetterQueueS3Configuration": dead_letter_queue("one-channel-dlq", "t/"),
+                "S3TablesConfigurationList": [{
+                    "TableBucketARN": table_bucket_arn("one-channel-tables"),
+                    "Namespace": "events",
+                    "TableName": "records",
+                    "CompressionType": "SNAPPY",
+                    "PartitionSpec": {
+                        "PartitionFields": [
+                            { "Transform": "TIME_HOUR", "SourceName": "written_at" },
+                        ],
+                    },
+                }],
+            },
+        })
+    };
+
+    let first = "one-channel-first";
+    emulator
+        .ok(first, "CreateChannel", &s3_body(first, &sources[0]))
+        .await;
+
+    // (case, the destination type the create asks for, the create body, whether it is served)
+    let second = "one-channel-second";
+    let rows: Vec<(&str, &str, Value, bool)> = vec![
+        (
+            "a second channel of the same destination type",
+            "S3",
+            s3_body(second, &sources[0]),
+            false,
+        ),
+        (
+            "the other destination type on the same stream",
+            "S3_TABLES",
+            tables_body("one-channel-tables-channel", &sources[0]),
+            true,
+        ),
+        (
+            "the same destination type on another stream",
+            "S3",
+            s3_body("one-channel-elsewhere", &sources[1]),
+            true,
+        ),
+    ];
+
+    for (case, destination_type, body, served) in &rows {
+        let (status, response) = emulator.call("CreateChannel", body).await;
+        if *served {
+            assert_eq!(
+                status, 200,
+                "case {case}: expected the create to be served, got {status} with body \
+                 {response}"
+            );
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case}: expected a client error, got {status} with body {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "LimitExceededException",
+            "case {case}: expected LimitExceededException, got {response}"
+        );
+        let says = format!(
+            "This request exceeds the limit on the number of channels with destination type \
+             {destination_type} that can be associated with stream {}. Limit: 1.",
+            sources[0]
+        );
+        assert_eq!(
+            error_message(&response),
+            says,
+            "case {case}: expected the refusal to state {says:?}, got {response}"
+        );
+    }
+
+    // The limit is held by a channel, so deleting that channel releases it and the identical
+    // create is served.
+    emulator
+        .ok(
+            first,
+            "DeleteChannel",
+            &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, first) }),
+        )
+        .await;
+    emulator
+        .ok(
+            second,
+            "CreateChannel",
+            &s3_body(second, &sources[0]),
         )
         .await;
 }

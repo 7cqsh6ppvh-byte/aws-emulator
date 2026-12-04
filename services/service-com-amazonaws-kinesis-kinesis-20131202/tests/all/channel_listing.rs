@@ -46,10 +46,10 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 
 use crate::channel_lifecycle::{
     bucket_arn, dead_letter_queue, description, member, on_demand_stream, on_demand_stream_in,
-    past_channel_activation, role_arn, schema_arn, storage_configuration, stream_configuration,
-    table_bucket_arn,
+    on_demand_streams, poll_until_channel_active, role_arn, schema_arn, storage_configuration,
+    stream_configuration, table_bucket_arn,
 };
-use crate::stream_tags::{error_code, error_message, Emulator, REGION};
+use crate::stream_tags::{error_code, error_message, held_channel_arn, Emulator, REGION};
 
 /// The status a freshly created channel reports: "CREATING - The channel is being created"
 /// (`smithy_query(query="shape",shape="ChannelSummary")` -> `ChannelStatus`).
@@ -275,8 +275,9 @@ async fn a_listing_projects_every_stored_channel_of_the_region() {
         }
         assert_eq!(
             member(row.name, &summary, "ChannelARN"),
-            channel_arn(REGION, row.name),
-            "case {case}/{}: expected the ARN of the channel created in {REGION}, got {summary}",
+            channel_arn(REGION, &member(row.name, &summary, "ChannelId")),
+            "case {case}/{}: expected the ARN of the channel created in {REGION} to name it by \
+             its ChannelId, got {summary}",
             row.name
         );
         assert_eq!(
@@ -335,8 +336,12 @@ async fn a_listing_projects_every_stored_channel_of_the_region() {
     );
 
     // Once the transition the creates armed falls due, the status is the only member that
-    // moved.
-    tokio::time::sleep(past_channel_activation()).await;
+    // moved. Each channel is LOOKED at until it reports it, so a loaded host only makes the
+    // case look again.
+    for row in &rows {
+        let arn = held_channel_arn(&emulator, REGION, row.name);
+        poll_until_channel_active(&emulator, row.name, &arn).await;
+    }
     let activated = emulator.ok(case, "ListChannels", &json!({})).await;
     for row in &rows {
         assert_eq!(
@@ -367,10 +372,11 @@ struct PageRow {
 #[tokio::test]
 async fn a_listing_pages_by_max_results() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "paging-source").await;
     let held = ["page-a", "page-b", "page-c", "page-d", "page-e"];
-    for name in held {
-        s3_channel(&emulator, REGION, name, &source).await;
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let sources = on_demand_streams(&emulator, "paging-source", held.len()).await;
+    for (index, name) in held.iter().enumerate() {
+        s3_channel(&emulator, REGION, name, &sources[index]).await;
     }
     let expected: Vec<String> = held.iter().map(|name| name.to_string()).collect();
 
@@ -481,7 +487,9 @@ async fn a_stream_filter_keeps_the_channels_sourcing_those_streams() {
     let two = on_demand_stream(&emulator, "filter-source-two").await;
     let on_one = s3_channel(&emulator, REGION, "filter-a", &one).await;
     s3_channel(&emulator, REGION, "filter-b", &two).await;
-    s3_channel(&emulator, REGION, "filter-c", &one).await;
+    // The second channel on `one` delivers to streaming tables: a stream carries one channel
+    // per destination type, and what this case is about is which STREAM a channel sources.
+    tables_channel(&emulator, "filter-c", &one).await;
 
     // The creation instant of the stream `filter-a` sources, as the stored record reports it.
     let created_at = on_one
@@ -568,10 +576,10 @@ async fn a_listing_is_scoped_to_the_region_it_was_signed_for() {
     let emulator = Emulator::new();
     let elsewhere = "us-west-2";
     let shared_name = "regional-channel";
-    let here = on_demand_stream(&emulator, "regional-source").await;
+    let here = on_demand_streams(&emulator, "regional-source", 2).await;
     let there = on_demand_stream_in(&emulator, elsewhere, "regional-source").await;
-    s3_channel(&emulator, REGION, shared_name, &here).await;
-    s3_channel(&emulator, REGION, "only-here", &here).await;
+    s3_channel(&emulator, REGION, shared_name, &here[0]).await;
+    s3_channel(&emulator, REGION, "only-here", &here[1]).await;
     s3_channel(&emulator, elsewhere, shared_name, &there).await;
 
     let case = "regional";
@@ -581,9 +589,10 @@ async fn a_listing_is_scoped_to_the_region_it_was_signed_for() {
         vec!["only-here", shared_name],
         "case {case}: expected only the channels of {REGION}, got {listed}"
     );
+    let here_summary = summary_of(case, &listed, shared_name);
     assert_eq!(
-        member(case, &summary_of(case, &listed, shared_name), "ChannelARN"),
-        channel_arn(REGION, shared_name),
+        member(case, &here_summary, "ChannelARN"),
+        channel_arn(REGION, &member(case, &here_summary, "ChannelId")),
         "case {case}: expected the ARN of the channel created in {REGION}, got {listed}"
     );
 
@@ -593,9 +602,10 @@ async fn a_listing_is_scoped_to_the_region_it_was_signed_for() {
         vec![shared_name],
         "case {case}: expected only the channels of {elsewhere}, got {there_listed}"
     );
+    let there_summary = summary_of(case, &there_listed, shared_name);
     assert_eq!(
-        member(case, &summary_of(case, &there_listed, shared_name), "ChannelARN"),
-        channel_arn(elsewhere, shared_name),
+        member(case, &there_summary, "ChannelARN"),
+        channel_arn(elsewhere, &member(case, &there_summary, "ChannelId")),
         "case {case}: expected the ARN of the channel created in {elsewhere}, got \
          {there_listed}"
     );
@@ -616,9 +626,10 @@ struct RefusalRow {
 #[tokio::test]
 async fn a_listing_refuses_a_cursor_it_never_issued() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "cursor-source").await;
-    for name in ["cursor-a", "cursor-b"] {
-        s3_channel(&emulator, REGION, name, &source).await;
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let sources = on_demand_streams(&emulator, "cursor-source", 2).await;
+    for (index, name) in ["cursor-a", "cursor-b"].into_iter().enumerate() {
+        s3_channel(&emulator, REGION, name, &sources[index]).await;
     }
     // The two instants a cursor past its lifetime is minted at, held here so the sentence each
     // refusal names the lapse instant in is built from the SAME instant the token carries.
@@ -742,7 +753,7 @@ async fn a_summary_comes_from_the_stored_record() {
         .ok(
             case,
             "DescribeChannel",
-            &json!({ "ChannelARN": channel_arn(REGION, "stored-channel") }),
+            &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, "stored-channel") }),
         )
         .await;
     let described = description(case, &described);

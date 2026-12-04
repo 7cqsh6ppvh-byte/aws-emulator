@@ -32,7 +32,7 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    shard_id, write_rate_exceeded_message, SHARD_WRITE_BYTES_PER_SECOND,
+    rate_exceeded_message, shard_id, SHARD_WRITE_BYTES_PER_SECOND,
     THROUGHPUT_EXCEEDED_ERROR_CODE,
 };
 
@@ -117,7 +117,7 @@ fn accepted_sequence_numbers(
                 );
                 assert_eq!(
                     result["ErrorMessage"].as_str(),
-                    Some(write_rate_exceeded_message(stream, shard).as_str()),
+                    Some(rate_exceeded_message(stream, shard).as_str()),
                     "case {case}: expected the per-entry message naming the account, the \
                      stream and the shard, entry {index} is {result}"
                 );
@@ -424,7 +424,7 @@ async fn put_record_is_refused_with_the_modelled_throughput_error() {
     );
     assert_eq!(
         error_message(&response),
-        write_rate_exceeded_message(name, &shard),
+        rate_exceeded_message(name, &shard),
         "case second record: expected the sentence naming the account, the stream and the \
          shard, got {response}"
     );

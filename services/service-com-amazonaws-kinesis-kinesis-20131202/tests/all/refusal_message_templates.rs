@@ -89,8 +89,8 @@ use crate::channel_lifecycle::{
 };
 use crate::resource_policies::{delete as delete_policy, policy_for, put as put_policy};
 use crate::stream_tags::{
-    error_code, error_message, poll_until, poll_until_active, stream_arn, tag_map, Emulator,
-    REGION,
+    error_code, error_message, held_channel_arn, poll_until, poll_until_active, stream_arn,
+    tag_map, Emulator, REGION,
 };
 use crate::warm_throughput::commit_the_account;
 
@@ -516,7 +516,7 @@ async fn a_delete_finding_no_policy_states_the_resource_arn() {
             }),
         )
         .await;
-    let channel = channel_arn(REGION, channel_name);
+    let channel = held_channel_arn(&emulator, REGION, channel_name);
 
     let rows: Vec<(&str, String)> = vec![
         ("a data stream", stream.clone()),
@@ -992,7 +992,7 @@ async fn a_create_carrying_a_reserved_tag_key_provisions_nothing() {
             }),
         )
         .await;
-    let arn = channel_arn(REGION, channel);
+    let arn = held_channel_arn(&emulator, REGION, channel);
     emulator
         .ok(
             "CreateChannel/ordinary",

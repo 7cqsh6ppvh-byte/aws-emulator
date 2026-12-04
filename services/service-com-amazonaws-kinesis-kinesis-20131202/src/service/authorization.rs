@@ -216,6 +216,9 @@ pub fn addressed_resource(
         return arn;
     }
     if let Some(name) = text("ChannelName") {
+        // A create is the one request that addresses a channel by name: the id its ARN will
+        // name is minted by the create itself, so the resource this decision is taken
+        // against is the channel ARN of the NAME the request carried.
         return crate::state::channel_arn(region, &name);
     }
     if let Some(name) = text("StreamName") {

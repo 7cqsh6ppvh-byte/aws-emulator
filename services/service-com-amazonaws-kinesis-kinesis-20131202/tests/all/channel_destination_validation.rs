@@ -56,11 +56,14 @@ const UNCLOSED_VARIABLE_MESSAGE: &str =
     "OutputKeyTemplate contains an unclosed variable placeholder";
 
 use crate::channel_lifecycle::{
-    bucket_arn, dead_letter_queue, description, member, on_demand_stream,
+    bucket_arn, dead_letter_queue, description, member, on_demand_streams,
     poll_until_channel_active, role_arn, schema_arn, storage_configuration, stream_configuration,
     table_bucket_arn,
 };
-use crate::stream_tags::{error_code, error_message, poll_until_active_in, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    error_code, error_message, held_channel_arn, poll_until_active_in, stream_arn, Emulator,
+    REGION,
+};
 
 /// The error this service answers for an input it validates before it provisions anything.
 const VALIDATION: &str = "ValidationException";
@@ -85,7 +88,6 @@ fn create(name: &str, source: &str, template: Option<&str>) -> Value {
 #[tokio::test]
 async fn an_output_key_template_that_renders_no_object_key_is_refused() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "key-template-source").await;
 
     // (case, the template, the sentence it is refused with, or `None` when it renders a key).
     // Every accepted row is inside the modelled `@pattern` `^[0-9A-Za-z!\-_'.*()\/=:{}]+$`
@@ -160,10 +162,14 @@ async fn an_output_key_template_that_renders_no_object_key_is_refused() {
         ),
     ];
 
+    // One source stream per row: a stream carries ONE channel of a given destination type, and
+    // every row that renders a key creates one.
+    let sources = on_demand_streams(&emulator, "key-template-source", rows.len()).await;
+
     for (index, (case, template, refusal)) in rows.iter().enumerate() {
         let name = format!("key-template-{index}");
         let (status, response) = emulator
-            .call("CreateChannel", &create(&name, &source, Some(template)))
+            .call("CreateChannel", &create(&name, &sources[index], Some(template)))
             .await;
         let Some(refusal) = refusal else {
             assert_eq!(
@@ -486,20 +492,23 @@ fn windows() -> Vec<Window> {
 #[tokio::test]
 async fn a_create_serves_a_data_freshness_window_only_inside_the_documented_range() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "freshness-source").await;
+    // One source stream per channel this case creates: a stream carries ONE channel of a
+    // given destination type.
+    let sources = on_demand_streams(&emulator, "freshness-source", windows().len() * 2).await;
 
     let mut served: Vec<(&'static str, Kind, String, i64)> = Vec::new();
-    for kind in [Kind::S3, Kind::S3Tables] {
+    for (kind_index, kind) in [Kind::S3, Kind::S3Tables].into_iter().enumerate() {
         for (index, row) in windows().iter().enumerate() {
             let case = format!("{kind:?}/{}", row.case);
             let name = match kind {
                 Kind::S3 => format!("freshness-s3-{index}"),
                 Kind::S3Tables => format!("freshness-tables-{index}"),
             };
+            let source = &sources[kind_index * windows().len() + index];
             let (status, response) = emulator
                 .call(
                     "CreateChannel",
-                    &create_with_freshness(kind, &name, &source, row.freshness),
+                    &create_with_freshness(kind, &name, source, row.freshness),
                 )
                 .await;
             let arn = channel_arn(REGION, &name);
@@ -544,7 +553,7 @@ async fn a_create_serves_a_data_freshness_window_only_inside_the_documented_rang
     // create armed has fallen due.
     for (row_case, kind, name, expected) in &served {
         let case = format!("{kind:?}/{row_case}");
-        let arn = channel_arn(REGION, name);
+        let arn = held_channel_arn(&emulator, REGION, name);
         poll_until_channel_active(&emulator, &case, &arn).await;
         assert_eq!(
             stored_freshness(&emulator, &case, *kind, &arn).await,
@@ -580,23 +589,31 @@ async fn a_create_serves_a_data_freshness_window_only_inside_the_documented_rang
 #[tokio::test]
 async fn an_update_moves_a_data_freshness_window_only_inside_the_documented_range() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "update-freshness-source").await;
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let sources = on_demand_streams(&emulator, "update-freshness-source", 2).await;
 
     // One channel per destination kind, each created on the documented default, so a window a
     // refused update carried would be visible as the stored window moving off it.
     let mut channels: Vec<(Kind, String, String)> = Vec::new();
-    for (kind, name) in [
+    for (index, (kind, name)) in [
         (Kind::S3, "update-freshness-s3"),
         (Kind::S3Tables, "update-freshness-tables"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         emulator
             .ok(
                 name,
                 "CreateChannel",
-                &create_with_freshness(kind, name, &source, None),
+                &create_with_freshness(kind, name, &sources[index], None),
             )
             .await;
-        channels.push((kind, name.to_string(), channel_arn(REGION, name)));
+        channels.push((
+            kind,
+            name.to_string(),
+            held_channel_arn(&emulator, REGION, name),
+        ));
     }
     for (_, name, arn) in &channels {
         poll_until_channel_active(&emulator, name, arn).await;

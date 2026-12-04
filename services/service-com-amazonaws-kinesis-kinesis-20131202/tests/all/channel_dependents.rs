@@ -41,11 +41,11 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
 };
 
 use crate::channel_lifecycle::{
-    on_demand_stream, poll_until_channel_active, role_arn, storage_configuration,
-    stream_configuration,
+    dead_letter_queue, on_demand_stream, poll_until_channel_active, role_arn, schema_arn,
+    storage_configuration, stream_configuration, table_bucket_arn,
 };
 use crate::stream_tags::{
-    error_code, error_message, poll_until_gone, stream_arn, Emulator, REGION,
+    error_code, error_message, held_channel_arn, poll_until_gone, stream_arn, Emulator, REGION,
 };
 
 /// The `CreateChannel` body for a channel named `name` sourcing `source_arn`.
@@ -56,6 +56,35 @@ fn create_body(name: &str, source_arn: &str) -> Value {
         "StreamConfigurationList": [stream_configuration(source_arn, "JSON", None)],
         "S3DestinationConfiguration": {
             "StorageConfiguration": storage_configuration("dependents-bucket"),
+        },
+    })
+}
+
+/// The `CreateChannel` body for a channel named `name` sourcing `source_arn` and delivering to
+/// STREAMING TABLES.
+///
+/// A stream carries one channel per destination type, so a case that needs two channels on ONE
+/// stream names the two kinds.
+fn tables_create_body(name: &str, source_arn: &str) -> Value {
+    json!({
+        "ChannelName": name,
+        "ServiceExecutionRoleARN": role_arn("channel-delivery"),
+        "StreamConfigurationList": [stream_configuration(
+            source_arn,
+            "GSR_JSON",
+            Some(schema_arn("records", "iceberg")),
+        )],
+        "S3TablesDestinationConfiguration": {
+            "DeadLetterQueueS3Configuration": dead_letter_queue("dependents-dlq", "tables/"),
+            "S3TablesConfigurationList": [{
+                "TableBucketARN": table_bucket_arn("dependents-tables"),
+                "Namespace": "events",
+                "TableName": "records",
+                "CompressionType": "SNAPPY",
+                "PartitionSpec": {
+                    "PartitionFields": [{ "Transform": "TIME_HOUR", "SourceName": "written_at" }],
+                },
+            }],
         },
     })
 }
@@ -126,16 +155,17 @@ async fn a_channel_arn_is_a_tagging_target_like_a_stream_arn() {
     emulator
         .ok(channel, "CreateChannel", &create_body(channel, &source))
         .await;
-    poll_until_channel_active(&emulator, channel, &channel_arn(REGION, channel)).await;
+    let channel_arn_held = held_channel_arn(&emulator, REGION, channel);
+    poll_until_channel_active(&emulator, channel, &channel_arn_held).await;
     assert_eq!(
-        channel_status(&emulator, channel, &channel_arn(REGION, channel)).await,
+        channel_status(&emulator, channel, &channel_arn_held).await,
         CHANNEL_ACTIVE,
         "case {channel}: expected the channel to have settled before it is tagged"
     );
 
     // (case, the ARN the calls address, the kind it names)
     let targets: [(&str, String); 2] = [
-        ("a channel ARN", channel_arn(REGION, channel)),
+        ("a channel ARN", channel_arn_held.clone()),
         ("a stream ARN", stream_arn(REGION, "dependents-tag-source")),
     ];
     // One assignment of the table: what it carries, and the whole stored set afterwards.
@@ -206,7 +236,7 @@ async fn a_channel_is_tagged_in_every_lifecycle_status() {
     emulator
         .ok(channel, "CreateChannel", &create_body(channel, &source))
         .await;
-    let arn = channel_arn(REGION, channel);
+    let arn = held_channel_arn(&emulator, REGION, channel);
     assert_eq!(
         channel_status(&emulator, channel, &arn).await,
         CHANNEL_CREATING,
@@ -286,9 +316,15 @@ async fn a_stream_a_channel_sources_cannot_be_deleted() {
         let source = on_demand_stream(&emulator, name).await;
         for index in 0..channels {
             let channel = format!("{name}-channel-{index}");
-            emulator
-                .ok(name, "CreateChannel", &create_body(&channel, &source))
-                .await;
+            // The second channel on ONE stream delivers to streaming tables: a stream carries
+            // one channel per destination type, and what this case is about is how many
+            // channels source the stream.
+            let body = if index == 0 {
+                create_body(&channel, &source)
+            } else {
+                tables_create_body(&channel, &source)
+            };
+            emulator.ok(name, "CreateChannel", &body).await;
         }
 
         if channels == 0 {
@@ -328,7 +364,7 @@ async fn a_stream_a_channel_sources_cannot_be_deleted() {
                 .ok(
                     name,
                     "DeleteChannel",
-                    &json!({ "ChannelARN": channel_arn(REGION, &channel) }),
+                    &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, &channel) }),
                 )
                 .await;
             let left = channels - index - 1;

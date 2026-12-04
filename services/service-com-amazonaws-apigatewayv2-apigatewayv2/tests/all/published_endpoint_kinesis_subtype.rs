@@ -208,13 +208,27 @@ impl Emulator {
     }
 
     /// One Kinesis call that must be served.
+    ///
+    /// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a
+    /// limit of five transactions per second per account per open shard"), and a case that
+    /// reads one shard back after every row asks for more than that: the rate's refusal is a
+    /// LOOK AGAIN for the condition of that rate refilling, never a duration the case measures.
     async fn kinesis_ok(&self, case: &str, operation: &str, body: &Value) -> Value {
-        let (status, answered) = self.kinesis(operation, body).await;
-        assert_eq!(
-            status, PERFORMED,
-            "case {case:?}: expected {operation} to succeed, got {status} with {answered}"
-        );
-        answered
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let (status, answered) = self.kinesis(operation, body).await;
+            if status == PERFORMED {
+                return answered;
+            }
+            let throttled = answered["__type"]
+                .as_str()
+                .is_some_and(|code| code.ends_with("ProvisionedThroughputExceededException"));
+            assert!(
+                throttled && std::time::Instant::now() < deadline,
+                "case {case:?}: expected {operation} to succeed, got {status} with {answered}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     /// One awsQuery call to IAM, as the account's own credential, which must be served.

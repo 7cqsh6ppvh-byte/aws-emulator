@@ -540,7 +540,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     sequence_number: None,
                     shard_id: None,
                     error_code: Some(crate::state::THROUGHPUT_EXCEEDED_ERROR_CODE.to_string()),
-                    error_message: Some(crate::state::write_rate_exceeded_message(
+                    error_message: Some(crate::state::rate_exceeded_message(
                         &stream_name,
                         &shard_id,
                     )),

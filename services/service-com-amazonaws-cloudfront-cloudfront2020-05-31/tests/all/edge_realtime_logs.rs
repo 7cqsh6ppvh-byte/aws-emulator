@@ -126,27 +126,40 @@ fn authorization(signing_name: &str) -> String {
 }
 
 /// Call one Kinesis operation and answer its JSON body.
+///
+/// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a limit
+/// of five transactions per second per account per open shard"), and a case that reads one
+/// shard back after every row asks for more than that: the rate's refusal is a LOOK AGAIN for
+/// the condition of that rate refilling, never a duration the case measures.
 async fn kinesis(
     router: &MultiServiceRouter,
     operation: &str,
     body: ::serde_json::Value,
 ) -> ::serde_json::Value {
-    let request = ::http::Request::builder()
-        .method("POST")
-        .uri("/")
-        .header("host", KINESIS_HOST)
-        .header("authorization", authorization("kinesis"))
-        .header("content-type", "application/x-amz-json-1.1")
-        .header("x-amz-target", format!("{KINESIS_TARGET}.{operation}"))
-        .body(::bytes::Bytes::from(body.to_string()))
-        .expect("the Kinesis request is well formed");
-    let response = router.dispatch(request).await;
-    let status = response.status().as_u16();
-    let text = String::from_utf8_lossy(&response.into_body()).to_string();
-    assert_eq!(
-        status, 200,
-        "case {operation}: expected HTTP 200 from Kinesis, got {status} with {text}"
-    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let text = loop {
+        let request = ::http::Request::builder()
+            .method("POST")
+            .uri("/")
+            .header("host", KINESIS_HOST)
+            .header("authorization", authorization("kinesis"))
+            .header("content-type", "application/x-amz-json-1.1")
+            .header("x-amz-target", format!("{KINESIS_TARGET}.{operation}"))
+            .body(::bytes::Bytes::from(body.to_string()))
+            .expect("the Kinesis request is well formed");
+        let response = router.dispatch(request).await;
+        let status = response.status().as_u16();
+        let text = String::from_utf8_lossy(&response.into_body()).to_string();
+        if status == 200 {
+            break text;
+        }
+        assert!(
+            text.contains("ProvisionedThroughputExceededException")
+                && std::time::Instant::now() < deadline,
+            "case {operation}: expected HTTP 200 from Kinesis, got {status} with {text}"
+        );
+        ::tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
     if text.trim().is_empty() {
         return ::serde_json::Value::Null;
     }

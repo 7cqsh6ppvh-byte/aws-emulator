@@ -43,7 +43,9 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     SHARD_ITERATOR_TYPE_TRIM_HORIZON, STREAM_ACTIVE, STREAM_MODE_ON_DEMAND,
 };
 
-use crate::stream_tags::{error_code, error_message, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    call_past_the_rate, error_code, error_message, stream_arn, Emulator, REGION,
+};
 
 /// The longest a case waits for a transition the clock already owes to fall due. Generous on
 /// purpose: what a case waits for is the CONDITION, re-read until it holds.
@@ -195,17 +197,26 @@ async fn set_strategy(emulator: &Emulator, case: &str, name: &str, strategy: &st
 async fn stored_records(emulator: &Emulator, case: &str, name: &str, shards: &[Shard]) -> usize {
     let mut total = 0;
     for shard in shards {
-        let iterator = emulator
-            .ok(
-                case,
-                "GetShardIterator",
-                &json!({
-                    "StreamName": name,
-                    "ShardId": shard.id,
-                    "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
-                }),
-            )
-            .await["ShardIterator"]
+        // The shard's own published rate of iterator handouts is five transactions a second,
+        // so the ask is repeated while it refuses one
+        // ([`crate::stream_tags::call_past_the_rate`]).
+        let (status, answered) = call_past_the_rate(
+            emulator,
+            case,
+            "GetShardIterator",
+            &json!({
+                "StreamName": name,
+                "ShardId": shard.id,
+                "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+            }),
+        )
+        .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected GetShardIterator to answer 200, got {status} with body \
+             {answered}"
+        );
+        let iterator = answered["ShardIterator"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a ShardIterator"))
             .to_string();

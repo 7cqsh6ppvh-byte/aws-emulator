@@ -276,7 +276,7 @@ fn kms_access_denied(message: String) -> PutRecordError {
 fn throughput_exceeded(stream_name: &str, shard_id: &str) -> PutRecordError {
     PutRecordErrorModeled::ProvisionedThroughputExceededException(
         ProvisionedThroughputExceededException {
-            message: Some(crate::state::write_rate_exceeded_message(
+            message: Some(crate::state::rate_exceeded_message(
                 stream_name, shard_id,
             )),
         },

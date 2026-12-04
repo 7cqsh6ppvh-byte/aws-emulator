@@ -12,7 +12,21 @@
 //!
 //! A channel is identified by its name inside one region, so a create for a name that
 //! region already holds a channel under is refused with the modelled `ResourceInUseException`
-//! and leaves the stored channel untouched.
+//! and leaves the stored channel untouched. The `ChannelARN` the create reports names the
+//! channel by the `ChannelId` this service minted for it
+//! ([`crate::state::channel_arn`]), so the ARN and the id a read reports name the same thing.
+//!
+//! The cardinality rules the service publishes for the two lists a create carries are
+//! RUNTIME rules — both members are modelled as lists whose `@length` leaves room above —
+//! so a `StreamConfigurationList` and an `S3TablesDestinationConfiguration`'s
+//! `S3TablesConfigurationList` that do not carry exactly one entry are refused with the
+//! modelled `ValidationException` and the sentence the service states for them
+//! ([`crate::state::exactly_one_message`]), before any channel is stored. A source stream
+//! delivers to one destination type through ONE channel, so a create naming a stream that
+//! already has a channel of the destination type asked for is refused with the modelled
+//! `LimitExceededException`
+//! ([`crate::state::channels_per_stream_limit_exceeded_message`]) and the limit is released
+//! by deleting the channel that holds it.
 //!
 //! A STREAMING TABLE destination is a promise about another service: "Amazon Kinesis Data
 //! Streams creates this table in the specified table bucket"
@@ -406,6 +420,16 @@ fn destination(input: &CreateChannelInput) -> Result<Destination, CreateChannelE
             if let Some(error) = freshness_refusal(tables.data_freshness_in_seconds) {
                 return Err(error);
             }
+            // One channel carries ONE table configuration, the way it carries one source
+            // stream: the member is modelled as a list whose `@length` leaves room above, so
+            // the cardinality is a runtime rule — refused here, before any channel is stored
+            // and before any table is provisioned, with the sentence the service states for a
+            // list that does not carry exactly one entry
+            // ([`crate::state::one_table_configuration_message`]).
+            if tables.s3_tables_configuration_list.len() != crate::state::CHANNEL_LIST_CARDINALITY
+            {
+                return Err(validation(crate::state::one_table_configuration_message()));
+            }
             // A streaming table destination is a table this service CREATES, partitioned the
             // way the configuration asks for ("Specifies how the destination table is
             // partitioned", `PartitionSpec`), so a configuration naming no partitioning
@@ -499,13 +523,14 @@ fn channel_streams(
 ) -> Result<Vec<ChannelStreamDescription>, CreateChannelError> {
     // "Currently, one stream is supported per channel"
     // (`CreateChannelInput$StreamConfigurationList`) — narrower than the modelled
-    // `@length` of 1..10000 the boundary validator enforces, so the documented ceiling is
-    // applied here, BEFORE any stream is read.
+    // `@length` of 1..10000 the boundary validator enforces, so the documented cardinality is
+    // applied here, BEFORE any stream is read. It is a rule about the REQUEST, so it travels
+    // in the error this service answers for an input it validates before it provisions
+    // anything ([`validation`]), with the fixed sentence it states for a list that does not
+    // carry exactly one entry ([`crate::state::one_stream_per_channel_message`]).
     let requested = input.stream_configuration_list.len();
-    if requested > crate::state::MAX_STREAMS_PER_CHANNEL {
-        return Err(invalid_argument(
-            crate::state::one_stream_per_channel_message(requested),
-        ));
+    if requested != crate::state::CHANNEL_LIST_CARDINALITY {
+        return Err(validation(crate::state::one_stream_per_channel_message()));
     }
 
     let mut streams = Vec::with_capacity(requested);
@@ -546,6 +571,29 @@ fn channel_streams(
         {
             return Err(invalid_argument(
                 crate::state::GSR_SCHEMA_REQUIRED_MESSAGE.to_string(),
+            ));
+        }
+
+        // A stream delivers to one destination type through ONE channel: a second channel of
+        // the same destination type on the same source stream is past that limit, which is
+        // the error the model declares for "the requested resource exceeds the maximum number
+        // allowed" (`LimitExceededException`). Counted over the channels this store holds
+        // that source the SAME stream — the ARN the request named — so the limit is released
+        // by deleting the channel that holds it and the identical create then succeeds.
+        let associated = store
+            .channels
+            .values()
+            .filter(|channel| {
+                channel.destination_type() == destination_kind
+                    && channel.sources_stream(&stream.arn, None)
+            })
+            .count();
+        if associated >= crate::state::MAX_CHANNELS_PER_STREAM_DESTINATION {
+            return Err(limit_exceeded(
+                crate::state::channels_per_stream_limit_exceeded_message(
+                    destination_kind,
+                    &stream.arn,
+                ),
             ));
         }
 
@@ -636,7 +684,10 @@ fn create_channel<Eng: ::std::marker::Send + ::std::marker::Sync + 'static>(
     let channel = crate::state::Channel {
         name: input.channel_name.clone(),
         region: region.to_string(),
-        arn: crate::state::channel_arn(region, &input.channel_name),
+        // The ARN names the channel by the id this create minted for it, not by the name the
+        // request carried ([`crate::state::channel_arn`]), so the two identifiers the
+        // description reports name the same thing.
+        arn: crate::state::channel_arn(region, &id),
         logging_configuration: logging_description(
             input.logging_configuration.as_ref(),
             &input.channel_name,

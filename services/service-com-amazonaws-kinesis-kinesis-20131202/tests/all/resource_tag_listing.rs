@@ -26,12 +26,11 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{channel_arn, MAX_STREAM_TAGS};
 
 use crate::channel_lifecycle::{
-    on_demand_stream, past_channel_activation, role_arn, storage_configuration,
-    stream_configuration,
+    poll_until_channel_active, role_arn, storage_configuration, stream_configuration,
 };
 use crate::stream_tags::{
-    error_code, error_message, in_key_order, pair, pairs, past_activation, reported_tags,
-    stream_arn, tag_map, Emulator, REGION,
+    active_streams_in, error_code, error_message, held_channel_arn, in_key_order, pair, pairs,
+    past_activation, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// One row of the read table: what the stream was created with, what successive writes
@@ -227,12 +226,20 @@ async fn the_stored_tag_set_is_reported_by_arn_in_key_order() {
 #[tokio::test]
 async fn a_channels_stored_tag_set_is_reported_by_its_arn() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "channel-tag-source").await;
-    let create = |name: &str, tags: Option<Value>| {
+    let rows: Vec<(&str, Vec<(String, String)>)> = vec![
+        (
+            "tagged-channel",
+            vec![pair("Owner", "analytics"), pair("Environment", "production")],
+        ),
+        ("untagged-channel", Vec::new()),
+    ];
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let sources = active_streams_in(&emulator, REGION, "channel-tag-source", rows.len()).await;
+    let create = |name: &str, source: &str, tags: Option<Value>| {
         let mut body = json!({
             "ChannelName": name,
             "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-            "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+            "StreamConfigurationList": [stream_configuration(source, "JSON", None)],
             "S3DestinationConfiguration": {
                 "StorageConfiguration": storage_configuration("channel-tag-bucket"),
             },
@@ -243,17 +250,10 @@ async fn a_channels_stored_tag_set_is_reported_by_its_arn() {
         body
     };
 
-    let rows: Vec<(&str, Vec<(String, String)>)> = vec![
-        (
-            "tagged-channel",
-            vec![pair("Owner", "analytics"), pair("Environment", "production")],
-        ),
-        ("untagged-channel", Vec::new()),
-    ];
-
-    for (case, tags) in &rows {
+    for (index, (case, tags)) in rows.iter().enumerate() {
         let body = create(
             case,
+            &sources[index],
             if tags.is_empty() {
                 None
             } else {
@@ -264,7 +264,7 @@ async fn a_channels_stored_tag_set_is_reported_by_its_arn() {
 
         // A channel's tag set is metadata of the channel, so it is reported while the
         // channel is still provisioning and once it is ready.
-        let arn = channel_arn(REGION, case);
+        let arn = held_channel_arn(&emulator, REGION, case);
         let creating = read_tags(&emulator, case, &arn).await;
         assert_eq!(
             reported_tags(case, &creating),
@@ -272,7 +272,8 @@ async fn a_channels_stored_tag_set_is_reported_by_its_arn() {
             "case {case}: expected the tags the create carried, got {creating}"
         );
 
-        tokio::time::sleep(past_channel_activation()).await;
+        // The channel is LOOKED at until it reports the `ACTIVE` its create owes it.
+        poll_until_channel_active(&emulator, case, &arn).await;
         let active = read_tags(&emulator, case, &arn).await;
         assert_eq!(
             reported_tags(case, &active),

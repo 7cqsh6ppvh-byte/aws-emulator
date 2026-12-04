@@ -25,13 +25,16 @@
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    stream_not_found_message, MODE_UPDATE_DELAY, STREAM_ACTIVE, STREAM_MODE_ON_DEMAND,
-    STREAM_MODE_PROVISIONED, STREAM_UPDATING,
+    stream_not_found_message, CAPACITY_MODE_SWITCH_WINDOW,
+    MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW, MODE_UPDATE_DELAY, STREAM_ACTIVE,
+    STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED, STREAM_UPDATING,
 };
 use std::time::Duration;
 
 use crate::shard_scaling::{is_open, shard_id, shard_map, summary};
-use crate::stream_tags::{error_code, error_message, past_activation, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    error_code, error_message, past_activation, poll_until_active, stream_arn, Emulator, REGION,
+};
 
 /// How long a case waits before treating a stream whose mode changed as ready: past the
 /// instant the change armed the `UPDATING` -> `ACTIVE` transition for.
@@ -418,5 +421,159 @@ async fn a_refused_mode_change_changes_nothing() {
         reported_status, STREAM_ACTIVE,
         "case {provisioned}: a refused change must leave the stream {STREAM_ACTIVE}, got \
          {reported_status}"
+    );
+}
+
+/// The sentence a stream past the rolling window is refused with: the sentence this service
+/// words a rate a resource is metered at with, at the STREAM — the stream the request
+/// addressed and the account serving the call. Written out here rather than borrowed from the
+/// crate, so the wording is what this case pins.
+fn window_refusal(stream: &str) -> String {
+    format!(
+        "Rate exceeded for stream {stream} under account {}.",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// Take the stream `name` to `mode` and wait for the `ACTIVE` the accepted change owes it, so
+/// the next call of the case is not refused for the transition this one armed.
+async fn switch_and_settle(emulator: &Emulator, case: &str, name: &str, mode: &str) {
+    emulator
+        .ok(case, "UpdateStreamMode", &change_to(name, mode))
+        .await;
+    poll_until_active(emulator, case, name).await;
+}
+
+/// RULE: a stream's capacity mode may be switched at most
+/// [`MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW`] times inside
+/// [`CAPACITY_MODE_SWITCH_WINDOW`]; a further switch is refused with the modelled
+/// `LimitExceededException`, stores nothing and arms nothing, while a call naming the mode the
+/// stream already carries switches nothing and so counts towards nothing. The window is
+/// counted PER STREAM, and a switch the window has released is served again.
+#[tokio::test]
+async fn capacity_mode_switches_are_bounded_per_stream_in_a_rolling_window() {
+    let emulator = Emulator::new();
+    // Two on-demand streams, so the window one of them spends is visibly not the other's.
+    let held = "mode-window-held";
+    let beside = "mode-window-beside";
+    for name in [held, beside] {
+        emulator
+            .ok(
+                name,
+                "CreateStream",
+                &json!({
+                    "StreamName": name,
+                    "StreamModeDetails": { "StreamMode": STREAM_MODE_ON_DEMAND },
+                }),
+            )
+            .await;
+    }
+    for name in [held, beside] {
+        poll_until_active(&emulator, name, name).await;
+    }
+
+    // The switches the window admits, alternating the mode so every one of them is a real
+    // switch: each is served and is what a read reports.
+    let switches = [STREAM_MODE_PROVISIONED, STREAM_MODE_ON_DEMAND];
+    for (index, mode) in switches.iter().enumerate() {
+        let case = format!("{held}/switch-{}", index + 1);
+        switch_and_settle(&emulator, &case, held, mode).await;
+        assert_eq!(
+            reported_mode(&emulator, &case, held).await,
+            *mode,
+            "case {case}: expected the switch the window admits to be what a read reports"
+        );
+    }
+    assert_eq!(
+        switches.len(),
+        MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW,
+        "case {held}: the rows above spend exactly the switches the window admits"
+    );
+
+    // A call naming the mode the stream ALREADY carries switches nothing, so it is served and
+    // counts towards nothing — the window still holds the two switches above and no more.
+    let unchanged = format!("{held}/the-mode-it-already-has");
+    switch_and_settle(&emulator, &unchanged, held, STREAM_MODE_ON_DEMAND).await;
+
+    // Rows differ along the mode the refused switch names: the one past the window is refused
+    // whichever of the two modes it would take the stream to, and the stream keeps the mode
+    // the last admitted switch left it in.
+    for mode in [STREAM_MODE_PROVISIONED, STREAM_MODE_ON_DEMAND] {
+        let case = format!("{held}/past-the-window-to-{mode}");
+        let (status, response) = emulator
+            .call("UpdateStreamMode", &change_to(held, mode))
+            .await;
+        if mode == STREAM_MODE_ON_DEMAND {
+            // The stream already carries this mode, so this row switches nothing and is
+            // served: the window bounds SWITCHES, not calls.
+            assert_eq!(
+                status, 200,
+                "case {case}: expected a call naming the mode the stream already carries to \
+                 be served, got {status} with body {response}"
+            );
+            poll_until_active(&emulator, &case, held).await;
+            continue;
+        }
+        assert_eq!(
+            status, 400,
+            "case {case}: expected a client error past the window, got {status} with body \
+             {response}"
+        );
+        assert_eq!(
+            error_code(&response),
+            "LimitExceededException",
+            "case {case}: expected LimitExceededException, got {response}"
+        );
+        let message = error_message(&response);
+        let says = window_refusal(held);
+        assert_eq!(
+            message, says,
+            "case {case}: expected the refusal to state {says:?}, got {message:?}"
+        );
+        // The refusal wrote nothing and armed nothing.
+        let (reported_status, _) = summary(&emulator, &case, held).await;
+        assert_eq!(
+            reported_status, STREAM_ACTIVE,
+            "case {case}: expected the refused switch to arm no transition, got \
+             {reported_status}"
+        );
+        assert_eq!(
+            reported_mode(&emulator, &case, held).await,
+            STREAM_MODE_ON_DEMAND,
+            "case {case}: expected the refused switch to leave the stored mode as it was"
+        );
+    }
+
+    // The window is counted per STREAM: the stream beside it has spent none of its own.
+    for (index, mode) in switches.iter().enumerate() {
+        let case = format!("{beside}/switch-{}", index + 1);
+        switch_and_settle(&emulator, &case, beside, mode).await;
+        assert_eq!(
+            reported_mode(&emulator, &case, beside).await,
+            *mode,
+            "case {case}: expected the window of one stream to leave another stream's alone"
+        );
+    }
+
+    // A switch the window has RELEASED is served again: the instants it holds are moved past
+    // the window in the store, which is the one thing a case cannot wait 24 hours for.
+    {
+        let state = emulator.store();
+        let mut store = state.lock();
+        let released = std::time::SystemTime::now() - CAPACITY_MODE_SWITCH_WINDOW
+            - Duration::from_secs(60);
+        for stream in store.streams.values_mut() {
+            if stream.name == held {
+                stream.mode_switches = stream.mode_switches.iter().map(|_| released).collect();
+            }
+        }
+    }
+    let released = format!("{held}/once-the-window-released-them");
+    switch_and_settle(&emulator, &released, held, STREAM_MODE_PROVISIONED).await;
+    assert_eq!(
+        reported_mode(&emulator, &released, held).await,
+        STREAM_MODE_PROVISIONED,
+        "case {released}: expected the identical switch to be served once the window released \
+         the ones it held"
     );
 }

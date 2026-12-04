@@ -39,8 +39,8 @@ use crate::channel_lifecycle::{
 };
 use crate::stream_tag_removal::{keys, keys_of};
 use crate::stream_tags::{
-    error_code, error_message, in_key_order, pair, pairs, past_activation, poll_until_active,
-    reported_tags, stream_arn, tag_map, Emulator, REGION,
+    error_code, error_message, held_channel_arn, in_key_order, pair, pairs, past_activation,
+    poll_until_active, reported_tags, stream_arn, tag_map, Emulator, REGION,
 };
 
 /// The `@length` maximum of this operation's `TagKeys`, which is how many keys ONE removal
@@ -340,7 +340,7 @@ async fn a_channels_stored_tag_set_is_deleted_from_by_its_arn() {
 
     // A channel's tag set is metadata of the channel, so the removal is served while the
     // channel is still provisioning...
-    let arn = channel_arn(REGION, name);
+    let arn = held_channel_arn(&emulator, REGION, name);
     let (status, answered) = emulator
         .call(
             "UntagResource",

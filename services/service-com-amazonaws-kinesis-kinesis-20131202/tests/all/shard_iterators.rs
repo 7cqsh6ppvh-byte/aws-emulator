@@ -46,7 +46,7 @@ use smithy_server_runtime::MultiServiceRouter;
 
 // THE ONE poll loop of this crate's suites, so a case here waits for the CONDITION the
 // emulator reaches on its own clock rather than for a duration it measures.
-use crate::stream_tags::poll_until;
+use crate::stream_tags::{poll_until, BETWEEN_LOOKS, POLL_DEADLINE, THROUGHPUT_EXCEEDED};
 
 /// The region every case signs for.
 const REGION: &str = "us-east-1";
@@ -177,9 +177,28 @@ impl Emulator {
             .unwrap_or_else(|| panic!("case {case}: the shard map carries no {shard}"))
     }
 
-    /// The `ShardIterator` a successful `GetShardIterator` answered.
+    /// The `ShardIterator` a successful `GetShardIterator` answered, asked for AGAIN while the
+    /// shard's published rate refuses the transaction.
+    ///
+    /// "GetShardIterator has a limit of five transactions per second per account per open
+    /// shard", and a case that walks every iterator type of ONE shard asks for more than that
+    /// — exactly as a client would — so the throttling refusal is a look-again, waiting for the
+    /// rate to refill rather than for a duration the case measures.
     async fn iterator(&self, case: &str, body: &Value) -> String {
-        let answer = self.ok(case, "GetShardIterator", body).await;
+        let deadline = std::time::Instant::now() + POLL_DEADLINE;
+        let answer = loop {
+            let (status, response) = self.call("GetShardIterator", body).await;
+            if status == 200 {
+                break response;
+            }
+            assert!(
+                error_code(&response) == THROUGHPUT_EXCEEDED
+                    && std::time::Instant::now() < deadline,
+                "case {case}: expected GetShardIterator to answer 200, got {status} with body \
+                 {response}"
+            );
+            tokio::time::sleep(BETWEEN_LOOKS).await;
+        };
         let iterator = answer["ShardIterator"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: expected a ShardIterator, got {answer}"))
@@ -761,8 +780,10 @@ async fn a_sequence_number_of_another_shard_names_the_shard_it_belongs_to() {
             "case {row}: expected InvalidArgumentException, got {code} with message {message:?}"
         );
         let expected = format!(
-            "StartingSequenceNumber {sequence_number} is not a sequence number of shard \
-             {addressed}"
+            "StartingSequenceNumber {sequence_number} used in GetShardIterator on shard \
+             {addressed} in stream {stream} under account {} is invalid because it did not \
+             come from this stream.",
+            engine::EMULATOR_ACCOUNT_ID
         );
         assert_eq!(
             message, expected,
@@ -807,4 +828,258 @@ async fn a_sequence_number_of_another_shard_names_the_shard_it_belongs_to() {
             )
             .await;
     }
+}
+
+/// The sentence a shard past the rate it hands out iterators at is refused with: the shard,
+/// the stream it belongs to and the account serving the call. Written out here rather than
+/// borrowed from the crate, so the wording itself is what the case pins.
+fn rate_exceeded(stream: &str, shard: &str) -> String {
+    format!(
+        "Rate exceeded for shard {shard} in stream {stream} under account {}.",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// RULE: "GetShardIterator has a limit of five transactions per second per account per open
+/// shard", so a burst against ONE shard is partly served and partly refused with the modelled
+/// `ProvisionedThroughputExceededException` and the sentence that class carries; the rate is
+/// metered per SHARD, so another shard of the same stream still serves while the first is
+/// saturated, and the identical request is served again once the rate has refilled.
+///
+/// The rows differ along the size of the burst and along which position the requests name,
+/// neither of which the rate depends on.
+#[tokio::test]
+async fn a_burst_of_iterator_requests_on_one_shard_is_throttled_and_then_served_again() {
+    let emulator = Emulator::new();
+    let stream = "iterators-throttled";
+    // Three shards: one FRESH shard per burst row, and one the bursts never address, which is
+    // what shows the rate is metered per shard.
+    let shard_count = 3u32;
+    emulator
+        .active_stream("throttled", stream, i64::from(shard_count))
+        .await;
+    let untouched = shard_id(2);
+
+    // (case, the shard the burst addresses, how many requests it fires, whether the requests
+    // name a sequence number rather than the shard's horizon)
+    let rows: Vec<(&str, String, usize, bool)> = vec![
+        ("a burst of thirty from the horizon", shard_id(0), 30, false),
+        ("a burst of sixty at a sequence number", shard_id(1), 60, true),
+    ];
+
+    for (case, shard, burst, by_sequence_number) in &rows {
+        let mut body = json!({ "StreamName": stream, "ShardId": shard });
+        if *by_sequence_number {
+            let published = emulator
+                .starting_sequence_number(case, stream, shard)
+                .await;
+            body["ShardIteratorType"] = json!(SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER);
+            body["StartingSequenceNumber"] = json!(published);
+        } else {
+            body["ShardIteratorType"] = json!(SHARD_ITERATOR_TYPE_TRIM_HORIZON);
+        }
+
+        let mut served = 0usize;
+        let mut refused = 0usize;
+        for _ in 0..*burst {
+            let (status, response) = emulator.call("GetShardIterator", &body).await;
+            if status == 200 {
+                served += 1;
+                continue;
+            }
+            refused += 1;
+            assert_eq!(
+                error_code(&response),
+                "ProvisionedThroughputExceededException",
+                "case {case}: expected the published rate's refusal, got {response}"
+            );
+            let says = rate_exceeded(stream, shard);
+            assert_eq!(
+                error_message(&response),
+                says,
+                "case {case}: expected the refusal to state {says:?}, got {response}"
+            );
+        }
+        // A shard nothing has asked an iterator of holds a second of the published rate, so at
+        // least that many are served, and a burst far past it cannot be served whole.
+        assert!(
+            served >= 5,
+            "case {case}: expected at least the five transactions a second the shard admits to \
+             be served, got {served} served and {refused} refused"
+        );
+        assert!(
+            refused > 0,
+            "case {case}: expected a burst of {burst} on one shard to be partly refused, got \
+             {served} served and {refused} refused"
+        );
+
+        // The rate is metered PER SHARD: the shard the burst never addressed has spent none of
+        // its own, so it serves straight away.
+        let (status, response) = emulator
+            .call(
+                "GetShardIterator",
+                &json!({
+                    "StreamName": stream,
+                    "ShardId": untouched,
+                    "ShardIteratorType": SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+                }),
+            )
+            .await;
+        assert_eq!(
+            status, 200,
+            "case {case}: expected a shard the burst never addressed to be served while this \
+             one is saturated, got {status} with body {response}"
+        );
+
+        // And the identical request is served again once the rate has refilled: the case
+        // waits for that CONDITION, never for a duration it measures.
+        let iterator = emulator.iterator(case, &body).await;
+        assert!(
+            ShardIteratorToken::decode(&iterator).is_some(),
+            "case {case}: expected the iterator served after the throttle to decode, got \
+             {iterator}"
+        );
+    }
+}
+
+/// The sentence a reader is refused with when the position it holds came from NO shard of the
+/// stream it is reading — a checkpoint of a deleted stream, or of an earlier incarnation of a
+/// reused stream name. Written out here rather than borrowed from the crate; the submitted
+/// value appears only where the CALLER submitted one.
+fn foreign_stream_message(
+    sequence_number: Option<&str>,
+    operation: &str,
+    shard: &str,
+    stream: &str,
+) -> String {
+    let submitted = sequence_number.map_or_else(String::new, |value| format!("{value} "));
+    format!(
+        "StartingSequenceNumber {submitted}used in {operation} on shard {shard} in stream \
+         {stream} under account {} is invalid because it did not come from this stream.",
+        engine::EMULATOR_ACCOUNT_ID
+    )
+}
+
+/// RULE: an iterator and a sequence number name a position in the stream INCARNATION that
+/// minted them, so after the stream is deleted and a new stream takes the same name, a reader
+/// holding either is told what is actually wrong: the shard it asks for does not exist
+/// (`ResourceNotFoundException`) while nothing holds that name, and the value did not come
+/// from this stream (`InvalidArgumentException`) once a new stream does.
+#[tokio::test]
+async fn a_position_of_an_earlier_stream_is_refused_on_its_own_grounds() {
+    let emulator = Emulator::new();
+    let stream = "iterators-reused-name";
+    let case = "the deleted stream";
+    emulator.active_stream(case, stream, 1).await;
+    let shard = shard_id(0);
+    let (_, sequence_number) = put_record(&emulator, case, stream, "before the delete", "pk").await;
+    let iterator = emulator
+        .iterator(
+            case,
+            &json!({
+                "StreamName": stream,
+                "ShardId": shard,
+                "ShardIteratorType": SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER,
+                "StartingSequenceNumber": sequence_number,
+            }),
+        )
+        .await;
+
+    // The stream is deleted, and the case LOOKS for the removal the delete owes rather than
+    // waiting a span out.
+    emulator
+        .ok(case, "DeleteStream", &json!({ "StreamName": stream }))
+        .await;
+    poll_until(case, &format!("the stream {stream} is released"), || async {
+        let (status, response) = emulator
+            .call("DescribeStreamSummary", &json!({ "StreamName": stream }))
+            .await;
+        status == 400 && error_code(&response) == "ResourceNotFoundException"
+    })
+    .await;
+
+    // While no stream holds the name, the shard the iterator names does not exist.
+    let (code, message) = emulator
+        .refused(case, "GetRecords", &json!({ "ShardIterator": iterator }))
+        .await;
+    let says = format!(
+        "Shard {shard} in stream {stream} under account {} does not exist",
+        engine::EMULATOR_ACCOUNT_ID
+    );
+    assert_eq!(
+        (code.as_str(), message.as_str()),
+        ("ResourceNotFoundException", says.as_str()),
+        "case {case}: expected the read to be answered at the shard it asked for, got {code} \
+         with {message:?}"
+    );
+
+    // A NEW stream takes the same name: its shards mint their own numbers, so neither the
+    // iterator nor the sequence number of the stream before it names a position in it.
+    let reused = "the stream that took the name";
+    emulator.active_stream(reused, stream, 1).await;
+    put_record(&emulator, reused, stream, "after the re-create", "pk").await;
+
+    // (case, the operation, the request, the sentence it earns)
+    let rows: Vec<(&str, &str, Value, String)> = vec![
+        (
+            "the earlier stream's iterator",
+            "GetRecords",
+            json!({ "ShardIterator": iterator }),
+            foreign_stream_message(None, "GetRecords", &shard, stream),
+        ),
+        (
+            "the earlier stream's sequence number",
+            "GetShardIterator",
+            json!({
+                "StreamName": stream,
+                "ShardId": shard,
+                "ShardIteratorType": SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER,
+                "StartingSequenceNumber": sequence_number,
+            }),
+            foreign_stream_message(Some(&sequence_number), "GetShardIterator", &shard, stream),
+        ),
+        (
+            "the earlier stream's sequence number, read on from",
+            "GetShardIterator",
+            json!({
+                "StreamName": stream,
+                "ShardId": shard,
+                "ShardIteratorType": SHARD_ITERATOR_TYPE_AFTER_SEQUENCE_NUMBER,
+                "StartingSequenceNumber": sequence_number,
+            }),
+            foreign_stream_message(Some(&sequence_number), "GetShardIterator", &shard, stream),
+        ),
+    ];
+
+    for (row, operation, body, says) in &rows {
+        let (code, message) = emulator.refused(row, operation, body).await;
+        assert_eq!(
+            (code.as_str(), message.as_str()),
+            ("InvalidArgumentException", says.as_str()),
+            "case {row}: expected the value's provenance to be what the refusal states, got \
+             {code} with {message:?}"
+        );
+    }
+
+    // The control arm: a position the NEW stream minted is served, so nothing above refused
+    // the request for being late or malformed.
+    let own = "the new stream's own position";
+    let (_, own_number) = put_record(&emulator, own, stream, "its own record", "pk").await;
+    let served = emulator
+        .iterator(
+            own,
+            &json!({
+                "StreamName": stream,
+                "ShardId": shard,
+                "ShardIteratorType": SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER,
+                "StartingSequenceNumber": own_number,
+            }),
+        )
+        .await;
+    let payloads = read_payloads(&emulator, own, &served).await;
+    assert_eq!(
+        payloads,
+        vec!["its own record".to_string()],
+        "case {own}: expected the record the new stream's own position names, got {payloads:?}"
+    );
 }

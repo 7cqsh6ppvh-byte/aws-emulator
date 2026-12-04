@@ -852,14 +852,17 @@ async fn a_dry_run_subscription_is_refused_and_establishes_nothing() {
 
 /// The sentence a reader refuses a `Type` and a `SequenceNumber` that do not go together
 /// with: the two legal combinations enumerated, then what the request named — written out
-/// here rather than borrowed from the crate, so the wording itself is what these cases pin,
-/// over the member THIS operation spells a sequence number with.
+/// here rather than borrowed from the crate, so the wording itself is what these cases pin.
+///
+/// The member the sentence names is `StartingSequenceNumber`, the one AWS words this error
+/// class with, whichever of the two readers of a shard the request reached: the sentence is
+/// the contract for the class rather than for one operation's input.
 fn combination_refusal(position_type: &str, carried_sequence_number: bool) -> String {
     format!(
         "Must either specify (1) AT_SEQUENCE_NUMBER or AFTER_SEQUENCE_NUMBER and \
-         StartingPosition.SequenceNumber or (2) TRIM_HORIZON or LATEST and no \
-         StartingPosition.SequenceNumber. Request specified {position_type} and \
-         {}StartingPosition.SequenceNumber.",
+         StartingSequenceNumber or (2) TRIM_HORIZON or LATEST and no \
+         StartingSequenceNumber. Request specified {position_type} and \
+         {}StartingSequenceNumber.",
         if carried_sequence_number { "" } else { "no " }
     )
 }
@@ -908,10 +911,17 @@ async fn a_starting_position_its_own_type_does_not_admit_is_refused() {
         ),
         (
             // Every sequence number a shard can hold lies inside the range it publishes
-            // (`Shard$SequenceNumberRange`), so a value below it names a position in no shard.
+            // (`Shard$SequenceNumberRange`), so a value below it came from no shard of this
+            // stream at all — which is what the refusal states, naming the operation it was
+            // used in, the shard, the stream and the account.
             "a sequence number outside the shard's range",
             json!({ "Type": "AT_SEQUENCE_NUMBER", "SequenceNumber": "0" }),
-            format!("StartingPosition.SequenceNumber 0 is not a sequence number of shard {FIRST_SHARD}"),
+            format!(
+                "StartingSequenceNumber 0 used in SubscribeToShard on shard {FIRST_SHARD} in \
+                 stream {stream} under account {} is invalid because it did not come from \
+                 this stream.",
+                engine::EMULATOR_ACCOUNT_ID
+            ),
         ),
     ];
 
@@ -1659,6 +1669,160 @@ fn a_second_subscription_contests_only_the_live_subscription_of_that_shard() {
             !holds,
             "case {case:?}: the shard a contested stream held is free once it ended, got \
              {holds}"
+        );
+    }
+}
+
+/// The `SubscribeToShardEventStream` member the disappearance of the shard a live subscription
+/// is reading is framed as (source:
+/// `smithy_query(query="shape",shape="SubscribeToShardEventStream")`).
+const NOT_FOUND_EVENT: &str = "ResourceNotFoundException";
+
+/// RULE: the shard a live subscription is reading can be removed under it, and that is NOT the
+/// clean end of a shard a consumer resubscribes after — the output union carries
+/// `ResourceNotFoundException` as an in-band member for exactly that, so the stream states it
+/// at the shard as its LAST event and delivers no record beside it.
+///
+/// The rows differ along what removes the shard while the subscription is being served: the
+/// stream deleted under it, and its consumer deregistered.
+#[tokio::test]
+async fn a_subscription_whose_shard_goes_away_ends_with_the_in_band_not_found() {
+    // (case, the stream the subscription reads, how the shard is taken away)
+    #[derive(Clone, Copy)]
+    enum Removes {
+        DeleteStream,
+        DeregisterConsumer,
+    }
+    let rows: [(&str, &str, Removes); 2] = [
+        ("the stream is deleted", "efo-gone-stream", Removes::DeleteStream),
+        (
+            "the consumer is deregistered",
+            "efo-gone-consumer",
+            Removes::DeregisterConsumer,
+        ),
+    ];
+
+    for (case, stream, removes) in rows {
+        let emulator = Emulator::new();
+        active_stream(&emulator, case, stream, 1).await;
+        let consumer_arn = active_consumer(&emulator, case, stream, "reading-on").await;
+        put(&emulator, case, stream, "before it went away").await;
+
+        let body = json!({
+            "ConsumerARN": consumer_arn,
+            "ShardId": FIRST_SHARD,
+            "StartingPosition": { "Type": "TRIM_HORIZON" },
+        });
+        // The removal is issued WHILE the subscription is being served, once the consumer is
+        // recorded as holding the shard — a CONDITION the case looks for in the very store the
+        // handler writes, so it never races the subscription's first event.
+        let removal = async {
+            poll_until(case, "the subscription holds the shard", || async {
+                let state = emulator.store();
+                let store = state.lock();
+                store
+                    .streams
+                    .values()
+                    .filter(|held| held.name == stream)
+                    .any(|held| {
+                        held.consumer_by_arn(&consumer_arn).is_some_and(|consumer| {
+                            consumer.holds_subscription(FIRST_SHARD, SystemTime::now())
+                        })
+                    })
+            })
+            .await;
+            match removes {
+                Removes::DeleteStream => {
+                    emulator
+                        .ok(
+                            case,
+                            "DeleteStream",
+                            // "To delete the stream anyway, set EnforceConsumerDeletion to
+                            // true": the stream this case deletes has a consumer registered
+                            // with it, which is the consumer the subscription belongs to.
+                            &json!({
+                                "StreamName": stream,
+                                "EnforceConsumerDeletion": true,
+                            }),
+                        )
+                        .await;
+                }
+                Removes::DeregisterConsumer => {
+                    emulator
+                        .ok(
+                            case,
+                            "DeregisterStreamConsumer",
+                            &json!({ "ConsumerARN": consumer_arn }),
+                        )
+                        .await;
+                }
+            }
+        };
+        let (answered, ()) = tokio::join!(emulator.call_raw("SubscribeToShard", &body), removal);
+        let (status, _, payload) = answered;
+        assert_eq!(
+            status,
+            200,
+            "case {case}: a subscription that was established is SERVED, got {status} with {:?}",
+            String::from_utf8_lossy(&payload)
+        );
+
+        let frames = decode_frames(case, &payload);
+        let framed: Vec<(&str, &str)> = frames
+            .iter()
+            .map(|frame| (frame.message_type.as_str(), frame.event_type.as_str()))
+            .collect();
+        let (opened, rest) = framed
+            .split_first()
+            .unwrap_or_else(|| panic!("case {case}: a served stream carries frames, got none"));
+        assert_eq!(
+            *opened,
+            ("event", INITIAL_RESPONSE),
+            "case {case}: a served stream opens with the frame the output shape arrives in, \
+             got {framed:?}"
+        );
+        let (last, events) = rest.split_last().unwrap_or_else(|| {
+            panic!("case {case}: the stream must carry the in-band refusal, got {framed:?}")
+        });
+        assert_eq!(
+            *last,
+            ("exception", NOT_FOUND_EVENT),
+            "case {case}: a subscription whose shard went away ends with the in-band \
+             {NOT_FOUND_EVENT}, got {framed:?}"
+        );
+        for event in events {
+            assert_eq!(
+                *event,
+                ("event", DATA_EVENT),
+                "case {case}: every frame before the refusal is a data event, got {framed:?}"
+            );
+        }
+        let payload = &frames[frames.len() - 1].payload;
+        let message = payload
+            .get("message")
+            .or_else(|| payload.get("Message"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("case {case}: the refusal states a message, got {payload}"));
+        let says = format!(
+            "Shard {FIRST_SHARD} in stream {stream} under account {} does not exist",
+            engine::EMULATOR_ACCOUNT_ID
+        );
+        assert_eq!(
+            message, says,
+            "case {case}: expected the in-band refusal to state {says:?}, got {message:?}"
+        );
+        // The records of the shard are not re-delivered beside the refusal: the event that
+        // carries it carries none.
+        let delivered: Vec<String> = frames
+            .iter()
+            .filter(|frame| frame.event_type == DATA_EVENT)
+            .flat_map(|frame| delivered(case, &frame.payload))
+            .collect();
+        assert_eq!(
+            delivered,
+            vec!["before it went away".to_string()],
+            "case {case}: expected the backlog delivered once and nothing re-delivered, got \
+             {delivered:?}"
         );
     }
 }

@@ -206,15 +206,29 @@ impl Emulator {
     }
 
     /// One Kinesis call that must succeed.
+    ///
+    /// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a
+    /// limit of five transactions per second per account per open shard"), and a case that
+    /// reads one shard back repeatedly asks for more than that: the rate's refusal is a LOOK
+    /// AGAIN for the condition of that rate refilling, never a duration the case measures.
     pub(crate) async fn kinesis(&self, case: &str, operation: &str, body: &Value) -> Value {
-        let (status, parsed) = self
-            .call("kinesis", KINESIS_TARGET_PREFIX, operation, body)
-            .await;
-        assert_eq!(
-            status, 200,
-            "case {case}: {operation} {body} must succeed, got {status} {parsed}"
-        );
-        parsed
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let (status, parsed) = self
+                .call("kinesis", KINESIS_TARGET_PREFIX, operation, body)
+                .await;
+            if status == 200 {
+                return parsed;
+            }
+            let throttled = parsed["__type"]
+                .as_str()
+                .is_some_and(|code| code.ends_with("ProvisionedThroughputExceededException"));
+            assert!(
+                throttled && std::time::Instant::now() < deadline,
+                "case {case}: {operation} {body} must succeed, got {status} {parsed}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     /// The DATA records the one-shard stream `stream` holds, from its oldest retained

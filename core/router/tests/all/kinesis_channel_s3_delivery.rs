@@ -424,6 +424,7 @@ async fn an_s3_channel_delivers_every_put_records_payload_once() {
     }
 
     // Then each row's channel, once its source stream is ready to serve.
+    let mut channel_arns: Vec<String> = Vec::new();
     for row in &rows {
         let stream_arn = format!("arn:aws:kinesis:{REGION}:{account}:stream/{}", row.name);
         poll_until_active(
@@ -445,7 +446,7 @@ async fn an_s3_channel_delivers_every_put_records_payload_once() {
         if let Some(template) = row.template {
             storage["OutputKeyTemplate"] = json!(template);
         }
-        kinesis_ok(
+        let created = kinesis_ok(
             &router,
             row.case,
             "CreateChannel",
@@ -460,12 +461,25 @@ async fn an_s3_channel_delivers_every_put_records_payload_once() {
             }),
         )
         .await;
+        // A channel's ARN names it by the `ChannelId` that service minted, so the identifier
+        // every later call addresses it by is the one the create answered.
+        channel_arns.push(
+            created["ChannelDescription"]["ChannelARN"]
+                .as_str()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "case {:?}: CreateChannel must answer a ChannelARN, got {created}",
+                        row.case
+                    )
+                })
+                .to_string(),
+        );
     }
 
     // Each row's batch, written once every channel is ACTIVE: "After provisioning is
     // complete, Amazon Kinesis Data Streams sets the state to ACTIVE" (`CreateChannel`).
-    for row in &rows {
-        let channel_arn = format!("arn:aws:kinesis:{REGION}:{account}:channel/{}", row.name);
+    for (index, row) in rows.iter().enumerate() {
+        let channel_arn = channel_arns[index].clone();
         poll_until_active(
             &router,
             row.case,

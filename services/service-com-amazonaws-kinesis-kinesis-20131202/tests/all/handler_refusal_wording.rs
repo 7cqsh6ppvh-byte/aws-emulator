@@ -980,7 +980,13 @@ async fn a_channel_arn_that_is_no_channel_arn_is_refused_by_its_format() {
         (code.as_str(), message.as_str()),
         (
             "ResourceNotFoundException",
-            format!("Channel {held} under account {account} not found.").as_str()
+            // The refusal names the channel the way the request ADDRESSED it: the resource
+            // segment of the ARN, which is the channel's own id.
+            format!(
+                "Channel {} under account {account} not found.",
+                member(held, &read_back, "ChannelId")
+            )
+            .as_str()
         ),
         "case {held:?}: expected the removed channel to be answered as a lookup miss, got \
          {code} with {message:?}"

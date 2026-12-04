@@ -26,26 +26,17 @@
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses and
 //! bodies asserted here are the ones a client sees.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    ENCRYPTION_TYPE_KMS, ENCRYPTION_TYPE_NONE, ENCRYPTION_UPDATE_DELAY, STREAM_ACTIVE,
-    SHARD_ITERATOR_TYPE_TRIM_HORIZON,
+    ENCRYPTION_TYPE_KMS, SHARD_ITERATOR_TYPE_TRIM_HORIZON, STREAM_ACTIVE,
 };
 
 use crate::shard_scaling::{shard_id, shard_map, summary};
-use crate::stream_tags::{past_activation, Emulator};
+use crate::stream_tags::{poll_until_active, Emulator};
 
 /// A `KeyId` in one of the forms `StartStreamEncryptionInput$KeyId` documents: "You can also
 /// use a master key owned by Kinesis Data Streams by specifying the alias aws/kinesis".
 const KEY_ID: &str = "alias/aws/kinesis";
-
-/// How long a case waits before treating a stream whose encryption changed as ready: past the
-/// instant the change armed the `UPDATING` -> `ACTIVE` transition for.
-fn past_encryption_update() -> Duration {
-    ENCRYPTION_UPDATE_DELAY + Duration::from_millis(400)
-}
 
 /// The `Data` member as it travels on the wire: a blob is base64-encoded when it is
 /// serialized.
@@ -114,7 +105,7 @@ fn reported_type(answer: &Value) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Turn encryption on for `name` and wait for the change to fall due.
+/// Turn encryption on for `name` and LOOK at the stream until the change has fallen due.
 async fn encrypt(emulator: &Emulator, case: &str, name: &str) {
     emulator
         .ok(
@@ -127,11 +118,11 @@ async fn encrypt(emulator: &Emulator, case: &str, name: &str) {
             }),
         )
         .await;
-    tokio::time::sleep(past_encryption_update()).await;
+    poll_until_active(emulator, case, name).await;
     assert_ready(emulator, case, name).await;
 }
 
-/// Turn encryption off for `name` and wait for the change to fall due.
+/// Turn encryption off for `name` and LOOK at the stream until the change has fallen due.
 async fn decrypt(emulator: &Emulator, case: &str, name: &str) {
     emulator
         .ok(
@@ -144,7 +135,7 @@ async fn decrypt(emulator: &Emulator, case: &str, name: &str) {
             }),
         )
         .await;
-    tokio::time::sleep(past_encryption_update()).await;
+    poll_until_active(emulator, case, name).await;
     assert_ready(emulator, case, name).await;
 }
 
@@ -160,8 +151,15 @@ async fn assert_ready(emulator: &Emulator, case: &str, name: &str) {
 }
 
 /// The (partition key, `EncryptionType`) of every record the stream's one shard serves, from
-/// its oldest retained record, in write order.
-async fn served_records(emulator: &Emulator, case: &str, name: &str) -> Vec<(String, String)> {
+/// its oldest retained record, in write order. The type is `None` for a record the service
+/// encrypted nothing of: `Record$EncryptionType` reports the encryption APPLIED to the record,
+/// so a record written while the stream was unencrypted carries no member — the very value its
+/// write was acknowledged with.
+async fn served_records(
+    emulator: &Emulator,
+    case: &str,
+    name: &str,
+) -> Vec<(String, Option<String>)> {
     let shards = shard_map(emulator, case, name).await;
     let shard = shards
         .first()
@@ -195,10 +193,7 @@ async fn served_records(emulator: &Emulator, case: &str, name: &str) -> Vec<(Str
             let encryption_type = record
                 .get("EncryptionType")
                 .and_then(Value::as_str)
-                .unwrap_or_else(|| {
-                    panic!("case {case}: a record must carry an EncryptionType, got {record}")
-                })
-                .to_string();
+                .map(str::to_string);
             (partition_key, encryption_type)
         })
         .collect()
@@ -218,7 +213,8 @@ async fn a_record_is_reported_under_the_encryption_in_force_when_it_was_written(
             &json!({ "StreamName": case, "ShardCount": 1 }),
         )
         .await;
-    tokio::time::sleep(past_activation()).await;
+    // The stream is LOOKED at until it reports the `ACTIVE` its create owes it.
+    poll_until_active(&emulator, case, case).await;
 
     // Before anything encrypts the stream: neither a single write nor a batch names a type.
     let single_before = write_one(&emulator, case, case, "plain-single").await;
@@ -266,17 +262,22 @@ async fn a_record_is_reported_under_the_encryption_in_force_when_it_was_written(
     // Every record is served under the type it was WRITTEN under, so the two changes of the
     // stream's encryption did not re-report what was already in the shard.
     let served = served_records(&emulator, case, case).await;
-    let expected: Vec<(String, String)> = [
-        ("plain-single", ENCRYPTION_TYPE_NONE),
-        ("plain-batch-1", ENCRYPTION_TYPE_NONE),
-        ("plain-batch-2", ENCRYPTION_TYPE_NONE),
-        ("kms-single", ENCRYPTION_TYPE_KMS),
-        ("kms-batch-1", ENCRYPTION_TYPE_KMS),
-        ("kms-batch-2", ENCRYPTION_TYPE_KMS),
-        ("plain-again", ENCRYPTION_TYPE_NONE),
+    let expected: Vec<(String, Option<String>)> = [
+        ("plain-single", None),
+        ("plain-batch-1", None),
+        ("plain-batch-2", None),
+        ("kms-single", Some(ENCRYPTION_TYPE_KMS)),
+        ("kms-batch-1", Some(ENCRYPTION_TYPE_KMS)),
+        ("kms-batch-2", Some(ENCRYPTION_TYPE_KMS)),
+        ("plain-again", None),
     ]
     .iter()
-    .map(|(key, encryption_type)| ((*key).to_string(), (*encryption_type).to_string()))
+    .map(|(key, encryption_type)| {
+        (
+            (*key).to_string(),
+            encryption_type.map(str::to_string),
+        )
+    })
     .collect();
     assert_eq!(
         served, expected,

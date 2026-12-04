@@ -22,7 +22,11 @@
 
 //! The other concerns of that state live in their own files beside this one, because each is
 //! a rule of its own that several operations consult: the stored channel record itself
-//! ([`channels`]), the per-shard WRITE quota a producer is metered by ([`write_quota`]), what
+//! ([`channels`]), the per-shard WRITE quota a producer is metered by ([`write_quota`]), the
+//! per-shard rate a reader asking for a shard iterator is metered by ([`shard_rate`]), the
+//! rolling window a stream's capacity mode may be switched inside
+//! ([`capacity_mode_window`]), the enhanced fan-out consumers registered with a stream
+//! ([`stream_consumers`]), what
 //! KMS says about the key a stream is encrypted with ([`kms_key`]), whether this service can
 //! assume a channel's service execution role at all ([`service_execution_role`]), whether
 //! that role may use that key ([`channel_key_access`]), whether the CALLER of a data-plane
@@ -46,6 +50,7 @@
 //! transitions the clock owes it ([`Queue::status`], [`Queue::is_held`]).
 
 mod arn_format;
+mod capacity_mode_window;
 pub mod channel_delivery;
 mod channel_key_access;
 mod channel_key_kind;
@@ -59,6 +64,7 @@ mod reported_instants;
 mod reserved_tag_keys;
 mod service_execution_role;
 mod shard_reading;
+mod shard_rate;
 mod stream_filter;
 mod stream_key_use;
 mod stream_metrics;
@@ -66,9 +72,11 @@ mod streaming_table;
 mod via_service;
 mod write_quota;
 mod subscriptions;
+mod stream_consumers;
 pub use subscriptions::*;
 
 pub use arn_format::*;
+pub use capacity_mode_window::*;
 pub use channel_key_access::*;
 pub use channel_key_kind::*;
 pub use channels::*;
@@ -81,6 +89,7 @@ pub use reported_instants::*;
 pub use reserved_tag_keys::*;
 pub use service_execution_role::*;
 pub use shard_reading::*;
+pub use shard_rate::*;
 pub use stream_filter::*;
 pub use stream_key_use::*;
 pub use stream_metrics::*;
@@ -303,9 +312,11 @@ pub const ENCRYPTION_TYPE_KMS: &str = "KMS";
 ///
 /// The member is optional wherever it reports encryption APPLIED to data — "The encryption
 /// type to use on the record" (`PutRecordOutput$EncryptionType`), "The encryption type used
-/// on the records" (`PutRecordsOutput$EncryptionType`) — so its presence is what tells a
-/// producer that server-side encryption took effect, and a write to a stream with no
-/// encryption reports no type. A stream's own description reports the CONFIGURATION instead
+/// on the records" (`PutRecordsOutput$EncryptionType`), "The encryption type used on the
+/// record" (`Record$EncryptionType`) — so its presence is what tells a producer, and a
+/// consumer reading the same record back, that server-side encryption took effect, and a
+/// write to a stream with no encryption reports no type. A stream's own description reports
+/// the CONFIGURATION instead
 /// ("The encryption type used", `StreamDescriptionSummary$EncryptionType`), which every
 /// stream has, so that member keeps naming `NONE`.
 pub fn applied_encryption_type(encryption_type: &str) -> Option<String> {
@@ -506,11 +517,6 @@ pub const S3_RECORD_FORMAT_TYPES: &[&str] = &["JSON", "STRING", "BYTE_ARRAY"];
 /// (`RecordConfiguration$RecordFormatType`).
 pub const S3_TABLES_RECORD_FORMAT_TYPES: &[&str] = &["GSR_JSON", "JSON"];
 
-/// How many source streams one channel carries: "Currently, one stream is supported per
-/// channel" (`CreateChannelInput$StreamConfigurationList`), narrower than that member's
-/// modelled `@length` of 1..10000, which the boundary validator enforces.
-pub const MAX_STREAMS_PER_CHANNEL: usize = 1;
-
 /// The storage class delivered objects get when the request names none: "STANDARD - The
 /// default storage class, for frequently accessed data"
 /// (`S3StorageConfiguration$StorageClass`).
@@ -618,13 +624,18 @@ pub struct DataRecord {
 
 impl DataRecord {
     /// This record as the modelled `Record` shape.
+    ///
+    /// `Record$EncryptionType` is reported exactly where the write was acknowledged with one
+    /// ([`applied_encryption_type`]): a record the service encrypted carries the type it was
+    /// encrypted with, and a record written while the stream was unencrypted carries no
+    /// member at all — the same reading of the stream's encryption the write answered with.
     pub fn to_shape(&self) -> Record {
         Record {
             sequence_number: self.sequence_number.clone(),
             approximate_arrival_timestamp: Some(timestamp(self.arrived_at)),
             data: self.data.clone(),
             partition_key: self.partition_key.clone(),
-            encryption_type: Some(self.encryption_type.clone()),
+            encryption_type: applied_encryption_type(&self.encryption_type),
         }
     }
 
@@ -691,6 +702,10 @@ pub struct ShardRecord {
     /// MB per second" (`PutRecords`). Metered PER SHARD, so it is held here rather than on
     /// the stream ([`WriteQuota`]).
     write_quota: WriteQuota,
+    /// What the shard has left of the rate it hands out shard iterators at — "GetShardIterator
+    /// has a limit of five transactions per second per account per open shard". Metered PER
+    /// SHARD, so it is held here beside the write quota ([`IteratorRateQuota`]).
+    iterator_rate: IteratorRateQuota,
 }
 
 impl ShardRecord {
@@ -723,6 +738,9 @@ impl ShardRecord {
             // once. The rate is measured against the monotonic clock, which is the clock a
             // rate has to be read on: a wall-clock jump must not hand out capacity.
             write_quota: WriteQuota::fresh(Instant::now()),
+            // The same monotonic clock, for the same reason: a shard nothing has asked for an
+            // iterator on admits a second's worth of transactions at once.
+            iterator_rate: IteratorRateQuota::fresh(Instant::now()),
         }
     }
 
@@ -804,6 +822,12 @@ impl ShardRecord {
     /// spends no write capacity.
     pub fn admits_write(&mut self, bytes: usize, max_record_bytes: usize, at: Instant) -> bool {
         self.write_quota.admits(bytes, max_record_bytes, at)
+    }
+
+    /// Whether this shard's iterator rate admits one more `GetShardIterator` transaction at
+    /// `at`, charging the rate for it when it does ([`IteratorRateQuota::admits`]).
+    pub fn admits_iterator_request(&mut self, at: Instant) -> bool {
+        self.iterator_rate.admits(at)
     }
 
     /// Append `record` to the shard and answer the sequence number it was stored under.
@@ -1098,6 +1122,11 @@ pub struct Stream {
     /// ([`MAX_RESHARDS_PER_WINDOW`]) is counted over. Pruned to [`RESHARD_WINDOW`] by the
     /// change that counts it, so it holds at most that many instants.
     pub reshards: Vec<SystemTime>,
+    /// The instants the stream's capacity mode was switched at, youngest last — what the
+    /// rolling-window ceiling on capacity-mode switches
+    /// ([`MAX_CAPACITY_MODE_SWITCHES_PER_WINDOW`]) is counted over, kept the same way
+    /// [`Self::reshards`] is.
+    pub mode_switches: Vec<SystemTime>,
     /// The instants a KMS key was applied to the stream at, youngest last — what the
     /// documented "25 times in a rolling 24-hour period" ceiling
     /// ([`MAX_ENCRYPTION_CHANGES_PER_WINDOW`]) is counted over for enabling encryption.
@@ -1596,84 +1625,6 @@ impl Stream {
     pub fn open_shard_count(&self) -> i32 {
         i32::try_from(self.shards.iter().filter(|shard| shard.is_open()).count())
             .unwrap_or(i32::MAX)
-    }
-
-    /// The consumer the stream carries under `name`, if any: a consumer name is unique
-    /// inside ONE stream ("For a given Kinesis data stream, each consumer must have a
-    /// unique name", `RegisterStreamConsumerInput$ConsumerName`).
-    pub fn consumer(&self, name: &str) -> Option<&ConsumerRecord> {
-        self.consumers.iter().find(|consumer| consumer.name == name)
-    }
-
-    /// The consumer the stream carries under `arn`, if any.
-    pub fn consumer_by_arn(&self, arn: &str) -> Option<&ConsumerRecord> {
-        self.consumers.iter().find(|consumer| consumer.arn == arn)
-    }
-
-    /// [`Self::consumer_by_arn`] for a caller that WRITES the record it finds — the lookup a
-    /// resource-policy write makes, so the consumer a write attaches a policy to is the one a
-    /// read of that policy reports.
-    pub fn consumer_by_arn_mut(&mut self, arn: &str) -> Option<&mut ConsumerRecord> {
-        self.consumers
-            .iter_mut()
-            .find(|consumer| consumer.arn == arn)
-    }
-
-    /// Every consumer registered with the stream, ordered by name.
-    ///
-    /// A listing of them is paged by an opaque cursor that names the consumer the next page
-    /// starts at ([`ConsumerPageToken`]), so the consumers a read reports need ONE total
-    /// order that every page agrees on, and a consumer's name is unique inside its stream:
-    /// the order is by name, whatever order the registrations arrived in.
-    pub fn consumers_ordered(&self) -> Vec<&ConsumerRecord> {
-        let mut consumers: Vec<&ConsumerRecord> = self.consumers.iter().collect();
-        consumers.sort_by(|left, right| left.name.cmp(&right.name));
-        consumers
-    }
-
-    /// How many of the stream's consumers are still in `CREATING` at `now`, which is what
-    /// [`MAX_CONSUMERS_CREATING`] bounds.
-    pub fn consumers_creating(&self, now: SystemTime) -> usize {
-        self.consumers
-            .iter()
-            .filter(|consumer| consumer.status(now) == CONSUMER_CREATING)
-            .count()
-    }
-
-    /// How many consumers are registered with the stream, which is what
-    /// `StreamDescriptionSummary$ConsumerCount` reports.
-    pub fn consumer_count(&self) -> i32 {
-        i32::try_from(self.consumers.len()).unwrap_or(i32::MAX)
-    }
-
-    /// Register a consumer named `name` with the stream at `at` and answer the record that
-    /// was stored. The caller has already refused a name the stream carries and a
-    /// registration past the documented ceilings, so this only writes.
-    pub fn register_consumer(
-        &mut self,
-        name: &str,
-        at: SystemTime,
-        tags: HashMap<String, String>,
-    ) -> ConsumerRecord {
-        let consumer = ConsumerRecord::registered_at(&self.arn, name, at, tags);
-        self.consumers.push(consumer.clone());
-        consumer
-    }
-
-    /// Take the consumer the stream carries under `name` off it, answering the record that
-    /// was stored, or `None` when the stream carries no consumer under that name.
-    ///
-    /// The consumer stops being registered with the stream, so nothing of it is read any
-    /// more: the name it held is free for another registration, and a registration under it
-    /// mints a NEW consumer rather than reviving this one — "If you delete a consumer and
-    /// then create a new one with the same name, it won't have the same ARN"
-    /// ([`consumer_arn`]). The consumers left keep their registration order.
-    pub fn remove_consumer(&mut self, name: &str) -> Option<ConsumerRecord> {
-        let position = self
-            .consumers
-            .iter()
-            .position(|consumer| consumer.name == name)?;
-        Some(self.consumers.remove(position))
     }
 
     /// This record as the modelled `StreamSummary`, which is what a listing reports beside
@@ -3389,10 +3340,11 @@ pub const CHANNEL_DESTINATION_REQUIRED_MESSAGE: &str =
     "Exactly one of S3DestinationConfiguration or S3TablesDestinationConfiguration is \
      required.";
 
-/// The channel name an identifier carries: a `ChannelARN` ends in the resource
-/// `channel/<name>` (pattern `^arn:aws.*:kinesis:.*:\d{12}:channel/\S+$`) and a `ChannelName`
-/// carries no `/` (pattern `^[a-zA-Z0-9_.-]+$`), so the name is what follows the last one —
-/// and an identifier that carries none is already a bare name, answered as it arrived.
+/// The channel an identifier NAMES, as a refusal spells it: a `ChannelARN` ends in the
+/// resource `channel/<channel id>` (pattern `^arn:aws.*:kinesis:.*:\d{12}:channel/\S+$`,
+/// built by [`channel_arn`] from the id this service minted) and a `ChannelName` carries no
+/// `/` (pattern `^[a-zA-Z0-9_.-]+$`), so what names the channel is what follows the last one
+/// — and an identifier that carries none is already a bare name, answered as it arrived.
 pub fn channel_name_in(identifier: &str) -> &str {
     identifier
         .rsplit_once('/')
@@ -3401,8 +3353,9 @@ pub fn channel_name_in(identifier: &str) -> &str {
 
 /// How an operation states that this account holds no channel under the identifier the
 /// request named. Built FROM the request and the account serving it: the channel is named the
-/// way a client addresses it — by its NAME, which is what the `ChannelARN` carries as its
-/// resource ([`channel_name_in`]) — and never by anything else the store happens to hold.
+/// way the request ADDRESSED it — the resource segment its `ChannelARN` carries, which is the
+/// channel's own id ([`channel_name_in`]) — and never by anything else the store happens to
+/// hold.
 pub fn channel_not_found_message(identifier: &str) -> String {
     format!(
         "Channel {} under account {} not found.",
@@ -3566,17 +3519,6 @@ pub fn channel_destination_not_updatable_message(
 pub const CHANNEL_UPDATE_REQUIRED_MESSAGE: &str =
     "Specify at least one of S3DestinationConfiguration, S3TablesDestinationConfiguration or \
      LoggingConfiguration to update.";
-
-/// How a create refuses a `StreamConfigurationList` naming more source streams than one
-/// channel carries: "Currently, one stream is supported per channel"
-/// (`CreateChannelInput$StreamConfigurationList`). Built FROM the request, so the count at
-/// fault names it.
-pub fn one_stream_per_channel_message(requested: usize) -> String {
-    format!(
-        "StreamConfigurationList names {requested} source streams; currently \
-         {MAX_STREAMS_PER_CHANNEL} stream is supported per channel"
-    )
-}
 
 /// How a create refuses a source stream whose capacity the caller provisions: "This
 /// operation is only supported for data streams with the on-demand capacity mode"
@@ -3770,11 +3712,20 @@ pub fn stream_arn(region: &str, name: &str) -> String {
     ::engine::emulator_arn(SERVICE_ARN_NAMESPACE, region, &format!("stream/{name}"))
 }
 
-/// The ARN a channel named `name` in `region` is addressed by, built through the same
-/// shared `engine` helper, inside the `ChannelARN` pattern
+/// The ARN a channel whose `ChannelId` is `channel_id` is addressed by in `region`, built
+/// through the same shared `engine` helper, inside the `ChannelARN` pattern
 /// (`^arn:aws.*:kinesis:.*:\d{12}:channel/\S+$`).
-pub fn channel_arn(region: &str, name: &str) -> String {
-    ::engine::emulator_arn(SERVICE_ARN_NAMESPACE, region, &format!("channel/{name}"))
+///
+/// A channel's ARN names it by the id this service MINTED for it ([`channel_id`]) rather
+/// than by the name the create carried: `ChannelDescription` reports both members, and the
+/// resource segment of the ARN is the id, so an id read off the ARN is the channel's own and
+/// a name deleted and created again names a different channel than the one it replaces.
+pub fn channel_arn(region: &str, channel_id: &str) -> String {
+    ::engine::emulator_arn(
+        SERVICE_ARN_NAMESPACE,
+        region,
+        &format!("channel/{channel_id}"),
+    )
 }
 
 /// The `ChannelId` of the channel `region` holds under `name`, created at `created_at`:

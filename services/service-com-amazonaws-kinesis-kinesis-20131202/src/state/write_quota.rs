@@ -9,7 +9,8 @@
 //! ("ErrorCodes can be either ProvisionedThroughputExceededException or InternalFailure",
 //! `PutRecordsResultEntry$ErrorCode`) while its accepted siblings are stored, and `PutRecord`
 //! — one record, nothing to report per entry — is refused with the operation's own
-//! `ProvisionedThroughputExceededException`.
+//! `ProvisionedThroughputExceededException`. Both state it in the one sentence this service
+//! refuses a per-shard rate with ([`super::rate_exceeded_message`]).
 //!
 //! The accounting is the tree's one token bucket ([`::service_common::token_bucket`]): the
 //! published rate, refilled from the time since the last admitted write, so a shard nobody
@@ -117,23 +118,6 @@ impl WriteQuota {
 
 /// What one record takes out of the record-count budget.
 const ONE_RECORD: f64 = 1.0;
-
-/// How a write states that the shard it addressed is past its write quota: the error class
-/// "The request rate for the stream is too high, or the requested data is too large for the
-/// available throughput" (`ProvisionedThroughputExceededException`), worded with the three
-/// values AWS puts in it — "An ErrorCode value of ProvisionedThroughputExceededException has
-/// an error message that includes the account ID, stream name, and shard ID"
-/// (`PutRecordsResultEntry$ErrorMessage`).
-///
-/// Built FROM the request and the store: the shard the record was placed in, the stream it
-/// belongs to, and the account serving the call.
-#[must_use]
-pub fn write_rate_exceeded_message(stream_name: &str, shard_id: &str) -> String {
-    format!(
-        "Rate exceeded for shard {shard_id} in stream {stream_name} under account {}.",
-        ::engine::emulator_account_id()
-    )
-}
 
 /// The `ErrorCode` a `PutRecords` entry the shard could not take carries: "ErrorCodes can be
 /// either ProvisionedThroughputExceededException or InternalFailure"

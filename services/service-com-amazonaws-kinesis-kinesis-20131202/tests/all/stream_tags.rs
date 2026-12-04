@@ -251,6 +251,50 @@ pub(crate) async fn poll_until_active(emulator: &Emulator, case: &str, name: &st
     poll_until_active_in(emulator, case, REGION, name).await;
 }
 
+/// The name of the modelled error a shard answers a request past a rate it is metered at
+/// with: "The request rate for the stream is too high, or the requested data is too large for
+/// the available throughput".
+pub(crate) const THROUGHPUT_EXCEEDED: &str = "ProvisionedThroughputExceededException";
+
+/// Call `operation` in `region`, looking AGAIN for as long as the shard it addresses answers
+/// the per-shard RATE refusal.
+///
+/// "GetShardIterator has a limit of five transactions per second per account per open shard",
+/// so a case that asks one shard for many iterators is metered like any other client: the
+/// throttling refusal is a look-again, and what the case waits for is the published rate
+/// refilling — a CONDITION, never a duration it measures. Every other answer, success or
+/// refusal, is handed straight back.
+pub(crate) async fn call_past_the_rate_in(
+    emulator: &Emulator,
+    case: &str,
+    region: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let deadline = std::time::Instant::now() + POLL_DEADLINE;
+    loop {
+        let (status, response) = emulator.call_in(region, operation, body).await;
+        if status != 400 || error_code(&response) != THROUGHPUT_EXCEEDED {
+            return (status, response);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "case {case}: {operation} was still past the shard's rate at the deadline"
+        );
+        tokio::time::sleep(BETWEEN_LOOKS).await;
+    }
+}
+
+/// [`call_past_the_rate_in`] in the default test region.
+pub(crate) async fn call_past_the_rate(
+    emulator: &Emulator,
+    case: &str,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
+    call_past_the_rate_in(emulator, case, REGION, operation, body).await
+}
+
 /// Look until this account and region hold no stream under `name` any more — the removal a
 /// delete owes — through [`poll_until`].
 pub(crate) async fn poll_until_gone(emulator: &Emulator, case: &str, name: &str) {
@@ -269,6 +313,65 @@ pub(crate) fn stream_arn(region: &str, name: &str) -> String {
         "arn:aws:kinesis:{region}:{}:stream/{name}",
         engine::EMULATOR_ACCOUNT_ID
     )
+}
+
+/// The ARN the channel `region` holds under `name` is addressed by, read off the STORED
+/// record.///
+/// A channel's `ChannelARN` names it by the `ChannelId` the create minted for it, not by the
+/// name the request carried, so a case that addresses a channel it created reads the ARN the
+/// service gave it rather than building one from the name. Panics, naming the channel, where
+/// the region holds none under that name — a case addressing a channel it did not create is
+/// a mistake in the case rather than a refusal under test.
+pub(crate) fn held_channel_arn(emulator: &Emulator, region: &str, name: &str) -> String {
+    let arn = emulator
+        .store()
+        .lock()
+        .channel_in(region, name)
+        .map(|channel| channel.arn.clone());
+    arn.unwrap_or_else(|| panic!("no channel named {name:?} is held in {region}"))
+}
+
+/// `count` on-demand streams named `<prefix>-<index>` in `region`, each already past the
+/// transition its create armed, answering their ARNs in that order.
+///
+/// A source stream carries ONE channel per destination type, so a case about MANY channels
+/// needs a source stream each. The streams are created over the wire and then brought forward
+/// in the store, because what such a case is about is the channels — waiting out one
+/// activation span per stream would cost it minutes.
+pub(crate) async fn active_streams_in(
+    emulator: &Emulator,
+    region: &str,
+    prefix: &str,
+    count: usize,
+) -> Vec<String> {
+    let names: Vec<String> = (0..count).map(|index| format!("{prefix}-{index}")).collect();
+    for name in &names {
+        emulator
+            .ok_in(
+                name,
+                region,
+                "CreateStream",
+                &json!({
+                    "StreamName": name,
+                    "StreamModeDetails": { "StreamMode": "ON_DEMAND" },
+                }),
+            )
+            .await;
+    }
+    {
+        let state = emulator.store();
+        let mut store = state.lock();
+        let now = std::time::SystemTime::now();
+        for stream in store.streams.values_mut() {
+            if stream.region == region && names.contains(&stream.name) {
+                stream.active_at = now;
+            }
+        }
+    }
+    names
+        .iter()
+        .map(|name| stream_arn(region, name))
+        .collect()
 }
 
 /// A `TagMap` body member built from pairs.

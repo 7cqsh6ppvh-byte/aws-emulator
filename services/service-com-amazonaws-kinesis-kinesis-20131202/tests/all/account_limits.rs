@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    channel_arn, DELETION_DELAY, MAX_CHANNELS_PER_REGION, ON_DEMAND_INITIAL_SHARDS,
+    DELETION_DELAY, MAX_CHANNELS_PER_REGION, ON_DEMAND_INITIAL_SHARDS,
     STREAM_DELETING, STREAM_MODE_ON_DEMAND, STREAM_MODE_PROVISIONED,
 };
 
@@ -42,7 +42,8 @@ use crate::channel_lifecycle::{
 };
 use crate::shard_scaling::{hash_key_range, is_open, shard_id, shard_map, summary};
 use crate::stream_tags::{
-    error_code, past_activation, poll_until_active, stream_arn, Emulator, REGION,
+    active_streams_in, error_code, held_channel_arn, past_activation, poll_until_active,
+    stream_arn, Emulator, REGION,
 };
 
 /// A second region, so a case can show that the usage reported is the usage of the region
@@ -565,7 +566,8 @@ fn channel_body(name: &str, source: &str, bucket: &str) -> Value {
 async fn reported_channel_usage_is_the_channels_the_region_holds() {
     let emulator = Emulator::new();
     let case = "limits-channels";
-    let home_source = on_demand_stream_in(&emulator, REGION, "limits-channel-source").await;
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let home_sources = active_streams_in(&emulator, REGION, "limits-channel-source", 3).await;
     let away_source =
         on_demand_stream_in(&emulator, OTHER_REGION, "limits-channel-source-away").await;
     let ceiling = i64::try_from(MAX_CHANNELS_PER_REGION).unwrap_or(i64::MAX);
@@ -584,11 +586,12 @@ async fn reported_channel_usage_is_the_channels_the_region_holds() {
     // counts; each row asserts the figure after one more create.
     for held in 1..=3i64 {
         let name = format!("{case}-{held}");
+        let source = &home_sources[usize::try_from(held - 1).unwrap_or(0)];
         emulator
             .ok(
                 &name,
                 "CreateChannel",
-                &channel_body(&name, &home_source, "limits-channel-bucket"),
+                &channel_body(&name, source, "limits-channel-bucket"),
             )
             .await;
         let reported = limits(&emulator, &name).await;
@@ -635,7 +638,7 @@ async fn reported_channel_usage_is_the_channels_the_region_holds() {
         .ok(
             case,
             "DeleteChannel",
-            &json!({ "ChannelARN": channel_arn(REGION, &format!("{case}-1")) }),
+            &json!({ "ChannelARN": held_channel_arn(&emulator, REGION, &format!("{case}-1")) }),
         )
         .await;
     let after_delete = limits(&emulator, case).await;
@@ -652,20 +655,29 @@ async fn reported_channel_usage_is_the_channels_the_region_holds() {
 async fn the_reported_channel_limit_is_the_ceiling_a_create_is_refused_past() {
     let emulator = Emulator::new();
     let case = "limits-channel-ceiling";
-    let source = on_demand_stream_in(&emulator, REGION, "limits-channel-ceiling-source").await;
     let ceiling = limits(&emulator, case).await.channel_count_limit;
     assert!(
         ceiling > 0,
         "case {case}: expected a positive ChannelCountLimit, got {ceiling}"
     );
+    // One source stream per channel, plus the one the create past the ceiling names: a stream
+    // carries ONE channel of a given destination type.
+    let sources = active_streams_in(
+        &emulator,
+        REGION,
+        "limits-channel-ceiling-source",
+        usize::try_from(ceiling).unwrap_or(0),
+    )
+    .await;
 
     for held in 0..ceiling {
         let name = format!("{case}-{held}");
+        let source = &sources[usize::try_from(held).unwrap_or(0)];
         emulator
             .ok(
                 &name,
                 "CreateChannel",
-                &channel_body(&name, &source, "limits-channel-ceiling-bucket"),
+                &channel_body(&name, source, "limits-channel-ceiling-bucket"),
             )
             .await;
     }
@@ -677,11 +689,13 @@ async fn the_reported_channel_limit_is_the_ceiling_a_create_is_refused_past() {
          {full:?}"
     );
 
+    // The ceiling is read before the source streams the request names are, so the create past
+    // it is refused for the ceiling whichever stream it would have sourced.
     let over = format!("{case}-over");
     let (status, response) = emulator
         .call(
             "CreateChannel",
-            &channel_body(&over, &source, "limits-channel-ceiling-bucket"),
+            &channel_body(&over, &sources[0], "limits-channel-ceiling-bucket"),
         )
         .await;
     assert_eq!(

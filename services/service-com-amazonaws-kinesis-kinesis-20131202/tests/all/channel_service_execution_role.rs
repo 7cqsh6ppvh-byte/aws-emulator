@@ -207,6 +207,36 @@ impl Emulator {
         stream_arn(REGION, name)
     }
 
+    /// `count` `ACTIVE` on-demand streams named `<prefix>-<index>`, answering their ARNs in
+    /// that order: a source stream carries ONE channel of a given destination type, so a case
+    /// that creates several channels needs a source each. Every stream is created first and
+    /// waited for afterwards, so the case waits for the one activation span they all reach
+    /// `ACTIVE` in.
+    async fn on_demand_streams(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
+        let names: Vec<String> = (0..count).map(|index| format!("{prefix}-{index}")).collect();
+        for name in &names {
+            self.creating_stream(case, name).await;
+        }
+        let mut arns = Vec::with_capacity(names.len());
+        for name in &names {
+            poll_until(
+                case,
+                &format!("the stream {name} reports {STREAM_ACTIVE}"),
+                || async {
+                    let (status, response) = self
+                        .call("DescribeStreamSummary", &json!({ "StreamName": name }))
+                        .await;
+                    status == 200
+                        && response["StreamDescriptionSummary"]["StreamStatus"].as_str()
+                            == Some(STREAM_ACTIVE)
+                },
+            )
+            .await;
+            arns.push(stream_arn(REGION, name));
+        }
+        arns
+    }
+
     /// An on-demand stream named `name`, WITHOUT waiting for the transition its create armed:
     /// the stream has not reached `ACTIVE` when this returns. Answers its ARN.
     async fn creating_stream(&self, case: &str, name: &str) -> String {
@@ -365,12 +395,11 @@ fn role_arn_of(name: &str) -> String {
     format!("arn:aws:iam::{}:role/{name}", engine::EMULATOR_ACCOUNT_ID)
 }
 
-/// The ARN a channel named `name` of this account and region is addressed by.
-fn channel_arn_of(name: &str) -> String {
-    format!(
-        "arn:aws:kinesis:{REGION}:{}:channel/{name}",
-        engine::EMULATOR_ACCOUNT_ID
-    )
+/// The `ChannelARN` the create that answered `created` minted: a channel's ARN names it by
+/// the `ChannelId` that create derived, so a case addresses the channel it created by the ARN
+/// the service gave it rather than by one built from the name.
+fn channel_arn_of(case: &str, created: &Value) -> String {
+    member(case, &description(case, created), "ChannelARN")
 }
 
 /// The create is served exactly when IAM's records let this service assume the role, and a
@@ -378,17 +407,19 @@ fn channel_arn_of(name: &str) -> String {
 #[tokio::test]
 async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
     let emulator = Emulator::new();
-    let source = emulator
-        .on_demand_stream("channel-role-source", "channel-role-source")
+    let rows = rows();
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("channel-role-source", "channel-role-source", rows.len())
         .await;
 
-    for row in rows() {
+    for (index, row) in rows.into_iter().enumerate() {
         let case = row.case;
         let role = match row.trust.as_ref() {
             Some(trust) => emulator.role(case, case, trust).await,
             None => role_arn_of(case),
         };
-        let body = create_body(case, &role, &source);
+        let body = create_body(case, &role, &sources[index]);
         let (status, response) = emulator.call("CreateChannel", &body).await;
 
         if row.served {
@@ -404,11 +435,12 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
             );
             // The channel the create minted is a real one: it settles and reads back under
             // the role the create named.
+            let arn = channel_arn_of(case, &response);
             poll_until(case, "the channel reports ACTIVE", || async {
                 let (status, read) = emulator
                     .call(
                         "DescribeChannel",
-                        &json!({ "ChannelARN": channel_arn_of(case) }),
+                        &json!({ "ChannelARN": arn }),
                     )
                     .await;
                 status == 200
@@ -419,7 +451,7 @@ async fn a_create_is_served_only_where_iam_lets_this_service_assume_the_role() {
                 .ok(
                     case,
                     "DescribeChannel",
-                    &json!({ "ChannelARN": channel_arn_of(case) }),
+                    &json!({ "ChannelARN": arn }),
                 )
                 .await;
             let reported = member(

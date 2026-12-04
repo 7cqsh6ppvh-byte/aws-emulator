@@ -144,19 +144,32 @@ async fn kinesis_as(
 }
 
 /// One Kinesis call made as the stream's owner, which must be served.
+///
+/// A shard admits five `GetShardIterator` transactions a second
+/// ("GetShardIterator has a limit of five transactions per second per account per open
+/// shard"), and a case that walks every call of a row against one shard asks for more than
+/// that: the rate's refusal is a look-again — a CONDITION the case waits for, never a duration
+/// it measures — so the call is repeated until the rate admits it.
 async fn owner_ok(
     router: &MultiServiceRouter,
     case: &str,
     operation: &str,
     body: &Value,
 ) -> Value {
-    let (status, answered) = kinesis_as(router, AMBIENT_KEY, operation, body).await;
-    assert_eq!(
-        status, 200,
-        "case {case:?}: {operation} as the stream's owner must answer 200, got {status} \
-         {answered}"
-    );
-    answered
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (status, answered) = kinesis_as(router, AMBIENT_KEY, operation, body).await;
+        if status == 200 {
+            return answered;
+        }
+        assert!(
+            error_code(&answered) == "ProvisionedThroughputExceededException"
+                && std::time::Instant::now() < deadline,
+            "case {case:?}: {operation} as the stream's owner must answer 200, got {status} \
+             {answered}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 /// One awsQuery form call to `signing_name`, signed with the account's own credential,
@@ -530,7 +543,20 @@ async fn assert_outcome(
         operation,
         body,
     } = call;
-    let (status, answered) = kinesis_as(router, &session.access_key_id, operation, body).await;
+    // A shard admits five `GetShardIterator` transactions a second, and a case that drives
+    // every call of every row against one shard asks for more than that: the rate's refusal is
+    // a look-again for the CONDITION of the rate refilling, never the decision under test.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    let (status, answered) = loop {
+        let answered = kinesis_as(router, &session.access_key_id, operation, body).await;
+        if answered.0 != 400
+            || error_code(&answered.1) != "ProvisionedThroughputExceededException"
+            || std::time::Instant::now() >= deadline
+        {
+            break answered;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    };
     if !denied {
         assert_eq!(
             status, 200,

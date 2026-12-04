@@ -32,7 +32,9 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{
     INVALID_NEXT_TOKEN_MESSAGE, PAGE_TOKEN_TTL,
 };
 
-use crate::channel_lifecycle::{on_demand_stream, role_arn, storage_configuration, stream_configuration};
+use crate::channel_lifecycle::{
+    on_demand_streams, role_arn, storage_configuration, stream_configuration,
+};
 use crate::stream_tags::{error_code, error_message, Emulator, REGION};
 
 /// The class the model binds to `ListChannels` for a malformed request parameter
@@ -63,8 +65,12 @@ struct Row {
 /// past it.
 async fn live_cursor(emulator: &Emulator) -> String {
     let case = "setup";
-    let source = on_demand_stream(emulator, "channel-cursor-source").await;
-    for name in ["cursor-refusal-a", "cursor-refusal-b"] {
+    // One source stream per channel: a stream carries ONE channel of a given destination type.
+    let sources = on_demand_streams(emulator, "channel-cursor-source", 2).await;
+    for (index, name) in ["cursor-refusal-a", "cursor-refusal-b"]
+        .into_iter()
+        .enumerate()
+    {
         emulator
             .ok(
                 case,
@@ -72,7 +78,7 @@ async fn live_cursor(emulator: &Emulator) -> String {
                 &json!({
                     "ChannelName": name,
                     "ServiceExecutionRoleARN": role_arn("channel-delivery"),
-                    "StreamConfigurationList": [stream_configuration(&source, "JSON", None)],
+                    "StreamConfigurationList": [stream_configuration(&sources[index], "JSON", None)],
                     "S3DestinationConfiguration": {
                         "StorageConfiguration": storage_configuration(&format!("bucket-{name}")),
                     },

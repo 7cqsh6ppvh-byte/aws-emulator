@@ -35,20 +35,59 @@ use super::{
 use crate::ops::types::SHARD_ITERATOR_TYPE_VALUES;
 
 /// The members ONE operation's request spells a starting position with, as its refusals name
-/// them.
+/// them, beside the operation itself.
 ///
 /// The rule below is the same for both readers; what differs is the member a caller set, and
 /// a refusal states the position at fault the way the request spelled it — `GetRecords`
 /// reaches the position through `GetShardIterator`'s own members, `SubscribeToShard` carries
 /// them inside its `StartingPosition` structure.
+///
+/// The SEQUENCE NUMBER member is not among them: every refusal that names it names it the way
+/// AWS words that class, `StartingSequenceNumber` ([`STARTING_SEQUENCE_NUMBER_MEMBER`]),
+/// whichever reader carried the position.
 #[derive(Debug, Clone, Copy)]
 pub struct PositionMembers {
+    /// The operation the position was submitted to, which the provenance refusal names
+    /// ([`foreign_stream_message`]).
+    pub operation: &'static str,
     /// The member naming which of the `ShardIteratorType` values the position is.
     pub position_type: &'static str,
-    /// The member supplying the sequence number the two sequence-number types read.
-    pub sequence_number: &'static str,
     /// The member supplying the instant `AT_TIMESTAMP` reads.
     pub timestamp: &'static str,
+}
+
+/// The member a refusal about the starting sequence number names, as AWS words every refusal
+/// of that class: the member the two sequence-number shard iterator types document their
+/// position in — "AT_SEQUENCE_NUMBER - Start reading from the position denoted by a specific
+/// sequence number, provided in the value StartingSequenceNumber"
+/// (`GetShardIteratorInput$ShardIteratorType`) — whichever of this service's readers the
+/// request reached, because the sentence is the contract for the error class rather than for
+/// one operation's input.
+pub const STARTING_SEQUENCE_NUMBER_MEMBER: &str = "StartingSequenceNumber";
+
+/// The stream a position is being resolved IN: what a refusal names it by, the shard map a
+/// sequence number's provenance is read against, and the instant its records are trimmed at.
+#[derive(Debug, Clone, Copy)]
+pub struct PositionStream<'store> {
+    /// The stream's `StreamName`, which is how every refusal of this service names a stream.
+    pub name: &'store str,
+    /// The stream's whole shard map, which is what names the shard a sequence number was
+    /// minted on and tells a number of ANOTHER stream from one of this one.
+    pub shards: &'store [ShardRecord],
+    /// The oldest instant the stream still retains records from.
+    pub trim_horizon: SystemTime,
+}
+
+impl<'store> PositionStream<'store> {
+    /// The stored stream as a position is resolved against it at `now`.
+    #[must_use]
+    pub fn of(stream: &'store super::Stream, now: SystemTime) -> Self {
+        Self {
+            name: &stream.name,
+            shards: &stream.shards,
+            trim_horizon: stream.trim_horizon(now),
+        }
+    }
 }
 
 /// How a reader states that the `ShardIteratorType` it was given and the sequence number it
@@ -61,15 +100,12 @@ pub struct PositionMembers {
 /// reading at the last untrimmed record" and "LATEST - Start reading just after the most
 /// recent record", which read no sequence number at all
 /// (`GetShardIteratorInput$ShardIteratorType`) — so the sentence states BOTH halves of it and
-/// then what it was handed instead. Everything but the type the request named, whether it
-/// carried a sequence number, and the member it spells one with ([`PositionMembers`]) is fixed
-/// text: one sentence for the one rule, whichever reader states it.
-fn inconsistent_sequence_number_message(
-    members: PositionMembers,
-    position_type: &str,
-    carried_sequence_number: bool,
-) -> String {
-    let member = members.sequence_number;
+/// then what it was handed instead. Everything but the type the request named and whether it
+/// carried a sequence number is fixed text — the member is the one AWS words this class with
+/// ([`STARTING_SEQUENCE_NUMBER_MEMBER`]): one sentence for the one rule, whichever reader
+/// states it.
+fn inconsistent_sequence_number_message(position_type: &str, carried_sequence_number: bool) -> String {
+    let member = STARTING_SEQUENCE_NUMBER_MEMBER;
     format!(
         "Must either specify (1) {SHARD_ITERATOR_TYPE_AT_SEQUENCE_NUMBER} or \
          {SHARD_ITERATOR_TYPE_AFTER_SEQUENCE_NUMBER} and {member} or (2) \
@@ -88,11 +124,37 @@ fn inconsistent_sequence_number_message(
 /// exactly that: which shard the value is of, and which one it was used on. Everything but
 /// the two shard ids and the member the request spelled the value in ([`PositionMembers`]) is
 /// fixed text, and the value itself says nothing those two ids do not.
-fn foreign_shard_message(members: PositionMembers, minted_by: &str, addressed: &str) -> String {
+fn foreign_shard_message(minted_by: &str, addressed: &str) -> String {
     format!(
-        "Invalid {}. It encodes {minted_by}, while it was used in a call to a shard with \
-         {addressed}",
-        members.sequence_number
+        "Invalid {STARTING_SEQUENCE_NUMBER_MEMBER}. It encodes {minted_by}, while it was used \
+         in a call to a shard with {addressed}"
+    )
+}
+
+/// How a reader states that the sequence number it was handed came from ANOTHER STREAM: no
+/// shard of the stream the request addresses ever minted it.
+///
+/// A sequence number is minted from the numbering of a shard of ONE stream, so a value no
+/// shard of this stream's map could have minted names a position in it nowhere — which is what
+/// a consumer holding a checkpoint of a deleted stream, or of another incarnation of a reused
+/// stream name, is told, and it is told that rather than that the shard or the stream is
+/// missing. Everything but the shard addressed, the stream it belongs to, the account serving
+/// the call and the operation the value was used in is fixed text.
+///
+/// `sequence_number` is rendered only where the CALLER submitted the value itself: a reader
+/// that reached its position through an opaque shard iterator submitted no number to name.
+pub fn foreign_stream_message(
+    sequence_number: Option<&str>,
+    operation: &str,
+    shard_id: &str,
+    stream_name: &str,
+) -> String {
+    let submitted = sequence_number.map_or_else(String::new, |value| format!("{value} "));
+    format!(
+        "{STARTING_SEQUENCE_NUMBER_MEMBER} {submitted}used in {operation} on shard {shard_id} \
+         in stream {stream_name} under account {} is invalid because it did not come from \
+         this stream.",
+        ::engine::emulator_account_id()
     )
 }
 
@@ -113,8 +175,9 @@ fn shard_that_minted<'map>(
 /// Where in `shard` a reader that named `position_type` starts, refusing a request whose
 /// members that type does not admit.
 ///
-/// `map` is the whole shard map of the stream `shard` belongs to, which is what names the
-/// shard a sequence number of another shard was minted on ([`shard_that_minted`]).
+/// `stream` is the stream `shard` belongs to ([`PositionStream`]), which is what names the
+/// shard a sequence number of another shard was minted on ([`shard_that_minted`]) and tells a
+/// value this stream never minted from one of its own.
 ///
 /// Each type documents which member supplies its position — "AT_SEQUENCE_NUMBER - Start
 /// reading from the position denoted by a specific sequence number", the same for
@@ -137,10 +200,9 @@ pub fn requested_shard_position(
     sequence_number: Option<&str>,
     timestamp: Option<::aws_smithy_types::DateTime>,
     shard: &ShardRecord,
-    map: &[ShardRecord],
-    trim_horizon: SystemTime,
+    stream: &PositionStream<'_>,
 ) -> Result<ShardPosition, String> {
-    let trim_horizon_millis = epoch_millis(trim_horizon);
+    let trim_horizon_millis = epoch_millis(stream.trim_horizon);
     // `ShardIteratorType` is a modelled enum, so the request walk refuses an unknown value
     // before a handler runs; this states the same refusal for a caller that reaches one
     // another way.
@@ -155,11 +217,7 @@ pub fn requested_shard_position(
         || position_type == SHARD_ITERATOR_TYPE_AFTER_SEQUENCE_NUMBER;
     let takes_timestamp = position_type == SHARD_ITERATOR_TYPE_AT_TIMESTAMP;
     if sequence_number.is_some() && !takes_sequence_number {
-        return Err(inconsistent_sequence_number_message(
-            members,
-            position_type,
-            true,
-        ));
+        return Err(inconsistent_sequence_number_message(position_type, true));
     }
     if timestamp.is_some() && !takes_timestamp {
         return Err(format!(
@@ -170,11 +228,7 @@ pub fn requested_shard_position(
     }
     if takes_sequence_number {
         let Some(sequence_number) = sequence_number else {
-            return Err(inconsistent_sequence_number_message(
-                members,
-                position_type,
-                false,
-            ));
+            return Err(inconsistent_sequence_number_message(position_type, false));
         };
         // A sequence number is "the identifier associated with every record ingested in the
         // stream", and it identifies that record WITHIN ITS SHARD (`Record$SequenceNumber`):
@@ -191,16 +245,20 @@ pub fn requested_shard_position(
                 .is_none_or(|ending| sequence_number_le(sequence_number, ending));
         if !inside {
             // Two different mistakes reach here, and they are not one sentence: a value
-            // ANOTHER shard of the stream minted names a position in that shard, which is
-            // what the refusal reports, while a value no shard of the stream minted names a
-            // position nowhere.
-            return Err(match shard_that_minted(map, sequence_number) {
+            // ANOTHER shard of the same stream minted names a position in that shard, which
+            // is what the refusal reports, while a value NO shard of the stream minted did
+            // not come from this stream at all ([`foreign_stream_message`]) — which is what a
+            // reader holding a checkpoint of a deleted stream, or of another incarnation of a
+            // reused stream name, is told.
+            return Err(match shard_that_minted(stream.shards, sequence_number) {
                 Some(minted_by) if minted_by.shard_id != shard.shard_id => {
-                    foreign_shard_message(members, &minted_by.shard_id, &shard.shard_id)
+                    foreign_shard_message(&minted_by.shard_id, &shard.shard_id)
                 }
-                _ => format!(
-                    "{} {sequence_number} is not a sequence number of shard {}",
-                    members.sequence_number, shard.shard_id
+                _ => foreign_stream_message(
+                    Some(sequence_number),
+                    members.operation,
+                    &shard.shard_id,
+                    stream.name,
                 ),
             });
         }
@@ -235,7 +293,7 @@ pub fn requested_shard_position(
     // The most recent record the shard holds right now is what `LATEST` starts just after.
     // A shard that holds none is pinned by the position itself: every record it holds when
     // it is read arrived after this position was resolved, so all of them are read.
-    Ok(match shard.retained(trim_horizon).next_back() {
+    Ok(match shard.retained(stream.trim_horizon).next_back() {
         Some(newest) => ShardPosition::AfterSequenceNumber(newest.sequence_number.clone()),
         None => ShardPosition::Latest,
     })
@@ -362,8 +420,8 @@ mod tests {
     /// The members `GetShardIterator` spells a position with, which is what a refusal here
     /// names.
     const MEMBERS: PositionMembers = PositionMembers {
+        operation: "GetShardIterator",
         position_type: "ShardIteratorType",
-        sequence_number: "StartingSequenceNumber",
         timestamp: "Timestamp",
     };
 
@@ -371,10 +429,20 @@ mod tests {
     /// with — inside its `StartingPosition` structure — because one refusal states the rule
     /// in the member the request that tripped it actually carried.
     const STARTING_POSITION_MEMBERS: PositionMembers = PositionMembers {
+        operation: "SubscribeToShard",
         position_type: "StartingPosition.Type",
-        sequence_number: "StartingPosition.SequenceNumber",
         timestamp: "StartingPosition.Timestamp",
     };
+
+    /// The stream the shard map below belongs to, as a position is resolved against it: the
+    /// name every refusal here states, and no retention to trim anything by.
+    fn position_stream(shards: &[ShardRecord]) -> PositionStream<'_> {
+        PositionStream {
+            name: "a-stream",
+            shards,
+            trim_horizon: SystemTime::UNIX_EPOCH,
+        }
+    }
 
     /// One stream's shard map, as a create lays it down: `count` open shards of one instant.
     fn shard_map(count: u32) -> Vec<ShardRecord> {
@@ -399,6 +467,7 @@ mod tests {
     #[test]
     fn a_sequence_number_names_a_position_only_in_its_own_shard() {
         let shards = shard_map(4);
+        let stream = position_stream(&shards);
         let owner = &shards[2];
         // The numbers a reader can hold of ONE shard: the one the map publishes as the
         // beginning of its range, and the one a record written to it carries.
@@ -415,8 +484,7 @@ mod tests {
                     Some(sequence_number),
                     None,
                     owner,
-                    &shards,
-                    SystemTime::UNIX_EPOCH,
+                    &stream,
                 );
                 assert!(
                     resolved.is_ok(),
@@ -443,13 +511,12 @@ mod tests {
                             Some(&sequence_number),
                             None,
                             owner,
-                            &shards,
-                            SystemTime::UNIX_EPOCH,
+                            &stream,
                         );
                         let expected = format!(
-                            "Invalid {}. It encodes {}, while it was used in a call to a \
-                             shard with {}",
-                            members.sequence_number, minted_by.shard_id, owner.shard_id
+                            "Invalid {STARTING_SEQUENCE_NUMBER_MEMBER}. It encodes {}, while it \
+                             was used in a call to a shard with {}",
+                            minted_by.shard_id, owner.shard_id
                         );
                         assert_eq!(
                             resolved,
@@ -461,10 +528,11 @@ mod tests {
                         );
                     }
                 }
-                // A value NO shard of the stream minted belongs to no shard to name, which
-                // is the other refusal: a value below every shard's range, and one another
-                // stream's map minted (the same shard index of a stream created at another
-                // instant).
+                // A value NO shard of the stream minted did not come from this stream at
+                // all, which is the other refusal — naming the operation it was used in, the
+                // shard, the stream and the account: a value below every shard's range, and
+                // one another stream's map minted (the same shard index of a stream created
+                // at another instant).
                 let another_stream = starting_sequence_number(
                     SystemTime::UNIX_EPOCH + ::std::time::Duration::from_millis(1_600_000_000_000),
                     2,
@@ -481,12 +549,22 @@ mod tests {
                         Some(&sequence_number),
                         None,
                         owner,
-                        &shards,
-                        SystemTime::UNIX_EPOCH,
+                        &stream,
                     );
-                    let expected = format!(
-                        "{} {sequence_number} is not a sequence number of shard {}",
-                        members.sequence_number, owner.shard_id
+                    let expected = foreign_stream_message(
+                        Some(&sequence_number),
+                        members.operation,
+                        &owner.shard_id,
+                        stream.name,
+                    );
+                    assert!(
+                        expected.contains(&format!(
+                            "StartingSequenceNumber {sequence_number} used in {} on shard {} \
+                             in stream a-stream under account",
+                            members.operation, owner.shard_id
+                        )),
+                        "case the refusal sentence: expected it to name the value, the \
+                         operation, the shard and the stream, got {expected:?}"
                     );
                     assert_eq!(
                         resolved,
@@ -507,8 +585,7 @@ mod tests {
                 Some(&own),
                 None,
                 shard,
-                &shards,
-                SystemTime::UNIX_EPOCH,
+                &stream,
             );
             assert_eq!(
                 resolved,

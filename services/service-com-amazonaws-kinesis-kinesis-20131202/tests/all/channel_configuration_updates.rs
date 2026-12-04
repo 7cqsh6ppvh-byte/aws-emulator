@@ -30,19 +30,18 @@
 //! Kinesis_20131202.<Operation>` through `MultiServiceRouter::dispatch`), so the statuses,
 //! bodies and modelled errors asserted here are the ones a client sees.
 
-use std::time::Duration;
-
 use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::{
-    channel_arn, channel_log_group_name, CHANNEL_UPDATE_DELAY,
+    channel_arn, channel_log_group_name, channel_name_in,
 };
 
 use crate::channel_lifecycle::{
     dead_letter_queue, description, description_without_status, member, on_demand_stream,
-    on_demand_stream_in, past_channel_activation, poll_until_channel_active_in, role_arn,
-    schema_arn, storage_configuration, stream_configuration, table_bucket_arn,
+    on_demand_stream_in, on_demand_streams, poll_until_channel_active,
+    poll_until_channel_active_in, role_arn, schema_arn, storage_configuration,
+    stream_configuration, table_bucket_arn,
 };
-use crate::stream_tags::{error_code, error_message, Emulator, REGION};
+use crate::stream_tags::{error_code, error_message, held_channel_arn, Emulator, REGION};
 
 /// The status a channel reports while its create is still being applied: "CREATING - The
 /// channel is being created" (`smithy_query(query="shape",shape="ChannelDescription")` ->
@@ -72,12 +71,6 @@ fn not_found_message(channel_name: &str) -> String {
         "Channel {channel_name} under account {} not found.",
         engine::EMULATOR_ACCOUNT_ID
     )
-}
-
-/// How long a case waits before treating an accepted change as applied: past the instant the
-/// update armed the `UPDATING` -> `ACTIVE` transition for.
-fn past_channel_update() -> Duration {
-    CHANNEL_UPDATE_DELAY + Duration::from_millis(400)
 }
 
 /// A `LoggingConfiguration` body member, naming only the parts a case states.
@@ -142,8 +135,11 @@ struct Row {
     patch: Box<dyn Fn(&mut Value)>,
 }
 
-/// The update table: one row per updatable member, value and starting logging state.
-fn rows(source: &str) -> Vec<Row> {
+/// The update table: one row per updatable member, value and starting logging state. Each row
+/// gets its OWN source stream (`sources`, in row order), because a stream carries one channel
+/// of a given destination type.
+fn rows(sources: &[String]) -> Vec<Row> {
+    let source = &sources[0];
     vec![
         Row {
             case: "freshness-to-900",
@@ -162,7 +158,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "freshness-to-300",
             create: s3_create(
                 "freshness-to-300",
-                source,
+                &sources[1],
                 json!({
                     "DataFreshnessInSeconds": 600,
                     "StorageConfiguration": storage_configuration("update-bucket"),
@@ -178,7 +174,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "freshness-to-450",
             create: s3_create(
                 "freshness-to-450",
-                source,
+                &sources[2],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 None,
             ),
@@ -189,7 +185,7 @@ fn rows(source: &str) -> Vec<Row> {
         },
         Row {
             case: "tables-freshness-to-400",
-            create: tables_create("tables-freshness-to-400", source),
+            create: tables_create("tables-freshness-to-400", &sources[3]),
             update: json!({
                 "S3TablesDestinationConfiguration": { "DataFreshnessInSeconds": 400 },
             }),
@@ -202,7 +198,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "logging-on-named",
             create: s3_create(
                 "logging-on-named",
-                source,
+                &sources[4],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 None,
             ),
@@ -218,7 +214,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "logging-on-defaults",
             create: s3_create(
                 "logging-on-defaults",
-                source,
+                &sources[5],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 None,
             ),
@@ -236,7 +232,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "logging-off",
             create: s3_create(
                 "logging-off",
-                source,
+                &sources[6],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 Some(logging(true, Some("/channels/off"), Some("delivery"))),
             ),
@@ -249,7 +245,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "logging-stream-only",
             create: s3_create(
                 "logging-stream-only",
-                source,
+                &sources[7],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 Some(logging(true, Some("/channels/keep"), Some("first"))),
             ),
@@ -264,7 +260,7 @@ fn rows(source: &str) -> Vec<Row> {
             case: "freshness-and-logging",
             create: s3_create(
                 "freshness-and-logging",
-                source,
+                &sources[8],
                 json!({ "StorageConfiguration": storage_configuration("update-bucket") }),
                 None,
             ),
@@ -287,20 +283,25 @@ fn rows(source: &str) -> Vec<Row> {
 #[tokio::test]
 async fn an_update_writes_exactly_the_members_it_names() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "update-source").await;
-    let rows = rows(&source);
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = on_demand_streams(&emulator, "update-source", 9).await;
+    let rows = rows(&sources);
 
-    // Every channel is laid down first, so ONE wait covers every create's transition.
+    // Every channel is laid down first, and each is then LOOKED at until it reports the
+    // `ACTIVE` its create owes it, so a loaded host only makes the case look again.
     let mut created = Vec::with_capacity(rows.len());
     for row in &rows {
         created.push(emulator.ok(row.case, "CreateChannel", &row.create).await);
     }
-    tokio::time::sleep(past_channel_activation()).await;
+    for row in &rows {
+        let arn = held_channel_arn(&emulator, REGION, row.case);
+        poll_until_channel_active(&emulator, row.case, &arn).await;
+    }
 
     let mut expected = Vec::with_capacity(rows.len());
     for (row, created) in rows.iter().zip(&created) {
         let case = row.case;
-        let arn = channel_arn(REGION, case);
+        let arn = held_channel_arn(&emulator, REGION, case);
         let mut want = description_without_status(case, created);
         (row.patch)(&mut want);
 
@@ -339,16 +340,13 @@ async fn an_update_writes_exactly_the_members_it_names() {
         expected.push(want);
     }
 
-    // ONE wait covers every accepted change's transition back to `ACTIVE`.
-    tokio::time::sleep(past_channel_update()).await;
+    // Each channel is LOOKED at until it reports the `ACTIVE` its accepted change owes it.
     for (row, want) in rows.iter().zip(&expected) {
         let case = row.case;
+        let arn = held_channel_arn(&emulator, REGION, case);
+        poll_until_channel_active(&emulator, case, &arn).await;
         let read = emulator
-            .ok(
-                case,
-                "DescribeChannel",
-                &json!({ "ChannelARN": channel_arn(REGION, case) }),
-            )
+            .ok(case, "DescribeChannel", &json!({ "ChannelARN": arn }))
             .await;
         assert_eq!(
             member(case, &description(case, &read), "ChannelStatus"),
@@ -431,29 +429,35 @@ async fn one_winner(
 #[tokio::test]
 async fn overlapping_changes_admit_exactly_one_winner() {
     let emulator = Emulator::new();
-    let source = on_demand_stream(&emulator, "race-source").await;
+    // Two channels, so two source streams: a stream carries ONE channel of a given
+    // destination type.
+    let sources = on_demand_streams(&emulator, "race-source", 2).await;
 
     // Two channels, raced along two different members of a change: the destination's freshness
     // window, and the log stream the channel delivers its logs to.
     let freshness_case = "race-freshness";
     let logging_case = "race-logging";
-    for case in [freshness_case, logging_case] {
+    for (index, case) in [freshness_case, logging_case].into_iter().enumerate() {
         emulator
             .ok(
                 case,
                 "CreateChannel",
                 &s3_create(
                     case,
-                    &source,
+                    &sources[index],
                     json!({ "StorageConfiguration": storage_configuration("race-bucket") }),
                     None,
                 ),
             )
             .await;
     }
-    tokio::time::sleep(past_channel_activation()).await;
+    // Each channel is LOOKED at until it reports the `ACTIVE` its create owes it.
+    for case in [freshness_case, logging_case] {
+        let arn = held_channel_arn(&emulator, REGION, case);
+        poll_until_channel_active(&emulator, case, &arn).await;
+    }
 
-    let freshness_arn = channel_arn(REGION, freshness_case);
+    let freshness_arn = held_channel_arn(&emulator, REGION, freshness_case);
     let submitted_seconds: [i64; 4] = [300, 400, 700, 900];
     let freshness_bodies = submitted_seconds.map(|seconds| {
         json!({
@@ -475,7 +479,7 @@ async fn overlapping_changes_admit_exactly_one_winner() {
          {submitted_seconds:?}, got {won_seconds}"
     );
 
-    let logging_arn = channel_arn(REGION, logging_case);
+    let logging_arn = held_channel_arn(&emulator, REGION, logging_case);
     let submitted_streams = ["racer-one", "racer-two", "racer-three", "racer-four"];
     let logging_bodies = submitted_streams.map(|stream| {
         json!({
@@ -497,7 +501,9 @@ async fn overlapping_changes_admit_exactly_one_winner() {
          {submitted_streams:?}, got {won_stream:?}"
     );
 
-    tokio::time::sleep(past_channel_update()).await;
+    // Each channel is LOOKED at until it reports the `ACTIVE` the admitted change owes it.
+    poll_until_channel_active(&emulator, freshness_case, &freshness_arn).await;
+    poll_until_channel_active(&emulator, logging_case, &logging_arn).await;
 
     let read = emulator
         .ok(
@@ -548,7 +554,6 @@ async fn a_channel_that_is_not_active_admits_no_change() {
     let emulator = Emulator::new();
     let source = on_demand_stream(&emulator, "status-gate-source").await;
     let case = "status-gate";
-    let arn = channel_arn(REGION, case);
     emulator
         .ok(
             case,
@@ -561,6 +566,7 @@ async fn a_channel_that_is_not_active_admits_no_change() {
             ),
         )
         .await;
+    let arn = held_channel_arn(&emulator, REGION, case);
 
     let first = json!({
         "ChannelARN": arn,
@@ -595,7 +601,8 @@ async fn a_channel_that_is_not_active_admits_no_change() {
         error_message(&response)
     );
 
-    tokio::time::sleep(past_channel_activation()).await;
+    // The channel is LOOKED at until it reports the `ACTIVE` its create owes it.
+    poll_until_channel_active(&emulator, case, &arn).await;
     let accepted = emulator.ok(case, "UpdateChannel", &first).await;
     assert_eq!(
         member(case, &description(case, &accepted), "ChannelStatus"),
@@ -638,7 +645,7 @@ async fn a_channel_that_is_not_active_admits_no_change() {
         "case {case}: expected the refused change to have written nothing, got {during}"
     );
 
-    tokio::time::sleep(past_channel_update()).await;
+    poll_until_channel_active(&emulator, case, &arn).await;
     let read = emulator
         .ok(case, "DescribeChannel", &json!({ "ChannelARN": arn }))
         .await;
@@ -702,10 +709,11 @@ async fn a_change_the_operation_cannot_make_is_refused_and_arms_nothing() {
             &tables_create(tables_channel, &source),
         )
         .await;
-    tokio::time::sleep(past_channel_activation()).await;
-
-    let bucket_arn_value = channel_arn(REGION, bucket_channel);
-    let tables_arn_value = channel_arn(REGION, tables_channel);
+    let bucket_arn_value = held_channel_arn(&emulator, REGION, bucket_channel);
+    let tables_arn_value = held_channel_arn(&emulator, REGION, tables_channel);
+    // Both channels are LOOKED at until they report the `ACTIVE` their creates owe them.
+    poll_until_channel_active(&emulator, bucket_channel, &bucket_arn_value).await;
+    poll_until_channel_active(&emulator, tables_channel, &tables_arn_value).await;
     let missing = "refusal-no-such-channel";
     let rows = vec![
         RefusalRow {
@@ -843,13 +851,19 @@ async fn a_change_reaches_only_the_channels_of_the_region_it_was_signed_for() {
     // Each channel is waited for by LOOKING at it until it reports the `ACTIVE` its create owes
     // it, so a loaded host only makes the case look again.
     for (region, _) in created {
-        poll_until_channel_active_in(&emulator, case, region, &channel_arn(region, case)).await;
+        poll_until_channel_active_in(
+            &emulator,
+            case,
+            region,
+            &held_channel_arn(&emulator, region, case),
+        )
+        .await;
     }
 
     // A change signed for one region naming the OTHER region's channel, in both directions.
     for (region, elsewhere) in [(REGION, OTHER_REGION), (OTHER_REGION, REGION)] {
         let body = json!({
-            "ChannelARN": channel_arn(elsewhere, case),
+            "ChannelARN": held_channel_arn(&emulator, elsewhere, case),
             "S3DestinationConfiguration": { "DataFreshnessInSeconds": 777 },
         });
         let (status, response) = emulator.call_in(region, "UpdateChannel", &body).await;
@@ -863,7 +877,9 @@ async fn a_change_reaches_only_the_channels_of_the_region_it_was_signed_for() {
             "ResourceNotFoundException",
             "case {case} signed for {region}: expected ResourceNotFoundException, got {response}"
         );
-        let says = not_found_message(case);
+        let says = not_found_message(channel_name_in(&held_channel_arn(
+            &emulator, elsewhere, case,
+        )));
         assert!(
             error_message(&response).contains(&says),
             "case {case} signed for {region}: expected the refusal to name {says:?}, got {:?}",
@@ -902,7 +918,7 @@ async fn a_change_reaches_only_the_channels_of_the_region_it_was_signed_for() {
                 region,
                 "UpdateChannel",
                 &json!({
-                    "ChannelARN": channel_arn(region, case),
+                    "ChannelARN": held_channel_arn(&emulator, region, case),
                     "S3DestinationConfiguration": { "DataFreshnessInSeconds": seconds },
                 }),
             )
@@ -935,7 +951,13 @@ async fn a_change_reaches_only_the_channels_of_the_region_it_was_signed_for() {
     // Each region's channel is looked at until it reports the `ACTIVE` its accepted change owes
     // it, and each settles on the value ITS caller submitted.
     for (region, _) in changed {
-        poll_until_channel_active_in(&emulator, case, region, &channel_arn(region, case)).await;
+        poll_until_channel_active_in(
+            &emulator,
+            case,
+            region,
+            &held_channel_arn(&emulator, region, case),
+        )
+        .await;
     }
     for (region, seconds) in changed {
         let settled = describe_channel_in(&emulator, case, region).await;
@@ -959,7 +981,7 @@ async fn describe_channel_in(emulator: &Emulator, case: &str, region: &str) -> V
             case,
             region,
             "DescribeChannel",
-            &json!({ "ChannelARN": channel_arn(region, case) }),
+            &json!({ "ChannelARN": held_channel_arn(emulator, region, case) }),
         )
         .await;
     description(case, &read)

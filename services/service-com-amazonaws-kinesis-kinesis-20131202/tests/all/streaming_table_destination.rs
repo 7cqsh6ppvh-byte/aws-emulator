@@ -79,6 +79,12 @@ const VALIDATION: &str = "ValidationException";
 /// so a drift away from it fails rather than comparing the handler against itself.
 const PARTITION_SPEC_REQUIRED: &str = "PartitionSpec is required.";
 
+/// The sentence the service answers for a streaming table destination whose configuration list
+/// does not carry exactly one table configuration — the cardinality rule, read before the
+/// configurations themselves are. FIXED text, written out here for the same reason.
+const ONE_TABLE_CONFIGURATION: &str =
+    "S3TablesConfigurationList should contain exactly 1 table configuration.";
+
 /// Kinesis and S3 Tables over ONE engine, so the table bucket a destination names and the
 /// table the create provisions in it are the records S3 Tables' own handlers hold.
 struct Emulator {
@@ -251,6 +257,45 @@ impl Emulator {
         })
         .await;
         stream_arn(REGION, name)
+    }
+
+    /// `count` `ACTIVE` on-demand streams named `<prefix>-<index>`, answering their ARNs in
+    /// that order: a source stream carries ONE channel of a given destination type, so a case
+    /// that creates several channels needs a source each. Every stream is created first and
+    /// waited for afterwards, so the case waits for the one activation span they all reach
+    /// `ACTIVE` in.
+    async fn on_demand_streams(&self, case: &str, prefix: &str, count: usize) -> Vec<String> {
+        let names: Vec<String> = (0..count).map(|index| format!("{prefix}-{index}")).collect();
+        for name in &names {
+            self.ok(
+                case,
+                "CreateStream",
+                &json!({
+                    "StreamName": name,
+                    "StreamModeDetails": { "StreamMode": STREAM_MODE_ON_DEMAND },
+                }),
+            )
+            .await;
+        }
+        for name in &names {
+            poll_until(
+                case,
+                &format!("the stream {name} is ready to serve"),
+                || async {
+                    let (status, response) = self
+                        .call("DescribeStreamSummary", &json!({ "StreamName": name }))
+                        .await;
+                    status == 200
+                        && response["StreamDescriptionSummary"]["StreamStatus"].as_str()
+                            == Some(STREAM_ACTIVE)
+                },
+            )
+            .await;
+        }
+        names
+            .iter()
+            .map(|name| stream_arn(REGION, name))
+            .collect()
     }
 }
 
@@ -710,17 +755,21 @@ async fn a_second_channel_to_one_destination_reaches_the_same_table() {
     let emulator = Emulator::new();
     let bucket_arn = emulator.table_bucket(case, "ch-tables-shared").await;
     emulator.namespace(case, &bucket_arn, "events").await;
-    let source = emulator.on_demand_stream(case, "shared-source").await;
+    // One source stream per channel: a stream carries ONE channel of a given destination type,
+    // and what this case is about is the DESTINATION two channels share.
+    let sources = emulator
+        .on_demand_streams(case, "shared-source", 2)
+        .await;
 
     let mut arns = Vec::new();
-    for channel in ["first-channel", "second-channel"] {
+    for (index, channel) in ["first-channel", "second-channel"].into_iter().enumerate() {
         emulator
             .ok(
                 case,
                 "CreateChannel",
                 &create_channel_body(
                     channel,
-                    &source,
+                    &sources[index],
                     "GSR_JSON",
                     tables_destination(&bucket_arn, "events", "records", "ZSTD"),
                 ),
@@ -754,6 +803,10 @@ struct Unpartitioned {
     /// `(namespace, table, compression, whether it names a PartitionSpec)` per configuration.
     configurations: Vec<(&'static str, &'static str, &'static str, bool)>,
     record_format: &'static str,
+    /// The sentence the request earns: a list of ONE configuration naming no specification is
+    /// refused on that specification, and a list carrying more than one configuration on its
+    /// CARDINALITY, which is read first.
+    says: &'static str,
 }
 
 /// A create whose streaming table destination holds a configuration naming no partitioning
@@ -777,11 +830,13 @@ async fn a_configuration_without_a_partition_spec_is_refused_and_provisions_noth
             case: "the only configuration names no spec",
             configurations: vec![("events", "records", "ZSTD", false)],
             record_format: "GSR_JSON",
+            says: PARTITION_SPEC_REQUIRED,
         },
         Unpartitioned {
             case: "another namespace, table and compression, still no spec",
             configurations: vec![("raw_events_2026", "clickstream_v2", "NONE", false)],
             record_format: "JSON",
+            says: PARTITION_SPEC_REQUIRED,
         },
         Unpartitioned {
             case: "the second of two configurations names no spec",
@@ -790,6 +845,7 @@ async fn a_configuration_without_a_partition_spec_is_refused_and_provisions_noth
                 ("events", "second_records", "SNAPPY", false),
             ],
             record_format: "GSR_JSON",
+            says: ONE_TABLE_CONFIGURATION,
         },
         Unpartitioned {
             case: "the first of two configurations names no spec",
@@ -798,6 +854,7 @@ async fn a_configuration_without_a_partition_spec_is_refused_and_provisions_noth
                 ("events", "fourth_records", "ZSTD", true),
             ],
             record_format: "JSON",
+            says: ONE_TABLE_CONFIGURATION,
         },
     ];
 
@@ -839,8 +896,9 @@ async fn a_configuration_without_a_partition_spec_is_refused_and_provisions_noth
         );
         let message = error_message(&response);
         assert_eq!(
-            message, PARTITION_SPEC_REQUIRED,
-            "case {case}: expected the message {PARTITION_SPEC_REQUIRED:?}, got {message:?}"
+            message, row.says,
+            "case {case}: expected the message {:?}, got {message:?}",
+            row.says
         );
 
         // The refusal is taken before anything is persisted, so the name it asked for holds no
@@ -1087,9 +1145,6 @@ async fn a_streaming_table_window_is_served_only_inside_the_documented_range() {
     let emulator = Emulator::new();
     let bucket_arn = emulator.table_bucket("freshness", "ch-tables-freshness").await;
     emulator.namespace("freshness", &bucket_arn, "events").await;
-    let source = emulator
-        .on_demand_stream("freshness", "freshness-source")
-        .await;
 
     // The rows differ along where the window sits relative to the range: under its lower end,
     // on each published bound, inside, over its upper end, and absent altogether.
@@ -1142,6 +1197,10 @@ async fn a_streaming_table_window_is_served_only_inside_the_documented_range() {
     ];
 
     let mut channels_served: Vec<String> = Vec::new();
+    // One source stream per row: a stream carries ONE channel of a given destination type.
+    let sources = emulator
+        .on_demand_streams("freshness", "freshness-source", rows.len())
+        .await;
     for (index, row) in rows.iter().enumerate() {
         let case = row.case;
         let name = format!("freshness-channel-{index}");
@@ -1151,7 +1210,7 @@ async fn a_streaming_table_window_is_served_only_inside_the_documented_range() {
                 "CreateChannel",
                 &create_channel_body(
                     &name,
-                    &source,
+                    &sources[index],
                     "GSR_JSON",
                     tables_destination_with_freshness(&bucket_arn, "events", &table, row.freshness),
                 ),
@@ -1219,7 +1278,10 @@ async fn a_streaming_table_window_is_served_only_inside_the_documented_range() {
         );
 
         // What the create accepted is what the STORED channel reports, and its table is there.
-        let arn = channel_arn(REGION, &name);
+        let arn = response["ChannelDescription"]["ChannelARN"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {case}: the create answers a ChannelARN, got {response}"))
+            .to_string();
         poll_until_active(&emulator, case, &arn).await;
         assert_eq!(
             reported_freshness(&emulator, case, &arn).await,
@@ -1235,16 +1297,11 @@ async fn a_streaming_table_window_is_served_only_inside_the_documented_range() {
         channels_served.push(name);
     }
 
-    // Exactly the served creates left a channel on the source stream: a refused one leaves no
-    // residue on the listing either.
-    let case = "the source stream's listing";
-    let listed = emulator
-        .ok(
-            case,
-            "ListChannels",
-            &json!({ "StreamFilter": [{ "StreamARN": source }] }),
-        )
-        .await;
+    // Exactly the served creates left a channel behind: a refused one leaves no residue on the
+    // listing either. `StreamFilter` admits one element, and each row sourced its own stream,
+    // so the whole region's listing is what the served creates are counted against.
+    let case = "the channel listing";
+    let listed = emulator.ok(case, "ListChannels", &json!({})).await;
     let mut listed_names: Vec<String> = listed["ChannelSummaries"]
         .as_array()
         .unwrap_or_else(|| panic!("case {case}: ListChannels answers ChannelSummaries, got {listed}"))
@@ -1284,8 +1341,7 @@ async fn an_update_moves_a_streaming_table_window_only_inside_the_documented_ran
 
     let case = "the channel every update is sent against";
     let name = "update-freshness-channel";
-    let arn = channel_arn(REGION, name);
-    emulator
+    let created = emulator
         .ok(
             case,
             "CreateChannel",
@@ -1302,6 +1358,10 @@ async fn an_update_moves_a_streaming_table_window_only_inside_the_documented_ran
             ),
         )
         .await;
+    let arn = created["ChannelDescription"]["ChannelARN"]
+        .as_str()
+        .unwrap_or_else(|| panic!("case {case}: the create answers a ChannelARN, got {created}"))
+        .to_string();
     poll_until_active(&emulator, case, &arn).await;
 
     let rows = [

@@ -74,7 +74,10 @@ use crate::request_authorization::{
     given_role_policy, given_session, role_arn, session_arn, ACCOUNT, ACCOUNT_KEY_ID,
     SESSION_KEY_ID,
 };
-use crate::stream_tags::{error_code, error_message, poll_until, stream_arn, REGION};
+use crate::stream_tags::{
+    error_code, error_message, poll_until, stream_arn, BETWEEN_LOOKS, POLL_DEADLINE,
+    THROUGHPUT_EXCEEDED, REGION,
+};
 
 /// Wait until `name` reports `ACTIVE` with `EncryptionType` `KMS`, which is when the
 /// encryption the request accepted has settled on the stream — through the crate's one poll
@@ -540,18 +543,33 @@ impl Authorities {
 
     /// A fresh `TRIM_HORIZON` iterator over the stream's only shard, taken as the
     /// administrator so a row's read is decided on the KEY alone.
+    ///
+    /// Asked for AGAIN while the shard's published rate refuses the transaction
+    /// ("GetShardIterator has a limit of five transactions per second per account per open
+    /// shard"): a case that reads the shard back after every row asks for more than that, as
+    /// a client would, so the throttle is a look-again rather than a failure.
     async fn iterator(&self, case: &str, name: &str) -> String {
-        let answer = self
-            .admin(
-                case,
-                "GetShardIterator",
-                &json!({
-                    "StreamName": name,
-                    "ShardId": shard_id(0),
-                    "ShardIteratorType": "TRIM_HORIZON",
-                }),
-            )
-            .await;
+        let body = json!({
+            "StreamName": name,
+            "ShardId": shard_id(0),
+            "ShardIteratorType": "TRIM_HORIZON",
+        });
+        let deadline = std::time::Instant::now() + POLL_DEADLINE;
+        let answer = loop {
+            let (status, response) = self
+                .call_as(ACCOUNT_KEY_ID, "GetShardIterator", &body)
+                .await;
+            if status == 200 {
+                break response;
+            }
+            assert!(
+                error_code(&response) == THROUGHPUT_EXCEEDED
+                    && std::time::Instant::now() < deadline,
+                "case {case}: expected GetShardIterator to answer 200 for the administrator, \
+                 got {status} with body {response}"
+            );
+            tokio::time::sleep(BETWEEN_LOOKS).await;
+        };
         answer["ShardIterator"]
             .as_str()
             .unwrap_or_else(|| panic!("case {case}: GetShardIterator answers an iterator"))

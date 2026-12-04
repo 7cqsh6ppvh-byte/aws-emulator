@@ -39,11 +39,11 @@ use service_com_amazonaws_kinesis_kinesis_20131202::state::{channel_arn, MAX_RES
 use crate::resource_policy_absence::EMPTY_POLICY_DOCUMENT;
 
 use crate::channel_lifecycle::{
-    on_demand_stream, past_channel_activation, role_arn, storage_configuration,
+    on_demand_stream, poll_until_channel_active, role_arn, storage_configuration,
     stream_configuration,
 };
 use crate::stream_tags::{
-    error_code, error_message, past_activation, stream_arn, Emulator, REGION,
+    error_code, error_message, held_channel_arn, past_activation, stream_arn, Emulator, REGION,
 };
 
 /// The account every resource of this emulator belongs to, which the refusals name.
@@ -560,7 +560,7 @@ async fn every_resource_kind_holds_its_own_policy() {
             }),
         )
         .await;
-    let channel = channel_arn(REGION, channel_name);
+    let channel = held_channel_arn(&emulator, REGION, channel_name);
 
     // Each resource takes its own document, while the consumer and the channel are both
     // still in CREATING.
@@ -601,7 +601,9 @@ async fn every_resource_kind_holds_its_own_policy() {
             "case {case}: expected this resource's own document, got {read}"
         );
     }
-    tokio::time::sleep(past_channel_activation()).await;
+    // The channel is LOOKED at until it reports the `ACTIVE` its create owes it, so the second
+    // round of reads happens once every resource of the table is ready.
+    poll_until_channel_active(&emulator, "channel", &channel).await;
     for (case, arn, policy) in &rows {
         let (status, read) = get(&emulator, REGION, arn).await;
         assert_eq!(

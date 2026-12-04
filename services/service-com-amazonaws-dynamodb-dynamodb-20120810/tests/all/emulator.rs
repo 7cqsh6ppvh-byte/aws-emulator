@@ -170,13 +170,25 @@ pub async fn call_kinesis(
 }
 
 /// [`call_kinesis`] for an operation that must succeed, returning its parsed body.
+///
+/// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a limit
+/// of five transactions per second per account per open shard"), and a case that reads one
+/// shard from many positions asks for more than that: the rate's refusal is a LOOK AGAIN for
+/// the condition of that rate refilling, never a duration the case measures.
 pub async fn ok_kinesis(router: &MultiServiceRouter, operation: &str, body: Value) -> Value {
-    let (status, parsed) = call_kinesis(router, operation, body.clone()).await;
-    assert_eq!(
-        status, 200,
-        "case kinesis {operation} {body}: expected HTTP 200, got {status} with {parsed}"
-    );
-    parsed
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let (status, parsed) = call_kinesis(router, operation, body.clone()).await;
+        if status == 200 {
+            return parsed;
+        }
+        assert!(
+            error_code(&parsed) == "ProvisionedThroughputExceededException"
+                && std::time::Instant::now() < deadline,
+            "case kinesis {operation} {body}: expected HTTP 200, got {status} with {parsed}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 /// One emulator holding this service AND DynamoDB Streams, over ONE shared engine.

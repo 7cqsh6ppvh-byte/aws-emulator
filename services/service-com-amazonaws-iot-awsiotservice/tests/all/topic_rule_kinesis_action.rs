@@ -245,25 +245,36 @@ impl Emulator {
     }
 
     /// One Kinesis call (`Kinesis_20131202`, awsJson1_1), answered with its body.
+    ///
+    /// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a
+    /// limit of five transactions per second per account per open shard"), and a case that
+    /// reads one shard back after every row asks for more than that: the rate's refusal is a
+    /// LOOK AGAIN for the condition of that rate refilling, never a duration the case measures.
     async fn kinesis(&self, case: &str, operation: &str, body: &Value) -> Value {
-        let answer = self
-            .send(
-                "POST",
-                "/",
-                "kinesis",
-                "application/x-amz-json-1.1",
-                &[("x-amz-target", &format!("Kinesis_20131202.{operation}"))],
-                serde_json::to_vec(body).expect("the request serializes"),
-            )
-            .await;
-        assert_eq!(
-            answer.status,
-            200,
-            "case {case:?}: {operation} answered {} {}",
-            answer.status,
-            answer.text()
-        );
-        answer.json()
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let answer = self
+                .send(
+                    "POST",
+                    "/",
+                    "kinesis",
+                    "application/x-amz-json-1.1",
+                    &[("x-amz-target", &format!("Kinesis_20131202.{operation}"))],
+                    serde_json::to_vec(body).expect("the request serializes"),
+                )
+                .await;
+            if answer.status == 200 {
+                return answer.json();
+            }
+            let text = answer.text();
+            assert!(
+                text.contains("ProvisionedThroughputExceededException")
+                    && std::time::Instant::now() < deadline,
+                "case {case:?}: {operation} answered {} {text}",
+                answer.status
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     /// One IAM call over the `awsQuery` protocol, answered with its XML body.

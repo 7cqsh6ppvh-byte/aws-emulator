@@ -212,16 +212,27 @@ async fn kinesis(router: &MultiServiceRouter, operation: &str, body: Value) -> A
 }
 
 /// One call of the stream api that has to answer 200.
+///
+/// A shard admits five `GetShardIterator` transactions a second ("GetShardIterator has a limit
+/// of five transactions per second per account per open shard"), and a case that drives many
+/// of a row's calls against one shard asks for more than that: the rate's refusal is a LOOK
+/// AGAIN for the condition of the rate refilling, never a duration this case measures.
 async fn kinesis_ok(router: &MultiServiceRouter, case: &str, operation: &str, body: Value) -> Value {
-    let answer = kinesis(router, operation, body).await;
-    assert_eq!(
-        answer.status,
-        200,
-        "setup {case:?}: expected HTTP 200 from {operation}, got {} with {:?}",
-        answer.status,
-        answer.text()
-    );
-    answer.json()
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        let answer = kinesis(router, operation, body.clone()).await;
+        if answer.status == 200 {
+            return answer.json();
+        }
+        let text = answer.text();
+        assert!(
+            text.contains("ProvisionedThroughputExceededException")
+                && std::time::Instant::now() < deadline,
+            "setup {case:?}: expected HTTP 200 from {operation}, got {} with {text:?}",
+            answer.status
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 /// One request to the api's own invoke endpoint — the host

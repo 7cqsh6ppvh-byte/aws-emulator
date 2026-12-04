@@ -31,14 +31,16 @@ use serde_json::{json, Value};
 use service_com_amazonaws_kinesis_kinesis_20131202::state::channel_arn;
 
 use crate::channel_lifecycle::{
-    on_demand_stream, past_channel_activation, role_arn, storage_configuration,
+    on_demand_stream, poll_until_channel_active, role_arn, storage_configuration,
     stream_configuration,
 };
 use crate::resource_policies::{
     account, active_stream, assert_refused, delete, get, policy_for, policy_not_found_says, put,
     reported_policy,
 };
-use crate::stream_tags::{past_activation, stream_arn, Emulator, REGION};
+use crate::stream_tags::{
+    held_channel_arn, past_activation, poll_until_active, stream_arn, Emulator, REGION,
+};
 
 /// The `Policy` a resource carrying no resource-based policy reads as: the empty JSON object
 /// document, spelled out here rather than taken from the handler's own constant — exactly as
@@ -97,7 +99,7 @@ async fn a_resource_carrying_no_policy_reads_as_the_empty_document() {
             }),
         )
         .await;
-    let channel = channel_arn(REGION, channel_name);
+    let channel = held_channel_arn(&emulator, REGION, channel_name);
 
     // A stream whose activation has not fallen due yet: still provisioning, so the read is
     // not available for it until it is, and its policy slot is just as empty when it is.
@@ -123,8 +125,9 @@ async fn a_resource_carrying_no_policy_reads_as_the_empty_document() {
     // Once every transition the creates armed has fallen due, the same reads answer the same
     // empty document: being ready attaches no policy — and the stream that was still
     // provisioning reads as the empty document too, now that the read is available for it.
-    tokio::time::sleep(past_channel_activation()).await;
-    tokio::time::sleep(past_activation()).await;
+    // Each resource is LOOKED at until it reports the status its create owes it.
+    poll_until_channel_active(&emulator, "channel", &channel).await;
+    poll_until_active(&emulator, "the provisioning stream", provisioning).await;
     for (case, arn) in &rows {
         assert_reads_as_empty(&emulator, &format!("{case}, once ready"), REGION, arn).await;
     }
