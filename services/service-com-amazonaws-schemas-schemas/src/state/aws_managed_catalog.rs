@@ -335,6 +335,16 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "Directory Service Domain Controller Discovery Update",
         "DirectoryServiceDomainControllerDiscoveryUpdate",
     ),
+    // The capacity-block delivery event `aws.ec2` publishes BESIDE the
+    // CloudTrail-delivered family [`AWS_EVENT_SOURCES`] carries for it and the
+    // instance state-change event above: it collates ahead of every `EC2*` event name
+    // of that source, so it is the first entry of the source's block that is not a
+    // CloudTrail-delivered one.
+    ManagedEventType::identified(
+        "aws.ec2",
+        "Capacity Block Delivered",
+        "CapacityBlockDelivered",
+    ),
     // The fleet event types `aws.ec2fleet` publishes: the five an EC2 Fleet delivers
     // and the five a Spot Fleet delivers, both under this one source. It publishes
     // nothing of the CloudTrail-delivered family, which is why it is absent from
@@ -431,6 +441,15 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
         "aws.ec2spotfleet",
         "EC2 Spot Fleet State Change",
         "EC2SpotFleetStateChange",
+    ),
+    // The container-instance health event `aws.ecs` publishes BESIDE the
+    // CloudTrail-delivered family [`AWS_EVENT_SOURCES`] carries for it and the task
+    // state-change event above: it collates ahead of every other `ECS*` event name of
+    // that source.
+    ManagedEventType::identified(
+        "aws.ecs",
+        "ECS Container Instance Health Change",
+        "ECSContainerInstanceHealthChange",
     ),
     // `aws.epfs` publishes the job and session lifecycle event types below and nothing
     // of the CloudTrail-delivered family.
@@ -641,6 +660,15 @@ pub const AWS_SERVICE_EVENT_TYPES: &[ManagedEventType] = &[
     ManagedEventType::identified("aws.maester", "Document Created", "DocumentCreated"),
     ManagedEventType::identified("aws.maester", "Document Deleted", "DocumentDeleted"),
     ManagedEventType::identified("aws.maester", "Document Updated", "DocumentUpdated"),
+    // `aws.moontide` publishes the state change of a managed development environment.
+    // It is a source of its own, next to `aws.moonsail` in the catalogue, and the entry
+    // is written here rather than fanned out over a template: which event types a source
+    // publishes is per-source published data.
+    ManagedEventType::identified(
+        "aws.moontide",
+        "Development Environment State Change",
+        "DevelopmentEnvironmentStateChange",
+    ),
     // The link event `aws.oam` publishes BESIDE the CloudTrail-delivered family
     // [`AWS_EVENT_SOURCES`] carries for it.
     ManagedEventType::identified("aws.oam", "Attached Link Created", "AttachedLinkCreated"),
@@ -865,7 +893,10 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.appconfig",
     "aws.appflow",
     "aws.appintegrations",
-    "aws.application-autoscaling",
+    // `aws.application-autoscaling` is deliberately NOT here: the catalogue publishes
+    // the scaling-activity event type held for it ([`AWS_SERVICE_EVENT_TYPES`]) and no
+    // CloudTrail-delivered schema, so its block of the catalogue is that one entry and
+    // the next source's block follows it.
     "aws.application-insights",
     "aws.applicationcostprofiler",
     "aws.appmesh",
@@ -1024,6 +1055,7 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.memorydb",
     "aws.mgh",
     "aws.mgn",
+    "aws.moonsail",
     "aws.mq",
     "aws.mturk",
     "aws.neptune",
@@ -1042,6 +1074,8 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.polly",
     "aws.pricing",
     "aws.proton",
+    "aws.qapps",
+    "aws.qbusiness",
     "aws.qldb",
     "aws.quicksight",
     "aws.ram",
@@ -1055,17 +1089,22 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
     "aws.resource-groups",
     "aws.robomaker",
     "aws.route53",
+    // `aws.route53-recovery-control-config` is a source of its own, and its entries
+    // collate AHEAD of `aws.route53@...` because `-` precedes `@`.
+    "aws.route53-recovery-control-config",
     "aws.route53domains",
     "aws.route53resolver",
     "aws.rum",
     "aws.s3",
     "aws.s3-outposts",
     "aws.sagemaker",
+    "aws.sagemaker-geospatial",
     "aws.savingsplans",
     "aws.scheduler",
     "aws.schemas",
     "aws.sdb",
     "aws.secretsmanager",
+    "aws.securityagent",
     "aws.securityhub",
     "aws.serverlessrepo",
     "aws.servicecatalog",
@@ -1130,6 +1169,8 @@ pub const AWS_EVENT_SOURCES: &[&str] = &[
 /// membership of [`AWS_EVENT_SOURCES`] is: the catalogue publishes the legacy entry for
 /// the sources whose API calls it recorded under that spelling and for no others, so a
 /// source is written here rather than the spelling being fanned out over every source.
+/// A source the catalogue publishes only the current spelling for is NOT written here:
+/// two names for one schema would leave a client's inventory holding an entry that
+/// resolves to nothing, and would displace every later entry of a walk.
 /// Kept in alphabetical order for reading.
-pub const LEGACY_API_CALL_SOURCES: &[&str] =
-    &["aws.autoscaling", "aws.ec2", "aws.ecs", "aws.sagemaker"];
+pub const LEGACY_API_CALL_SOURCES: &[&str] = &["aws.ec2", "aws.ecs"];

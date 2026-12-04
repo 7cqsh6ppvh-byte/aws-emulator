@@ -21,7 +21,8 @@
 
 use serde_json::json;
 use service_com_amazonaws_schemas_schemas::state::{
-    AWS_MANAGED_REGISTRY, CLOUD_TRAIL_EVENT_FAMILY, MAX_PAGE_SIZE,
+    AWS_MANAGED_REGISTRY, CLOUD_TRAIL_EVENT_FAMILY, CLOUD_TRAIL_EVENT_NAME,
+    LEGACY_CLOUD_TRAIL_EVENT_NAME, MAX_PAGE_SIZE,
 };
 
 use crate::registry_schema_lifecycle::{
@@ -554,5 +555,269 @@ async fn a_summary_reports_the_modelled_members_of_every_published_source() {
                 .is_some_and(|instant| instant.contains('T') && instant.ends_with('Z')),
             "case {schema:?}: the instant is a date-time, got {summary:?}"
         );
+    }
+}
+
+/// What the catalogue publishes for one event source, as the membership cases below read
+/// it back: the event types of its own, whether it carries the CloudTrail-delivered
+/// family at all, and whether it carries the legacy spelling of the API-call event
+/// beside the current one.
+struct MembershipRow {
+    source: &'static str,
+    /// The event types published for it as `<EventName>`, apart from the
+    /// CloudTrail-delivered family and the legacy API-call spelling below.
+    own: &'static [&'static str],
+    cloud_trail_family: bool,
+    legacy_api_call: bool,
+    /// The entry at this offset of the source's block, where the recorded page pins one:
+    /// `(offset, <EventName>)`.
+    pinned: Option<(usize, &'static str)>,
+}
+
+/// The rows the membership cases run over.
+///
+/// Source: the recorded pages of the published `aws.events` catalogue, one source at a
+/// time (fixture `schemas-catalog-list-schemas`). They differ along what the rule
+/// generalises over: a source the catalogue publishes an event type of its own and NO
+/// CloudTrail-delivered family for, a second such source publishing nothing else at all,
+/// six sources the catalogue publishes that family alone for, two sources that carry the
+/// family while publishing only ONE spelling of the API-call event, and two that carry
+/// the family, a second spelling of the API-call event and event types of their own —
+/// with the offset the recorded page reports an entry at inside its source's block.
+fn membership_rows() -> Vec<MembershipRow> {
+    vec![
+        MembershipRow {
+            source: "aws.application-autoscaling",
+            own: &["ApplicationAutoScalingScalingActivityStateChange"],
+            cloud_trail_family: false,
+            legacy_api_call: false,
+            pinned: Some((0, "ApplicationAutoScalingScalingActivityStateChange")),
+        },
+        MembershipRow {
+            source: "aws.moontide",
+            own: &["DevelopmentEnvironmentStateChange"],
+            cloud_trail_family: false,
+            legacy_api_call: false,
+            pinned: None,
+        },
+        MembershipRow {
+            source: "aws.moonsail",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.qapps",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.qbusiness",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: None,
+        },
+        MembershipRow {
+            source: "aws.route53-recovery-control-config",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.sagemaker-geospatial",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.securityagent",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.autoscaling",
+            own: &["EC2InstanceLaunchSuccessful"],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.sagemaker",
+            own: &[],
+            cloud_trail_family: true,
+            legacy_api_call: false,
+            pinned: Some((0, CLOUD_TRAIL_EVENT_NAME)),
+        },
+        MembershipRow {
+            source: "aws.ec2",
+            own: &["CapacityBlockDelivered", "EC2InstanceStateChangeNotification"],
+            cloud_trail_family: true,
+            legacy_api_call: true,
+            pinned: Some((7, "CapacityBlockDelivered")),
+        },
+        MembershipRow {
+            source: "aws.ecs",
+            own: &[
+                "ECSContainerInstanceHealthChange",
+                "ECSTaskStateChange",
+            ],
+            cloud_trail_family: true,
+            legacy_api_call: true,
+            pinned: Some((7, "ECSContainerInstanceHealthChange")),
+        },
+    ]
+}
+
+/// Every `<source>@<EventName>` the catalogue publishes for one row, in the order a
+/// listing serves them (the codepoint order of the names).
+fn published_membership(row: &MembershipRow) -> Vec<String> {
+    let mut names: Vec<String> = row
+        .own
+        .iter()
+        .map(|event| format!("{}@{event}", row.source))
+        .collect();
+    if row.cloud_trail_family {
+        names.extend(
+            CLOUD_TRAIL_EVENT_FAMILY
+                .iter()
+                .map(|(_, event)| format!("{}@{event}", row.source)),
+        );
+    }
+    if row.legacy_api_call {
+        names.push(format!("{}@{LEGACY_CLOUD_TRAIL_EVENT_NAME}", row.source));
+    }
+    names.sort();
+    names
+}
+
+/// RULE: the catalogue's membership is PER SOURCE published data — a source's block is
+/// exactly the entries the catalogue publishes for it, so the CloudTrail-delivered family
+/// appears only under the sources that carry it, no name is published twice under two
+/// spellings unless the catalogue publishes both, and a name the catalogue does not
+/// publish resolves to nothing.
+#[tokio::test]
+async fn a_source_publishes_neither_more_nor_fewer_rows_than_the_catalogue_holds() {
+    let emulator = Emulator::new();
+
+    for row in membership_rows() {
+        let expected = published_membership(&row);
+        let listed = walk(&emulator, &source_listing_uri(row.source), None, schema_names).await;
+        assert_eq!(
+            listed, expected,
+            "case {:?}: the catalogue must publish exactly the entries held for it, got \
+             {listed:?}",
+            row.source
+        );
+
+        // The offset the recorded page reports an entry at inside the source's block:
+        // a row the source does not publish, or one it publishes twice, moves it.
+        if let Some((offset, event)) = row.pinned {
+            let at = listed.get(offset);
+            assert_eq!(
+                at.map(String::as_str),
+                Some(format!("{}@{event}", row.source).as_str()),
+                "case {:?}: the block must carry {event:?} at offset {offset}, got \
+                 {at:?} in {listed:?}",
+                row.source
+            );
+        }
+
+        // Every published name stands behind a readable schema, and a spelling the
+        // catalogue does not publish for this source resolves to nothing rather than
+        // standing in for the one it does.
+        for name in &listed {
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, name), None)
+                .await;
+            assert_eq!(
+                described.status, 200,
+                "case {name:?}: expected 200 from DescribeSchema, got {} {:?}",
+                described.status, described.body
+            );
+        }
+        if !row.legacy_api_call {
+            let absent = format!("{}@{LEGACY_CLOUD_TRAIL_EVENT_NAME}", row.source);
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, &absent), None)
+                .await;
+            assert_eq!(
+                described.status, 404,
+                "case {absent:?}: the catalogue publishes no such entry, got {} {:?}",
+                described.status, described.body
+            );
+        }
+        if !row.cloud_trail_family {
+            let absent = format!("{}@{CLOUD_TRAIL_EVENT_NAME}", row.source);
+            let described = emulator
+                .call("GET", &schema_uri(AWS_MANAGED_REGISTRY, &absent), None)
+                .await;
+            assert_eq!(
+                described.status, 404,
+                "case {absent:?}: the catalogue publishes no CloudTrail-delivered row \
+                 for this source, got {} {:?}",
+                described.status, described.body
+            );
+        }
+    }
+}
+
+/// RULE (the same membership read as an invariant of the WALK): because each source's
+/// block holds exactly its published entries, the block of a source that collates
+/// earlier ends before the next source's begins, at every page size — so neither a row
+/// the catalogue does not publish nor a source it does publish shifts a later page onto
+/// an offset that is not its own.
+#[tokio::test]
+async fn a_newly_held_sources_block_does_not_displace_the_next_source() {
+    let emulator = Emulator::new();
+
+    // Pairs of namespaces that collate next to one another, each the place a walk would
+    // skew if the earlier source were absent from the catalogue or carried rows the
+    // catalogue does not publish for it. Source: the recorded pages of the fixture,
+    // which reach the later source only after the earlier source's block.
+    let neighbours = [
+        ("aws.application-autoscaling@", "aws.application-insights@"),
+        ("aws.moonsail@", "aws.moontide@"),
+        ("aws.moontide@", "aws.mq@"),
+        ("aws.qapps@", "aws.qbusiness@"),
+        ("aws.qbusiness@", "aws.qldb@"),
+        ("aws.route53-recovery-control-config@", "aws.route53@"),
+        ("aws.sagemaker-geospatial@", "aws.sagemaker@"),
+        ("aws.securityagent@", "aws.securityhub@"),
+    ];
+
+    for limit in [None, Some(64), Some(MAX_PAGE_SIZE)] {
+        let walked = walk(&emulator, &catalogue_uri(), limit, schema_names).await;
+
+        for (earlier, later) in neighbours {
+            let first = walked.iter().position(|name| name.starts_with(earlier));
+            let last = walked.iter().rposition(|name| name.starts_with(earlier));
+            let next = walked.iter().position(|name| name.starts_with(later));
+            let (Some(first), Some(last), Some(next)) = (first, last, next) else {
+                panic!(
+                    "case limit={limit:?} {earlier:?} before {later:?}: both sources must \
+                     be published, got first={first:?} last={last:?} next={next:?}"
+                );
+            };
+            assert!(
+                last < next,
+                "case limit={limit:?} {earlier:?} before {later:?}: every entry of the \
+                 earlier source precedes the later source's, got {first}..={last} and \
+                 {next}"
+            );
+            let block = &walked[first..=last];
+            assert!(
+                block.iter().all(|name| name.starts_with(earlier)),
+                "case limit={limit:?} {earlier:?}: a source's entries are contiguous, got \
+                 {block:?}"
+            );
+        }
     }
 }

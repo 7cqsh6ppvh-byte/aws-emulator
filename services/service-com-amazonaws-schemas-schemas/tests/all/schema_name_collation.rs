@@ -272,9 +272,8 @@ async fn the_published_catalogue_is_served_in_codepoint_order() {
         );
     }
 
-    // The recorded ordering this generalises from: the capital-`V` spelling of the
-    // API-call event precedes the lower-case one, and every `aws.autoscaling-plans@`
-    // entry precedes every `aws.autoscaling@` entry, because `-` < `@`.
+    // The recorded ordering this generalises from: every `aws.autoscaling-plans@` entry
+    // precedes every `aws.autoscaling@` entry, because `-` < `@`.
     let both = walk(
         &emulator,
         &format!(
@@ -302,15 +301,26 @@ async fn the_published_catalogue_is_served_in_codepoint_order() {
             .all(|name| name.starts_with("aws.autoscaling@")),
         "the aws.autoscaling@ entries must be one contiguous run, got {both:?}"
     );
-    let position = |name: &str| {
-        both.iter()
-            .position(|listed| listed == name)
-            .unwrap_or_else(|| panic!("the catalogue must publish {name:?}, got {both:?}"))
-    };
-    assert!(
-        position("aws.autoscaling@AWSAPICallViaCloudTrail")
-            < position("aws.autoscaling@AWSAPICallviaCloudTrail"),
-        "the capital-V spelling must be served before the lower-case one, got {both:?}"
+    // And the other half of the recorded ordering: where the catalogue publishes two
+    // spellings of one event name, the capital-`V` one is served first.
+    let spellings = walk(
+        &emulator,
+        &format!(
+            "{}?schemaNamePrefix=aws.ecs@AWSAPICall",
+            listing_uri(AWS_MANAGED_REGISTRY)
+        ),
+        None,
+        schema_names,
+    )
+    .await;
+    assert_eq!(
+        spellings,
+        vec![
+            "aws.ecs@AWSAPICallViaCloudTrail".to_string(),
+            "aws.ecs@AWSAPICallviaCloudTrail".to_string(),
+        ],
+        "the capital-V spelling must be served before the lower-case one, got \
+         {spellings:?}"
     );
 }
 
@@ -379,7 +389,7 @@ async fn a_source_publishes_exactly_the_event_types_the_catalogue_holds_for_it()
         SourceRow {
             source: "aws.application-autoscaling",
             own: &["ApplicationAutoScalingScalingActivityStateChange"],
-            cloud_trail_family: true,
+            cloud_trail_family: false,
         },
         SourceRow {
             source: "aws.access-insights",

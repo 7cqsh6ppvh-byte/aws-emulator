@@ -160,11 +160,23 @@ fn source_rows() -> Vec<SourceRow> {
         SourceRow {
             source: "aws.application-autoscaling",
             own: &["ApplicationAutoScalingScalingActivityStateChange"],
-            cloud_trail_family: true,
+            cloud_trail_family: false,
         },
         SourceRow {
             source: "aws.autoscaling",
-            own: &["AWSAPICallViaCloudTrail", "EC2InstanceLaunchSuccessful"],
+            own: &["EC2InstanceLaunchSuccessful"],
+            cloud_trail_family: true,
+        },
+        // The source that publishes a SECOND `detail-type` spelling of a family event
+        // beside the current one: its block opens with the capital-`V` spelling, which
+        // collates first.
+        SourceRow {
+            source: "aws.ecs",
+            own: &[
+                "AWSAPICallViaCloudTrail",
+                "ECSContainerInstanceHealthChange",
+                "ECSTaskStateChange",
+            ],
             cloud_trail_family: true,
         },
     ]
@@ -279,15 +291,12 @@ struct PublicationRow {
 fn publication_rows() -> Vec<PublicationRow> {
     vec![
         PublicationRow {
-            published: "2019-12-01T00:59:43Z",
-            entries: &["aws.autoscaling@AWSAPICallViaCloudTrail"],
+            published: "2019-12-01T00:59:47Z",
+            entries: &["aws.ecs@AWSAPICallViaCloudTrail"],
         },
         PublicationRow {
             published: "2020-12-17T18:43:39Z",
             entries: &[
-                "aws.ec2fleet@EC2FleetError",
-                "aws.ec2fleet@EC2FleetInformation",
-                "aws.ec2fleet@EC2FleetInstanceChange",
                 "aws.ec2fleet@EC2FleetSpotInstanceRequestChange",
                 "aws.ec2fleet@EC2FleetStateChange",
             ],
@@ -295,6 +304,9 @@ fn publication_rows() -> Vec<PublicationRow> {
         PublicationRow {
             published: "2020-12-17T18:43:40Z",
             entries: &[
+                "aws.ec2fleet@EC2FleetError",
+                "aws.ec2fleet@EC2FleetInformation",
+                "aws.ec2fleet@EC2FleetInstanceChange",
                 "aws.ec2fleet@EC2SpotFleetError",
                 "aws.ec2fleet@EC2SpotFleetInformation",
                 "aws.ec2fleet@EC2SpotFleetInstanceChange",
@@ -514,9 +526,9 @@ async fn an_entrys_instant_is_no_function_of_its_name() {
     // — for the API-call spelling, the pass every entry of the first row above reports.
     let spellings = [
         (
-            "aws.autoscaling@AWSAPICallViaCloudTrail",
-            "2019-12-01T00:59:43Z",
-            "aws.autoscaling@AWSAPICallviaCloudTrail",
+            "aws.ecs@AWSAPICallViaCloudTrail",
+            "2019-12-01T00:59:47Z",
+            "aws.ecs@AWSAPICallviaCloudTrail",
             Some(api_call_pass.clone()),
         ),
         (

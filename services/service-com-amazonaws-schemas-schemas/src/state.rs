@@ -2355,22 +2355,16 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
         &["aws.ec2@AWSAPICallViaCloudTrail"],
     ),
     (
-        "2019-12-01T00:59:43Z",
-        &["aws.autoscaling@AWSAPICallViaCloudTrail"],
-    ),
-    (
         "2019-12-01T00:59:47Z",
         &["aws.ecs@AWSAPICallViaCloudTrail"],
     ),
-    // The EC2 Fleet entries: the fleet events were published in one pass and the spot
-    // fleet events in the next second, so each set reports its own pass's instant —
-    // years before the rest of their source's entries.
+    // The EC2 Fleet entries: the two passes that wrote them are a second apart, and
+    // WHICH entries each pass wrote is published data rather than the name prefix they
+    // share — the first pass wrote two of the fleet events and the second the other
+    // three beside the spot-fleet ones.
     (
         "2020-12-17T18:43:39Z",
         &[
-            "aws.ec2fleet@EC2FleetError",
-            "aws.ec2fleet@EC2FleetInformation",
-            "aws.ec2fleet@EC2FleetInstanceChange",
             "aws.ec2fleet@EC2FleetSpotInstanceRequestChange",
             "aws.ec2fleet@EC2FleetStateChange",
         ],
@@ -2378,6 +2372,9 @@ const MANAGED_PUBLICATIONS: &[(&str, &[&str])] = &[
     (
         "2020-12-17T18:43:40Z",
         &[
+            "aws.ec2fleet@EC2FleetError",
+            "aws.ec2fleet@EC2FleetInformation",
+            "aws.ec2fleet@EC2FleetInstanceChange",
             "aws.ec2fleet@EC2SpotFleetError",
             "aws.ec2fleet@EC2SpotFleetInformation",
             "aws.ec2fleet@EC2SpotFleetInstanceChange",

@@ -144,7 +144,7 @@ fn source_rows() -> Vec<SourceRow> {
             source: "aws.autoscaling",
             own: &["EC2InstanceLaunchSuccessful"],
             cloud_trail_family: true,
-            extra_cloud_trail_spelling: Some("AWSAPICallViaCloudTrail"),
+            extra_cloud_trail_spelling: None,
         },
         SourceRow {
             source: "aws.account",
@@ -242,8 +242,8 @@ async fn both_published_spellings_of_one_event_type_are_their_own_entries() {
     let pairs = [
         SpellingPair {
             names: [
-                "aws.autoscaling@AWSAPICallViaCloudTrail",
-                "aws.autoscaling@AWSAPICallviaCloudTrail",
+                "aws.ecs@AWSAPICallViaCloudTrail",
+                "aws.ecs@AWSAPICallviaCloudTrail",
             ],
             detail_types: [
                 "AWS API Call Via CloudTrail",
@@ -343,17 +343,18 @@ struct ApiCallRow {
 ///
 /// Source: the published `aws.events` catalogue, one source at a time — which sources
 /// carry the legacy spelling is per-source data, like membership of the catalogue itself.
-/// They differ along what the rule generalises over: sources that carry the legacy entry
-/// with a publication instant of their own and one that carries it without one, and
-/// sources that carry only the current spelling — among them the two namespaces that
-/// collate next to a carrier (`aws.ec2-instance-connect` after `aws.ec2`, `aws.ecr`
-/// before `aws.ecs`), where a spelling fanned out over every source would show up.
+/// They differ along what the rule generalises over: two sources that carry the legacy
+/// entry with a publication instant of their own, and sources that carry only the current
+/// spelling — among them two sources whose own event types the catalogue publishes and
+/// the two namespaces that collate next to a carrier (`aws.ec2-instance-connect` after
+/// `aws.ec2`, `aws.ecr` before `aws.ecs`), where a spelling fanned out over every source
+/// would show up.
 fn api_call_rows() -> Vec<ApiCallRow> {
     vec![
         ApiCallRow {
             source: "aws.autoscaling",
-            legacy: true,
-            legacy_published: Some("2019-12-01T00:59:43Z"),
+            legacy: false,
+            legacy_published: None,
         },
         ApiCallRow {
             source: "aws.ec2",
@@ -367,7 +368,7 @@ fn api_call_rows() -> Vec<ApiCallRow> {
         },
         ApiCallRow {
             source: "aws.sagemaker",
-            legacy: true,
+            legacy: false,
             legacy_published: None,
         },
         ApiCallRow {
@@ -651,8 +652,8 @@ async fn a_published_entry_reports_the_publication_instant_the_catalogue_publish
     // CloudTrail-delivered event or the source's own.
     let rows = [
         InstantRow {
-            schema: "aws.autoscaling@AWSAPICallViaCloudTrail",
-            published: "2019-12-01T00:59:43Z",
+            schema: "aws.ecs@AWSAPICallViaCloudTrail",
+            published: "2019-12-01T00:59:47Z",
         },
         InstantRow {
             schema: "aws.tag@TagChangeOnResource",
