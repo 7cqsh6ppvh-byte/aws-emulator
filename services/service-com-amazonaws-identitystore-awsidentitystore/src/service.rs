@@ -21,8 +21,11 @@
 //!   for anything the model does not express: a signing name shared by several
 //!   services, or routing that keys on the access-key id.
 //! - `override_operation` — serve a request the model's routing key cannot name
-//!   correctly. The default returns `None`, so every request resolves through the
-//!   generated routing table. Return `Some(op)` to route one yourself.
+//!   correctly, or serve the one the table names through a wrapper. This service
+//!   serves every modelled request through [`request_id`], so the answer to a request
+//!   refused BEFORE any handler ran still names the request it failed; the operation run
+//!   is the one the generated routing table names, and a request the table cannot serve
+//!   is left to the routing failure below.
 //! - `override_refusal` — how this service words a request the framework refused
 //!   before any handler ran. The default returns `None`, keeping the framework's
 //!   wording. See the inline note on that method for how to reword.
@@ -40,6 +43,7 @@
 //! and is reached, not edited, through the one `definition` method below. You
 //! do not write it; editing the entry would let this file drift from the model.
 
+use service_common::query_error_envelope::modeled_operation;
 use smithy_server_runtime::{http, ErasedOperation, Refusal, Refused, Service};
 use std::sync::Arc;
 
@@ -48,6 +52,11 @@ use std::sync::Arc;
 /// MODEL (the constraint a value failed, the shapes a member targets), while everything
 /// else here is routing.
 pub mod validation;
+
+/// The `RequestId` an exception body states, for the refusals no handler words: the ones
+/// the boundary validator raises before any handler runs. A submodule for the same reason
+/// [`validation`] is one — it is about the exception ENVELOPE rather than about routing.
+pub mod request_id;
 
 /// The wire error code of the one error class this service answers with a status its
 /// model's `@httpError` does not state. The code itself is unchanged on the wire: it is
@@ -85,6 +94,10 @@ pub fn error_status(error_code: &str, modeled: u16) -> u16 {
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
     entry: crate::ServiceDefinition<Eng>,
+    /// The wrapper every modelled request is served through, so every exception this
+    /// service answers names the request it failed — see [`request_id`]. Built once here
+    /// rather than per request, because `override_operation` hands back a borrow of it.
+    exceptions: request_id::ExceptionsNamingTheirRequest,
 }
 
 impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
@@ -94,6 +107,7 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
             entry: crate::ServiceDefinition::new(engine),
+            exceptions: request_id::exceptions_naming_their_request(),
         }
     }
 }
@@ -120,12 +134,18 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         &self,
         req: &aws_smithy_runtime_api::http::Request,
     ) -> Option<&dyn ErasedOperation> {
-        // Return `Some(op)` to serve a request the model's routing key cannot name
-        // correctly; `None` (the default) lets the generated routing table resolve
-        // it. `req` is the whole request, so a decision that depends on the body —
-        // the `Action` form field on a query protocol, say — is reachable here.
-        let _ = req;
-        None
+        // Serve the operation the generated routing table names for this request, through
+        // the one wrapper that names the request every exception of this service reports
+        // ([`request_id`]). The wrapper holds no operation of its own and makes no routing
+        // decision: the operation it delegates to is the one the table named here, so the
+        // framework still owns the whole deserialize -> validate -> handle -> serialize
+        // sequence and every status, code and message it answers with.
+        //
+        // A request the table cannot serve is NOT claimed, so it stays the routing failure
+        // `override_routing_error` below renders rather than being answered by a wrapper
+        // with no operation behind it.
+        modeled_operation(self, req)?;
+        Some(&self.exceptions)
     }
 
     fn override_refusal(&self, refusal: &Refusal) -> Option<Refused> {
@@ -148,6 +168,11 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         //
         // An authentication refusal is left to the framework: it is not a
         // modelled-input failure and this service does not restate it.
+        //
+        // `Refused` carries a code and a message and no third member, so the modelled
+        // `RequestId` of the exception this renders cannot be stated here; it is stated on
+        // the way out, by the wrapper every modelled request is served through
+        // ([`request_id`]).
         let Refusal::Invalid(violations) = refusal else {
             return None;
         };

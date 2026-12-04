@@ -18,14 +18,17 @@
 //!    form — five hexadecimal groups of 8-4-4-4-12 characters
 //!    (`smithy_query(query="shape",shape="RequestId")`) — minted per call, so two
 //!    identical failing calls report two different ids and no id of the request appears in
-//!    it.
+//!    it. It holds for BOTH layers that answer an exception: one a handler built, and one
+//!    the boundary validator raised before any handler ran.
 //!
 //! Both rules are about the envelope and not about one operation, so the rows span the
 //! operations that raise each class rather than the one an issue happened to cite.
 
 use serde_json::{json, Value};
 
-use crate::harness::{call, emulator, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE};
+use crate::harness::{
+    call, emulator, error_message, ok, refused, string, MISSING_STORE, NOT_FOUND, STORE,
+};
 use crate::identity_store_lifecycle::{create_group, create_user, user_name};
 
 /// A `ResourceId` the modelled pattern admits (`smithy_query(query="shape",
@@ -378,7 +381,8 @@ async fn every_other_error_class_keeps_the_status_its_shape_models() {
     .await;
 
     // A value the modelled constraints refuse is the boundary validator's 400, before any
-    // handler runs — so it carries the code and message that path renders and no more.
+    // handler runs — so it carries the code and the message that path renders, beside the
+    // `RequestId` every exception of this service states (the suite below).
     let (status, code, body) = call(
         &router,
         "DescribeGroup",
@@ -458,5 +462,250 @@ async fn minting_a_request_id_writes_nothing() {
     assert!(
         after["RequestId"].is_null(),
         "expected a successful response to carry no RequestId member, got {after}"
+    );
+}
+
+/// The modelled `UserName` length maximum (1..128,
+/// `smithy_query(query="operation",operation="CreateUser")`): a value one character past it
+/// is refused by the boundary validator, and the minimum makes the empty string one too.
+const USER_NAME_MAX_LEN: usize = 128;
+
+/// The modelled `MaxResults` range a listing declares (1..100,
+/// `smithy_query(query="operation",operation="ListUsers")`): one value below the minimum and
+/// one above the maximum are refused by the boundary validator.
+const MAX_RESULTS_RANGE: (i64, i64) = (1, 100);
+
+/// The clause separator of the validation envelope this service words a BOUNDARY refusal
+/// with (`crate::error_message_rules` pins the whole wording): a message carrying it was
+/// built from the model's own constraints before any handler ran, which is what tells this
+/// layer's refusal from one a handler raised.
+const CONSTRAINT_SEPARATOR: &str = " failed to satisfy constraint: ";
+
+/// Rule 2 on the layer a client meets most often: a request the BOUNDARY validator refuses
+/// before any handler runs still names the request it failed.
+///
+/// `RequestId` is modelled on every exception shape of this service, so which layer noticed
+/// the failure cannot decide whether the member is there. The rows differ along what the
+/// rule generalises over — the constraint class the value failed (`@required`, `@pattern`,
+/// `@length` at either bound, `@range` at either bound), WHERE the refused member sits (a
+/// top-level member, one inside a union inside a structure, one inside a structure element
+/// of a list, the elements of a list member), how many violations one request carries, and
+/// the operation refused — because the layer the id is stated on is the SERVICE's and not
+/// any one operation's.
+#[tokio::test]
+async fn every_boundary_refused_exception_carries_a_request_id_minted_per_call() {
+    let router = emulator();
+    let name = user_name("the user a row reads back", 0);
+    let user = create_user(&router, STORE, &name, "fixtures").await;
+    let over_long_name = "u".repeat(USER_NAME_MAX_LEN + 1);
+
+    // (case, operation, a request the modelled constraints refuse)
+    let rows: Vec<(&str, &str, Value)> = vec![
+        (
+            "an absent required member on a create",
+            "CreateUser",
+            json!({ "UserName": "no-store-id-at-all" }),
+        ),
+        (
+            "an absent required member on a read",
+            "DescribeGroup",
+            json!({ "IdentityStoreId": STORE }),
+        ),
+        (
+            "a pattern on a sensitive top-level member",
+            "CreateUser",
+            json!({ "IdentityStoreId": STORE, "UserName": "has a space" }),
+        ),
+        (
+            "a pattern on the identity store id",
+            "CreateUser",
+            json!({ "IdentityStoreId": "d-NOTAVALIDSTORE", "UserName": "well-formed" }),
+        ),
+        (
+            "a pattern on a read operation's resource id",
+            "DescribeUser",
+            json!({ "IdentityStoreId": STORE, "UserId": "not-a-resource-id!!" }),
+        ),
+        (
+            "a length maximum",
+            "CreateUser",
+            json!({ "IdentityStoreId": STORE, "UserName": over_long_name.clone() }),
+        ),
+        (
+            "a length minimum",
+            "CreateUser",
+            json!({ "IdentityStoreId": STORE, "UserName": "" }),
+        ),
+        (
+            "a range below its minimum",
+            "ListUsers",
+            json!({ "IdentityStoreId": STORE, "MaxResults": MAX_RESULTS_RANGE.0 - 1 }),
+        ),
+        (
+            "a range above its maximum",
+            "ListUsers",
+            json!({ "IdentityStoreId": STORE, "MaxResults": MAX_RESULTS_RANGE.1 + 1 }),
+        ),
+        (
+            "a member inside a union inside a structure",
+            "GetUserId",
+            json!({
+                "IdentityStoreId": STORE,
+                "AlternateIdentifier": {
+                    "UniqueAttribute": {
+                        "AttributePath": "userName123",
+                        "AttributeValue": "x",
+                    },
+                },
+            }),
+        ),
+        (
+            "a member of a structure element of a list",
+            "UpdateUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user.clone(),
+                "Operations": [{ "AttributePath": "1bad", "AttributeValue": "x" }],
+            }),
+        ),
+        (
+            "the elements of a list member",
+            "DescribeUser",
+            json!({
+                "IdentityStoreId": STORE,
+                "UserId": user.clone(),
+                "Extensions": ["not:a:real:extension"],
+            }),
+        ),
+        (
+            "two violations in one request",
+            "CreateUser",
+            json!({ "IdentityStoreId": "d-NOTAVALIDSTORE", "UserName": "has a space" }),
+        ),
+    ];
+
+    for (case, operation, request) in rows {
+        let first = refused(
+            &router,
+            operation,
+            request.clone(),
+            400,
+            "ValidationException",
+            case,
+        )
+        .await;
+        let second = refused(&router, operation, request, 400, "ValidationException", case).await;
+        // The refusal is the boundary validator's: its message states the constraint the
+        // value failed, which is the wording no handler builds.
+        let message = error_message(&first);
+        assert!(
+            message.contains(CONSTRAINT_SEPARATOR),
+            "case {case:?}: expected the boundary validator's wording beside the id, \
+             got {message:?} in {first}"
+        );
+        let first_id = request_id(&first, case);
+        let second_id = request_id(&second, case);
+        assert_ne!(
+            first_id, second_id,
+            "case {case:?}: expected a RequestId per call, got {first_id} twice"
+        );
+        // The id identifies the CALL: nothing the request carried can be read out of it.
+        for sent in [
+            name.as_str(),
+            user.as_str(),
+            over_long_name.as_str(),
+            STORE,
+            MISSING_STORE,
+        ] {
+            assert_ne!(
+                first_id, sent,
+                "case {case:?}: expected the RequestId to be minted, not taken from the \
+                 request, got {first_id}"
+            );
+        }
+    }
+}
+
+/// The two layers answer alike, and only a FAILURE names its request.
+///
+/// One operation refused by the boundary validator and the same operation refused by its
+/// handler both state a `RequestId`, and the two ids differ — while the success in between
+/// states none, because the member belongs to the exception shapes and not to a modelled
+/// output. The bound: a request naming no modelled operation is still the framework's
+/// routing failure rather than an exception of this service.
+#[tokio::test]
+async fn both_layers_of_one_operation_name_the_request_they_failed() {
+    let router = emulator();
+    let taken = user_name("the user already created", 0);
+    create_user(&router, STORE, &taken, "fixtures").await;
+
+    let boundary = refused(
+        &router,
+        "CreateUser",
+        json!({ "IdentityStoreId": STORE, "UserName": "has a space" }),
+        400,
+        "ValidationException",
+        "the boundary validator",
+    )
+    .await;
+    let handler = refused(
+        &router,
+        "CreateUser",
+        json!({ "IdentityStoreId": STORE, "UserName": taken.clone() }),
+        409,
+        "ConflictException",
+        "the handler",
+    )
+    .await;
+    let boundary_id = request_id(&boundary, "the boundary validator");
+    let handler_id = request_id(&handler, "the handler");
+    assert_ne!(
+        boundary_id, handler_id,
+        "expected each refusal to name its own call, got {boundary_id} twice"
+    );
+
+    // A SUCCESS carries no request id, and the create it reports round-trips: naming the
+    // request of a failure changes nothing about what a call stores or answers.
+    let created_name = user_name("the user a success creates", 1);
+    let created = ok(
+        &router,
+        "CreateUser",
+        json!({ "IdentityStoreId": STORE, "UserName": created_name.clone() }),
+        "a success",
+    )
+    .await;
+    assert!(
+        created["RequestId"].is_null(),
+        "expected a successful response to carry no RequestId member, got {created}"
+    );
+    let read = ok(
+        &router,
+        "DescribeUser",
+        json!({
+            "IdentityStoreId": STORE,
+            "UserId": string(&created, "UserId", "a success"),
+        }),
+        "a success",
+    )
+    .await;
+    assert_eq!(
+        string(&read, "UserName", "a success"),
+        created_name,
+        "expected the created user to read back, got {read}"
+    );
+
+    // A target this model does not declare names no operation, so it stays the routing
+    // failure the framework renders for this protocol.
+    let (status, code, body) = call(
+        &router,
+        "NotAModelledOperation",
+        json!({ "IdentityStoreId": STORE }),
+    )
+    .await;
+    assert_eq!(
+        (status, code.as_str()),
+        (501, "NotImplemented"),
+        "expected a request naming no modelled operation to stay the routing failure, \
+         got {status} {code} with {body}"
     );
 }
