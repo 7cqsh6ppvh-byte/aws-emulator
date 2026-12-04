@@ -282,13 +282,12 @@ async fn the_level_and_the_data_trace_in_force_both_gate_what_a_request_leaves()
         // The INFORMATIONAL steps of serving the request, which only a trace written at `INFO`
         // carries: the levels are nested, so a trace written at `ERROR` reports the failure
         // and leaves out every step of serving the request — the verb and path, the header
-        // names, the integration that answered and the status the method completed with.
+        // map and the status the method completed with.
         for line in [
             traced_line(
                 &request_id,
                 &format!("HTTP Method: {VERB}, Resource Path: /{RESOURCE_PART}"),
             ),
-            traced_line(&request_id, "Integration type: AWS_PROXY"),
             traced_line(
                 &request_id,
                 &format!("Method completed with status: {}", row.status),

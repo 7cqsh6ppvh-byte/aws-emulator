@@ -891,7 +891,6 @@ async fn the_method_settings_in_force_gate_the_execution_log() {
         };
         for expected in [
             traced_line(&request_id, "HTTP Method: GET, Resource Path: /echo"),
-            traced_line(&request_id, "Integration type: AWS_PROXY"),
             traced_line(&request_id, "Method completed with status: 200"),
         ] {
             assert!(

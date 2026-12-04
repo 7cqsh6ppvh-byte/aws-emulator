@@ -19,14 +19,19 @@ use rand::Rng;
 /// The characters an API Gateway id is written with: the lowercase letters and the digits.
 const ID_ALPHABET: &[u8; 36] = b"abcdefghijklmnopqrstuvwxyz0123456789";
 
-/// The width of an API Gateway id that names a record of the ACCOUNT — a `RestApi`, an
-/// `ApiKey`, a `UsagePlan`, an `Authorizer`, a `RequestValidator` — or the ROOT RESOURCE a
-/// REST API is created with, which is minted with the API: ten characters.
+/// The width of an API Gateway id that names a record the ACCOUNT itself holds under a name
+/// of the whole service's — a `RestApi`, an `ApiKey`, a `UsagePlan`, a `RequestValidator` — or
+/// the ROOT RESOURCE a REST API is created with, which is minted with the API: ten characters.
 pub const ACCOUNT_RECORD_ID_LEN: usize = 10;
 
-/// The width of an API Gateway id that names a record created INSIDE one REST API — a
-/// `Resource`, a `Model`, a `Deployment`: six characters, which is the width those records'
-/// ids are recorded at and the width a client that length-bounds one expects.
+/// The width of an API Gateway id that names a record CREATED UNDER an existing parent — a
+/// `Resource`, a `Model`, a `Deployment` or an `Authorizer` of one REST API, and a
+/// `ClientCertificate` of the account: six characters, which is the width those records' ids
+/// are recorded at and the width a client that length-bounds one expects.
+///
+/// The width is a property of the record KIND and of nothing else, so every operation that
+/// mints an id for a kind mints it at that kind's width: one created by importing a definition
+/// is as wide as one created by the kind's own `Create*`.
 pub const SUB_RESOURCE_ID_LEN: usize = 6;
 
 /// `width` base-36 characters, each drawn independently and uniformly.

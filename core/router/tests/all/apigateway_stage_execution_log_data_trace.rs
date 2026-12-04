@@ -837,7 +837,6 @@ async fn the_level_in_force_and_the_data_trace_gate_the_stages_execution_log() {
                     served_request.request_id
                 ),
                 format!("HTTP Method: GET, Resource Path: /{SERVED_PART}"),
-                "Integration type: AWS".to_string(),
                 "Method completed with status: 200".to_string(),
             ] {
                 let line = traced_line(&served_request.request_id, &line);

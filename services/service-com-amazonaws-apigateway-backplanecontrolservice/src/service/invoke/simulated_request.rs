@@ -56,26 +56,6 @@ impl<'i> SimulatedHeaders<'i> {
         })
     }
 
-    /// The names the request carries, in name order.
-    ///
-    /// The NAMES, not the values: a simulated header is where an authorization token or an
-    /// API key would travel, and an execution log is not where a caller's credential belongs.
-    pub(crate) fn names(&self) -> Vec<String> {
-        let mut names: BTreeSet<&str> = self
-            .single
-            .iter()
-            .flat_map(|carried| carried.keys())
-            .map(String::as_str)
-            .collect();
-        names.extend(
-            self.multi
-                .iter()
-                .flat_map(|carried| carried.keys())
-                .map(String::as_str),
-        );
-        names.into_iter().map(str::to_owned).collect()
-    }
-
     /// The headers by name, single-valued, as [`Self::value`] reads one — `headers`, then the
     /// FIRST value of a `multiValueHeaders` entry. A name in both keeps the single-valued one.
     ///
@@ -201,14 +181,14 @@ mod tests {
             );
         }
         assert_eq!(
-            headers.names(),
-            vec![
-                "Accept".to_string(),
-                "X-Only-Multi".to_string(),
-                "X-Only-Single".to_string(),
-            ],
-            "case \"the names carried\": got {:?}",
-            headers.names()
+            headers.single_valued(),
+            BTreeMap::from([
+                ("Accept".to_string(), "text/plain".to_string()),
+                ("X-Only-Multi".to_string(), "first".to_string()),
+                ("X-Only-Single".to_string(), "one".to_string()),
+            ]),
+            "case \"the headers carried\": got {:?}",
+            headers.single_valued()
         );
         assert_eq!(
             headers.every_value(),
@@ -228,7 +208,7 @@ mod tests {
         );
         let absent = SimulatedHeaders::of(None, None);
         assert!(
-            absent.value("Accept").is_none() && absent.names().is_empty(),
+            absent.value("Accept").is_none() && absent.single_valued().is_empty(),
             "case \"a request carrying neither member\": expected nothing carried, got {:?}",
             absent.single_valued()
         );

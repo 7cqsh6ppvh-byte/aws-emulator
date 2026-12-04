@@ -49,7 +49,7 @@
 //! * `ERROR` — only a request the stage answered with an error has a trace written, which
 //!   is what logging errors only means, and that trace carries only the entries that report
 //!   the FAILURE: the levels are nested, so the informational steps `INFO` adds — the verb
-//!   and path, the header names, the payload lines and the status the method completed with —
+//!   and path, the header map, the payload lines and the status the method completed with —
 //!   are not among them ([`Level`]);
 //! * `OFF`, or no setting at all — nothing is written.
 //!
@@ -57,12 +57,12 @@
 //! is the data the setting exists to gate: turned off, the trace carries no line about a
 //! payload at all. With it on, the trace carries one line per TRANSFORMATION POINT the request
 //! crossed — the method request before the integration's own request transformation, the
-//! integration request as it was sent to the backend after it, the backend's answer as it
-//! arrived before the integration response's mapping, and the method response after that
-//! mapping ([`Exchanged`] carries the two inner ones, which nothing in the answer the caller
-//! holds says). A request that reached no backend at all crosses only the outer two, so those
-//! are the only payload lines it leaves. Every payload line is informational, so the data a
-//! `dataTrace` adds is data `INFO` writes.
+//! integration request as it was made after it, the integration's answer as it came back before
+//! the integration response's mapping, and the method response after that mapping
+//! ([`Exchanged`] carries the two inner ones, which nothing in the answer the caller holds
+//! says). A request whose integration was not performed at all crosses only the outer two, so
+//! those are the only payload lines it leaves. Every payload line is informational, so the data
+//! a `dataTrace` adds is data `INFO` writes.
 //!
 //! The group is the one API Gateway publishes for a stage's execution log,
 //! `API-Gateway-Execution-Logs_{rest-api-id}/{stage-name}` ([`execution_log_group`]) — a group
@@ -120,16 +120,15 @@ pub(super) struct Recorded {
     /// could not use; `None` for every request whose integration answered usably, was
     /// served from the cache or was never reached.
     pub(super) unperformed: Option<Unperformed>,
-    /// What this request EXCHANGED with the BACKEND of the method's integration, where it
-    /// reached one ([`Exchanged`]); `None` for a request that reached no backend at all — a
-    /// `MOCK` integration, which is answered from the api's own records, a request the
-    /// stage's cache answered without performing the integration, and one no integration
-    /// could be performed for.
+    /// What this request EXCHANGED at the two transformation points of the method's
+    /// integration ([`Exchanged`]); `None` for a request whose integration was not performed at
+    /// all — one the stage's cache answered without performing it, and one no integration could
+    /// be performed for.
     pub(super) exchanged: Option<Exchanged>,
 }
 
-/// The payloads one request exchanged with the backend of the method's integration, which are
-/// two of the four transformation points a data trace reports ([`trace`]).
+/// The payloads one request exchanged at the two transformation points of the method's
+/// integration, which are two of the four a data trace reports ([`trace`]).
 ///
 /// Recorded as the serving performs the integration, because neither can be recovered
 /// afterwards: the method response a reader of the response holds is what the integration
@@ -137,16 +136,16 @@ pub(super) struct Recorded {
 /// `requestTemplates` and `passthroughBehavior` made of the method request.
 #[derive(Debug)]
 pub(super) struct Exchanged {
-    /// The integration request AS SENT to the backend — the method request after the
-    /// integration's own request transformation.
+    /// The integration request AS MADE — the method request after the integration's own
+    /// request transformation.
     pub(super) sent: Vec<u8>,
     /// The HEADERS that integration request carried that the serving itself set: the media
     /// type the call travels under, and whatever header the addressed backend names its
-    /// operation in. The credential the call was signed with is not among them — a credential
-    /// is not something a log carries.
+    /// operation in. Empty for a call that put no request on a wire. The credential the call
+    /// was signed with is not among them — a credential is not something a log carries.
     pub(super) sent_headers: Vec<(String, String)>,
-    /// The backend's own answer AS RECEIVED — before the integration response's mapping of
-    /// it.
+    /// The integration's own answer AS IT CAME BACK — before the integration response's
+    /// mapping of it.
     pub(super) received: Vec<u8>,
 }
 
@@ -516,16 +515,6 @@ fn planned<Eng: Send + Sync + 'static>(
                     &ids.request_id,
                     &request_verb,
                     matched_path,
-                    deployment
-                        .and_then(|deployment| {
-                            deployment
-                                .resources
-                                .values()
-                                .find(|resource| resource.path == matched_path)
-                        })
-                        .and_then(|resource| resource.methods.get(verb))
-                        .and_then(|method| method.integration.as_ref())
-                        .and_then(|integration| integration.r#type.as_deref()),
                     recorded.unperformed.as_ref(),
                     recorded.exchanged.as_ref(),
                     level,
@@ -613,16 +602,16 @@ fn answered_context(
 /// ([`payload_line`]). Both payload lines are informational, so what a data trace adds is
 /// something a trace written at `INFO` carries.
 ///
-/// `exchanged` is what the request exchanged with the BACKEND of the method's integration
-/// ([`Exchanged`]), which is where the two inner transformation points of the data trace come
-/// from: a request that reached no backend has neither line, because nothing crossed either
-/// point.
+/// `exchanged` is what the request exchanged at the two transformation points of the method's
+/// INTEGRATION ([`Exchanged`]), which is where the two inner transformation points of the data
+/// trace come from: a request whose integration was not performed at all has neither line,
+/// because nothing crossed either point.
 ///
 /// `unperformed` is the configuration error of the method's integration, for a request the
 /// stage could not serve through it or whose backend answered something this api could not
-/// use: it is recorded where the integration's own step belongs — after the type that was to
-/// answer and before what the caller was answered with — in the sentences a simulated
-/// invocation's log words that outcome with.
+/// use: it is recorded where the integration's own step belongs — after the integration
+/// request was to be sent and before what the caller was answered with — in the sentences a
+/// simulated invocation's log words that outcome with.
 #[allow(clippy::too_many_arguments)]
 fn trace(
     req: &RtRequest,
@@ -631,7 +620,6 @@ fn trace(
     // The verb the CLIENT SENT, which is the request's own HTTP method; see the caller.
     verb: &str,
     resource_path: &str,
-    integration_type: Option<&str>,
     unperformed: Option<&Unperformed>,
     exchanged: Option<&Exchanged>,
     level: Level,
@@ -651,7 +639,10 @@ fn trace(
             Level::Info,
             format!("HTTP Method: {verb}, Resource Path: {resource_path}"),
         ),
-        (Level::Info, traced_header_names_line(&header_names(req))),
+        (
+            Level::Info,
+            traced_header_map_line(METHOD_REQUEST_HEADERS_STEP, &header_map(req)),
+        ),
     ];
     // The REQUEST's payload, which only a data trace puts in the log ([`payload_line`]).
     lines.extend(
@@ -662,24 +653,25 @@ fn trace(
         )
         .map(|line| (Level::Info, line)),
     );
-    lines.push((
-        Level::Info,
-        format!("Integration type: {}", integration_type.unwrap_or("none")),
-    ));
-    // The integration REQUEST as it was sent to the backend: first the HEADERS it carried,
+    // The integration REQUEST as it was made: first the HEADERS it carried,
     // which is the step a reader tells the media type and the operation an AWS integration
     // named from, and then its payload, which only a data trace puts in the log — a request
-    // that reached no backend carries neither line, because nothing crossed that point.
+    // whose integration was not performed carries neither line, because nothing crossed that
+    // point.
     //
     // The headers line is written for a request whose headers the SERVING itself set. An
     // integration that passes the caller's own headers through to an endpoint records none
-    // here, for the same reason the method request's own line states no value: a header is
-    // where a caller's token travels, and an execution log is not where it belongs.
+    // here.
     lines.extend(
         exchanged
             .map(|exchanged| exchanged.sent_headers.as_slice())
             .filter(|headers| !headers.is_empty())
-            .map(|headers| (Level::Info, traced_header_values_line(headers))),
+            .map(|headers| {
+                (
+                    Level::Info,
+                    traced_header_map_line(ENDPOINT_REQUEST_HEADERS_STEP, headers),
+                )
+            }),
     );
     lines.extend(
         exchanged
@@ -707,8 +699,8 @@ fn trace(
             ));
         }
     }
-    // The BACKEND's own answer as it arrived, before this api's own responses mapped it, and
-    // then the RESPONSE's payload, both gated by the same data trace as the request's.
+    // The integration's own ANSWER as it came back, before this api's own responses mapped it,
+    // and then the RESPONSE's payload, both gated by the same data trace as the request's.
     lines.extend(
         exchanged
             .and_then(|exchanged| {
@@ -770,52 +762,70 @@ const MAX_TRACED_PAYLOAD_BYTES: usize = 8 * 1024;
 /// request a client sends in practice has a name of its left out.
 pub(crate) const MAX_TRACED_HEADER_NAMES: usize = 128;
 
-/// The `Method request headers` line of an execution log: the names the request carries, in
-/// the order they are given, within [`MAX_TRACED_HEADER_NAMES`], with any past that reported
-/// by their count.
-///
-/// One copy, shared with the two `TestInvoke*` operations: the trace of a request a STAGE
-/// served and the log of a simulated invocation word this line the same way, so they are also
-/// bounded the same way, and the bound is applied where the line is built rather than left to
-/// each caller.
-pub(crate) fn traced_header_names_line(names: &[String]) -> String {
-    let listed = names
-        .iter()
-        .take(MAX_TRACED_HEADER_NAMES)
-        .map(String::as_str)
-        .collect::<Vec<&str>>()
-        .join(", ");
-    match names.len().saturating_sub(MAX_TRACED_HEADER_NAMES) {
-        0 => format!("Method request headers: [{listed}]"),
-        past => format!("Method request headers: [{listed}] and {past} more"),
-    }
-}
+/// The step the headers of the METHOD REQUEST are stated under.
+pub(crate) const METHOD_REQUEST_HEADERS_STEP: &str = "Method request headers";
 
-/// The `Endpoint request headers` line of an execution log: the headers the integration
-/// request carried that the serving itself set, as the map the line states them in
-/// (`{Name=value, Name=value}`), within [`MAX_TRACED_HEADER_NAMES`], with any past that
-/// reported by their count.
+/// The step the headers of the INTEGRATION REQUEST sent to a backend are stated under.
+pub(crate) const ENDPOINT_REQUEST_HEADERS_STEP: &str = "Endpoint request headers";
+
+/// The step the headers of the METHOD RESPONSE are stated under.
+pub(crate) const METHOD_RESPONSE_HEADERS_STEP: &str = "Method response headers";
+
+/// The header names an execution log states no VALUE for: the names a caller's own credential
+/// travels under, matched case-insensitively because a header name is case-insensitive.
 ///
-/// VALUES as well as names, which the method request's own line states none of
-/// ([`traced_header_names_line`]): these headers are the ones API Gateway put on a request of
-/// its own to a destination the api's records name — the media type the call travels under and
-/// the header naming the operation — rather than ones a caller sent, so no caller's credential
-/// or api key can be among them. The credential the call is signed with is attached after the
-/// request is built and is never recorded.
+/// Everything else a header carries is stated, because that is what makes the line readable as
+/// the request the call was performed from. A credential is the one thing a log must not carry:
+/// a stage's trace is delivered to a log group anyone holding the account's logs can read, so a
+/// token written into one outlives the call it authorized.
+const WITHHELD_HEADER_VALUES: &[&str] = &[
+    "authorization",
+    "cookie",
+    "proxy-authorization",
+    "x-amz-security-token",
+    "x-amzn-authorization",
+    "x-api-key",
+];
+
+/// What a line states in place of a value it withholds ([`WITHHELD_HEADER_VALUES`]).
+const WITHHELD_VALUE: &str = "[TRUNCATED]";
+
+/// A HEADER MAP as a line of an execution log states it: the step the map belongs to, then the
+/// names beside the values they carry, comma separated, inside braces — `{Name=value,
+/// Other=value}` — and the empty braces for a call that carried none, which is the same line
+/// stating that no header was carried.
 ///
-/// One copy, shared with `TestInvokeMethod`: a stage's trace and the log of a simulated
-/// invocation word this step the same way and are bounded the same way.
-pub(crate) fn traced_header_values_line(headers: &[(String, String)]) -> String {
+/// A map is stated AS A MAP, which is the form every header map of an execution log is written
+/// in, so a client reading one line of a log reads every other the same way. At most
+/// [`MAX_TRACED_HEADER_NAMES`] entries, with any past that reported by their count: how many
+/// headers a call carries is the caller's choice and a log event is itself bounded.
+///
+/// One copy, shared by the method request's headers, the integration request's and the method
+/// response's, and by both `TestInvoke*` operations: the trace of a request a STAGE served and
+/// the log of a simulated invocation state a header map one way, and are bounded one way.
+pub(crate) fn traced_header_map_line(what: &str, headers: &[(String, String)]) -> String {
     let listed = headers
         .iter()
         .take(MAX_TRACED_HEADER_NAMES)
-        .map(|(name, value)| format!("{name}={value}"))
+        .map(|(name, value)| format!("{name}={}", logged_header_value(name, value)))
         .collect::<Vec<String>>()
         .join(", ");
     match headers.len().saturating_sub(MAX_TRACED_HEADER_NAMES) {
-        0 => format!("Endpoint request headers: {{{listed}}}"),
-        past => format!("Endpoint request headers: {{{listed}}} and {past} more"),
+        0 => format!("{what}: {{{listed}}}"),
+        past => format!("{what}: {{{listed}}} and {past} more"),
     }
+}
+
+/// The value a line states for the header `name`: what it carries, or [`WITHHELD_VALUE`] where
+/// the name is one a caller's credential travels under ([`WITHHELD_HEADER_VALUES`]).
+pub(crate) fn logged_header_value<'v>(name: &str, value: &'v str) -> &'v str {
+    if WITHHELD_HEADER_VALUES
+        .iter()
+        .any(|withheld| name.eq_ignore_ascii_case(withheld))
+    {
+        return WITHHELD_VALUE;
+    }
+    value
 }
 
 /// One payload line of the trace, or `None` where the trace carries none.
@@ -846,20 +856,18 @@ pub(crate) fn traced_payload_line(what: &str, payload: &[u8]) -> String {
     format!("{what}: {} byte(s)", payload.len())
 }
 
-/// The NAMES of the headers the request carries, in name order.
+/// The headers the request carries, each name beside the value it carries, in name order.
 ///
-/// The names, not the values: a header is where a caller's authorization token or API key
-/// travels, and an execution log is not where a caller's credential belongs — the same
-/// reading `TestInvokeMethod`'s own log takes.
-fn header_names(req: &RtRequest) -> Vec<String> {
-    let mut names: Vec<String> = req
-        .headers()
-        .iter()
-        .map(|(name, _)| name.to_string())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
+/// What a credential-bearing name states is decided where the line is built
+/// ([`logged_header_value`]), so no caller of this can state one by accident.
+fn header_map(req: &RtRequest) -> Vec<(String, String)> {
+    let mut carried: BTreeMap<String, String> = BTreeMap::new();
+    for (name, value) in req.headers() {
+        carried
+            .entry(name.to_string())
+            .or_insert_with(|| value.to_string());
+    }
+    carried.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -991,53 +999,111 @@ mod tests {
     }
 
     #[test]
-    fn a_traced_header_line_carries_the_names_within_the_guard_and_counts_the_rest() {
-        let names = |count: usize| -> Vec<String> {
-            (0..count).map(|index| format!("h{index}")).collect()
+    fn a_traced_header_line_states_the_map_within_the_guard_and_counts_the_rest() {
+        let carried = |count: usize| -> Vec<(String, String)> {
+            (0..count)
+                .map(|index| (format!("h{index}"), format!("v{index}")))
+                .collect()
         };
-        let joined = |count: usize| names(count).join(", ");
-        for (case, carried, expected) in [
-            ("no header at all", 0, "Method request headers: []".to_string()),
+        let joined = |count: usize| {
+            carried(count)
+                .iter()
+                .map(|(name, value)| format!("{name}={value}"))
+                .collect::<Vec<String>>()
+                .join(", ")
+        };
+        // Rows differ along how many headers the call carried — none, one, a handful, exactly
+        // the guard, one past it, far past it — and the step the map belongs to.
+        for (case, headers, step, expected) in [
+            (
+                "no header at all",
+                0,
+                METHOD_REQUEST_HEADERS_STEP,
+                "Method request headers: {}".to_string(),
+            ),
             (
                 "one header",
                 1,
-                "Method request headers: [h0]".to_string(),
+                METHOD_REQUEST_HEADERS_STEP,
+                "Method request headers: {h0=v0}".to_string(),
             ),
             (
-                "a handful of headers",
+                "a handful of headers on the response",
                 3,
-                format!("Method request headers: [{}]", joined(3)),
+                METHOD_RESPONSE_HEADERS_STEP,
+                format!("Method response headers: {{{}}}", joined(3)),
+            ),
+            (
+                "a handful of headers on the integration request",
+                3,
+                ENDPOINT_REQUEST_HEADERS_STEP,
+                format!("Endpoint request headers: {{{}}}", joined(3)),
             ),
             (
                 "as many headers as the guard carries",
                 MAX_TRACED_HEADER_NAMES,
+                METHOD_REQUEST_HEADERS_STEP,
                 format!(
-                    "Method request headers: [{}]",
+                    "Method request headers: {{{}}}",
                     joined(MAX_TRACED_HEADER_NAMES)
                 ),
             ),
             (
                 "one header past the guard",
                 MAX_TRACED_HEADER_NAMES + 1,
+                METHOD_REQUEST_HEADERS_STEP,
                 format!(
-                    "Method request headers: [{}] and 1 more",
+                    "Method request headers: {{{}}} and 1 more",
                     joined(MAX_TRACED_HEADER_NAMES)
                 ),
             ),
             (
                 "far more headers than the guard carries",
                 MAX_TRACED_HEADER_NAMES * 4,
+                METHOD_REQUEST_HEADERS_STEP,
                 format!(
-                    "Method request headers: [{}] and {} more",
+                    "Method request headers: {{{}}} and {} more",
                     joined(MAX_TRACED_HEADER_NAMES),
                     MAX_TRACED_HEADER_NAMES * 3
                 ),
             ),
         ] {
-            let got = traced_header_names_line(&names(carried));
+            let got = traced_header_map_line(step, &carried(headers));
             assert_eq!(
                 got, expected,
                 "case {case:?}: expected {expected:?}, got {got:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_traced_header_line_states_no_value_of_a_credential_bearing_name() {
+        // Rows differ along the name: each name a credential travels under, in a spelling
+        // other than the catalog's own, and names that carry none.
+        for (case, name, value, expected) in [
+            ("an authorization header", "Authorization", "Bearer t", WITHHELD_VALUE),
+            ("another spelling of it", "AUTHORIZATION", "Bearer t", WITHHELD_VALUE),
+            ("a session token", "X-Amz-Security-Token", "FwoGZX", WITHHELD_VALUE),
+            ("an api key", "x-api-key", "9kd0s", WITHHELD_VALUE),
+            ("a cookie", "Cookie", "session=1", WITHHELD_VALUE),
+            ("a proxy authorization", "Proxy-Authorization", "Basic a", WITHHELD_VALUE),
+            ("a signed authorization of its own", "X-Amzn-Authorization", "AWS3 a", WITHHELD_VALUE),
+            ("a media type", "Content-Type", "application/json", "application/json"),
+            ("a trace context", "X-Amzn-Trace-Id", "Root=1-2-3", "Root=1-2-3"),
+        ] {
+            let got = logged_header_value(name, value);
+            assert_eq!(
+                got, expected,
+                "case {case:?}: expected {expected:?} for {name:?}, got {got:?}"
+            );
+            let line = traced_header_map_line(
+                METHOD_REQUEST_HEADERS_STEP,
+                &[(name.to_string(), value.to_string())],
+            );
+            assert_eq!(
+                line,
+                format!("Method request headers: {{{name}={expected}}}"),
+                "case {case:?}: expected the line to state {expected:?}, got {line:?}"
             );
         }
     }

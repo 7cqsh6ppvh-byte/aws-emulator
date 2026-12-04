@@ -231,8 +231,8 @@ async fn a_created_authorizer_is_persisted_and_read_back_member_for_member() {
         let id = string_member(&created, "id", case);
         assert_eq!(
             id.len(),
-            10,
-            "case {case}: an authorizer id is 10 characters, got {id:?}"
+            6,
+            "case {case}: an authorizer id is 6 characters, got {id:?}"
         );
         assert!(
             id.chars()

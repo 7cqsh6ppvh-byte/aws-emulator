@@ -251,10 +251,10 @@ pub struct Performed {
     /// The configuration error the backend's answer was, or `None` for an answer API Gateway
     /// could use.
     pub configuration_error: Option<&'static str>,
-    /// What the call EXCHANGED with the integration's backend, for the stage's own execution
-    /// log ([`super::stage_logs::Exchanged`]): the integration request as it was sent and the
-    /// backend's answer as it arrived. `None` for an integration performed from the api's own
-    /// records, which reaches no backend at all.
+    /// What the call EXCHANGED at the integration's own two transformation points: the
+    /// integration request as the integration's `requestTemplates` and `passthroughBehavior`
+    /// made it, and the answer that came back before the integration response mapped it.
+    /// `None` for a call whose integration was not performed at all.
     ///
     /// `pub(super)` rather than `pub` like the two members beside it, because the type is the
     /// serving path's own: only the data plane's funnel reads it, and a simulated invocation
@@ -263,9 +263,9 @@ pub struct Performed {
 }
 
 impl Performed {
-    /// What the call EXCHANGED with the integration's backend: the integration request as it
-    /// was SENT and the backend's answer as it ARRIVED. `None` for an integration performed
-    /// from the api's own records, which reaches no backend at all.
+    /// What the call EXCHANGED at the integration's own two transformation points: the
+    /// integration request as it was MADE and the answer that came back before the integration
+    /// response mapped it. `None` for a call whose integration was not performed at all.
     ///
     /// The PAYLOADS, which is what the two integration phases of an execution log state
     /// ([`super::stage_logs::traced_payload_line`]): `TestInvokeMethod` hands the log back to
@@ -290,13 +290,26 @@ impl Performed {
             .unwrap_or_default()
     }
 
-    /// An answer that is no configuration error and crossed no backend, which is what an
-    /// integration performed from the api's own records produces ([`perform_integration`]).
+    /// An answer that is no configuration error, produced from the api's OWN RECORDS, which is
+    /// what a `MOCK` integration is performed from ([`perform_integration`]).
+    ///
+    /// Such a call crosses the integration's two transformation points even though it reaches
+    /// no backend: the integration's `requestTemplates` and `passthroughBehavior` make the
+    /// integration request out of the method request, and that rendering is what the
+    /// integration ANSWERS, before the integration response maps it — so an execution log of
+    /// the call states both points, as it does for a call that crossed to a backend. No header
+    /// is recorded for the request, because no request was put on a wire for the serving to set
+    /// one on.
     fn of(answer: IntegrationAnswer) -> Self {
+        let crossed = answer.payload.clone().unwrap_or_default();
         Self {
             answer,
             configuration_error: None,
-            exchanged: None,
+            exchanged: Some(super::stage_logs::Exchanged {
+                sent: crossed.clone(),
+                sent_headers: Vec::new(),
+                received: crossed,
+            }),
         }
     }
 }

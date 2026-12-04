@@ -487,8 +487,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "Method request query string: {}",
             stated_parameters(&query_parameters)
         ));
-        log.line(crate::service::invoke::stage_logs::traced_header_names_line(
-            &headers.names(),
+        log.line(crate::service::invoke::stage_logs::traced_header_map_line(
+            crate::service::invoke::stage_logs::METHOD_REQUEST_HEADERS_STEP,
+            &headers.single_valued().into_iter().collect::<Vec<_>>(),
         ));
         // The method request AS THE CALLER DESCRIBED IT, at the first of the four
         // transformation points an execution log states: the simulated request's own body,
@@ -517,14 +518,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                  makes no HTTPS request to a backend"
             ));
         }
-        log.line(format!(
-            "Integration type: {}",
-            method
-                .integration
-                .as_ref()
-                .and_then(|integration| integration.r#type.as_deref())
-                .unwrap_or("none")
-        ));
 
         // The stage variables the caller asked to simulate are what the integration's
         // configuration is read against: `stageVariables` is "a key-value map of stage
@@ -712,12 +705,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             Ok((served, configuration_error, exchanged, exchanged_headers)) => {
                 let mut headers = served.headers;
                 headers.insert(CONTENT_TYPE_HEADER.to_string(), vec![served.content_type]);
-                // The two INTEGRATION PHASES of a call that crossed to a BACKEND, which the
-                // stage's own execution log records at this very point
-                // ([`crate::service::invoke::stage_logs`]): the integration request as the
-                // integration's own transformation made it, and the backend's answer as it
-                // arrived, before this api's integration responses mapped it. An integration
-                // performed from the API's own records crosses neither point.
+                // The two INTEGRATION PHASES of the call, which the stage's own execution log
+                // records at this very point ([`crate::service::invoke::stage_logs`]): the
+                // integration request as the integration's own transformation made it, and the
+                // answer that came back as it was, before this api's integration responses
+                // mapped it.
                 if let Some((sent, received)) = exchanged.as_ref() {
                     // The HEADERS that request carried that the serving itself set — the
                     // media type the call travelled under and the header naming the operation
@@ -726,7 +718,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     // none here, so no line is written for it.
                     if !exchanged_headers.is_empty() {
                         log.line(
-                            crate::service::invoke::stage_logs::traced_header_values_line(
+                            crate::service::invoke::stage_logs::traced_header_map_line(
+                                crate::service::invoke::stage_logs::ENDPOINT_REQUEST_HEADERS_STEP,
                                 &exchanged_headers,
                             ),
                         );
@@ -764,21 +757,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                             "Execution failed due to configuration error: {}",
                             unserved.reason
                         ));
+                        log.line(format!(
+                            "Answered through this API's {} gateway response",
+                            unserved.refusal.response_type()
+                        ));
                         unserved.refusal
                     }
                     Refused::Validator(refusal) => {
-                        log.line(
-                            "Request did not pass the method's request validator, so the \
-                             integration was not invoked"
-                                .to_string(),
-                        );
+                        // The VALIDATOR's own finding about the request, in the words the
+                        // service states that finding in ([`GatewayRefusal::validation_finding`]):
+                        // a client reading the log reads WHAT the validator found, which is
+                        // what tells it which byte of the request to change.
+                        log.line(refusal.validation_finding(call.media_type()));
                         refusal
                     }
                 };
-                log.line(format!(
-                    "Answered through this API's {} gateway response",
-                    refusal.response_type()
-                ));
                 let rendered = refusal_rendering(Some(&api), refusal, Some(call.inputs()));
                 // The gateway response's own mapped headers reach the REPORT as well as
                 // the wire: a developer's customization of the type is what the caller is
@@ -790,9 +783,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 for (name, value) in rendered.headers {
                     headers.insert(name, vec![value]);
                 }
-                // A call the api REFUSED completed no execution: the log already states why
-                // it was refused and what it was answered through, which is what ends its
-                // account of the execution.
+                // A call the api REFUSED completed no execution: the log already states what
+                // refused it, which is what ends its account of the execution.
                 (rendered.status, rendered.body, headers, None)
             }
         };
@@ -818,17 +810,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             "Method response body after transformations",
             &body,
         ));
-        // The response headers with their VALUES, where the request-side line above logs
-        // names only: a response header is rendered from the API's own records (a static
-        // mapping a control-plane call stored), so no caller credential travels in one.
-        // That asymmetry is deliberate and is not licence to log a request header's value.
-        log.line(format!(
-            "Method response headers: [{}]",
-            headers
+        // The response headers as the line states a header map, through the one builder every
+        // header map of an execution log is stated by.
+        log.line(crate::service::invoke::stage_logs::traced_header_map_line(
+            crate::service::invoke::stage_logs::METHOD_RESPONSE_HEADERS_STEP,
+            &headers
                 .iter()
-                .map(|(name, values)| format!("{name}={}", values.join(", ")))
-                .collect::<Vec<String>>()
-                .join(", ")
+                .map(|(name, values)| (name.clone(), values.join(", ")))
+                .collect::<Vec<(String, String)>>(),
         ));
         if let Some(completed) = completed {
             log.line(completed);

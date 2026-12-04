@@ -3050,9 +3050,10 @@ pub fn stored_map<V>(
 // ---------------------------------------------------------------------------
 
 impl ComAmazonawsApigatewayBackplanecontrolserviceState {
-    /// Mint a fresh id of the shape API Gateway assigns a record of the ACCOUNT — a
-    /// `RestApi`, an `ApiKey`, a `UsagePlan`, and the root resource a `RestApi` is created
-    /// with — ten lowercase alphanumeric characters.
+    /// Mint a fresh id of the shape API Gateway assigns a record the ACCOUNT holds under a
+    /// name of the whole service's — a `RestApi`, an `ApiKey`, a `UsagePlan`, a
+    /// `RequestValidator`, and the root resource a `RestApi` is created with — ten lowercase
+    /// alphanumeric characters.
     ///
     /// Every id is DRAWN character by character ([`identifier::drawn_id`]), so it is a
     /// function of nothing a caller can see: not of this record, not of how many records
@@ -3061,9 +3062,13 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
         identifier::drawn_id(identifier::ACCOUNT_RECORD_ID_LEN)
     }
 
-    /// Mint a fresh id of the shape API Gateway assigns a record created INSIDE one REST
-    /// API — a `Resource`, a `Model`, a `Deployment` — six lowercase alphanumeric
-    /// characters; see [`Self::mint_id`] for how an id is drawn.
+    /// Mint a fresh id of the shape API Gateway assigns a record created UNDER an existing
+    /// parent — a `Resource`, a `Model`, a `Deployment` or an `Authorizer` of one REST API, and
+    /// a `ClientCertificate` of the account — six lowercase alphanumeric characters; see
+    /// [`Self::mint_id`] for how an id is drawn.
+    ///
+    /// The width belongs to the record KIND, not to the operation that creates it: a model an
+    /// import materialises is minted here exactly as `CreateModel` mints one.
     pub fn mint_sub_resource_id(&mut self) -> String {
         identifier::drawn_id(identifier::SUB_RESOURCE_ID_LEN)
     }
@@ -3082,7 +3087,7 @@ impl ComAmazonawsApigatewayBackplanecontrolserviceState {
         (0..count).map(|_| self.mint_id()).collect()
     }
 
-    /// Mint `count` ids for records held inside one REST API at once; see
+    /// Mint `count` ids for records held UNDER an existing parent at once; see
     /// [`Self::reserve_ids`] and [`Self::mint_sub_resource_id`].
     pub fn reserve_sub_resource_ids(&mut self, count: usize) -> Vec<String> {
         (0..count).map(|_| self.mint_sub_resource_id()).collect()

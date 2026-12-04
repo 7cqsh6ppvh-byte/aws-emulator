@@ -83,7 +83,7 @@ async fn traced_api(gateway: &Gateway) -> String {
 /// The `Method request headers` line of `request_id`'s trace, out of the records the group
 /// holds.
 fn header_line(records: &[String], request_id: &str, case: &str) -> String {
-    let prefix = format!("({request_id}) Method request headers: [");
+    let prefix = format!("({request_id}) Method request headers: {{");
     records
         .iter()
         .find(|record| record.starts_with(&prefix))
@@ -93,15 +93,15 @@ fn header_line(records: &[String], request_id: &str, case: &str) -> String {
         })
 }
 
-/// What one header line reports: how many names it LISTS, and how many it says are past the
+/// What one header line reports: how many entries it LISTS, and how many it says are past the
 /// guard (`0` when it says nothing of the kind).
 fn listed_and_past(line: &str, case: &str) -> (usize, usize) {
     let (_, rest) = line
-        .split_once('[')
-        .unwrap_or_else(|| panic!("case {case:?}: no name list in {line:?}"));
+        .split_once('{')
+        .unwrap_or_else(|| panic!("case {case:?}: no header map in {line:?}"));
     let (names, tail) = rest
-        .rsplit_once(']')
-        .unwrap_or_else(|| panic!("case {case:?}: the name list is not closed in {line:?}"));
+        .rsplit_once('}')
+        .unwrap_or_else(|| panic!("case {case:?}: the header map is not closed in {line:?}"));
     let listed = if names.is_empty() {
         0
     } else {

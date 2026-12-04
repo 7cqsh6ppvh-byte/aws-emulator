@@ -2613,10 +2613,11 @@ pub fn plan_resources(
 /// The ids and creation ranks an import reserved from the store for the records it creates.
 ///
 /// Reserved in ONE pass over the store, before the api is borrowed for writing, exactly as
-/// each creating operation draws its own: the resources at the width a record held INSIDE an
-/// api carries ([`crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState::reserve_sub_resource_ids`]),
-/// and the validators and models from the store's own minter, the way
-/// `CreateRequestValidator` and `CreateModel` mint one. One creation rank per record, so the
+/// each creating operation draws its own: the resources and the models at the width a record
+/// held UNDER a parent carries
+/// ([`crate::state::ComAmazonawsApigatewayBackplanecontrolserviceState::mint_sub_resource_id`]),
+/// the way `CreateResource` and `CreateModel` mint one, and the validators from the store's
+/// wider minter, the way `CreateRequestValidator` does. One creation rank per record, so the
 /// imported records are listed in the order the definition declares them.
 ///
 /// Shared by the two operations that import a definition, so neither can reserve what the
@@ -2652,7 +2653,7 @@ impl ReservedIds {
             models: definition
                 .models
                 .iter()
-                .map(|_| (store.mint_id(), store.next_sequence()))
+                .map(|_| (store.mint_sub_resource_id(), store.next_sequence()))
                 .collect(),
         }
     }

@@ -230,8 +230,8 @@ fn assert_generated_representation(body: &Value, case: &str) {
     let id = string_member(body, "clientCertificateId", case);
     assert_eq!(
         id.chars().count(),
-        10,
-        "case {case}: a client certificate id is 10 characters, got {id:?}"
+        6,
+        "case {case}: a client certificate id is 6 characters, got {id:?}"
     );
     assert!(
         id.chars()

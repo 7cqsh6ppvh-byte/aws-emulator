@@ -203,9 +203,13 @@ pub fn caches_results(authorizer_type: &str) -> bool {
 }
 
 /// Whether a caller set a string member to something that names anything: an absent
-/// member and an empty one are the same claim, that the request supplied no value.
+/// member, an empty one and a BLANK one — a value written out of nothing but whitespace —
+/// are the same claim, that the request supplied no value, because none of the three names
+/// the Lambda, the header mapping expression or the credential the member is read for.
 fn supplied(value: &Option<String>) -> bool {
-    value.as_ref().is_some_and(|value| !value.is_empty())
+    value
+        .as_ref()
+        .is_some_and(|value| !value.trim().is_empty())
 }
 
 /// Refuse a request whose caller-sized members would grow the store past a bound.
@@ -652,7 +656,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
 
-        let id = store.mint_id();
+        let id = store.mint_sub_resource_id();
         let sequence = store.next_sequence();
         let api = store.rest_apis.get_mut(&input.rest_api_id).ok_or_else(|| {
             CreateAuthorizerErrorModeled::NotFoundException(NotFoundException {

@@ -344,8 +344,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 &crate::service::invoke::sent_query_parameters(query.unwrap_or_default())
             )
         ));
-        log.line(crate::service::invoke::stage_logs::traced_header_names_line(
-            &headers.names(),
+        log.line(crate::service::invoke::stage_logs::traced_header_map_line(
+            crate::service::invoke::stage_logs::METHOD_REQUEST_HEADERS_STEP,
+            &headers.single_valued().into_iter().collect::<Vec<_>>(),
         ));
         // The method request AS THE CALLER DESCRIBED IT, at the first transformation point an
         // execution log states, through the one line builder a payload is stated with

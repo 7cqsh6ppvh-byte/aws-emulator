@@ -239,7 +239,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         }
 
-        let id = store.mint_id();
+        let id = store.mint_sub_resource_id();
         let sequence = store.next_sequence();
         // The certificate is ISSUED for this record, over the record's own validity window.
         // A record is stored only once its material exists: a certificate that did not

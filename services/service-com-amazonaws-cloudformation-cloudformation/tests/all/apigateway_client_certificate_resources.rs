@@ -40,10 +40,11 @@ use crate::stack_lifecycle::{
 /// The resource type under test.
 const CLIENT_CERTIFICATE_TYPE: &str = "AWS::ApiGateway::ClientCertificate";
 
-/// How many characters a minted client-certificate id carries: API Gateway assigns a record of
-/// the ACCOUNT ten lowercase alphanumeric characters, the width the `RestApi`, `ApiKey` and
-/// `VpcLink` ids of that service carry too.
-const CLIENT_CERTIFICATE_ID_CHARACTERS: usize = 10;
+/// How many characters a minted client-certificate id carries: API Gateway assigns a record
+/// created under an existing parent — a client certificate of the account, an authorizer of one
+/// api, a `Resource`, a `Model` or a `Deployment` — six lowercase alphanumeric characters,
+/// where the `RestApi`, `ApiKey` and `VpcLink` ids of that service carry ten.
+const CLIENT_CERTIFICATE_ID_CHARACTERS: usize = 6;
 
 /// The fixed text a PEM-encoded certificate opens with, as the encoding writes it: the label
 /// line and the CRLF that ends it. A member carrying real material begins with exactly this.

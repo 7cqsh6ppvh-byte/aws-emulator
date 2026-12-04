@@ -36,7 +36,10 @@ const MONTHS: &[&str] = &[
 ];
 
 /// What separates the instant a line reports from the step it reports.
-const SEPARATOR: &str = " : ";
+///
+/// `pub(crate)` for the sibling suite about the log's LINE SET, so both read a line the one
+/// way.
+pub(crate) const SEPARATOR: &str = " : ";
 
 /// The opening of the line an execution log opens with.
 const OPENS: &str = "Execution log for request ";
@@ -126,7 +129,9 @@ fn request_id_of(log: &str, case: &str) -> String {
 
 /// `PutMethod` with open authorization, then `PutIntegration` and (when the row names one) a
 /// `PutIntegrationResponse` for 200 — the records a simulated invocation is performed from.
-async fn method_with(
+///
+/// `pub(crate)` for the reason [`SEPARATOR`] records.
+pub(crate) async fn method_with(
     gateway: &Gateway,
     api: &str,
     resource: &str,
@@ -172,7 +177,15 @@ async fn method_with(
 }
 
 /// `TestInvokeMethod`, answering the whole reported body.
-async fn simulate(gateway: &Gateway, api: &str, resource: &str, verb: &str, request: Value) -> Value {
+///
+/// `pub(crate)` for the reason [`SEPARATOR`] records.
+pub(crate) async fn simulate(
+    gateway: &Gateway,
+    api: &str,
+    resource: &str,
+    verb: &str,
+    request: Value,
+) -> Value {
     let answer = gateway
         .call(
             "POST",
@@ -189,7 +202,9 @@ async fn simulate(gateway: &Gateway, api: &str, resource: &str, verb: &str, requ
 }
 
 /// The `log` member of a reported simulation.
-fn reported_log(body: &Value, case: &str) -> String {
+///
+/// `pub(crate)` for the reason [`SEPARATOR`] records.
+pub(crate) fn reported_log(body: &Value, case: &str) -> String {
     body.get("log")
         .and_then(Value::as_str)
         .unwrap_or_else(|| panic!("case {case}: the simulation reports a log, got {body:?}"))

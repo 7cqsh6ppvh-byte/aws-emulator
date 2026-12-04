@@ -74,6 +74,28 @@ impl GatewayRefusal {
         self.response_type
     }
 
+    /// The step an EXECUTION LOG states for a request the method's own REQUEST VALIDATOR
+    /// refused: the validator's finding about this request.
+    ///
+    /// The finding of the BODY half names the content type the `Model` was selected by —
+    /// `Method$requestModels` maps a content type to the model a request of that type is
+    /// checked against — and carries the validator's own report of what about the payload
+    /// failed it. The finding of the PARAMETERS half is the sentence naming the parameters the
+    /// request did not carry, which is that finding whole.
+    ///
+    /// Read by the caller that REPORTS a refused call rather than answering it on the wire
+    /// (`TestInvokeMethod`'s execution log), so the log states what the validator found rather
+    /// than that a validator refused the call.
+    pub fn validation_finding(&self, media_type: &str) -> String {
+        if self.response_type == BAD_REQUEST_BODY_TYPE {
+            return format!(
+                "Request body does not match model schema for content type \"{media_type}\": {}",
+                self.validation_detail
+            );
+        }
+        self.message_text().to_string()
+    }
+
     /// The media type the response states for this refusal's body.
     ///
     /// Every gateway response the API renders is `application/json` — that is the content

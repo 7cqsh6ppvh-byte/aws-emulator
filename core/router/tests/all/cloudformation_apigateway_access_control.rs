@@ -42,10 +42,14 @@ const REGION: &str = "us-east-1";
 /// The `StackStatus` the rule is stated about.
 const CREATE_COMPLETE: &str = "CREATE_COMPLETE";
 
-/// How many characters an identifier API Gateway mints for a record of the ACCOUNT — a key, a
-/// plan, an authorizer — carries, and the alphabet every minted id draws from: ten lowercase
-/// alphanumerics (that service's own state module mints every id at this width).
+/// How many characters an identifier API Gateway mints for a record the ACCOUNT holds under a
+/// name of the whole service's — an api, a key, a plan — carries: ten lowercase alphanumerics.
 const MINTED_ID_LEN: usize = 10;
+
+/// How many characters an identifier API Gateway mints for a record created UNDER an existing
+/// parent — an authorizer of one api — carries: six lowercase alphanumerics (that service's own
+/// state module mints each record kind's id at the width AWS writes that kind at).
+const MINTED_SUB_RESOURCE_ID_LEN: usize = 6;
 
 /// The emulator as it is ASSEMBLED, on one engine: the resources CloudFormation creates are
 /// the resources this suite then reads and invokes through.
@@ -445,11 +449,11 @@ fn declared(resources: &Value, logical_id: &str, property: &str) -> Option<Value
         .cloned()
 }
 
-/// Whether `id` is of the shape API Gateway MINTS an identifier in, and so not a label a
-/// naming rule could have derived from the declaration (which carries the account id and a
-/// `:`).
-fn is_minted_id(id: &str) -> bool {
-    id.chars().count() == MINTED_ID_LEN
+/// Whether `id` is of the shape API Gateway MINTS an identifier of a record of `width`
+/// characters in, and so not a label a naming rule could have derived from the declaration
+/// (which carries the account id and a `:`).
+fn is_minted_id(id: &str, width: usize) -> bool {
+    id.chars().count() == width
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -514,16 +518,22 @@ async fn a_stack_s_access_control_resources_are_created_in_api_gateway() {
 
         // Every published identifier is one API Gateway minted, not a label derived from the
         // declaration: the `<account>:<name>` form a stack with no provider falls back to
-        // resolves to nothing in that service.
-        for (what, id) in [
-            ("the api key", &key_id),
-            ("the usage plan", &plan_id),
-            ("the authorizer", &authorizer_id),
+        // resolves to nothing in that service. Each is as wide as the KIND of record it names:
+        // the key and the plan are records of the account, the authorizer one created under the
+        // api.
+        for (what, id, width) in [
+            ("the api key", &key_id, MINTED_ID_LEN),
+            ("the usage plan", &plan_id, MINTED_ID_LEN),
+            (
+                "the authorizer",
+                &authorizer_id,
+                MINTED_SUB_RESOURCE_ID_LEN,
+            ),
         ] {
             assert!(
-                is_minted_id(id),
+                is_minted_id(id, width),
                 "case {case:?}: expected {what}'s published id to be an identifier API Gateway \
-                 minted ({MINTED_ID_LEN} lowercase alphanumerics), got {id:?}"
+                 minted ({width} lowercase alphanumerics), got {id:?}"
             );
         }
         // An ASSOCIATION is addressed by a PAIR — `GetUsagePlanKey` takes the plan and the key
@@ -537,7 +547,7 @@ async fn a_stack_s_access_control_resources_are_created_in_api_gateway() {
             ("the usage plan key's plan half", published_plan),
         ] {
             assert!(
-                is_minted_id(id),
+                is_minted_id(id, MINTED_ID_LEN),
                 "case {case:?}: expected {what} to be an identifier API Gateway minted \
                  ({MINTED_ID_LEN} lowercase alphanumerics), got {id:?} out of {plan_key_id:?}"
             );

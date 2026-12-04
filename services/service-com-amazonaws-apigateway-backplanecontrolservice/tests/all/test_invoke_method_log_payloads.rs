@@ -218,10 +218,9 @@ async fn the_execution_log_states_the_payload_that_crossed_each_transformation_p
             );
         }
         // And the log still reports the steps around those points: the status the call
-        // completed with, and the integration the result came from.
+        // completed with, and that the execution completed.
         for step in [
             format!("Method completed with status: {status}"),
-            "Integration type: MOCK".to_string(),
             "Successfully completed execution".to_string(),
         ] {
             assert!(

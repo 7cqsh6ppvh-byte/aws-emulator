@@ -631,8 +631,8 @@ async fn the_simulated_response_is_the_one_the_methods_own_records_render() {
             "case {case:?}: expected the log to report the status it completed with, got {log:?}"
         );
         assert!(
-            log.contains("Integration type: MOCK"),
-            "case {case:?}: expected the log to name the integration performed, got {log:?}"
+            log.contains("Successfully completed execution"),
+            "case {case:?}: expected the log to report the execution it completed, got {log:?}"
         );
         let latency = simulated.latency();
         assert!(
