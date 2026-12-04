@@ -134,11 +134,20 @@ pub fn routes(definition: &dyn ErasedServiceDefinition, req: &RtRequest) -> bool
 ///
 /// The ONE resolution here: [`routes`] and [`RestatedRefusalOperation::run`] are both
 /// expressed through it, so the claim and the delegation target cannot drift apart.
+///
+/// The key is read with the protocol THIS REQUEST is served in
+/// (`ErasedServiceDefinition::wire_protocol`), which is the protocol the router itself routes
+/// a request with, rather than with the definition's first declared one
+/// (`ErasedServiceDefinition::protocol`, whose own docs say code that serves a request reads
+/// the former). For a service with one wire form the two are the same protocol; for a service
+/// whose requests can arrive in more than one, only the former names the operation a request
+/// in the second form addresses, so this wrapper serves exactly the requests the router would
+/// have routed without it.
 fn routed<'s, 'q>(
     definition: &'s dyn ErasedServiceDefinition,
     req: &'q RtRequest,
 ) -> Option<(&'q str, &'s dyn ErasedOperation)> {
-    let key = definition.protocol().routing_key(req).ok()?;
+    let key = definition.wire_protocol(req).protocol().routing_key(req).ok()?;
     Some((key, definition.routing_table().get(key)?))
 }
 

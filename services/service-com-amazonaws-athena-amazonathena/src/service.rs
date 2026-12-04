@@ -100,6 +100,12 @@ mod route_bytes;
 /// points at rather than an API call, so no modelled route can serve it.
 pub(crate) mod session_connection;
 
+/// The SECOND wire form this service answers — the awsJson RPC form an AWS SDK and the AWS
+/// CLI address it in (`POST /` with `X-Amz-Target`), which the model declares no protocol
+/// for and whose requests therefore address none of its routes. See the module docs of that
+/// file.
+pub(crate) mod rpc_wire_form;
+
 use service_common::query_error_envelope::{
     RequestIdEnvelopeDefinition, RequestIdReportingOperation,
 };
@@ -115,9 +121,12 @@ use std::sync::Arc;
 /// Generic over the engine type `Eng` so this file names no concrete engine; the
 /// router builds one shared engine and hands it to `new`.
 pub struct EmulatedService<Eng: Send + Sync + 'static> {
-    /// The generated entry, with its framework-level error renderers wrapped so a response
-    /// no operation produced still names the request it answers.
-    entry: RequestIdEnvelopeDefinition<crate::ServiceDefinition<Eng>>,
+    /// The generated entry, serving a request that names the awsJson RPC form in that form
+    /// ([`rpc_wire_form`]), with its framework-level error renderers wrapped so a response no
+    /// operation produced still names the request it answers.
+    entry: RequestIdEnvelopeDefinition<
+        rpc_wire_form::AlsoServingTheRpcForm<crate::ServiceDefinition<Eng>>,
+    >,
     /// Serves every modelled operation: the refusal-body wrapper this service's own rule
     /// needs ([`input_validation::REFUSAL_BODY`]), composed inside the request-id report so
     /// whatever that wrapper answered names the request it answered. Held, not built per
@@ -139,9 +148,11 @@ impl<Eng: Send + Sync + 'static> EmulatedService<Eng> {
     /// operation's behaviour lives in that operation's own `impl Operation`.
     pub fn new(engine: Arc<Eng>) -> Self {
         Self {
-            entry: RequestIdEnvelopeDefinition::header_only(crate::ServiceDefinition::new(
-                Arc::clone(&engine),
-            )),
+            entry: RequestIdEnvelopeDefinition::header_only(
+                rpc_wire_form::AlsoServingTheRpcForm::new(crate::ServiceDefinition::new(
+                    Arc::clone(&engine),
+                )),
+            ),
             refusal_body: RequestIdReportingOperation::header(input_validation::REFUSAL_BODY),
             notebook_editor: notebook_editor::NotebookEditorRoute::new(Arc::clone(&engine)),
             session_connection: session_connection::SessionConnectionRoute::new(engine),
@@ -180,7 +191,9 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // whole deserialize -> validate -> handle -> serialize walk and every status and
         // code it answers with, and only the BODY of a refusal the framework rendered is
         // completed afterwards. A request the table cannot serve is declined here, so
-        // the router answers it as the unroutable request it is.
+        // the router answers it as the unroutable request it is. Which operation that
+        // table names is resolved with the protocol the REQUEST is served in, so a call in
+        // either wire form of this service ([`rpc_wire_form`]) is claimed here.
         //
         // That wrapper is served INSIDE the shared request-id report, so no operation can
         // answer without naming the request it answered (see the module docs).
@@ -226,8 +239,10 @@ impl<Eng: Send + Sync + 'static> Service for EmulatedService<Eng> {
         // routing table resolved it. Returning `None` renders the protocol-correct
         // default for this service's envelope (query -> 400 InvalidAction text/xml,
         // awsJson -> 404, rpcv2Cbor -> 404, rest -> 501) through the shared
-        // `RequestIdEnvelopeDefinition`. This service's protocol is restJson1, so that
-        // default is the rest one, and that wrapper names the request the failure answers.
+        // `RequestIdEnvelopeDefinition`, in the envelope of the wire form the request
+        // itself names — the modelled restJson1 one, or the awsJson envelope of a request
+        // in the RPC form ([`rpc_wire_form`]) — and that wrapper names the request the
+        // failure answers.
         // Return `Some(resp)` to word that routing failure in your own envelope instead.
         let _ = req;
         None
