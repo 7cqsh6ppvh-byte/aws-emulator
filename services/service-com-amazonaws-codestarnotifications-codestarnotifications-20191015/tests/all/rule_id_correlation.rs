@@ -147,7 +147,7 @@ async fn ok_in(emulator: &Emulator, case: &str, region: &str, path: &str, body: 
 }
 
 /// Create every row of [`IDENTITY_CASES`] in its own region, with `label` prefixing the
-/// rule names so two seedings of one engine cannot collide on the per-region name index.
+/// rule names so two seedings of one engine cannot collide on the account-wide name index.
 async fn seed(emulator: &Emulator, label: &str) -> Vec<Seeded> {
     let mut seeded = Vec::with_capacity(IDENTITY_CASES.len());
     for (index, case) in IDENTITY_CASES.iter().enumerate() {

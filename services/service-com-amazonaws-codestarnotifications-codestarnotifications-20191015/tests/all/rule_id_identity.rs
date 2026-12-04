@@ -192,7 +192,7 @@ impl RuleCase {
 }
 
 /// Create every row of [`RULE_CASES`], prefixing the rule names with `label` so two
-/// seedings of one engine cannot collide on the per-region name index.
+/// seedings of one engine cannot collide on the account-wide name index.
 async fn seed(emulator: &Emulator, label: &str) -> Vec<SeededRule> {
     let mut seeded = Vec::with_capacity(RULE_CASES.len());
     for (index, case) in RULE_CASES.iter().enumerate() {
@@ -567,7 +567,7 @@ fn narrow_target_type(address: &str) -> &'static str {
 }
 
 /// Create every row of [`NARROWED_RULES`], in row order, prefixing the rule names with
-/// `label` so the per-region name index cannot collide with another suite's seeding.
+/// `label` so the account-wide name index cannot collide with another suite's seeding.
 async fn seed_narrowed(emulator: &Emulator, label: &str) -> Vec<String> {
     let mut arns = Vec::with_capacity(NARROWED_RULES.len());
     for (index, rule) in NARROWED_RULES.iter().enumerate() {

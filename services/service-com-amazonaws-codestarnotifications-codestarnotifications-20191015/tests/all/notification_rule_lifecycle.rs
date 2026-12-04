@@ -12,6 +12,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use rand::rngs::StdRng;
+use rand::{Rng, SeedableRng};
 use serde_json::{json, Value};
 use service_com_amazonaws_codestarnotifications_codestarnotifications_20191015 as codestar;
 use smithy_server_runtime::MultiServiceRouter;
@@ -3733,6 +3735,262 @@ async fn a_released_rule_name_is_free_at_every_regional_endpoint() {
                 );
             }
         }
+    }
+}
+
+// --- the name index as an invariant, over generated interleavings ----------------------
+//
+// Where a rule name is unique is an INVARIANT of the store, not a property of the rows
+// written out above: at every instant at most ONE rule of the account holds a given name,
+// whichever regional endpoint created it, and a name is free again — everywhere — as soon
+// as its holder lets go of it. So it holds for ANY interleaving of creates, renames and
+// deletes across any regions. One seeded PRNG draws such an interleaving (which endpoint
+// signs, which name out of a small pool so collisions really happen, and whether to
+// create, rename or delete), a model beside it holds the one name -> rule mapping the
+// account may have, and every answer is checked against what that model predicts. Each
+// assertion carries the seed it was drawn with, so a failing interleaving is replayed by
+// seeding the generator with that value.
+
+/// How many independent interleavings are drawn, and how many commands each one runs.
+const NAME_INTERLEAVINGS: usize = 6;
+const COMMANDS_PER_INTERLEAVING: usize = 24;
+
+/// One rule the model believes the account holds: where it lives, and the name it holds.
+#[derive(Clone, Debug)]
+struct ModelledRule {
+    arn: String,
+    region: &'static str,
+    name: String,
+}
+
+/// Everything the emulator reports must agree with the model: each region's endpoint names
+/// exactly the rules the model put there, each of them reports the name the model holds for
+/// it, and no two rules of the account report the same name.
+async fn assert_account_agrees_with_model(
+    emulator: &Emulator,
+    case: &str,
+    model: &[ModelledRule],
+) {
+    for region in NAME_REGIONS {
+        let mut listed = arns_listed_in(emulator, case, region).await;
+        listed.sort();
+        let mut expected: Vec<String> = model
+            .iter()
+            .filter(|rule| rule.region == region)
+            .map(|rule| rule.arn.clone())
+            .collect();
+        expected.sort();
+        assert_eq!(
+            listed, expected,
+            "case {case:?}: {region} must serve exactly the rules created there, got {listed:?}"
+        );
+    }
+
+    let mut names: BTreeMap<String, String> = BTreeMap::new();
+    for rule in model {
+        let reported = name_described_in(emulator, case, rule.region, &rule.arn).await;
+        assert_eq!(
+            reported, rule.name,
+            "case {case:?}: the rule at {} must hold the name it was last given, got {reported:?}",
+            rule.arn
+        );
+        let previous = names.insert(reported.clone(), rule.arn.clone());
+        assert_eq!(
+            previous, None,
+            "case {case:?}: {reported:?} is held by two rules of the account, {:?} and {}",
+            previous, rule.arn
+        );
+    }
+}
+
+/// RULE: a notification rule name is held by at most one rule of the ACCOUNT at any
+/// instant — the index behind it is keyed by the name alone, not by the region a request
+/// was signed for — so a create asking for a held name is refused at EVERY regional
+/// endpoint, a rename onto one is refused the same way, and a name its holder gives up
+/// (by a delete or a rename away) is free at every endpoint again.
+///
+/// Driven as the invariant it is: over interleavings of creates, renames and deletes drawn
+/// by a seeded generator and checked against a model of the one mapping the account may
+/// hold, rather than over a fixed sequence.
+#[tokio::test]
+async fn any_interleaving_leaves_each_rule_name_held_by_one_rule_of_the_account() {
+    // Drawn per run and carried into every assertion below, so a failure names the
+    // interleaving that produced it and the run is reproducible by pinning this value.
+    let seed: u64 = rand::rng().random();
+    let mut rng = StdRng::seed_from_u64(seed);
+    // A small pool, so the drawn commands collide on names often; its rows are the name
+    // FORMS `NotificationRuleName` allows, as `name_forms` states them.
+    let pool = name_forms();
+
+    for interleaving in 0..NAME_INTERLEAVINGS {
+        let emulator = Emulator::new();
+        let mut model: Vec<ModelledRule> = Vec::new();
+
+        for command in 0..COMMANDS_PER_INTERLEAVING {
+            let head = format!("seed {seed}, interleaving {interleaving}, command {command}");
+            // Create half the time, rename three times in ten, delete the rest — and
+            // always create while the account holds nothing to rename or delete.
+            let draw = if model.is_empty() {
+                0
+            } else {
+                rng.random_range(0..10u8)
+            };
+            if draw < 5 {
+                let region = NAME_REGIONS[rng.random_range(0..NAME_REGIONS.len())];
+                let name = pool[rng.random_range(0..pool.len())].clone();
+                let case = format!("{head}: create {name:?} signed for {region}");
+                let (status, body) = emulator
+                    .post_in(region, "/createNotificationRule", &named_rule_body(&name))
+                    .await;
+                if let Some(holder) = model.iter().find(|rule| rule.name == name) {
+                    assert_eq!(
+                        status, 409,
+                        "case {case:?}: {:?} already holds that name, so the create is a 409, \
+                         got {status} with {body}",
+                        holder.arn
+                    );
+                    assert_eq!(
+                        error_code(&body),
+                        "ResourceAlreadyExistsException",
+                        "case {case:?}: got {body}"
+                    );
+                    let stated = message(&body);
+                    assert_eq!(
+                        stated, NAME_TAKEN_TEXT,
+                        "case {case:?}: expected the service's fixed text, got {stated:?}"
+                    );
+                } else {
+                    assert_eq!(
+                        status, 200,
+                        "case {case:?}: no rule holds that name, so the create must succeed, \
+                         got {status} with {body}"
+                    );
+                    let arn = string(&body, "Arn");
+                    assert!(
+                        !arn.is_empty(),
+                        "case {case:?}: a create must answer with an ARN, got {body}"
+                    );
+                    model.push(ModelledRule { arn, region, name });
+                }
+            } else if draw < 8 {
+                let index = rng.random_range(0..model.len());
+                let name = pool[rng.random_range(0..pool.len())].clone();
+                let moved = model[index].clone();
+                let case = format!(
+                    "{head}: rename {} in {} to {name:?}",
+                    moved.arn, moved.region
+                );
+                let holder = model
+                    .iter()
+                    .enumerate()
+                    .find(|(other, rule)| *other != index && rule.name == name)
+                    .map(|(_, rule)| rule.clone());
+                let (status, body) = emulator
+                    .post_in(
+                        moved.region,
+                        "/updateNotificationRule",
+                        &json!({ "Arn": moved.arn, "Name": name }),
+                    )
+                    .await;
+                match holder {
+                    Some(holder) => {
+                        assert_eq!(
+                            status, 400,
+                            "case {case:?}: {} in {} holds that name, so the rename is a 400, \
+                             got {status} with {body}",
+                            holder.arn, holder.region
+                        );
+                        assert_eq!(
+                            error_code(&body),
+                            "ValidationException",
+                            "case {case:?}: got {body}"
+                        );
+                        let stated = message(&body);
+                        assert_eq!(
+                            stated, NAME_TAKEN_TEXT,
+                            "case {case:?}: expected the service's fixed text, got {stated:?}"
+                        );
+                    }
+                    None => {
+                        assert_eq!(
+                            status, 200,
+                            "case {case:?}: no other rule holds that name, so the rename must \
+                             succeed, got {status} with {body}"
+                        );
+                        model[index].name = name;
+                    }
+                }
+            } else {
+                let index = rng.random_range(0..model.len());
+                let dropped = model.remove(index);
+                let case = format!("{head}: delete {} in {}", dropped.arn, dropped.region);
+                let (status, body) = emulator
+                    .post_in(
+                        dropped.region,
+                        "/deleteNotificationRule",
+                        &json!({ "Arn": dropped.arn }),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 200,
+                    "case {case:?}: deleting a rule through its own endpoint must succeed, \
+                     got {status} with {body}"
+                );
+            }
+
+            assert_account_agrees_with_model(&emulator, &head, &model).await;
+        }
+
+        // What the interleaving left: every name the account holds is refused at every
+        // endpoint, with the class's own shape and text.
+        let head = format!("seed {seed}, interleaving {interleaving}, settled");
+        for rule in model.clone() {
+            for signing_region in NAME_REGIONS {
+                let case = format!("{head}: retake {:?} in {signing_region}", rule.name);
+                let (status, body) = emulator
+                    .post_in(
+                        signing_region,
+                        "/createNotificationRule",
+                        &named_rule_body(&rule.name),
+                    )
+                    .await;
+                assert_eq!(
+                    status, 409,
+                    "case {case:?}: a name the account holds is a 409 at every endpoint, \
+                     got {status} with {body}"
+                );
+                assert_eq!(
+                    error_code(&body),
+                    "ResourceAlreadyExistsException",
+                    "case {case:?}: got {body}"
+                );
+            }
+        }
+
+        // And every name it does NOT hold — released by a delete or a rename above, or
+        // never taken — is free at a drawn endpoint, wherever the rules holding the other
+        // names live.
+        for name in &pool {
+            if model.iter().any(|rule| rule.name == *name) {
+                continue;
+            }
+            let region = NAME_REGIONS[rng.random_range(0..NAME_REGIONS.len())];
+            let case = format!("{head}: take the free {name:?} in {region}");
+            let (status, body) = emulator
+                .post_in(region, "/createNotificationRule", &named_rule_body(name))
+                .await;
+            assert_eq!(
+                status, 200,
+                "case {case:?}: a name no rule holds must be free at every endpoint, \
+                 got {status} with {body}"
+            );
+            model.push(ModelledRule {
+                arn: string(&body, "Arn"),
+                region,
+                name: name.clone(),
+            });
+        }
+        assert_account_agrees_with_model(&emulator, &head, &model).await;
     }
 }
 
