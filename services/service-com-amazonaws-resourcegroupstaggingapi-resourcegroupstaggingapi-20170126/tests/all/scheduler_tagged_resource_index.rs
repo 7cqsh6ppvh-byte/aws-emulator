@@ -195,20 +195,23 @@ fn error_message(body: &Value) -> String {
 }
 
 /// `CreateScheduleGroup`, answering the ARN that service minted.
+///
+/// The create carries the `ClientToken` EventBridge Scheduler requires of it, the way every
+/// SDK client supplies that `@idempotencyToken` member.
 async fn create_group(router: &MultiServiceRouter, name: &str, tags: &[(&str, &str)]) -> String {
-    let body = (!tags.is_empty()).then(|| {
-        json!({
-            "Tags": tags
-                .iter()
-                .map(|(key, value)| json!({ "Key": key, "Value": value }))
-                .collect::<Vec<Value>>(),
-        })
-    });
+    let mut body = json!({ "ClientToken": "rgta-create-token" });
+    if !tags.is_empty() {
+        body["Tags"] = tags
+            .iter()
+            .map(|(key, value)| json!({ "Key": key, "Value": value }))
+            .collect::<Vec<Value>>()
+            .into();
+    }
     let (status, parsed) = scheduler(
         router,
         "POST",
         &format!("/schedule-groups/{name}"),
-        body.clone(),
+        Some(body),
     )
     .await;
     assert_eq!(
@@ -628,7 +631,7 @@ async fn a_missing_schedule_group_in_a_batch_carries_schedulers_own_refusal() {
     let (status, body) = scheduler(
         &router,
         "DELETE",
-        "/schedule-groups/deleted-group",
+        "/schedule-groups/deleted-group?clientToken=rgta-delete-deleted-group",
         None,
     )
     .await;
@@ -767,7 +770,13 @@ async fn a_schedule_group_whose_deletion_came_due_leaves_the_index() {
     let going = create_group(&router, "going-group", &[("sim2real", "seeded")]).await;
     let staying = create_group(&router, "staying-group", &[("sim2real", "seeded")]).await;
 
-    let (status, body) = scheduler(&router, "DELETE", "/schedule-groups/going-group", None).await;
+    let (status, body) = scheduler(
+        &router,
+        "DELETE",
+        "/schedule-groups/going-group?clientToken=rgta-delete-going-group",
+        None,
+    )
+    .await;
     assert_eq!(
         status, 200,
         "DeleteScheduleGroup must answer 200, got {status} with body {body}"

@@ -3,7 +3,9 @@
 //! @op DeleteScheduleGroup
 //!
 //! Deletes a `ScheduleGroup` from [`crate::state`], together with the schedules
-//! it held. The reserved built-in group cannot be deleted: that request is a
+//! it held. A request carrying no client token at all is refused before the store
+//! is consulted ([`crate::state::client_token`]), and the reserved built-in group
+//! cannot be deleted: both requests are a
 //! `ValidationException`. An ordinary group goes to `DELETING` and is removed
 //! once the clock makes its removal due (see
 //! [`crate::state::GROUP_DELETION_DELAY`]); a group this account does not hold
@@ -159,10 +161,6 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
-        // `ClientToken` is the client's retry marker; deleting a group is
-        // idempotent here by STATE rather than by token — a group already being
-        // deleted keeps the due instant its first delete set.
-        let _ = &input.client_token;
 
         // AWS decides authorization at the IAM layer, ahead of the service looking at
         // what the request asks for: the delete goes ahead only where the calling
@@ -180,6 +178,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             ),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
+        // `ClientToken` is the client's retry marker, and EventBridge Scheduler requires
+        // the request to carry it: a delete that reaches the service with none is refused
+        // before the store is consulted, so the group it addressed is left exactly as it
+        // was. A delete that carries one is idempotent here by STATE rather than by token —
+        // a group already being deleted keeps the due instant its first delete set.
+        if let Some(message) =
+            crate::state::missing_client_token_refusal(input.client_token.as_deref())
+        {
+            return Err(
+                DeleteScheduleGroupErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
+            );
         }
 
         // The reserved built-in group is refused on the REQUEST, before the

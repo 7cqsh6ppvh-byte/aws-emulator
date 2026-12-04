@@ -19,10 +19,12 @@
 //! grammar of that one ARN class). Only the form every ARN shares is read, from the one
 //! ARN parse this tree keeps (`::service_common::arn::parse`).
 //!
-//! The target's other ARN-valued members need nothing from this module: `Target$RoleArn`,
+//! The target's other ARN-valued members take their FORM from the model: `Target$RoleArn`,
 //! `DeadLetterConfig$Arn` and `KmsKeyArn` each carry a modelled `@pattern` that the request
 //! boundary already applies, which refuses text that is not an ARN of the documented
-//! resource before a handler runs.
+//! resource before a handler runs. One requirement about those ARNs is NOT a matter of form
+//! and so cannot be a `@pattern` at all: WHERE the resource lives relative to the schedule.
+//! [`dead_letter_region_violation`] is that requirement for the dead-letter queue.
 //!
 //! One concern, shared by the two operations that WRITE a schedule: both carry the member,
 //! so an update cannot move a stored schedule onto a target a create would have refused.
@@ -40,6 +42,42 @@ pub fn target_arn_violation(target_arn: &str) -> Option<String> {
     ::service_common::arn::parse(target_arn)
         .is_none()
         .then(|| ::service_common::arn::not_an_arn_refusal(target_arn))
+}
+
+/// The vendor whose ARN `DeadLetterConfig$Arn` names: the queue a failed event is
+/// delivered to is an Amazon SQS queue, which is what the member's modelled `@pattern`
+/// (`^arn:aws[a-z-]*:sqs:[a-z0-9\-]+:\d{12}:[a-zA-Z0-9\-_]+$`) spells out
+/// (`smithy_query(query="shape", shape="com.amazonaws.scheduler#DeadLetterConfig")`).
+const DEAD_LETTER_VENDOR: &str = "sqs";
+
+/// Refuse a write whose `Target.DeadLetterConfig.Arn` names a queue OUTSIDE the Region the
+/// request was made in; `None` for a schedule that names no dead-letter queue, or one in
+/// that Region.
+///
+/// A dead-letter delivery is made by this service in the Region the schedule lives in, so a
+/// queue in another Region could never receive the failed events of this schedule: the
+/// requirement is the dead-letter resource being in the CURRENT Region, which no `@pattern`
+/// over the member alone can state (the expression admits every well-formed Region label),
+/// so it is the service's own check, made on the write and before the schedule is stored.
+///
+/// `region` is the Region the request was made in — the one the schedule's own ARN carries.
+/// The ARN's Region is read through the one caller-supplied-ARN parse this tree keeps
+/// (`::service_common::arn::region_of`), so a value whose Region field is not a Region label
+/// at all names no Region here and is left to the member's modelled `@pattern`, which the
+/// boundary already applied.
+///
+/// The sentence names the resource the caller asked for and the Region the request was made
+/// in, the two things a caller needs to correct the ARN, and quotes the ARN exactly as it
+/// was submitted.
+pub fn dead_letter_region_violation(dead_letter_arn: Option<&str>, region: &str) -> Option<String> {
+    let arn = dead_letter_arn?;
+    let queue_region = ::service_common::arn::region_of(arn, DEAD_LETTER_VENDOR)?;
+    (queue_region != region).then(|| {
+        format!(
+            "Access to the resource '{arn}' is denied. You must specify a dead-letter \
+             resource in the current region '{region}'."
+        )
+    })
 }
 
 #[cfg(test)]

@@ -209,6 +209,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        let region = crate::state::request_region(ctx.parts());
         let group_name = crate::state::effective_group_name(input.group_name.as_deref());
 
         // AWS decides authorization at the IAM layer, ahead of the service looking at
@@ -221,11 +222,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &*self.engine,
             ctx,
             Self::NAME,
-            &crate::state::schedule_arn(
-                &crate::state::request_region(ctx.parts()),
-                &group_name,
-                &input.name,
-            ),
+            &crate::state::schedule_arn(&region, &group_name, &input.name),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
         }
@@ -288,6 +285,20 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // would leave a task asking for a public address under a launch type
             // that assigns none is refused rather than applied.
             .or_else(|| crate::state::ecs_target_violation(&input.target))
+            // The same requirement about WHERE the dead-letter queue lives: an update that
+            // would leave a schedule pointing at a queue outside the Region the request was
+            // made in is refused rather than applied, since this service makes that
+            // delivery in the schedule's own Region.
+            .or_else(|| {
+                crate::state::dead_letter_region_violation(
+                    input
+                        .target
+                        .dead_letter_config
+                        .as_ref()
+                        .and_then(|config| config.arn.as_deref()),
+                    &region,
+                )
+            })
             // The PAYLOAD the target is handed is bounded by the service rather than by
             // the model, so an update that would leave a schedule carrying a payload past
             // that bound is refused rather than applied.
@@ -310,11 +321,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the guard is not held across an await.
         if let Some(message) = crate::state::execution_role_violation(
             ctx.callback(),
-            &crate::state::request_region(ctx.parts()),
-            &crate::state::schedule_group_arn(
-                &crate::state::request_region(ctx.parts()),
-                &group_name,
-            ),
+            &region,
+            &crate::state::schedule_group_arn(&region, &group_name),
             &input.target.role_arn,
         )
         .await
@@ -331,12 +339,8 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // stored schedule is touched, so the schedule keeps the key the last accepted
         // write left on it. The lookup runs before the store is locked: the guard is not
         // held across an await.
-        if let Some(message) = crate::state::kms_key_violation(
-            ctx,
-            &crate::state::request_region(ctx.parts()),
-            input.kms_key_arn.as_deref(),
-        )
-        .await
+        if let Some(message) =
+            crate::state::kms_key_violation(ctx, &region, input.kms_key_arn.as_deref()).await
         {
             return Err(
                 UpdateScheduleErrorModeled::ValidationException(ValidationException { message })

@@ -3,9 +3,9 @@
 //! @op CreateScheduleGroup
 //!
 //! Creates a `ScheduleGroup` in [`crate::state`] and answers its generated ARN.
-//! The reserved built-in group name is refused as a `ValidationException` before
-//! anything is looked up; any other name that already names a group is a
-//! `ConflictException`.
+//! A request carrying no client token at all is refused before anything is looked
+//! up ([`crate::state::client_token`]), as is the reserved built-in group name;
+//! any other name that already names a group is a `ConflictException`.
 //!
 //! ## Shape of an operation
 //!
@@ -173,6 +173,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             &crate::state::schedule_group_arn(&region, &input.name),
         ) {
             return Err(crate::scaffolded::Scaffolded::access_denied(message));
+        }
+
+        // A client token is what makes this create a RETRYABLE one, and EventBridge
+        // Scheduler requires the request to carry it: a create that reaches the service
+        // with none is refused here, before the name is resolved against anything and
+        // before any group is minted, so a client that forgot its token holds no group it
+        // cannot retry into.
+        if let Some(message) =
+            crate::state::missing_client_token_refusal(input.client_token.as_deref())
+        {
+            return Err(
+                CreateScheduleGroupErrorModeled::ValidationException(ValidationException {
+                    message,
+                })
+                .into(),
+            );
         }
 
         // The reserved name is a refusal about the REQUEST, so it is answered

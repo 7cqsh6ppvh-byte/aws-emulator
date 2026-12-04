@@ -12,9 +12,13 @@
 //! [`schedule_definition`] and are re-exported here, so both operations that
 //! write a schedule reach them the way they reach the rest of this module. The
 //! FORM of the ARN its target names — the one ARN-valued member of a schedule
-//! the model leaves without a `@pattern` — is [`target_arn`], and the values the
+//! the model leaves without a `@pattern` — is [`target_arn`], which also holds the
+//! dead-letter queue a write names to the Region the write was made in, and the values the
 //! service FILLS IN for the optional members a write leaves out, so a stored
 //! schedule is its effective configuration, are [`server_defaults`].
+//!
+//! The idempotency token a schedule-GROUP write has to carry at all — which the model marks
+//! optional and this service requires — is [`client_token`].
 //!
 //! What the control plane persists is only half of this service: a schedule is
 //! also INVOKED. Which instants one runs at lives in [`occurrence`], and the clock
@@ -53,6 +57,7 @@
 //! against those same policies — is [`caller_authorization`], and the one reading of the
 //! principal both stand on is [`caller_identity`].
 
+mod client_token;
 mod dead_letter;
 mod default_event;
 mod ecs_run_task;
@@ -76,6 +81,7 @@ pub mod pass_role;
 pub mod schedule_metrics;
 
 pub use caller_authorization::{caller_denial, ANY_RESOURCE};
+pub use client_token::{missing_client_token_refusal, MISSING_CLIENT_TOKEN_REFUSAL};
 pub use dead_letter::RETRY_INTERVAL;
 pub(crate) use ecs_target::ecs_target_violation;
 pub(crate) use event_bridge_target::unapplied_source_violations;
@@ -89,7 +95,7 @@ pub use server_defaults::{
     fill_server_defaults, DEFAULT_ACTION_AFTER_COMPLETION, DEFAULT_MAXIMUM_EVENT_AGE_IN_SECONDS,
     DEFAULT_MAXIMUM_RETRY_ATTEMPTS, DEFAULT_SCHEDULE_EXPRESSION_TIMEZONE,
 };
-pub use target_arn::target_arn_violation;
+pub use target_arn::{dead_letter_region_violation, target_arn_violation};
 pub use target_input::{target_input_violation, MAX_TARGET_INPUT_BYTES};
 pub use universal_target::universal_target_violation;
 

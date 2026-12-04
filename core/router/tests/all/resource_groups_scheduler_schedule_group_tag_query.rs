@@ -166,13 +166,16 @@ fn label(arn: &str) -> String {
 /// A schedule group created through EventBridge Scheduler's own API
 /// (`POST /schedule-groups/{Name}`) carrying `tags`, as the ARN that service minted
 /// for it.
+///
+/// The create names the `ClientToken` that service requires of it, the way every SDK client
+/// supplies that `@idempotencyToken` member.
 async fn schedule_group(router: &MultiServiceRouter, name: &str, tags: &Value) -> String {
     let created = scheduler_ok(
         router,
         name,
         "POST",
         &format!("/schedule-groups/{name}"),
-        Some(&json!({ "Tags": tags })),
+        Some(&json!({ "Tags": tags, "ClientToken": "rg-create-token" })),
     )
     .await;
     created["ScheduleGroupArn"]
@@ -466,7 +469,7 @@ async fn a_schedule_group_membership_follows_the_owning_service() {
         &account.router,
         "deleted",
         "DELETE",
-        &format!("/schedule-groups/{}", "rg-sched-alpha"),
+        &format!("/schedule-groups/{}?clientToken=rg-delete-alpha", "rg-sched-alpha"),
         None,
     )
     .await;

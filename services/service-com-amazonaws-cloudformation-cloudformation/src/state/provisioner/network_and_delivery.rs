@@ -1856,6 +1856,10 @@ pub(super) async fn create_schedule_group(
     propagated: &[(String, String)],
 ) -> Result<Created, Refusal> {
     let mut request = Map::new();
+    request.insert(
+        "ClientToken".to_string(),
+        Value::String(schedule_group_client_token(&resource.physical_resource_id)),
+    );
     let tags = tags_of(&resource.properties, propagated);
     if !tags.is_empty() {
         request.insert("Tags".to_string(), tags_as_list(&tags, UPPER_CASED_TAG));
@@ -1897,14 +1901,35 @@ pub(super) async fn delete_schedule_group(
     physical_resource_id: &str,
 ) -> Result<(), Refusal> {
     let uri = format!(
-        "{SCHEDULER_SCHEDULE_GROUPS_URI}/{}",
-        percent_encoded(physical_resource_id)
+        "{SCHEDULER_SCHEDULE_GROUPS_URI}/{}?clientToken={}",
+        percent_encoded(physical_resource_id),
+        schedule_group_client_token(physical_resource_id)
     );
     match call_rest_json(ctx, SCHEDULER_SIGNING_NAME, region, "DELETE", &uri, None).await {
         Ok(_) => Ok(()),
         Err(refusal) if refusal.code == SCHEDULER_RESOURCE_NOT_FOUND => Ok(()),
         Err(refusal) => Err(refusal),
     }
+}
+
+/// How many characters the client token below carries, inside `ClientToken`'s `@length`
+/// 1..64 (`smithy_query(query="shape", shape="com.amazonaws.scheduler#ClientToken")`).
+const SCHEDULE_GROUP_CLIENT_TOKEN_CHARS: usize = 32;
+
+/// The `@idempotencyToken` the group's create and its delete carry.
+///
+/// EventBridge Scheduler requires that member to be carried on both
+/// (`CreateScheduleGroup$ClientToken`, `DeleteScheduleGroup$ClientToken`, each
+/// `@idempotencyToken` targeting `ClientToken`), the way every SDK client supplies one. The
+/// token is derived from the group's own physical id — a function of the stack and the
+/// resource's logical id — so a retried provisioning step asks for the same group rather
+/// than a second one, and it is lowercase-hexadecimal, which is inside the member's
+/// `@pattern ^[a-zA-Z0-9-_]+$`.
+fn schedule_group_client_token(physical_resource_id: &str) -> String {
+    crate::state::stable_identifier_digits(
+        physical_resource_id,
+        SCHEDULE_GROUP_CLIENT_TOKEN_CHARS,
+    )
 }
 
 /// The schedule group's configuration as EventBridge Scheduler reports it, for drift

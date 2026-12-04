@@ -292,7 +292,9 @@ async fn given_estate(router: &MultiServiceRouter, case: &str) {
         ACCOUNT_KEY,
         "POST",
         &format!("/schedule-groups/{GROUP}"),
-        None,
+        // The group create names the `ClientToken` this service requires of it, the way
+        // every SDK client supplies that `@idempotencyToken` member.
+        Some(json!({ "ClientToken": "estate-group-token" })),
     )
     .await;
     assert_eq!(
@@ -415,7 +417,7 @@ fn rows() -> Vec<Row> {
             operation: "CreateScheduleGroup",
             method: "POST",
             uri: "/schedule-groups/minted-group".to_string(),
-            body: None,
+            body: Some(json!({ "ClientToken": "minted-group-token" })),
             resource: format!(
                 "arn:aws:scheduler:{REGION}:{}:schedule-group/minted-group",
                 account_id()
@@ -431,7 +433,7 @@ fn rows() -> Vec<Row> {
         Row {
             operation: "DeleteScheduleGroup",
             method: "DELETE",
-            uri: format!("/schedule-groups/{GROUP}"),
+            uri: format!("/schedule-groups/{GROUP}?clientToken=delete-group-token"),
             body: None,
             resource: group_arn(),
         },

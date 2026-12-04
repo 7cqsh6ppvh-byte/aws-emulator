@@ -260,6 +260,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // assigns none is refused here rather than stored as a schedule whose
             // occurrences could never run the task.
             .or_else(|| crate::state::ecs_target_violation(&input.target))
+            // A target's DEAD-LETTER queue is where this service puts the events an
+            // occurrence could not deliver, and it makes that delivery in the Region the
+            // schedule lives in: a queue in another Region could never receive them, so a
+            // write naming one is refused rather than stored as a schedule whose failed
+            // events would go nowhere.
+            .or_else(|| {
+                crate::state::dead_letter_region_violation(
+                    input
+                        .target
+                        .dead_letter_config
+                        .as_ref()
+                        .and_then(|config| config.arn.as_deref()),
+                    &region,
+                )
+            })
             // The PAYLOAD the target is handed is bounded by the service rather than by
             // the model, so a payload past that bound is refused here rather than stored
             // on a schedule the service would never have taken.

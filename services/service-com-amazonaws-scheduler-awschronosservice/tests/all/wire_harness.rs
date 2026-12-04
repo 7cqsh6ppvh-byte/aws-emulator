@@ -7,6 +7,13 @@
 //! validation, the handler, and response serialization are all exercised. The
 //! state lives in one shared engine for the whole router, so a value written by
 //! one request is read back by the next.
+//!
+//! [`call`] and [`call_in`] stand in for a CLIENT, which means they complete a request the
+//! way an SDK completes one: a schedule-group write that names no idempotency token is sent
+//! with the one an SDK would have generated for it
+//! ([`with_the_client_token_an_sdk_sends`]), since this service requires that member to be
+//! carried. [`call_verbatim`] sends the request exactly as written, for a suite whose case is
+//! what the request leaves out.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,6 +69,12 @@ pub fn request(
 }
 
 /// Dispatch and return `(status, parsed body)`. An empty body parses as `null`.
+///
+/// The request is completed the way a CLIENT completes it first
+/// ([`with_the_client_token_an_sdk_sends`]), so a suite that is not about the idempotency
+/// token writes a schedule group without naming one, exactly as it did before this service
+/// started requiring it. A suite that IS about the token — one that has to send a request
+/// carrying none — dispatches through [`call_verbatim`] instead.
 pub async fn call(
     router: &MultiServiceRouter,
     method: &str,
@@ -79,6 +92,21 @@ pub async fn call_in(
     region: &str,
     body: Option<serde_json::Value>,
 ) -> (u16, serde_json::Value) {
+    let (uri, body) = with_the_client_token_an_sdk_sends(method, uri, body);
+    call_verbatim(router, method, &uri, region, body).await
+}
+
+/// Dispatch the request EXACTLY as given — nothing added to its body or its query — and
+/// return `(status, parsed body)`.
+///
+/// For a suite whose case is what the request does NOT carry.
+pub async fn call_verbatim(
+    router: &MultiServiceRouter,
+    method: &str,
+    uri: &str,
+    region: &str,
+    body: Option<serde_json::Value>,
+) -> (u16, serde_json::Value) {
     let response = router.dispatch(request(method, uri, region, body)).await;
     let status = response.status().as_u16();
     let bytes = response.into_body();
@@ -88,6 +116,58 @@ pub async fn call_in(
         serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null)
     };
     (status, parsed)
+}
+
+/// The request with the `ClientToken` an AWS SDK supplies when the caller named none, for
+/// the two schedule-GROUP writes that require one: `POST /schedule-groups/{Name}` carries it
+/// in the body, `DELETE /schedule-groups/{Name}` in the `clientToken` query parameter
+/// (`smithy_query(query="operation", operation="CreateScheduleGroup,DeleteScheduleGroup")`).
+///
+/// A request that already names the token — including one naming it EMPTY, which is a case
+/// of its own — is handed back untouched: the SDK's own idempotency-token step fills in only
+/// what the caller left out.
+fn with_the_client_token_an_sdk_sends(
+    method: &str,
+    uri: &str,
+    body: Option<serde_json::Value>,
+) -> (String, Option<serde_json::Value>) {
+    let (path, query) = uri.split_once('?').unwrap_or((uri, ""));
+    if !path.starts_with("/schedule-groups/") {
+        return (uri.to_string(), body);
+    }
+    match method {
+        "POST" => {
+            let mut named = body.unwrap_or_else(|| serde_json::json!({}));
+            if let Some(members) = named.as_object_mut() {
+                members
+                    .entry("ClientToken".to_string())
+                    .or_insert_with(|| serde_json::json!(generated_client_token()));
+            }
+            (uri.to_string(), Some(named))
+        }
+        "DELETE"
+            if !query
+                .split('&')
+                .any(|parameter| parameter.split('=').next() == Some("clientToken")) =>
+        {
+            let separator = if query.is_empty() { '?' } else { '&' };
+            (
+                format!("{uri}{separator}clientToken={}", generated_client_token()),
+                body,
+            )
+        }
+        _ => (uri.to_string(), body),
+    }
+}
+
+/// One client token, fresh per call, inside `ClientToken`'s `@length 1..64` and
+/// `@pattern ^[a-zA-Z0-9-_]+$` — what an SDK generates for a caller that named none.
+fn generated_client_token() -> String {
+    static SENT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    format!(
+        "harness-token-{}",
+        SENT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
 }
 
 /// The wire error code restJson1 puts in `__type`, without its namespace.
