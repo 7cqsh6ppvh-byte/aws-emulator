@@ -482,10 +482,10 @@ async fn the_device_status_write_resolves_the_device_within_the_named_user() {
 
     // The user-scoped read still reports an absent USER rather than an absent
     // device, which is how a caller learns the name is not one the pool holds.
-    // Only its message is pinned here: `AdminListDevices` declares no
-    // `UserNotFoundException`
-    // (`smithy_query(query="operation",operation="AdminListDevices")`), so the
-    // class it refuses with is the one the model leaves it.
+    // What this operation addresses is the user, so the class is the one for an
+    // absent user even though its own `errors` list does not name it
+    // (`smithy_query(query="operation",operation="AdminListDevices")`); the
+    // sibling suite `absent_user_refusal_class.rs` spans that rule.
     for case in ["nobody", "ユーザー"] {
         let (status, payload) = call(
             &router,
@@ -494,10 +494,13 @@ async fn the_device_status_write_resolves_the_device_within_the_named_user() {
             &json!({ "UserPoolId": fixture.user_pool_id, "Username": case }),
         )
         .await;
-        let message = error_message(&payload).to_string();
+        let refusal = (
+            error_code(&payload).to_string(),
+            error_message(&payload).to_string(),
+        );
         assert_eq!(
-            (status, message.as_str()),
-            (400, NO_USER_MESSAGE),
+            (status, refusal.0.as_str(), refusal.1.as_str()),
+            (400, "UserNotFoundException", NO_USER_MESSAGE),
             "case \"AdminListDevices for {case:?}\": the user-scoped read must report the \
              absent user, got {status} with {payload}"
         );

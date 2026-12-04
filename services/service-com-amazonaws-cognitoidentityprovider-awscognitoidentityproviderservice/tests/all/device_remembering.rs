@@ -952,7 +952,9 @@ async fn the_device_surface_refuses_what_it_cannot_serve() {
             operation: "AdminListDevices",
             body: |pool, _| json!({ "UserPoolId": pool, "Username": "nobody" }),
             status: 400,
-            code: "ResourceNotFoundException",
+            // What this operation addresses is the USER the request names, so a
+            // name the pool holds no user for is reported as that absent user.
+            code: "UserNotFoundException",
         },
     ];
 

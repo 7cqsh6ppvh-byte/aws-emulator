@@ -99,6 +99,9 @@
 //!   Cognito service can't find the requested resource.
 //! * `TooManyRequestsException` (HTTP 429) — This exception is thrown when the user has made
 //!   too many requests for a given operation.
+//! * `UserNotFoundException` (HTTP 404) — widened in through `extra_errors` (see below): this
+//!   operation is addressed by `Username`, and a name the pool holds no user for is refused as
+//!   the absent user it names.
 
 #[allow(unused_imports)]
 use super::types::*;
@@ -114,7 +117,16 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-cognitoidentityprovider
 // here — hence the `AdminListDevicesError` alias below. An operation that models no errors
 // generates an UNINHABITED enum here, which is correct and expected: there is nothing
 // to construct until the model says otherwise.
-#[smithy_macros::operation_error("com.amazonaws.cognitoidentityprovider#AdminListDevices")]
+//
+// `UserNotFoundException` is widened in through `extra_errors`: this SERVICE models that
+// shape — it "is thrown when a user isn't found" (this service's model) — and declares it
+// `@httpError` 404 on the sibling operations addressed by `Username`, while this
+// operation's own `errors` list does not name it. What this operation addresses IS a user
+// of the pool, so the name it cannot resolve is the absent resource its refusal reports.
+#[smithy_macros::operation_error(
+    "com.amazonaws.cognitoidentityprovider#AdminListDevices",
+    extra_errors = ["UserNotFoundException"]
+)]
 #[derive(Debug)]
 pub enum AdminListDevicesErrorModeled {
     InternalErrorException(InternalErrorException),
@@ -124,6 +136,7 @@ pub enum AdminListDevicesErrorModeled {
     OperationNotEnabledException(OperationNotEnabledException),
     ResourceNotFoundException(ResourceNotFoundException),
     TooManyRequestsException(TooManyRequestsException),
+    UserNotFoundException(UserNotFoundException),
 }
 
 /// This operation's error channel, as the generated `impl Operation` names it
@@ -241,11 +254,15 @@ fn user_pool_not_found(user_pool_id: &str) -> AdminListDevicesError {
     .into()
 }
 
-/// This operation's refusal for an absent user. It models no
-/// `UserNotFoundException`, so the answer is its `ResourceNotFoundException`,
-/// carrying the fixed message of [`crate::state::USER_NOT_FOUND_MESSAGE`].
+/// This operation's `UserNotFoundException` for an absent user. What this
+/// operation addresses is the USER the request names — its required members are
+/// the pool and the username and nothing narrower — so a name the pool holds no
+/// user for is refused as that absent user, carrying the fixed message of
+/// [`crate::state::USER_NOT_FOUND_MESSAGE`], which names no username. A
+/// device-KEYED operation resolves its device within that user instead and
+/// reports the absent device.
 fn user_not_found() -> AdminListDevicesError {
-    AdminListDevicesErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
+    AdminListDevicesErrorModeled::UserNotFoundException(UserNotFoundException {
         message: Some(crate::state::USER_NOT_FOUND_MESSAGE.to_string()),
     })
     .into()
