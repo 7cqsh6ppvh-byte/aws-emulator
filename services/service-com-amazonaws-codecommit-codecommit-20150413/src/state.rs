@@ -1885,8 +1885,8 @@ pub struct ServingEndpoint {
     ///
     /// A clone URL is dialled by a stock git client with the configuration it
     /// already has, so the git transport is announced on the address opened for it —
-    /// under the half of that address such a client completes a request against
-    /// ([`git_endpoint::GIT_SCHEME_CLEAR`]) — rather than on the one the asking
+    /// under the half of that address such a client can authenticate over
+    /// ([`git_endpoint::GIT_SCHEME_TLS`]) — rather than on the one the asking
     /// request arrived at. `None` on an engine that vends no listener, where the
     /// announced URL falls back to the endpoint the request arrived at: the address
     /// this emulator is reached on is still the only one it answers git at.

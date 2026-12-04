@@ -390,18 +390,18 @@ async fn the_announced_clone_url_is_an_address_a_git_client_dials() {
     // the API reported — which is the whole requirement on a clone URL. The address an
     // emulator announces is its own, so the host it names must be a loopback one and
     // the socket below dials that loopback address on the announced port. The announced
-    // half is the one a client holding none of this emulator's trust material completes
-    // a request against, which is what this exchange speaks; the same address also
-    // answers the TLS half in band, driven in `crate::git_transport`.
+    // origin names the scheme the transport authenticates a git client over; ONE address
+    // answers both halves in band, and the exchange below speaks the clear one, while
+    // the announced half is driven in `crate::git_transport`.
     let authority = repo
         .clone_url
         .split_once("://")
         .map(|(_scheme, rest)| rest.split('/').next().unwrap_or_default().to_string())
         .unwrap_or_else(|| panic!("the announced clone URL names no origin: {}", repo.clone_url));
     assert!(
-        repo.clone_url.starts_with("http://"),
-        "the announced clone URL must name an origin a client dials with the configuration \
-         it already has, got {:?}",
+        repo.clone_url.starts_with("https://"),
+        "the announced clone URL must name the scheme this transport authenticates a git \
+         client over, got {:?}",
         repo.clone_url
     );
     let (announced_host, announced_port) = authority

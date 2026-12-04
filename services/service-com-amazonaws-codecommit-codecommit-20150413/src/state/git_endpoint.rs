@@ -18,21 +18,24 @@
 //! method is read as it stands. ONE address therefore serves both schemes, and this
 //! service never touches a key or a certificate.
 //!
-//! WHICH half of that address is announced follows from the client, not from the
-//! member's name: the value is handed to a client that has been given no trust
-//! material of this emulator's — the only certificate behind any of its listeners is
-//! the core's own, which no default trust store holds — so a `https://` origin is one
-//! such a client refuses in the handshake, before a byte of git protocol, and an
-//! origin a client cannot complete a request against is not an address. The announced
-//! value is therefore the CLEAR half,
-//! `http://host:port/v1/repos/<repositoryName>`, carrying the `/v1/repos/<name>` path
-//! form CodeCommit's own clone URL carries; a published data plane of this emulator is
-//! announced in the clear for exactly that reason wherever one is dialled by a client
-//! of the calling process rather than by this tree's own code.
+//! WHICH half of that address is announced follows from what a git client can
+//! AUTHENTICATE over: `cloneUrlHttp` is "the URL to use for cloning the repository
+//! over HTTPS", this transport challenges every request for credentials, and the
+//! credential helper documented for it answers a credential query only when that
+//! query's protocol is `https`. A client handed a clear-scheme origin is therefore
+//! handed no credential to answer the challenge with and cannot clone, fetch or push
+//! at all, whereas one handed the encrypted origin is — so the announced value is the
+//! TLS half of that one address, `https://host:port/v1/repos/<repositoryName>`,
+//! carrying the `/v1/repos/<name>` path form CodeCommit's own clone URL carries. The
+//! certificate behind it is the core's own, published for every listener of this
+//! process, which is the trust material a client of this emulator is given for all of
+//! them.
 //!
-//! The TLS half of the same address stays served, in band on the same port, for a
-//! client that was given this emulator's certificate and asks for encryption: nothing
-//! about the git transport changes with the half it arrived on.
+//! The CLEAR half of the same address stays served, in band on the same port, for a
+//! client that holds none of that trust material: nothing about the git transport
+//! changes with the half it arrived on. An address this process could prepare no TLS
+//! for serves that half ALONE, and is announced under it, because an origin nothing
+//! answers is not an address.
 //!
 //! What a client sends to that port never leaves this machine: the interface is the
 //! CORE's (`EMULATOR_BIND_ADDRESS`, loopback unless the operator says otherwise, and
@@ -67,17 +70,17 @@ use ::http_body_util::{BodyExt as _, Full, Limited};
 use ::smithy_server_runtime::EmbeddedEmulator;
 use ::tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// The scheme the TLS half of the address is reached under: the one the core's own
-/// TLS server terminates on this listener in band, for a client that holds this
-/// emulator's certificate. It is not the announced half, because the certificate
-/// behind it is this emulator's own and a client that was given none of its trust
-/// material refuses that origin in the handshake.
+/// The scheme the TLS half of the address is reached under, and the one it is
+/// ANNOUNCED under: the core's own TLS server terminates it on this listener in band,
+/// and it is the only scheme the credential helper documented for this transport
+/// answers a credential query for, so it is the half a git client can authenticate
+/// over at all.
 pub const GIT_SCHEME_TLS: &str = "https";
 
-/// The scheme the same address answers in the clear, and the one it is ANNOUNCED
-/// under: the half a client dials with the configuration it already has and
-/// completes a request against, which is what makes the announced value an address
-/// rather than a label.
+/// The scheme the same address answers in the clear, for a client that holds none of
+/// this emulator's trust material. It is the announced half only where this process
+/// could prepare no TLS for the listener, which leaves the clear half the only one
+/// anything answers.
 pub const GIT_SCHEME_CLEAR: &str = "http";
 
 /// How many git request BODIES this address reads at once: the core's own HTTP
@@ -101,6 +104,10 @@ pub struct GitEndpoint {
     /// The `host:port` a git client dials, which is the authority of every announced
     /// clone URL.
     authority: String,
+    /// The half of that address the announcement names: [`GIT_SCHEME_TLS`], and
+    /// [`GIT_SCHEME_CLEAR`] on a listener this process could prepare no TLS for,
+    /// where nothing answers the encrypted half.
+    scheme: &'static str,
     /// The listener itself. Never read: it is held because dropping it closes the
     /// port.
     _listener: ::emulator_server::ResourceListener,
@@ -112,18 +119,17 @@ impl std::fmt::Debug for GitEndpoint {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GitEndpoint")
             .field("authority", &self.authority)
-            .field("scheme", &GIT_SCHEME_CLEAR)
+            .field("scheme", &self.scheme)
             .finish()
     }
 }
 
 impl GitEndpoint {
     /// The `<scheme>://<host>:<port>` an announced clone URL is built on: the
-    /// `host:port` a git client dials, under the half of that address a client holding
-    /// no trust material of this emulator's completes a request against
-    /// ([`GIT_SCHEME_CLEAR`]).
+    /// `host:port` a git client dials, under the half of that address such a client
+    /// can authenticate over ([`Self::scheme`]).
     pub fn origin(&self) -> String {
-        format!("{GIT_SCHEME_CLEAR}://{}", self.authority)
+        format!("{}://{}", self.scheme, self.authority)
     }
 }
 
@@ -150,14 +156,20 @@ pub async fn ensure_git_endpoint<Eng: Send + Sync + 'static>(
     }
     let shared = (engine as &dyn ::std::any::Any).downcast_ref::<::engine::InMemoryEngine>()?;
     let listeners = shared.listeners();
+    // The core's own TLS server, lent to this plaintext listener so the `https://` half
+    // of the address is terminated by the core rather than here. It is the announced
+    // half, because it is the one a git client is given credentials for; a listener
+    // this process could prepare none for answers the clear half alone and is announced
+    // under that.
+    let upgrader = listeners.tls_upgrader().ok();
+    let scheme = if upgrader.is_some() {
+        GIT_SCHEME_TLS
+    } else {
+        GIT_SCHEME_CLEAR
+    };
     let handler = GitFrontDoor {
         callback: callback.clone(),
-        // The core's own TLS server, lent to this plaintext listener so the
-        // `https://` half of the address is terminated by the core rather than here,
-        // for a client that holds this emulator's certificate. A listener this
-        // emulator could prepare none for serves the clear half alone, which is the
-        // half announced either way.
-        upgrader: listeners.tls_upgrader().ok(),
+        upgrader,
     };
     // Opened on a task of its OWN, so a runtime that cannot bind a socket at all —
     // one built with no IO driver, which is what a host driving this emulator in
@@ -176,6 +188,7 @@ pub async fn ensure_git_endpoint<Eng: Send + Sync + 'static>(
     }
     let endpoint = GitEndpoint {
         authority,
+        scheme,
         _listener: listener,
     };
     let origin = endpoint.origin();

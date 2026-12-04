@@ -6,13 +6,12 @@
 //! The rules under test:
 //!
 //! 1. `RepositoryMetadata.cloneUrlHttp` is the origin THIS emulator serves the git
-//!    transport at, published as the half of that one address a client that was
-//!    given none of this emulator's trust material completes a request against — a
-//!    clone URL is handed to a client and DIALLED with the configuration it already
-//!    has — and that URL, not a rewritten one, is the address the git transport
-//!    answers on (`info/refs`, `git-upload-pack`, `git-receive-pack`), dialled as it
-//!    stands. The same address answers the TLS half in band for a client that holds
-//!    this emulator's certificate.
+//!    transport at, published under the scheme that transport AUTHENTICATES a git
+//!    client over — the one the member documents and the documented credential
+//!    tooling answers a credential query for — and that URL, not a rewritten one, is
+//!    the address the git transport answers on (`info/refs`, `git-upload-pack`,
+//!    `git-receive-pack`), dialled as it stands. The same address answers the clear
+//!    half in band for a client that holds none of this emulator's trust material.
 //! 2. A push is stored as git objects and projected into the control plane: the
 //!    commits and tags a client pushes are readable through `GetBranch`/`GetFile`
 //!    at the ids the CLIENT computed.
@@ -177,9 +176,9 @@ pub(crate) async fn rpc(
 
 /// Assert that the clone URL `created` announced for `repository` is the address this
 /// emulator serves git at, in the FORM the announcement has to take — the git
-/// listener's own loopback authority under the half of that address a client dials as
-/// it stands, with the repository on the path — and that `GetRepository` reports
-/// the same value.
+/// listener's own loopback authority under the half of that address a git client
+/// authenticates over, with the repository on the path — and that `GetRepository`
+/// reports the same value.
 async fn assert_announced_git_url(
     router: &MultiServiceRouter,
     label: &str,
@@ -190,10 +189,10 @@ async fn assert_announced_git_url(
         .split_once("://")
         .unwrap_or_else(|| panic!("case {label:?}: the clone URL names no origin: {clone_url:?}"));
     assert_eq!(
-        scheme, "http",
-        "case {label:?}: cloneUrlHttp is dialled by a client holding none of this \
-         emulator's trust material, so the announced origin is the half such a client \
-         completes a request against: {clone_url:?}"
+        scheme, "https",
+        "case {label:?}: cloneUrlHttp is the URL for cloning over HTTPS, and the credential \
+         tooling documented for this transport answers only a query under that scheme, so \
+         the announced origin is the encrypted half of the one address: {clone_url:?}"
     );
     let (authority, path) = rest
         .split_once('/')
@@ -3242,9 +3241,9 @@ async fn a_pushed_tag_is_no_branch_name_for_any_operation_that_needs_one() {
 // ------------------------------------------- the scheme the clone URL is announced on
 
 /// The announced clone URL, read for its parts: its origin, with the repository
-/// asserted on its path and the half of the one announced address a client holding no
-/// trust material of this emulator's completes a request against asserted on its
-/// origin. The returned value is `<scheme>://<authority>`.
+/// asserted on its path and the half of the one announced address a git client
+/// authenticates over asserted on its origin. The returned value is
+/// `<scheme>://<authority>`.
 fn assert_dialable_git_origin(label: &str, announced: &str, repository: &str) -> String {
     let (origin, path) = announced.split_once("/v1/repos/").unwrap_or_else(|| {
         panic!("case {label:?}: cloneUrlHttp carries the repository on a /v1/repos/ path, got {announced:?}")
@@ -3254,11 +3253,12 @@ fn assert_dialable_git_origin(label: &str, announced: &str, repository: &str) ->
         "case {label:?}: cloneUrlHttp must carry this repository on its path, got \
          {announced:?}"
     );
-    let authority = origin.strip_prefix("http://").unwrap_or_else(|| {
+    let authority = origin.strip_prefix("https://").unwrap_or_else(|| {
         panic!(
-            "case {label:?}: cloneUrlHttp is dialled by a client that was given none of \
-             this emulator's trust material, so the announced origin is the half such a \
-             client completes a request against, got {announced:?}"
+            "case {label:?}: cloneUrlHttp is the URL for cloning over HTTPS, and the \
+             credential tooling documented for this transport answers only a query under \
+             that scheme, so the announced origin is the encrypted half of the one \
+             address, got {announced:?}"
         )
     });
     let (host, port) = authority.rsplit_once(':').unwrap_or_else(|| {
@@ -3384,13 +3384,13 @@ async fn every_face_announces_the_clone_url_on_the_origin_the_transport_serves()
 trait Dialled: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Dialled for T {}
 
-/// The client side of the TLS the same address answers in band: the certificate is the
-/// one the core generated for its own listeners, so this models a client that WAS given
+/// The client side of the TLS the announced origin names: the certificate is the one
+/// the core generated for its own listeners, so this models a client that WAS given
 /// this emulator's certificate — and this client is the emulator's own test dialling a
 /// port this very process opened. A client given none of it verifies by default and is
 /// refused in the handshake, which is what
-/// [`the_tls_half_of_the_announced_address_is_refused_by_a_client_given_no_trust_material`]
-/// pins and why the announced half is the clear one.
+/// [`the_clear_half_of_the_announced_address_serves_a_client_given_no_trust_material`]
+/// pins, together with the clear half that same address answers such a client on.
 #[derive(Debug)]
 struct AcceptTheEmulatorsCertificate(Arc<rustls::crypto::CryptoProvider>);
 
@@ -3536,48 +3536,48 @@ async fn the_announced_origin_serves_the_git_transport_it_names() {
     let origin =
         assert_dialable_git_origin("the announced origin", &announced, "dialled-as-announced");
     let authority = origin
-        .strip_prefix("http://")
-        .expect("the announced origin is the half a client dials as it stands")
+        .strip_prefix("https://")
+        .expect("the announced origin is the half a git client authenticates over")
         .to_string();
 
     // The rows span which half of the ONE announced address the client dials (the
-    // origin the announcement names, which a client reaches with the configuration it
-    // already has, and the TLS half the same port answers for a client that holds this
-    // emulator's certificate), which git service it asks for, and whether it presents
-    // git credentials yet — the three things the answer to a dialled clone URL varies
-    // with.
+    // encrypted origin the announcement names, which is the half a git client is given
+    // credentials for, and the clear half the same port answers for a client that holds
+    // none of this emulator's trust material), which git service it asks for, and
+    // whether it presents git credentials yet — the three things the answer to a
+    // dialled clone URL varies with.
     let cases: [(&str, bool, &str, bool, u16); 5] = [
         (
             "a clone over the announced origin",
-            false,
+            true,
             "git-upload-pack",
             true,
             200,
         ),
         (
             "a push over the announced origin",
-            false,
+            true,
             "git-receive-pack",
             true,
             200,
         ),
         (
-            "a clone over it presenting no credential",
-            false,
+            "a clone over the announced origin presenting no credential",
+            true,
             "git-upload-pack",
             false,
             401,
         ),
         (
-            "a clone over the TLS half of the same address",
-            true,
+            "a clone over the clear half of the same address",
+            false,
             "git-upload-pack",
             true,
             200,
         ),
         (
-            "a push over the TLS half of the same address",
-            true,
+            "a push over the clear half of the same address",
+            false,
             "git-receive-pack",
             true,
             200,
@@ -3617,18 +3617,19 @@ async fn the_announced_origin_serves_the_git_transport_it_names() {
 // ------------------- a whole git session over the address the announcement names
 
 #[tokio::test]
-async fn the_tls_half_of_the_announced_address_is_refused_by_a_client_given_no_trust_material() {
+async fn the_clear_half_of_the_announced_address_serves_a_client_given_no_trust_material() {
     let router = emulator();
     let repository = "no-trust-material";
     let authority = announced_authority(&router, "the announced origin", repository).await;
 
-    // WHY the announced half is the one dialled in the clear: a client is handed the
-    // clone URL and nothing else, and it verifies a certificate the way it does by
-    // default — against the anchors it already holds, none of which is this emulator's
-    // own. That client is modelled here by the library's own verification over an empty
-    // anchor set, and the TLS half of the address must refuse its handshake, before any
-    // request is written. An origin it cannot complete a request against would not be
-    // an address at all, which is what the announcement may not name.
+    // ONE address answers BOTH halves, and this is the half the announcement does not
+    // name. A client that verifies a certificate the way it does by default — against
+    // the anchors it already holds, none of which is this emulator's own, modelled here
+    // by the library's own verification over an empty anchor set — is refused on the
+    // encrypted half before any request is written, so the clear half of the same
+    // address is what such a client has; a client that was given this emulator's
+    // certificate uses the announced half, which is the only one a git client is given
+    // credentials for.
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
@@ -3652,14 +3653,14 @@ async fn the_tls_half_of_the_announced_address_is_refused_by_a_client_given_no_t
         });
     assert!(
         handshake.is_err(),
-        "case \"a client given no trust material\": the TLS half of this address presents \
-         this emulator's own certificate, which such a client holds no anchor for, so its \
-         handshake cannot complete — had it completed, the announced half could have been \
-         the TLS one"
+        "case \"a client given no trust material\": the encrypted half of this address \
+         presents this emulator's own certificate, which such a client holds no anchor \
+         for, so its handshake cannot complete and the clear half below is the one it has"
     );
 
-    // And the half the announcement DOES name serves that same client: it dials the
-    // origin as it stands, with nothing but the credentials the account issued.
+    // And the clear half of that same address serves that client: it dials the
+    // authority the announcement named, with nothing but the credentials the account
+    // issued.
     let answer = dialled(
         "the announced origin",
         &authority,
@@ -3669,13 +3670,13 @@ async fn the_tls_half_of_the_announced_address_is_refused_by_a_client_given_no_t
     .await;
     assert_eq!(
         answer.status, 200,
-        "the announced origin must serve the client the TLS half refuses, got {} with {:?}",
+        "the clear half must serve the client the announced half refuses, got {} with {:?}",
         answer.status,
         String::from_utf8_lossy(&answer.body)
     );
     assert!(
         String::from_utf8_lossy(&answer.body).contains("# service=git-upload-pack"),
-        "the announced origin must answer the fetch advertisement, got {:?}",
+        "the clear half must answer the fetch advertisement, got {:?}",
         String::from_utf8_lossy(&answer.body)
     );
 }
@@ -3690,7 +3691,12 @@ async fn the_tls_half_of_the_announced_address_is_refused_by_a_client_given_no_t
 const ANSWER_DEADLINE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One request a client writes on a connection it dialled the announced address with.
-struct DialledRequest {
+///
+/// `pub(crate)` with [`dialled`] because a sibling suite drives the SAME announced
+/// address — [`crate::announced_clone_url`] reads what the announcement names and
+/// dials it — so there is ONE definition of "dial the announced address" in this
+/// target.
+pub(crate) struct DialledRequest {
     method: &'static str,
     /// The request target: the repository's path under `/v1/repos/`, plus the
     /// transport endpoint and any query.
@@ -3704,7 +3710,11 @@ struct DialledRequest {
 
 impl DialledRequest {
     /// The ref advertisement a fetch or a push starts with.
-    fn advertisement(repository: &str, service: &str, authorization: Option<String>) -> Self {
+    pub(crate) fn advertisement(
+        repository: &str,
+        service: &str,
+        authorization: Option<String>,
+    ) -> Self {
         Self {
             method: "GET",
             target: format!("/v1/repos/{repository}/info/refs?service={service}"),
@@ -3736,14 +3746,14 @@ impl DialledRequest {
 
 /// One answer read off a dialled connection: its status, its header fields by
 /// lower-cased name, and its body bytes.
-struct DialledAnswer {
-    status: u16,
+pub(crate) struct DialledAnswer {
+    pub(crate) status: u16,
     headers: BTreeMap<String, String>,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 impl DialledAnswer {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
         self.headers.get(name).map(String::as_str)
     }
 
@@ -3805,13 +3815,13 @@ fn parse_answer(label: &str, answer: &[u8]) -> DialledAnswer {
 }
 
 /// Send `request` on a connection dialled at `authority` — opening with a TLS
-/// handshake when `encrypted`, and in the clear, as the announcement names it,
+/// handshake when `encrypted`, as the announcement names it, and in the clear
 /// otherwise — and read the answer.
 ///
 /// The request is written as a stock client writes one: the `Host` of the address it
 /// was handed, its own user agent, one request per connection, and the credentials it
 /// has (a git client sends none until it has been challenged).
-async fn dialled(
+pub(crate) async fn dialled(
     label: &str,
     authority: &str,
     encrypted: bool,
@@ -3918,18 +3928,18 @@ async fn dialled_refs(
 #[tokio::test]
 async fn a_whole_git_session_on_the_dialled_announced_address_round_trips_through_the_api() {
     let router = emulator();
-    // The rows span which half of the ONE announced address a client dials: the half
-    // the announcement names, which a client reaches with the configuration it already
-    // has, and the TLS half the same port answers for a client that was given this
-    // emulator's certificate. Everything else about the session is identical, because
-    // WHICH scheme a request arrived under decides nothing about what the transport
-    // serves.
+    // The rows span which half of the ONE announced address a client dials: the
+    // encrypted half the announcement names, which is the half a git client is given
+    // credentials for, and the clear half the same port answers for a client that holds
+    // none of this emulator's trust material. Everything else about the session is
+    // identical, because WHICH scheme a request arrived under decides nothing about
+    // what the transport serves.
     let halves: [(&str, bool, &str); 2] = [
-        ("dialled as the announcement names it", false, "session.as-announced"),
+        ("dialled as the announcement names it", true, "session.as-announced"),
         (
-            "dialled over the TLS half of the same address",
-            true,
-            "session-tls",
+            "dialled over the clear half of the same address",
+            false,
+            "session-clear",
         ),
     ];
     for (label, encrypted, repository) in halves {
@@ -4257,7 +4267,7 @@ async fn the_dialled_announced_address_challenges_a_credential_the_account_did_n
     let answer = dialled(
         label,
         &authority,
-        false,
+        true,
         DialledRequest::advertisement(repository, "git-upload-pack", Some(basic(&git_user()))),
     )
     .await;
@@ -4333,7 +4343,7 @@ async fn the_dialled_announced_address_challenges_a_credential_the_account_did_n
             ),
         ] {
             let case = format!("{case} at {endpoint}");
-            let answer = dialled(&case, &authority, false, request).await;
+            let answer = dialled(&case, &authority, true, request).await;
             assert_eq!(
                 answer.status, expected,
                 "case {case:?}: a request the transport authenticates nobody for must be \
@@ -4418,7 +4428,7 @@ async fn the_dialled_announced_address_challenges_a_credential_the_account_did_n
     let answer = dialled(
         case,
         &authority,
-        false,
+        true,
         DialledRequest::advertisement(repository, "git-upload-pack", Some(basic(&git_user()))),
     )
     .await;
