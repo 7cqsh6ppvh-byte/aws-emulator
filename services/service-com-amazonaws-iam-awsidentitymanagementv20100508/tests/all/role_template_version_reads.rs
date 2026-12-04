@@ -348,8 +348,8 @@ async fn a_read_reports_the_role_template_version_the_service_resolves() {
             role_path_pattern: "/service-role/",
             max_session_duration: 3600,
             managed_policy_arns: vec![
-                "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
                 "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores",
+                "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
             ],
             parameters: vec!["RoleName", "accountId"],
         },

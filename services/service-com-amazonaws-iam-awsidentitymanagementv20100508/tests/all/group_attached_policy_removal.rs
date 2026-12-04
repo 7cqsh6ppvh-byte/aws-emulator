@@ -269,26 +269,21 @@ const DETACH_CASES: &[DetachCase] = &[
     },
 ];
 
-/// The attachments `case` was given, in the order the service enumerates them:
-/// ascending by ARN, which is the key the attachment set is ordered on.
+/// The attachments `case` was given, in the order the service enumerates them: the
+/// order they were ATTACHED, which for a row is the order its indices are listed in.
 fn fixture_attachments(case: &DetachCase) -> Vec<String> {
-    let mut arns: Vec<String> = case.attached.iter().map(|index| policy_arn(*index)).collect();
-    arns.sort_unstable();
-    arns
+    case.attached.iter().map(|index| policy_arn(*index)).collect()
 }
 
 /// The attachments `case` must still carry once its detaches have run: the rule
 /// restated over the fixture table — what a detach removes is the one attachment it
 /// names, and nothing else.
 fn remaining_attachments(case: &DetachCase) -> Vec<String> {
-    let mut arns: Vec<String> = case
-        .attached
+    case.attached
         .iter()
         .filter(|index| !case.detached.contains(*index))
         .map(|index| policy_arn(*index))
-        .collect();
-    arns.sort_unstable();
-    arns
+        .collect()
 }
 
 /// The fixture groups the policy at `index` must still be reported as attached to, in

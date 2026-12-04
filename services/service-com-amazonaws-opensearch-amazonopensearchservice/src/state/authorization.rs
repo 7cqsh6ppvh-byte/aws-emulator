@@ -56,7 +56,7 @@
 //!   emulator does not have: refusing on it would deny access AWS permits. An explicit
 //!   `Deny` in a document that CAN be read still refuses.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use ::service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam_store;
@@ -80,8 +80,8 @@ type IamState =
 type InlinePolicies = BTreeMap<String, BTreeMap<String, iam_store::InlinePolicy>>;
 
 /// The IAM store's map of one kind of entity's managed-policy ATTACHMENTS:
-/// `<entity key> -> the ARNs attached to it`.
-type Attachments = BTreeMap<String, BTreeSet<String>>;
+/// `<entity key> -> the ARNs attached to it, in the order they were attached`.
+type Attachments = BTreeMap<String, iam_store::AttachedPolicyArns>;
 
 /// The resource-name wildcard that stands for every resource of one type held by an
 /// account and Region in a `Resource` element — IAM's own "any run of characters"

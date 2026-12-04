@@ -280,7 +280,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store
             .group_attached_policies
             .get(&group_key)
-            .is_some_and(::std::collections::BTreeSet::is_empty)
+            .is_some_and(crate::state::AttachedPolicyArns::is_empty)
         {
             store.group_attached_policies.remove(&group_key);
         }

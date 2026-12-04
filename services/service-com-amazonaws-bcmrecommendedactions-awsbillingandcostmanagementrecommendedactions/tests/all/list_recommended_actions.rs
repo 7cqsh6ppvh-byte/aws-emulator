@@ -2625,7 +2625,6 @@ async fn the_reason_states_whether_the_refused_value_could_be_read() {
 mod identity_authorization {
     use super::*;
 
-    use std::collections::BTreeSet;
     use std::time::SystemTime;
 
     use service_com_amazonaws_iam_awsidentitymanagementv20100508::state as iam;
@@ -2830,7 +2829,7 @@ mod identity_authorization {
                 .role_attached_policies
                 .insert(
                     iam::name_key(ROLE),
-                    BTreeSet::from([policy_arn.to_string()]),
+                    iam::AttachedPolicyArns::from_iter([policy_arn.to_string()]),
                 );
         }
     }

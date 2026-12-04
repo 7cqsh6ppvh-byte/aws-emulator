@@ -34,7 +34,7 @@
 //! published credential) and the state of the runtime the refusal says nothing about (held,
 //! absent, named by an identifier no runtime can carry).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -263,7 +263,10 @@ impl Harness {
         store
             .lock()
             .user_attached_policies
-            .insert(iam::name_key(USER), BTreeSet::from([policy_arn.to_string()]));
+            .insert(
+                iam::name_key(USER),
+                iam::AttachedPolicyArns::from_iter([policy_arn.to_string()]),
+            );
     }
 }
 

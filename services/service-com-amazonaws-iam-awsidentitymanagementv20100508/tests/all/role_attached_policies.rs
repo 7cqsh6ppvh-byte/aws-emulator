@@ -108,12 +108,18 @@ fn policy_name_of(policy_arn: &str) -> &str {
 }
 
 /// The attachments `role_name` must report, in the order the service enumerates
-/// them: ascending by ARN, which is the key the attachment set is ordered on.
+/// them: the order the attachments were MADE, which is the order
+/// `ListAttachedRolePolicies` reports them in and cuts a page out of. A repeat
+/// attach is the same attachment, so an ARN already attached keeps its first place.
 fn expected_attachments(policy_arns: &[&str]) -> Vec<(String, String)> {
-    let mut arns: Vec<&str> = policy_arns.to_vec();
-    arns.sort_unstable();
-    arns.dedup();
-    arns.into_iter()
+    let mut attached: Vec<&str> = Vec::new();
+    for arn in policy_arns {
+        if !attached.contains(arn) {
+            attached.push(arn);
+        }
+    }
+    attached
+        .into_iter()
         .map(|arn| (policy_name_of(arn).to_string(), arn.to_string()))
         .collect()
 }

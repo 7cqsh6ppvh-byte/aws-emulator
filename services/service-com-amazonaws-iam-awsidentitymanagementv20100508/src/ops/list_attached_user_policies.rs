@@ -229,8 +229,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // supplied for an input parameter" rather than read as "start again".
         let scope = crate::state::user_attached_policies_marker_scope(&user_key);
         let resume_after = match &input.marker {
-            Some(marker) => match crate::state::decode_marker(&scope, marker) {
-                Some(key) => Some(key),
+            Some(marker) => match crate::state::decode_marker(&scope, marker)
+                .and_then(|position| position.parse::<u64>().ok())
+            {
+                Some(position) => Some(position),
                 None => {
                     return Err(ListAttachedUserPoliciesErrorModeled::InvalidInputException(
                         InvalidInputException {
@@ -258,24 +260,23 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // A user with no attachment at all lists an empty page, exactly as one whose
         // attachments all fall outside the path prefix does: "if there are no
         // policies attached to the specified [user] (or none that match the
-        // specified path prefix), the operation returns an empty list".
-        let empty = ::std::collections::BTreeSet::new();
+        // specified path prefix), the operation returns an empty list". The
+        // attachments are reported in the order they were MADE — the order the
+        // user's attachment record holds them in
+        // (`crate::state::AttachedPolicyArns`) — so the first member of the first
+        // page is the user's first attachment and a page boundary falls at the same
+        // place on every walk.
+        let empty = crate::state::AttachedPolicyArns::default();
         let attachments = store
             .user_attached_policies
             .get(&user_key)
             .unwrap_or(&empty);
-        let tail = attachments.range::<str, _>((
-            match &resume_after {
-                Some(key) => ::std::ops::Bound::Excluded(key.as_str()),
-                None => ::std::ops::Bound::Unbounded,
-            },
-            ::std::ops::Bound::Unbounded,
-        ));
+        let tail = attachments.attachments_after(resume_after);
 
         let mut attached_policies = Vec::new();
         let mut is_truncated = false;
         let mut last_key = None;
-        for arn in tail {
+        for (position, arn) in tail {
             // Both members of `AttachedPolicy` are carried by the ARN the
             // attachment was made with: a managed policy's ARN ends in its path and
             // friendly name, which is what the list reports it under.
@@ -295,7 +296,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 policy_name: Some(policy.policy_name),
                 policy_arn: Some(arn.clone()),
             });
-            last_key = Some(arn.clone());
+            last_key = Some(position);
         }
 
         Ok(ListAttachedUserPoliciesOutput {
@@ -303,9 +304,9 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             is_truncated,
             marker: is_truncated
                 .then(|| {
-                    last_key
-                        .as_deref()
-                        .map(|key| crate::state::encode_marker(&scope, key))
+                    last_key.map(|position| {
+                        crate::state::encode_marker(&scope, &position.to_string())
+                    })
                 })
                 .flatten(),
         })

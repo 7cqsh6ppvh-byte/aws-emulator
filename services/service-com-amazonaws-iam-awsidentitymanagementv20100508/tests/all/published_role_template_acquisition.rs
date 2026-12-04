@@ -75,7 +75,8 @@ struct Acquired {
     /// template" (`RoleTemplateVersion$MaxSessionDuration`).
     max_session_duration: &'static str,
     /// The managed policies the template attaches, in the order this service lists a
-    /// role's attachments in (by ARN).
+    /// role's attachments in: the order they were attached, which for a role created from
+    /// a template is the order the template names them in.
     managed_policies: &'static [&'static str],
     /// The minor version the created role's `SourceRoleTemplate` must name.
     source_minor_version: &'static str,
@@ -104,8 +105,8 @@ const ROWS: &[Acquired] = &[
         trust_policy: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"backup.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"111122223333"}}}]}"#,
         max_session_duration: "3600",
         managed_policies: &[
-            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
             "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores",
+            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
         ],
         source_minor_version: "0",
     },

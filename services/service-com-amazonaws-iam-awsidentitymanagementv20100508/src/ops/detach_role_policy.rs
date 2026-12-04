@@ -314,7 +314,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store
             .role_attached_policies
             .get(&role_key)
-            .is_some_and(::std::collections::BTreeSet::is_empty)
+            .is_some_and(crate::state::AttachedPolicyArns::is_empty)
         {
             store.role_attached_policies.remove(&role_key);
         }

@@ -583,7 +583,7 @@ fn inline_policy_details(
 /// policy's ARN ends in its path and friendly name, which is what it is reported
 /// under (`crate::state::parse_policy_arn`).
 fn attached_policy_details(
-    attached: Option<&::std::collections::BTreeSet<String>>,
+    attached: Option<&crate::state::AttachedPolicyArns>,
 ) -> Vec<AttachedPolicy> {
     attached
         .into_iter()

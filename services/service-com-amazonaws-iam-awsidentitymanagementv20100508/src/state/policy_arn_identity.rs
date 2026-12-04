@@ -44,7 +44,7 @@ pub fn same_policy_arn(left: &str, right: &str) -> bool {
 /// [`same_policy_arn`]'s question, so one policy can never be attached twice under two
 /// spellings of its ARN.
 pub fn attached_policy_arn<'a>(
-    attached: &'a ::std::collections::BTreeSet<String>,
+    attached: &'a AttachedPolicyArns,
     arn: &str,
 ) -> Option<&'a String> {
     attached.iter().find(|held| same_policy_arn(held, arn))
@@ -52,6 +52,6 @@ pub fn attached_policy_arn<'a>(
 
 /// Whether the attachment set `attached` carries the policy `arn` names, however the ARN it
 /// was attached under is spelled ([`attached_policy_arn`]).
-pub fn holds_policy_arn(attached: &::std::collections::BTreeSet<String>, arn: &str) -> bool {
+pub fn holds_policy_arn(attached: &AttachedPolicyArns, arn: &str) -> bool {
     attached_policy_arn(attached, arn).is_some()
 }

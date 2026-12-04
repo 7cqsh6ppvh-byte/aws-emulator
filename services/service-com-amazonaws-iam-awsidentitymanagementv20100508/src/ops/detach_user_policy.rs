@@ -284,7 +284,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         if store
             .user_attached_policies
             .get(&user_key)
-            .is_some_and(::std::collections::BTreeSet::is_empty)
+            .is_some_and(crate::state::AttachedPolicyArns::is_empty)
         {
             store.user_attached_policies.remove(&user_key);
         }

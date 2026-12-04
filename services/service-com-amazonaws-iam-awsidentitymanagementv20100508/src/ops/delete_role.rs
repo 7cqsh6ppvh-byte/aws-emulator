@@ -274,7 +274,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         let attached = store
             .role_attached_policies
             .get(&key)
-            .map_or(0, ::std::collections::BTreeSet::len);
+            .map_or(0, crate::state::AttachedPolicyArns::len);
         let embedded = store
             .role_inline_policies
             .get(&key)

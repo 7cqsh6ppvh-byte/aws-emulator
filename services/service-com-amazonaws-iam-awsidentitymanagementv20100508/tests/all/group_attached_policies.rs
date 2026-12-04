@@ -412,13 +412,11 @@ async fn the_account_configuration_report_carries_each_groups_attachments() {
 
     // Only the groups are reported, and a group carries an attachment's ARN nowhere
     // but in its attached-policy list, so the ARNs the report carries are the
-    // attachments themselves — each group's ascending by ARN, the groups in the
-    // case-folded name order the store is keyed on.
+    // attachments themselves — each group's in the order they were attached, the groups
+    // in the case-folded name order the store is keyed on.
     let mut expected: Vec<String> = Vec::new();
     for (_, attachments) in &cases {
-        let mut arns: Vec<String> = attachments.iter().map(|arn| (*arn).to_string()).collect();
-        arns.sort();
-        expected.extend(arns);
+        expected.extend(attachments.iter().map(|arn| (*arn).to_string()));
     }
     let found = elements(&body, "PolicyArn");
     assert_eq!(

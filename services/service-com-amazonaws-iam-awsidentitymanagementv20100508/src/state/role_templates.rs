@@ -328,6 +328,11 @@ pub struct PublishedRoleTemplate {
     pub assume_role_policy_document_template: &'static str,
     /// "A list of the ARNs of the managed policies that the service attaches to roles that
     /// you create from this template" (`RoleTemplateVersion$ManagedPolicyArns`).
+    ///
+    /// The ORDER is the publisher's: the service attaches them to a role in the order the
+    /// template lists them, so it is also the order a role created from this template
+    /// carries its attachments in and the order `ListAttachedRolePolicies` reports them in
+    /// ([`super::AttachedPolicyArns`]).
     pub managed_policy_arns: &'static [&'static str],
     /// "The maximum session duration (in seconds) for roles that are created from this
     /// template" (`RoleTemplateVersion$MaxSessionDuration`), inside the published range of
@@ -469,8 +474,8 @@ pub const PUBLISHED_ROLE_TEMPLATES: &[PublishedRoleTemplate] = &[
         role_description_pattern: Some("Standard service role the provides AWS Backup service permission to create and restore backups on your behalf across AWS services"),
         assume_role_policy_document_template: r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"backup.amazonaws.com"},"Action":"sts:AssumeRole","Condition":{"StringEquals":{"aws:SourceAccount":"@{accountId}"}}}]}"#,
         managed_policy_arns: &[
-            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
             "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores",
+            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
         ],
         max_session_duration: DEFAULT_MAX_SESSION_DURATION_SECONDS,
         parameters: &[

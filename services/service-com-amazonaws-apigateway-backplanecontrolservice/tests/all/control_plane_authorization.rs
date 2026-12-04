@@ -577,7 +577,7 @@ async fn a_grant_this_emulator_cannot_read_grounds_no_refusal() {
     let store = iam::service_state(gateway.engine()).expect("the IAM store");
     store.lock().role_attached_policies.insert(
         iam::name_key(&role_name),
-        std::collections::BTreeSet::from([
+        iam::AttachedPolicyArns::from_iter([
             "arn:aws:iam::aws:policy/NotCarriedByThisEmulator".to_string()
         ]),
     );

@@ -173,8 +173,9 @@ pub(crate) async fn create_identity(
     );
 }
 
-/// The managed policies `name` carries, ascending by ARN, read back through the reader of
-/// that identity's attachments — the round trip every write below is checked by.
+/// The managed policies `name` carries, in the order they were attached, read back through
+/// the reader of that identity's attachments — the round trip every write below is checked
+/// by.
 pub(crate) async fn attached(
     router: &MultiServiceRouter,
     case: &str,

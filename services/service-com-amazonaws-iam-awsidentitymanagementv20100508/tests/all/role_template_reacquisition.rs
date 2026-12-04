@@ -51,7 +51,8 @@ struct Reacquired {
     role_name: &'static str,
     path: &'static str,
     /// The managed policies the template attaches, in the order this service lists a role's
-    /// attachments in (by ARN).
+    /// attachments in: the order they were attached, which for a role created from a
+    /// template is the order the template names them in.
     managed_policies: &'static [&'static str],
     /// The inline policy names the template embeds.
     inline_policies: &'static [&'static str],
@@ -99,8 +100,8 @@ const ROWS: &[Reacquired] = &[
         role_name: "backup-default-service-role",
         path: "/service-role/",
         managed_policies: &[
-            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
             "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForRestores",
+            "arn:aws:iam::aws:policy/service-role/AWSBackupServiceRolePolicyForBackup",
         ],
         inline_policies: &[],
     },

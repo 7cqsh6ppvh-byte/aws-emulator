@@ -165,13 +165,17 @@ fn policy_path_of(arn: &str) -> String {
 }
 
 /// The attachments a user carrying `arns` must report, in the order the service
-/// enumerates them: ascending by ARN, which is the key the attachment set is ordered
-/// on.
+/// enumerates them: the order the attachments were MADE, which is the order
+/// `ListAttachedUserPolicies` reports them in and cuts a page out of. A repeat
+/// attach is the same attachment, so an ARN already attached keeps its first place.
 fn expected_attachments(arns: &[String]) -> Vec<(String, String)> {
-    let mut sorted: Vec<String> = arns.to_vec();
-    sorted.sort_unstable();
-    sorted.dedup();
-    sorted
+    let mut attached: Vec<String> = Vec::new();
+    for arn in arns {
+        if !attached.contains(arn) {
+            attached.push(arn.clone());
+        }
+    }
+    attached
         .into_iter()
         .map(|arn| (policy_name_of(&arn).to_string(), arn))
         .collect()
@@ -265,8 +269,8 @@ async fn seed_cases(router: &MultiServiceRouter) {
 
 /// RULE: `ListAttachedUserPolicies` reports exactly the managed policies recorded as
 /// attached to the user its `UserName` names — each under the friendly name its ARN
-/// ends in, ascending by ARN — so one principal's attachments never show up on
-/// another's, and a user carrying none lists an empty set.
+/// ends in, in the order they were attached — so one principal's attachments never show
+/// up on another's, and a user carrying none lists an empty set.
 #[tokio::test]
 async fn list_attached_user_policies_reports_exactly_that_users_attachments() {
     let router = router();

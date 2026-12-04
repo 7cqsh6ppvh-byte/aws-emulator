@@ -683,8 +683,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             }
         }
         // A role carries a bounded number of managed policies, so a template naming more
-        // than that creates no role rather than a role past the quota.
-        let attached: std::collections::BTreeSet<String> =
+        // than that creates no role rather than a role past the quota. The attachments keep
+        // the order the template names them in, which is the order they are made in and so
+        // the order `ListAttachedRolePolicies` reports them in.
+        let attached: crate::state::AttachedPolicyArns =
             managed_policy_arns.iter().cloned().collect();
         if attached.len() > crate::state::MAX_MANAGED_POLICIES_PER_ROLE {
             return Err(AcquireRoleErrorModeled::LimitExceededException(

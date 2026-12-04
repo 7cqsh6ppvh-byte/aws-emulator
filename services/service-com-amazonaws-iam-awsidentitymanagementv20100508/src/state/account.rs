@@ -629,24 +629,25 @@ pub struct ComAmazonawsIamAwsidentitymanagementv20100508State {
     /// itself stays in [`Self::roles`].
     pub instance_profiles: BTreeMap<String, InstanceProfileRecord>,
     /// The managed policies attached to each role: [`name_key`] of the role name
-    /// -> the attached policies' ARNs. A `BTreeSet` because a policy is attached
-    /// to a role at most once (a repeat attach is the same attachment) and
-    /// because the total ARN order is what lets
-    /// `ListAttachedRolePolicies` hand out a resumable marker.
-    pub role_attached_policies: BTreeMap<String, BTreeSet<String>>,
+    /// -> the attachments that role carries, in the order they were made
+    /// ([`AttachedPolicyArns`]) — a policy is attached to a role at most once (a
+    /// repeat attach is the same attachment), and the order the attachments were
+    /// made in is the order `ListAttachedRolePolicies` reports them in and cuts a
+    /// page out of.
+    pub role_attached_policies: BTreeMap<String, AttachedPolicyArns>,
     /// The managed policies attached to each user: [`name_key`] of the user name
-    /// -> the attached policies' ARNs. Keyed and ordered exactly as
+    /// -> the attachments that user carries. Keyed and ordered exactly as
     /// [`Self::role_attached_policies`] is, and for the same reasons: a policy is
-    /// attached to a user at most once, and the total ARN order is what lets a
-    /// reader of the set page over it.
-    pub user_attached_policies: BTreeMap<String, BTreeSet<String>>,
+    /// attached to a user at most once, and `ListAttachedUserPolicies` reports the
+    /// attachments in the order they were made.
+    pub user_attached_policies: BTreeMap<String, AttachedPolicyArns>,
     /// The managed policies attached to each group: [`name_key`] of the group name
-    /// -> the attached policies' ARNs. Keyed and ordered exactly as
+    /// -> the attachments that group carries. Keyed and ordered exactly as
     /// [`Self::role_attached_policies`] is, and for the same reasons: a policy is
-    /// attached to a group at most once, and the total ARN order is what lets a
-    /// reader of the set page over it. `AttachGroupPolicy` is what fills it, and
-    /// `ListAttachedGroupPolicies` is what pages over it.
-    pub group_attached_policies: BTreeMap<String, BTreeSet<String>>,
+    /// attached to a group at most once, and `ListAttachedGroupPolicies` reports
+    /// the attachments in the order they were made. `AttachGroupPolicy` is what
+    /// fills it, and that listing is what pages over it.
+    pub group_attached_policies: BTreeMap<String, AttachedPolicyArns>,
     /// The persisted IAM OpenID Connect (OIDC) identity providers, keyed by their
     /// ARN — the handle every operation on one takes, and the value
     /// [`open_id_connect_provider_arn`] derives from the provider's URL. Keying by
@@ -980,7 +981,7 @@ impl Default for ComAmazonawsIamAwsidentitymanagementv20100508State {
         if let Some(administrator) = aws_managed_policy_named(ADMINISTRATOR_ACCESS_POLICY_NAME) {
             account
                 .user_attached_policies
-                .insert(caller_key, BTreeSet::from([administrator.arn()]));
+                .insert(caller_key, AttachedPolicyArns::from_iter([administrator.arn()]));
         }
         account.account_properties = default_account_properties();
         super::account_creation_roles::hold_account_creation_roles(&mut account);
