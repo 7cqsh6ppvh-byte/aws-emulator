@@ -104,6 +104,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteSAMLProviderOutput
 #[smithy_macros::operation_error("com.amazonaws.iam#DeleteSAMLProvider")]
 #[derive(Debug)]
 pub enum DeleteSAMLProviderErrorModeled {
+    ConcurrentModificationException(ConcurrentModificationException),
     InvalidInputException(InvalidInputException),
     LimitExceededException(LimitExceededException),
     NoSuchEntityException(NoSuchEntityException),

@@ -177,6 +177,7 @@ fn insert_role(
             assume_role_policy_document: Some(trust.to_string()),
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

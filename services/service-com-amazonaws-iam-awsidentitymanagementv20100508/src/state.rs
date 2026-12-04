@@ -13,7 +13,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ops::types::{
-    AttachedPermissionsBoundary, DelegationRequest, Group, InstanceProfile, LoginProfile,
+    AttachedPermissionsBoundary, ContextProvider, DelegationRequest, Group, InstanceProfile,
+    LoginProfile,
     ParameterDefinition, Policy, PolicyVersion, Role, RoleTemplateVersion, SAMLKeyHashEntry,
     SAMLPrivateKey,
     ServerCertificateMetadata, ServiceSpecificCredentialMetadata, SigningCertificate, Tag,
@@ -26,6 +27,7 @@ pub mod account_summary;
 pub mod action_resource_types;
 pub mod attached_policy_order;
 pub mod authorization;
+pub mod clearable_setting;
 pub mod credential_report;
 pub mod emulator_clock;
 pub mod entity_descriptions;
@@ -51,6 +53,7 @@ pub mod role_templates;
 /// role reports as its `RoleLastUsed`: recorded by the service that acted as the role.
 pub mod role_use;
 pub mod service_specific_credential_mint;
+pub mod signin_session_duration;
 pub mod simulated_decisions;
 pub mod ssh_public_keys;
 pub mod statement_positions;
@@ -75,6 +78,7 @@ pub use account_creation_roles::*;
 pub use account_summary::*;
 pub use action_resource_types::*;
 pub use attached_policy_order::*;
+pub use clearable_setting::*;
 pub use credential_report::*;
 pub use emulator_clock::*;
 pub use entity_descriptions::*;
@@ -97,6 +101,7 @@ pub use reported_entities::*;
 pub use reported_services::*;
 pub use role_templates::*;
 pub use service_specific_credential_mint::*;
+pub use signin_session_duration::*;
 pub use ssh_public_keys::*;
 pub use statement_positions::*;
 pub use supplied_tags::*;
@@ -1249,6 +1254,18 @@ pub struct OpenIdConnectProviderRecord {
     /// sorted by tag key" (`GetOpenIDConnectProvider$Tags`). `None` when the provider
     /// carries none, so the member is reported only when there is a tag to report.
     pub tags: Option<Vec<Tag>>,
+    /// "The trusted identity propagation context provider configuration associated with
+    /// the IAM OIDC provider resource object"
+    /// (`GetOpenIDConnectProvider$ContextProvider`), as the last call that supplied one
+    /// left it, and `None` for a provider no call has associated one with.
+    pub context_provider: Option<ContextProvider>,
+    /// "The Amazon Resource Name (ARN) of the IAM Identity Center instance associated
+    /// with the IAM OIDC provider resource object"
+    /// (`GetOpenIDConnectProvider$IdentityCenterInstanceArn`), as the last call that
+    /// supplied one left it. Whether the provider HAS one is also what the listing's
+    /// trusted-identity-propagation flag reports
+    /// ([`trusted_identity_propagation_enabled`]).
+    pub identity_center_instance_arn: Option<String>,
 }
 
 /// One IAM SAML 2.0 identity provider the account holds, keyed in
@@ -1312,6 +1329,17 @@ pub struct SamlProviderRecord {
     /// sorted by tag key" (`GetSAMLProvider$Tags`). `None` when the provider carries
     /// none, so the member is reported only when there is a tag to report.
     pub tags: Option<Vec<Tag>>,
+    /// "The trusted identity propagation context provider configuration associated with
+    /// the SAML provider" (`GetSAMLProvider$ContextProvider`), as the last call that
+    /// supplied one left it, and `None` for a provider no call has associated one with or
+    /// whose association a later update removed.
+    pub context_provider: Option<ContextProvider>,
+    /// "The Amazon Resource Name (ARN) of the IAM Identity Center instance associated
+    /// with the SAML provider" (`GetSAMLProvider$IdentityCenterInstanceArn`), as the last
+    /// call that supplied one left it. Whether the provider HAS one is also what the
+    /// listing's trusted-identity-propagation flag reports
+    /// ([`trusted_identity_propagation_enabled`]).
+    pub identity_center_instance_arn: Option<String>,
 }
 
 /// How many bytes of salt a held password verifier carries, so two users that chose
@@ -1428,6 +1456,13 @@ pub struct LoginProfileRecord {
     /// Whether "the user is required to set a new password on next sign-in"
     /// (`CreateLoginProfile$PasswordResetRequired`), as the last write left it.
     pub password_reset_required: bool,
+    /// "The maximum duration (in seconds) of an Amazon Web Services Sign-In session that
+    /// uses this login profile" (`LoginProfile$MaxSigninSessionDuration`), as the last write
+    /// left it, and `None` for the documented default under which "the existing sign-in
+    /// session behavior applies" — which is what a create naming none leaves, and what the
+    /// reset of the setting returns the profile to
+    /// (`crate::state::signin_session_duration`).
+    pub max_signin_session_duration: Option<i32>,
     /// The verifier of the password in force: the one the create set, or the one a
     /// later `UpdateLoginProfile` or `ChangePassword` replaced it with.
     pub password: PasswordVerifier,
@@ -2291,6 +2326,11 @@ pub fn insert_service_linked_role(
         // carried no member.
         description: held_description(description),
         max_session_duration: Some(DEFAULT_MAX_SESSION_DURATION_SECONDS),
+        // A service-linked role's sign-in session duration cannot be set at all — "you
+        // cannot set this value on a service-linked role"
+        // (`UpdateRole$MaxSigninSessionDuration`) — so such a role holds none, under which
+        // "the existing session duration behavior applies".
+        max_signin_session_duration: None,
         // A brand-new role carries neither a boundary nor tags, and has never been assumed,
         // so there is no last-used activity to report; only a role created from a role
         // template carries a `SourceRoleTemplate`, which this is not.
@@ -2532,6 +2572,9 @@ pub fn service_provisioned_role(role_name: &str) -> Option<Role> {
         // has assumed it, so there is no last-used activity to report.
         description: None,
         max_session_duration: Some(DEFAULT_MAX_SESSION_DURATION_SECONDS),
+        // A role the service predefined configures no sign-in session duration either, and
+        // such a role's cannot be set (`UpdateRole$MaxSigninSessionDuration`).
+        max_signin_session_duration: None,
         permissions_boundary: None,
         tags: None,
         role_last_used: None,

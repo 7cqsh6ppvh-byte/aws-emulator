@@ -17,5 +17,7 @@ pub struct UpdateLoginProfileInput {
     pub user_name: String,
     pub password: Option<String>,
     pub password_reset_required: Option<bool>,
+    pub max_signin_session_duration: Option<i32>,
+    pub reset_max_signin_session_duration: Option<bool>,
 }
 

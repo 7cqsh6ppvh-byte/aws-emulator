@@ -344,6 +344,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 // next sign-in" — the modelled member defaults to false, so a
                 // request that omits it creates a profile that does not demand one.
                 password_reset_required: input.password_reset_required,
+                // "The maximum duration (in seconds) of an Amazon Web Services Sign-In
+                // session that uses this login profile" — the member is optional and "if no
+                // value is configured, the existing sign-in session behavior applies"
+                // (`LoginProfile$MaxSigninSessionDuration`), so a create naming none leaves
+                // the profile configuring none rather than a duration this service chose.
+                max_signin_session_duration: input.max_signin_session_duration,
                 password: held_password,
                 // The first password of a profile supersedes none: the account remembers a
                 // password only once a later write replaces it

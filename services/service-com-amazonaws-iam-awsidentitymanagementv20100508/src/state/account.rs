@@ -2462,6 +2462,12 @@ impl ComAmazonawsIamAwsidentitymanagementv20100508State {
             user_name: user.user_name.clone(),
             create_date: held.create_date,
             password_reset_required: held.password_reset_required,
+            // "The maximum duration (in seconds) of an Amazon Web Services Sign-In session
+            // that uses this login profile" — "if no value is configured, the existing
+            // sign-in session behavior applies"
+            // (`LoginProfile$MaxSigninSessionDuration`), so the member is reported only
+            // once a call has configured one and is absent until then.
+            max_signin_session_duration: held.max_signin_session_duration,
         })
     }
 

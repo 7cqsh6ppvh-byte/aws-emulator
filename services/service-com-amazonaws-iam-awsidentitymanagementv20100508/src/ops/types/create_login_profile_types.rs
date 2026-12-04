@@ -17,6 +17,7 @@ pub struct CreateLoginProfileInput {
     pub user_name: Option<String>,
     pub password: Option<String>,
     pub password_reset_required: bool,
+    pub max_signin_session_duration: Option<i32>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#CreateLoginProfileResponse")]

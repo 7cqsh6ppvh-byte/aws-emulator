@@ -401,6 +401,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 thumbprint_list,
                 create_date: crate::state::now(),
                 tags: tags.clone(),
+                // "The trusted identity propagation context provider configuration" and the
+                // "IAM Identity Center instance" the create associates with the provider,
+                // held exactly as the request supplied them so the read of the provider
+                // reports what was associated with it. A create naming neither leaves the
+                // provider associated with neither, and its listing entry then reports
+                // trusted identity propagation off
+                // (`crate::state::trusted_identity_propagation_enabled`).
+                context_provider: input.context_provider,
+                identity_center_instance_arn: input.identity_center_instance_arn,
             },
         );
         // The response reports the stored record's ARN and tags, so a caller sees exactly

@@ -786,6 +786,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .max_session_duration
                     .unwrap_or(crate::state::DEFAULT_MAX_SESSION_DURATION_SECONDS),
             ),
+            // A role template carries no sign-in session duration
+            // (`smithy_query(query="shape", shape="RoleTemplateVersion")`), and "if this
+            // setting is not set, the existing session duration behavior applies"
+            // (`Role$MaxSigninSessionDuration`), so a role acquired from a template holds no
+            // value for it until a call sets one.
+            max_signin_session_duration: None,
             // "The ARN of the policy used to set the permissions boundary for the role",
             // from the template's `PermissionBoundaryArn`.
             permissions_boundary: version.permission_boundary_arn.clone().map(|arn| {

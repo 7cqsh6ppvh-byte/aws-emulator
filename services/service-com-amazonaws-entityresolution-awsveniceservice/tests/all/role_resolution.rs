@@ -65,6 +65,7 @@ fn seed_role(emulator: &Emulator, role_name: &str, trust: Option<String>) -> Str
             assume_role_policy_document: trust,
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

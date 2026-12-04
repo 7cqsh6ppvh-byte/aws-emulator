@@ -154,6 +154,7 @@ pub(crate) fn seed_role(engine: &Arc<engine::InMemoryEngine>, name: &str, trust:
             assume_role_policy_document: trust.map(str::to_string),
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

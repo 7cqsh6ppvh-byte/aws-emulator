@@ -19,6 +19,7 @@ pub struct CreateRoleInput {
     pub assume_role_policy_document: String,
     pub description: Option<String>,
     pub max_session_duration: Option<i32>,
+    pub max_signin_session_duration: Option<i32>,
     pub permissions_boundary: Option<String>,
     pub tags: Option<Vec<Tag>>,
 }

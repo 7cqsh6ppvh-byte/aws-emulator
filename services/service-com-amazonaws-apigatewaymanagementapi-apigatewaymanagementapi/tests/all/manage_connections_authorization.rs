@@ -169,6 +169,7 @@ fn given_session(engine: &Arc<InMemoryEngine>) {
             ),
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

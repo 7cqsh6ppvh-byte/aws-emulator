@@ -349,10 +349,10 @@ async fn read_provider(router: &MultiServiceRouter, case: &str, arn: &str) -> St
     body
 }
 
-/// The issuer and the key hashes the `SAMLKeyHash` member of a response reports.
+/// The issuer and the key hashes the `SAMLKeyHashes` member of a response reports.
 fn reported_key_hashes(body: &str) -> (Option<String>, Vec<String>) {
-    let Some((list, _)) = split_element(body, "SAMLKeyHash") else {
-        panic!("the response must carry a SAMLKeyHash element, got {body}");
+    let Some((list, _)) = split_element(body, "SAMLKeyHashes") else {
+        panic!("the response must carry a SAMLKeyHashes element, got {body}");
     };
     let issuers = elements(list, "IssuerURL");
     assert!(

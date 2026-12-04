@@ -60,11 +60,126 @@ pub const ASSERTION_ENCRYPTION_REQUIRES_PRIVATE_KEY: &str =
 /// Whether a held identity provider is enabled for trusted identity propagation.
 ///
 /// Reported on every entry of `ListSAMLProviders` and `ListOpenIDConnectProviders`, so a
-/// caller enumerating providers can tell without a per-provider read. No operation this
-/// service models turns it on — nothing in the model carries the setting, so no request can
-/// name it — which is why every held provider reports it the one way it can honestly be
-/// reported.
-pub const TRUSTED_IDENTITY_PROPAGATION_ENABLED: bool = false;
+/// caller enumerating providers can tell without a per-provider read. It is DERIVED rather
+/// than stored: the flag "is `true` when an IAM Identity Center instance is associated with
+/// the provider" (`SAMLProviderListEntry$IsTrustedIdentityPropagationEnabled`,
+/// `OpenIDConnectProviderListEntry$IsTrustedIdentityPropagationEnabled`), and the instance a
+/// provider is associated with is what the create and the update of it supply and the read
+/// of it reports — so one provider cannot be listed as propagating and read as carrying no
+/// instance.
+///
+/// Args:
+///     identity_center_instance_arn: the provider's `IdentityCenterInstanceArn`, as the
+///         record holds it.
+pub fn trusted_identity_propagation_enabled(identity_center_instance_arn: Option<&str>) -> bool {
+    identity_center_instance_arn.is_some()
+}
+
+/// The identity store a provider's associated IAM Identity Center instance resolves to,
+/// which is `GetSAMLProvider$IdentityStoreArn` and
+/// `GetOpenIDConnectProvider$IdentityStoreArn`.
+///
+/// Always absent, and absent for a reason rather than for want of plumbing: the member is
+/// "the Amazon Resource Name (ARN) of the identity store that is RESOLVED from the
+/// associated IAM Identity Center instance", so its value belongs to IAM Identity Center and
+/// is read out of the instance the provider names. Nothing in this emulator owns an Identity
+/// Center instance or the store behind one, so there is no instance to resolve a store from,
+/// and minting an identity-store ARN here would report a resource no component holds. The
+/// member is optional, so a read of a provider reports the instance it was associated with
+/// and leaves this one out.
+///
+/// Args:
+///     identity_center_instance_arn: the provider's `IdentityCenterInstanceArn`, as the
+///         record holds it — taken so no caller can report a store without naming the
+///         instance it would be resolved from.
+pub fn resolved_identity_store_arn(identity_center_instance_arn: Option<&str>) -> Option<String> {
+    let _ = identity_center_instance_arn;
+    None
+}
+
+/// The member a request supplies a provider's context provider configuration in, as a
+/// refusal about the pair names it: the name the model gives it, which is the name the
+/// request spells on the wire.
+pub const CONTEXT_PROVIDER_MEMBER: &str = "ContextProvider";
+
+/// The member a request asks for that configuration's removal in, named the same way.
+pub const REMOVE_CONTEXT_PROVIDER_MEMBER: &str = "RemoveContextProvider";
+
+/// The member a request supplies a provider's IAM Identity Center instance in, named the
+/// same way.
+pub const IDENTITY_CENTER_INSTANCE_ARN_MEMBER: &str = "IdentityCenterInstanceArn";
+
+/// The member a request asks for that instance's disassociation in, named the same way.
+pub const REMOVE_IDENTITY_CENTER_INSTANCE_MEMBER: &str = "RemoveIdentityCenterInstance";
+
+/// How an update's `ContextProvider` and `RemoveContextProvider` read together, or the
+/// refusal when they contradict each other.
+///
+/// The shared reading of a clearable setting ([`setting_update`]), bound to this setting's
+/// member names so every update of a provider's context provider names them the same way in
+/// a refusal.
+///
+/// Args:
+///     context_provider: the request's `ContextProvider`.
+///     remove: the request's `RemoveContextProvider`.
+pub fn context_provider_update(
+    context_provider: Option<ContextProvider>,
+    remove: Option<bool>,
+) -> Result<SettingUpdate<ContextProvider>, String> {
+    setting_update(
+        context_provider,
+        remove,
+        CONTEXT_PROVIDER_MEMBER,
+        REMOVE_CONTEXT_PROVIDER_MEMBER,
+    )
+}
+
+/// How an update's `IdentityCenterInstanceArn` and `RemoveIdentityCenterInstance` read
+/// together, or the refusal when they contradict each other.
+///
+/// The shared reading of a clearable setting ([`setting_update`]), bound to this setting's
+/// member names.
+///
+/// Args:
+///     identity_center_instance_arn: the request's `IdentityCenterInstanceArn`.
+///     remove: the request's `RemoveIdentityCenterInstance`.
+pub fn identity_center_instance_update(
+    identity_center_instance_arn: Option<String>,
+    remove: Option<bool>,
+) -> Result<SettingUpdate<String>, String> {
+    setting_update(
+        identity_center_instance_arn,
+        remove,
+        IDENTITY_CENTER_INSTANCE_ARN_MEMBER,
+        REMOVE_IDENTITY_CENTER_INSTANCE_MEMBER,
+    )
+}
+
+/// How this service refuses one request that would change a provider's CONTEXT PROVIDER and
+/// its provider metadata at once.
+///
+/// "A single request can change either the context provider or the provider metadata, but
+/// not both. Provider metadata includes the SAML metadata document, assertion encryption
+/// mode, private keys, and IAM Identity Center association. To change both, make separate
+/// `UpdateSAMLProvider` requests" — so a request asking for both is "an invalid … value …
+/// supplied for an input parameter". Fixed text, and the documented rule read back as the
+/// sentence that reports it: the conflict is between two GROUPS of members being asked for
+/// at once, not between the values any of them carries.
+pub const CONTEXT_PROVIDER_AND_METADATA_IN_ONE_REQUEST: &str =
+    "A single request can change either the context provider or the provider metadata, but \
+     not both.";
+
+/// How this service refuses the removal of a context provider from a provider that is still
+/// associated with an IAM Identity Center instance.
+///
+/// "To remove the context provider, first remove the IAM Identity Center association in a
+/// separate request" (`UpdateSAMLProvider`): the association is what the context provider
+/// injects trusted context for, so the order is part of the rule rather than of any one
+/// request. Fixed text — the instruction the documentation gives, which names no value of
+/// the request.
+pub const CONTEXT_PROVIDER_REMOVAL_NEEDS_NO_INSTANCE: &str =
+    "To remove the context provider, first remove the IAM Identity Center association in a \
+     separate request.";
 
 /// When a SAML provider created at `created`, from the document `metadata` was read out of,
 /// stops being valid.

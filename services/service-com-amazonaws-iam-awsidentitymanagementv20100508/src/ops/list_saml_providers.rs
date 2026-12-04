@@ -191,11 +191,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 valid_until: Some(provider.valid_until),
                 create_date: Some(provider.create_date),
                 // Reported on every entry, so a caller enumerating providers learns it
-                // without a per-provider read. No operation this service models turns it
-                // on (`crate::state::TRUSTED_IDENTITY_PROPAGATION_ENABLED`).
-                is_trusted_identity_propagation_enabled: Some(
-                    crate::state::TRUSTED_IDENTITY_PROPAGATION_ENABLED,
-                ),
+                // without a per-provider read, and DERIVED from the provider's own record:
+                // the flag is true exactly when an IAM Identity Center instance is
+                // associated with it (`crate::state::trusted_identity_propagation_enabled`).
+                is_trusted_identity_propagation_enabled:
+                    crate::state::trusted_identity_propagation_enabled(
+                        provider.identity_center_instance_arn.as_deref(),
+                    ),
             })
             .collect();
 

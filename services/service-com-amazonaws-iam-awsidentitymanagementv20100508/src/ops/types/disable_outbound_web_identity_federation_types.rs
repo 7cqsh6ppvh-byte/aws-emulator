@@ -27,3 +27,14 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-iam-awsidentitymanageme
 #[smithy_macros::smithy(input = "smithy.api#Unit")]
 #[derive(Debug, Clone, Default)]
 pub struct DisableOutboundWebIdentityFederationInput;
+
+/// The refusal an account that does not have the feature on is answered with, declared
+/// here rather than in `shared_types` because every operation that reaches it is one whose
+/// input is a unit, so no rendered module of this service declares it: this DISABLE and
+/// the READ of the same record (`src/ops/get_outbound_web_identity_federation_info.rs`),
+/// which reach it through `types/mod.rs`'s re-export of this module.
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#FeatureDisabledException")]
+#[derive(Debug, Clone, Default)]
+pub struct FeatureDisabledException {
+    pub message: Option<String>,
+}

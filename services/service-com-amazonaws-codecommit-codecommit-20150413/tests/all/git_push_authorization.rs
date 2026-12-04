@@ -112,6 +112,7 @@ fn hold_role_with_policy(engine: &engine::InMemoryEngine, document: &str) -> Str
             assume_role_policy_document: Some(trust),
             description: None,
             max_session_duration: Some(3_600),
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

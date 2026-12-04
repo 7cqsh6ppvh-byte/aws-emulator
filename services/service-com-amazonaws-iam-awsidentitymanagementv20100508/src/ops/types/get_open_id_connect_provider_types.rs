@@ -25,5 +25,8 @@ pub struct GetOpenIDConnectProviderOutput {
     pub thumbprint_list: Option<Vec<String>>,
     pub create_date: Option<::aws_smithy_types::DateTime>,
     pub tags: Option<Vec<Tag>>,
+    pub context_provider: Option<ContextProvider>,
+    pub identity_center_instance_arn: Option<String>,
+    pub identity_store_arn: Option<String>,
 }
 

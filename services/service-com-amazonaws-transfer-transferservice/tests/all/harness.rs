@@ -356,6 +356,7 @@ impl Emulator {
                 assume_role_policy_document: None,
                 description: None,
                 max_session_duration: None,
+                max_signin_session_duration: None,
                 permissions_boundary: None,
                 tags: None,
                 role_last_used: None,

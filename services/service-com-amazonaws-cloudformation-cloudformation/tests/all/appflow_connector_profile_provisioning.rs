@@ -219,6 +219,7 @@ fn seed_role(engine: &Arc<engine::InMemoryEngine>, role_name: &str, trust: Optio
             assume_role_policy_document: trust.map(|trust| trust.to_string()),
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

@@ -18,6 +18,8 @@ pub struct CreateOpenIDConnectProviderInput {
     pub client_id_list: Option<Vec<String>>,
     pub thumbprint_list: Option<Vec<String>>,
     pub tags: Option<Vec<Tag>>,
+    pub context_provider: Option<ContextProvider>,
+    pub identity_center_instance_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#CreateOpenIDConnectProviderResponse")]

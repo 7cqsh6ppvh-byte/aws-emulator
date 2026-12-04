@@ -226,6 +226,18 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // (`$Tags`): the set the provider carries, reported whether or not it carries
             // any (`crate::state::reported_tags`).
             tags: crate::state::reported_tags(provider.tags.clone()),
+            // "The trusted identity propagation context provider configuration associated
+            // with the IAM OIDC provider resource object" and "the ARN of the IAM Identity
+            // Center instance associated with" it: what the create supplied, and absent for
+            // a provider carrying neither.
+            context_provider: provider.context_provider.clone(),
+            identity_center_instance_arn: provider.identity_center_instance_arn.clone(),
+            // "Resolved from the associated IAM Identity Center instance", which is a
+            // resource of that service rather than of IAM
+            // (`crate::state::resolved_identity_store_arn`).
+            identity_store_arn: crate::state::resolved_identity_store_arn(
+                provider.identity_center_instance_arn.as_deref(),
+            ),
         })
     }
 }

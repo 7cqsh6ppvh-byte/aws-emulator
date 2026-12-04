@@ -117,6 +117,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for UpdateLoginProfileOutput
 #[derive(Debug)]
 pub enum UpdateLoginProfileErrorModeled {
     EntityTemporarilyUnmodifiableException(EntityTemporarilyUnmodifiableException),
+    InvalidInputException(InvalidInputException),
     LimitExceededException(LimitExceededException),
     NoSuchEntityException(NoSuchEntityException),
     PasswordPolicyViolationException(PasswordPolicyViolationException),
@@ -181,6 +182,25 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                 },
             )
             .into());
+        };
+        // The two members that can move the profile's sign-in session duration are read
+        // together, before the store is consulted, through the one rule both updates of that
+        // setting share (`crate::state::signin_session_duration_update`): a request that
+        // both names a duration and asks for the reset contradicts itself and is refused as
+        // an invalid input parameter, changing nothing.
+        let signin_session_duration = match crate::state::signin_session_duration_update(
+            input.max_signin_session_duration,
+            input.reset_max_signin_session_duration,
+        ) {
+            Ok(update) => update,
+            Err(message) => {
+                return Err(UpdateLoginProfileErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
         };
         // A mutation: the operation "changes the password for the specified IAM
         // user", so the lock is held for write across the existence checks and the
@@ -338,6 +358,21 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(reset_required) = input.password_reset_required {
             held.password_reset_required = reset_required;
+        }
+        // The SIGN-IN session duration is moved either way a request can ask for, through
+        // the one rule both updates of that setting share: a duration puts that duration in
+        // force, and the reset returns the setting "to its unset state, so that the existing
+        // sign-in session behavior applies" (`$ResetMaxSigninSessionDuration`) — "clearing a
+        // setting that is already unset has no effect", so the reset of a profile holding
+        // none is served and leaves it holding none.
+        match signin_session_duration {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(duration) => {
+                held.max_signin_session_duration = Some(duration);
+            }
+            crate::state::SettingUpdate::Cleared => {
+                held.max_signin_session_duration = None;
+            }
         }
         // `CreateDate` is deliberately NOT moved: "the CreateDate reflects the initial
         // password creation date" (`GetLoginProfile`), so it belongs to the create and

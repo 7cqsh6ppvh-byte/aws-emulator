@@ -461,6 +461,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
                     .max_session_duration
                     .unwrap_or(crate::state::DEFAULT_MAX_SESSION_DURATION_SECONDS),
             ),
+            // "The maximum Amazon Web Services Sign-In duration (in seconds) for users who
+            // authenticate with the specified role through OAuth-based flows" — "this
+            // setting is independent of MaxSessionDuration. If this setting is not set, the
+            // existing session duration behavior applies" (`Role$MaxSigninSessionDuration`),
+            // so a create that names none leaves the role with NO value for it rather than
+            // with a duration this service chose, and the reader of the role reports the
+            // member only once a call has set one.
+            max_signin_session_duration: input.max_signin_session_duration,
             permissions_boundary: input.permissions_boundary.map(|arn| {
                 AttachedPermissionsBoundary {
                     permissions_boundary_type: Some(

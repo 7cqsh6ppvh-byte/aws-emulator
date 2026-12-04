@@ -190,6 +190,7 @@ fn seed_role(store: &mut IamState, role_name: &str, arn: &str, document: String)
             assume_role_policy_document: Some(fis_trust()),
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

@@ -40,6 +40,7 @@ pub struct Role {
     pub assume_role_policy_document: Option<String>,
     pub description: Option<String>,
     pub max_session_duration: Option<i32>,
+    pub max_signin_session_duration: Option<i32>,
     pub permissions_boundary: Option<AttachedPermissionsBoundary>,
     pub tags: Option<Vec<Tag>>,
     pub role_last_used: Option<RoleLastUsed>,
@@ -104,15 +105,6 @@ pub struct UnmodifiableEntityException {
     pub message: Option<String>,
 }
 
-/// Declared here rather than in one operation's own module because TWO operations model
-/// it: the read of the outbound-federation configuration and its disable are both refused
-/// with it while the account has the feature off.
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#FeatureDisabledException")]
-#[derive(Debug, Clone, Default)]
-pub struct FeatureDisabledException {
-    pub message: Option<String>,
-}
-
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#PolicyNotAttachableException")]
 #[derive(Debug, Clone, Default)]
 pub struct PolicyNotAttachableException {
@@ -174,6 +166,23 @@ pub struct LoginProfile {
     pub user_name: String,
     pub create_date: ::aws_smithy_types::DateTime,
     pub password_reset_required: bool,
+    pub max_signin_session_duration: Option<i32>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#ContextProvider")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextProvider {
+    pub key_definition_list: Option<Vec<ContextProviderKeyDefinition>>,
+    pub subject_source_key: String,
+    pub subject_type_value: Option<String>,
+    pub subject_type_source_key: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#ContextProviderKeyDefinition")]
+#[derive(Debug, Clone, Default)]
+pub struct ContextProviderKeyDefinition {
+    pub source_key: String,
+    pub target_key: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#Policy")]
@@ -247,15 +256,62 @@ pub struct VirtualMFADevice {
     pub tags: Option<Vec<Tag>>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#WorkloadIdentityOutboundSigners")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityOutboundSigners {
+    pub x509: Option<Vec<WorkloadIdentityX509OutboundSignerDetail>>,
+    pub jwt: Option<Vec<WorkloadIdentityJwtOutboundSignerDetail>>,
+    pub oidc_issuer_uri: Option<String>,
+    pub bundle_endpoint_url: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#WorkloadIdentityX509OutboundSignerDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityX509OutboundSignerDetail {
+    pub configuration: Option<WorkloadIdentityPrivateCa>,
+    pub status: Option<String>,
+    pub start_signing_time: Option<::aws_smithy_types::DateTime>,
+    pub end_signing_time: Option<::aws_smithy_types::DateTime>,
+    pub discovery_expiration_time: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#WorkloadIdentityPrivateCa")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityPrivateCa {
+    pub certificate_authority_id: String,
+    pub account_id: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#WorkloadIdentityJwtOutboundSignerDetail")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityJwtOutboundSignerDetail {
+    pub signing_algorithm: Option<String>,
+    pub configuration: Option<WorkloadIdentityJwtSignerConfiguration>,
+    pub start_signing_time: Option<::aws_smithy_types::DateTime>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#WorkloadIdentityJwtSignerConfiguration")]
+#[derive(Debug, Clone, Default)]
+pub struct WorkloadIdentityJwtSignerConfiguration {
+    pub key_algorithm: String,
+}
+
+#[smithy_macros::smithy(union_for = "com.amazonaws.iam#WorkloadIdentityOutboundSignerConfiguration")]
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum WorkloadIdentityOutboundSignerConfiguration {
+    X509(WorkloadIdentityPrivateCa),
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#DeleteConflictException")]
 #[derive(Debug, Clone, Default)]
 pub struct DeleteConflictException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#AccountNotManagementOrDelegatedAdministratorException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#CallerIsNotManagementAccountException")]
 #[derive(Debug, Clone, Default)]
-pub struct AccountNotManagementOrDelegatedAdministratorException {
+pub struct CallerIsNotManagementAccountException {
     pub message: Option<String>,
 }
 
@@ -277,15 +333,15 @@ pub struct ServiceAccessNotEnabledException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#InvalidAuthenticationCodeException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#AccountNotManagementOrDelegatedAdministratorException")]
 #[derive(Debug, Clone, Default)]
-pub struct InvalidAuthenticationCodeException {
+pub struct AccountNotManagementOrDelegatedAdministratorException {
     pub message: Option<String>,
 }
 
-#[smithy_macros::smithy(shape = "com.amazonaws.iam#CallerIsNotManagementAccountException")]
+#[smithy_macros::smithy(shape = "com.amazonaws.iam#InvalidAuthenticationCodeException")]
 #[derive(Debug, Clone, Default)]
-pub struct CallerIsNotManagementAccountException {
+pub struct InvalidAuthenticationCodeException {
     pub message: Option<String>,
 }
 
@@ -474,7 +530,7 @@ pub const ENTITY_TYPE_VALUES: &[&str] = &["AWSManagedPolicy", "Group", "LocalMan
 
 
 /// The values `FeatureType` accepts on the wire.
-pub const FEATURE_TYPE_VALUES: &[&str] = &["RootCredentialsManagement", "RootSessions"];
+pub const FEATURE_TYPE_VALUES: &[&str] = &["OrganizationIamResources", "RootCredentialsManagement", "RootSessions"];
 
 
 /// The values `PermissionsBoundaryAttachmentType` accepts on the wire.
@@ -499,6 +555,14 @@ pub const POLICY_SOURCE_TYPE_VALUES: &[&str] = &["aws-managed", "group", "none",
 
 /// The values `PolicyUsageType` accepts on the wire.
 pub const POLICY_USAGE_TYPE_VALUES: &[&str] = &["PermissionsBoundary", "PermissionsPolicy"];
+
+
+/// The values `WorkloadIdentityResourceScopeType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_RESOURCE_SCOPE_TYPE_VALUES: &[&str] = &["ACCOUNT", "ORGANIZATION"];
+
+
+/// The values `WorkloadIdentityTemplateDeletionStatusType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_TEMPLATE_DELETION_STATUS_TYPE_VALUES: &[&str] = &["SUCCEEDED"];
 
 
 /// The values `assertionEncryptionModeType` accepts on the wire.
@@ -563,5 +627,25 @@ pub const STATUS_TYPE_VALUES: &[&str] = &["Active", "Expired", "Inactive"];
 
 /// The values `summaryStateType` accepts on the wire.
 pub const SUMMARY_STATE_TYPE_VALUES: &[&str] = &["AVAILABLE", "FAILED", "NOT_AVAILABLE", "NOT_SUPPORTED"];
+
+
+/// The values `workloadIdentityOutboundSignerDeletionStatusType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_OUTBOUND_SIGNER_DELETION_STATUS_TYPE_VALUES: &[&str] = &["SUCCEEDED"];
+
+
+/// The values `workloadIdentityOutboundSignerStatusType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_OUTBOUND_SIGNER_STATUS_TYPE_VALUES: &[&str] = &["ACTIVE", "INACTIVE", "IN_TRANSITION", "VALIDATING"];
+
+
+/// The values `workloadIdentityOutboundSignerTypeType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_OUTBOUND_SIGNER_TYPE_TYPE_VALUES: &[&str] = &["JWT", "X509"];
+
+
+/// The values `workloadIdentityProviderSchemeType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_PROVIDER_SCHEME_TYPE_VALUES: &[&str] = &["NONE", "SPIFFE"];
+
+
+/// The values `workloadIdentityProviderScopeType` accepts on the wire.
+pub const WORKLOAD_IDENTITY_PROVIDER_SCOPE_TYPE_VALUES: &[&str] = &["ACCOUNT", "ORGANIZATION"];
 
 

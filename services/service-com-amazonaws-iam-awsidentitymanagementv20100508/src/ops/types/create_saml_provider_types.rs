@@ -19,6 +19,8 @@ pub struct CreateSAMLProviderInput {
     pub tags: Option<Vec<Tag>>,
     pub assertion_encryption_mode: Option<String>,
     pub add_private_key: Option<String>,
+    pub context_provider: Option<ContextProvider>,
+    pub identity_center_instance_arn: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#CreateSAMLProviderResponse")]

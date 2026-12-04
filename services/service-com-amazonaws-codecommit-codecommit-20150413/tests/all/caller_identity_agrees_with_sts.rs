@@ -164,6 +164,7 @@ fn hold_role(engine: &engine::InMemoryEngine, role_name: &str) -> String {
             assume_role_policy_document: Some(trust),
             description: None,
             max_session_duration: Some(3_600),
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

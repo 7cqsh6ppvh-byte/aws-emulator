@@ -82,6 +82,7 @@ pub(crate) fn given_role(
             assume_role_policy_document: trust_document,
             description: None,
             max_session_duration: None,
+            max_signin_session_duration: None,
             permissions_boundary: None,
             tags: None,
             role_last_used: None,

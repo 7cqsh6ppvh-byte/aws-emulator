@@ -19,6 +19,10 @@ pub struct UpdateSAMLProviderInput {
     pub assertion_encryption_mode: Option<String>,
     pub add_private_key: Option<String>,
     pub remove_private_key: Option<String>,
+    pub context_provider: Option<ContextProvider>,
+    pub identity_center_instance_arn: Option<String>,
+    pub remove_context_provider: bool,
+    pub remove_identity_center_instance: bool,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#UpdateSAMLProviderResponse")]

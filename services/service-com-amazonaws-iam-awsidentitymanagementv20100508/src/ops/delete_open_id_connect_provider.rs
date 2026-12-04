@@ -109,6 +109,7 @@ impl ::aws_smithy_schema::serde::SerializableStruct for DeleteOpenIDConnectProvi
 #[smithy_macros::operation_error("com.amazonaws.iam#DeleteOpenIDConnectProvider")]
 #[derive(Debug)]
 pub enum DeleteOpenIDConnectProviderErrorModeled {
+    ConcurrentModificationException(ConcurrentModificationException),
     InvalidInputException(InvalidInputException),
     NoSuchEntityException(NoSuchEntityException),
     ServiceFailureException(ServiceFailureException),

@@ -17,6 +17,8 @@ pub struct UpdateRoleInput {
     pub role_name: String,
     pub description: Option<String>,
     pub max_session_duration: Option<i32>,
+    pub max_signin_session_duration: Option<i32>,
+    pub reset_max_signin_session_duration: Option<bool>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.iam#UpdateRoleResponse")]

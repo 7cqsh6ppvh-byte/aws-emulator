@@ -98,6 +98,7 @@ smithy_macros::smithy_model!("smithy-model/com-amazonaws-iam-awsidentitymanageme
 #[smithy_macros::operation_error("com.amazonaws.iam#UpdateRole")]
 #[derive(Debug)]
 pub enum UpdateRoleErrorModeled {
+    InvalidInputException(InvalidInputException),
     NoSuchEntityException(NoSuchEntityException),
     ServiceFailureException(ServiceFailureException),
     UnmodifiableEntityException(UnmodifiableEntityException),
@@ -164,6 +165,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // The two members that can move the role's SIGN-IN session duration are read
+        // together, before the store is consulted, through the one rule both updates of that
+        // setting share (`crate::state::signin_session_duration_update`): a request that
+        // both names a duration and asks for the reset contradicts itself and is refused as
+        // an invalid input parameter, changing nothing.
+        let signin_session_duration = match crate::state::signin_session_duration_update(
+            input.max_signin_session_duration,
+            input.reset_max_signin_session_duration,
+        ) {
+            Ok(update) => update,
+            Err(message) => {
+                return Err(UpdateRoleErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        };
+
         let mut store = state.lock();
 
         // The role is named by its friendly name (not an ARN) and IAM entity names "are
@@ -239,6 +261,26 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         }
+        // The SIGN-IN session duration is protected on such a role for the same reason and
+        // by the same party: "you cannot set this value on a service-linked role"
+        // (`$MaxSigninSessionDuration`) and you cannot reset it on one either
+        // (`$ResetMaxSigninSessionDuration`), so either way of asking is refused — in the
+        // sentence measured for THIS setting, since the two durations are independent — and
+        // the request writes nothing at all, the description beside it included.
+        if signin_session_duration != crate::state::SettingUpdate::Unchanged
+            && crate::state::is_service_linked_role_path(&role.path)
+        {
+            return Err(UpdateRoleErrorModeled::UnmodifiableEntityException(
+                UnmodifiableEntityException {
+                    message: Some(
+                        crate::state::service_linked_role_signin_session_duration_message(
+                            &input.role_name,
+                        ),
+                    ),
+                },
+            )
+            .into());
+        }
         if let Some(description) = input.description {
             // Replaced with what the request wrote, held in the one reading a record keeps a
             // description by (`crate::state::held_description`): the text as it stands, the
@@ -248,6 +290,22 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(max_session_duration) = input.max_session_duration {
             role.max_session_duration = Some(max_session_duration);
+        }
+        // The SIGN-IN session duration is the other setting this call can move, and it is
+        // moved either way a request can ask for: a request naming a duration puts that
+        // duration in force, and a request asking for the reset returns the setting "to its
+        // unset state, so that the existing sign-in session behavior applies"
+        // (`$ResetMaxSigninSessionDuration`) — "clearing a setting that is already unset has
+        // no effect", so the reset of a role holding none is served and leaves it holding
+        // none. A request carrying neither leaves what the role held.
+        match signin_session_duration {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(duration) => {
+                role.max_signin_session_duration = Some(duration);
+            }
+            crate::state::SettingUpdate::Cleared => {
+                role.max_signin_session_duration = None;
+            }
         }
 
         // `UpdateRoleResponse` carries no members, so the updated record is reported by

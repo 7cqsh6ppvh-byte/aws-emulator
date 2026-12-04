@@ -233,7 +233,19 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // by the hash derived when that document was uploaded
             // (`crate::state::saml_key_hashes`), paired with the issuer the document names
             // — so a client can tell WHICH key the provider trusts without the document.
-            saml_key_hash: Some(provider.key_hashes.clone()),
+            saml_key_hashes: Some(provider.key_hashes.clone()),
+            // "The trusted identity propagation context provider configuration associated
+            // with the SAML provider" and "the ARN of the IAM Identity Center instance
+            // associated with the SAML provider": what the create or the last update
+            // supplied, and absent for a provider carrying neither.
+            context_provider: provider.context_provider.clone(),
+            identity_center_instance_arn: provider.identity_center_instance_arn.clone(),
+            // "Resolved from the associated IAM Identity Center instance", which is a
+            // resource of that service rather than of IAM
+            // (`crate::state::resolved_identity_store_arn`).
+            identity_store_arn: crate::state::resolved_identity_store_arn(
+                provider.identity_center_instance_arn.as_deref(),
+            ),
         })
     }
 }

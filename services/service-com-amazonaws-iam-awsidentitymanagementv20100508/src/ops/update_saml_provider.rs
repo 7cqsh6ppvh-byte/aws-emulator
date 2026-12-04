@@ -173,6 +173,69 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             .into());
         };
 
+        // A provider's context provider and its associated IAM Identity Center instance are
+        // each taken as a value and a flag that removes it, and each is read through the one
+        // rule every clearable setting of this service shares
+        // (`crate::state::clearable_setting`): a request that both supplies the value and
+        // asks for its removal contradicts itself, which is an invalid input parameter.
+        // Read before the store is consulted, so a refused update writes nothing.
+        let context_provider = match crate::state::context_provider_update(
+            input.context_provider,
+            Some(input.remove_context_provider),
+        ) {
+            Ok(update) => update,
+            Err(message) => {
+                return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        };
+        let identity_center_instance = match crate::state::identity_center_instance_update(
+            input.identity_center_instance_arn,
+            Some(input.remove_identity_center_instance),
+        ) {
+            Ok(update) => update,
+            Err(message) => {
+                return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
+                    InvalidInputException {
+                        message: Some(message),
+                    },
+                )
+                .into());
+            }
+        };
+
+        // "A single request can change either the context provider or the provider
+        // metadata, but not both. Provider metadata includes the SAML metadata document,
+        // assertion encryption mode, private keys, and IAM Identity Center association. To
+        // change both, make separate `UpdateSAMLProvider` requests" — the restriction the
+        // operation itself documents, read here off WHICH groups of members the request
+        // asks about rather than off their values, and taken before the store is consulted
+        // so a refused update writes nothing.
+        let changes_context_provider =
+            !matches!(context_provider, crate::state::SettingUpdate::Unchanged);
+        let changes_provider_metadata = input.saml_metadata_document.is_some()
+            || input.assertion_encryption_mode.is_some()
+            || input.add_private_key.is_some()
+            || input.remove_private_key.is_some()
+            || !matches!(
+                identity_center_instance,
+                crate::state::SettingUpdate::Unchanged
+            );
+        if changes_context_provider && changes_provider_metadata {
+            return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::CONTEXT_PROVIDER_AND_METADATA_IN_ONE_REQUEST.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
+
         // `arnType` asks only for a 20..2048 character string, so the value still has to
         // BE an ARN that names a SAML provider. Both readings happen before the store is
         // consulted, in the two layers this crate takes an ARN member's form in: a value
@@ -286,6 +349,27 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             )
             .into());
         };
+
+        // "To remove the context provider, first remove the IAM Identity Center association
+        // in a separate request" (`UpdateSAMLProvider`): the association is what the context
+        // provider injects trusted context for, so a removal asked for while the provider is
+        // still associated with an instance is refused — read against the HELD provider,
+        // before anything is written, so the refused request leaves the provider as it was.
+        if matches!(context_provider, crate::state::SettingUpdate::Cleared)
+            && store
+                .saml_providers
+                .get(&input.saml_provider_arn)
+                .is_some_and(|provider| provider.identity_center_instance_arn.is_some())
+        {
+            return Err(UpdateSAMLProviderErrorModeled::InvalidInputException(
+                InvalidInputException {
+                    message: Some(
+                        crate::state::CONTEXT_PROVIDER_REMOVAL_NEEDS_NO_INSTANCE.to_string(),
+                    ),
+                },
+            )
+            .into());
+        }
 
         // The key list the update will store, built from the held one so a key the request
         // says nothing about survives untouched.
@@ -414,6 +498,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         }
         if let Some(mode) = input.assertion_encryption_mode {
             provider.assertion_encryption_mode = mode;
+        }
+        // The context provider and the Identity Center instance each move the way the pair
+        // of members asked for: supplied, they replace what the provider held; asked to be
+        // removed, they leave the provider associated with none — and removing what the
+        // provider does not hold leaves it holding none, so a repeat removal is served.
+        // Whether the provider HAS an instance is what its listing entry reports as trusted
+        // identity propagation, so this write is also what moves that flag.
+        match context_provider {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(configuration) => {
+                provider.context_provider = Some(configuration);
+            }
+            crate::state::SettingUpdate::Cleared => {
+                provider.context_provider = None;
+            }
+        }
+        match identity_center_instance {
+            crate::state::SettingUpdate::Unchanged => {}
+            crate::state::SettingUpdate::Set(arn) => {
+                provider.identity_center_instance_arn = Some(arn);
+            }
+            crate::state::SettingUpdate::Cleared => {
+                provider.identity_center_instance_arn = None;
+            }
         }
         let private_key_count = provider.private_keys.len();
 

@@ -748,6 +748,9 @@ fn seeded_role(
         assume_role_policy_document: Some(TRUST_POLICY.to_string()),
         description: None,
         max_session_duration: Some(state::DEFAULT_MAX_SESSION_DURATION_SECONDS),
+        // A create that names no sign-in session duration leaves the role configuring none
+        // (`Role$MaxSigninSessionDuration`).
+        max_signin_session_duration: None,
         permissions_boundary: None,
         tags: None,
         role_last_used: None,
