@@ -926,21 +926,30 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             });
         }
 
-        // Which operating system each node is patched against, resolved with NO guard of
-        // this service held, because it is read off the image the node was launched from —
-        // another service's state ([`crate::state::patch_runs::node_operating_system`]).
-        let patch_baseline_runs: Vec<(String, crate::state::patch_runs::PatchBaselineRun, &str)> =
-            patch_baseline_runs
-                .iter()
-                .map(|(id, run, platform)| {
-                    let operating_system = crate::state::patch_runs::node_operating_system(
-                        &*self.engine,
-                        id,
-                        Some(platform.as_str()),
-                    );
-                    (id.clone(), run.clone(), operating_system)
-                })
-                .collect();
+        // Which operating system each node is patched against and what its own package
+        // database holds, both resolved with NO guard of this service held, because both are
+        // read off the image the node was launched from — another service's state
+        // ([`crate::state::patch_runs::node_operating_system`],
+        // [`crate::state::node_packages::inventoried`]).
+        type PatchBaselineRunOnNode = (
+            String,
+            crate::state::patch_runs::PatchBaselineRun,
+            &'static str,
+            Option<crate::state::node_packages::NodePackageDatabase>,
+        );
+        let patch_baseline_runs: Vec<PatchBaselineRunOnNode> = patch_baseline_runs
+            .iter()
+            .map(|(id, run, platform)| {
+                let operating_system = crate::state::patch_runs::node_operating_system(
+                    &*self.engine,
+                    id,
+                    Some(platform.as_str()),
+                );
+                let database =
+                    crate::state::node_packages::inventoried(&*self.engine, id, now);
+                (id.clone(), run.clone(), operating_system, database)
+            })
+            .collect();
 
         let mut store = state.lock();
         // The patch-baseline operation is performed against THIS service's own store — the
@@ -950,12 +959,13 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // ([`crate::state::patch_runs::perform`]); the step is reported as having run on the
         // nodes it reached, and a node it could not report for is left as the delivery above
         // left it.
-        for (id, run, operating_system) in &patch_baseline_runs {
+        for (id, run, operating_system, database) in &patch_baseline_runs {
             if !crate::state::patch_runs::perform(
                 &mut store,
                 &region,
                 id,
                 operating_system,
+                *database,
                 run,
                 now,
             ) {

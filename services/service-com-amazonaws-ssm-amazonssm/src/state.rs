@@ -417,6 +417,10 @@ pub mod resource_compliance_summaries;
 /// publishes for that is sent to one, and the compliance that run reports.
 pub mod patch_runs;
 
+/// The package database of a managed node — which of the published updates the machine it runs
+/// on already holds — which is what a patching operation inventories before it reports.
+pub mod node_packages;
+
 /// The patch SNAPSHOT a managed node deploys its patch baseline from: what one holds, where
 /// this emulator serves it, and what a node's `Product` is.
 pub mod patch_snapshots;

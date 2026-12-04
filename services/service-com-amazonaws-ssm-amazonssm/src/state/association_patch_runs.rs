@@ -35,6 +35,7 @@
 
 use std::time::SystemTime;
 
+use super::node_packages::NodePackageDatabase;
 use super::patch_runs::{self, PatchBaselineRun};
 use super::ComAmazonawsSsmAmazonssmState;
 
@@ -74,9 +75,10 @@ pub fn settle_association_patch_runs<Eng: Send + Sync + 'static>(engine: &Eng, r
     if owed.is_empty() {
         return;
     }
-    // Which operating system each node is patched against, resolved with no guard of this
-    // service held, exactly as a Run Command send resolves it.
-    let patched_against: Vec<(OwedReport, &'static str)> = owed
+    // Which operating system each node is patched against and what its own package database
+    // holds, both resolved with no guard of this service held, exactly as a Run Command send
+    // resolves them.
+    let patched_against: Vec<(OwedReport, &'static str, Option<NodePackageDatabase>)> = owed
         .into_iter()
         .map(|report| {
             let operating_system = patch_runs::node_operating_system(
@@ -84,11 +86,13 @@ pub fn settle_association_patch_runs<Eng: Send + Sync + 'static>(engine: &Eng, r
                 &report.instance_id,
                 Some(&report.platform_type),
             );
-            (report, operating_system)
+            let database =
+                super::node_packages::inventoried(engine, &report.instance_id, report.finished_at);
+            (report, operating_system, database)
         })
         .collect();
     let mut store = state.lock();
-    for (report, operating_system) in patched_against {
+    for (report, operating_system, database) in patched_against {
         // Read again under this guard: another caller may have settled the same report while
         // the operating systems were being resolved, and a report is written once per run.
         if !report_is_owed(&store, region, &report.instance_id, report.finished_at) {
@@ -99,6 +103,7 @@ pub fn settle_association_patch_runs<Eng: Send + Sync + 'static>(engine: &Eng, r
             region,
             &report.instance_id,
             operating_system,
+            database,
             &report.run,
             report.finished_at,
         );

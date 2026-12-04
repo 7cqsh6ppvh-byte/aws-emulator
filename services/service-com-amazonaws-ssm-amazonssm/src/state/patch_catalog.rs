@@ -552,6 +552,21 @@ pub fn published_patches(operating_system: &str, at: SystemTime) -> Vec<Publishe
     patches
 }
 
+/// The instants the monthly releases a catalogue read at `at` reports patches of were
+/// published at, NEWEST FIRST ([`published_patches`]).
+///
+/// The releases are the catalogue's own rather than one operating system's: a read publishes
+/// one patch per product per release, so every operating system's catalogue is published in
+/// the same releases. What reads them is the package database of a managed node
+/// ([`super::node_packages`]): which release the builds on a machine came out of is what
+/// decides, patch by patch, whether that machine already holds one.
+pub fn published_releases(at: SystemTime) -> Vec<SystemTime> {
+    monthly_releases(at, MONTHLY_RELEASES)
+        .iter()
+        .map(|release| release.at)
+        .collect()
+}
+
 /// The updates the vendor of the Windows catalogue published under its own article ids,
 /// as the patches a read reports — the ones released on or before `at`, the way every other
 /// patch of a catalogue read is.

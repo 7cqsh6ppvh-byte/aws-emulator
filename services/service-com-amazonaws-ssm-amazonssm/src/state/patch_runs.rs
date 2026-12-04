@@ -26,12 +26,13 @@
 //! [`super::instance_patches`]), so what a run found is what a describe reports, and the
 //! high-level counts are counted from the patch rows rather than stated twice.
 //!
-//! Nothing here holds a package database of its own: the patches a node holds are the ones
-//! the previous report of that node says Patch Manager installed, and the catalogue of what
-//! exists to install is Patch Manager's own published catalogue
-//! ([`super::patch_catalog`]), narrowed by the approval configuration of the baseline in
-//! force — the account's own for a baseline it created, and the configuration published
-//! with the baseline for one Systems Manager predefines
+//! A run INVENTORIES the node before it reports: the patches a node holds are the ones its own
+//! package database holds ([`super::node_packages`]) — the updates the image its machine came
+//! up from already shipped — together with the ones the previous report of that node says Patch
+//! Manager installed on it since. The catalogue of what exists to install is Patch Manager's
+//! own published catalogue ([`super::patch_catalog`]), narrowed by the approval configuration of
+//! the baseline in force — the account's own for a baseline it created, and the configuration
+//! published with the baseline for one Systems Manager predefines
 //! ([`super::patch_baselines::predefined_baseline_record`]).
 //!
 //! # What a run takes from the send, and what it only records
@@ -58,6 +59,7 @@ use super::instance_patches::{
     PatchComplianceRow, STATE_INSTALLED, STATE_INSTALLED_PENDING_REBOOT, STATE_INSTALLED_REJECTED,
     STATE_MISSING, STATE_NOT_APPLICABLE,
 };
+use super::node_packages::NodePackageDatabase;
 use super::node_registration::{PLATFORM_TYPE_LINUX, PLATFORM_TYPE_WINDOWS};
 use super::patch_catalog::{
     DEPLOYMENT_STATUS_APPROVED, DEPLOYMENT_STATUS_EXPLICIT_APPROVED,
@@ -344,19 +346,26 @@ pub fn image_name<Eng: Send + Sync + 'static>(engine: &Eng, instance_id: &str) -
 /// compliance it found, or `false` when `region` holds no such node or no baseline is in
 /// force for that operating system, which is a run that reached nothing.
 ///
+/// `database` is what the node's own package database holds, inventoried before the guard was
+/// taken ([`super::node_packages::inventoried`]), and `None` for a node whose machine this
+/// emulator holds no image of — a node nothing can be read off holds what the reports of it
+/// say and no more.
+///
 /// Takes no engine: everything it reads and writes is THIS service's own store, so it runs
-/// with that store's guard held and nothing else's — which is why the operating system is
-/// resolved before the guard is taken rather than here.
+/// with that store's guard held and nothing else's — which is why the operating system and the
+/// node's package database are both resolved before the guard is taken rather than here.
 ///
 /// A run REPLACES whatever the previous patching operation reported for that node ("one
 /// patching operation on a node supersedes what the previous one reported for it"), and the
-/// patches the node already holds are the ones that previous report says are installed, so
-/// an `Install` run is what makes a later run report a patch installed.
+/// patches the node already holds are the ones its package database holds together with the
+/// ones that previous report says are installed, so an `Install` run is what makes a later run
+/// report a patch the image did not ship installed.
 pub fn perform(
     store: &mut ComAmazonawsSsmAmazonssmState,
     region: &str,
     instance_id: &str,
     operating_system: &str,
+    database: Option<NodePackageDatabase>,
     run: &PatchBaselineRun,
     now: SystemTime,
 ) -> bool {
@@ -410,7 +419,17 @@ pub fn perform(
     let rows: Vec<PatchComplianceRow> = effective
         .into_iter()
         .map(|record| {
-            let held = installed.get(&record.patch.id).cloned();
+            // What the node holds of this patch: the state the previous report left it in,
+            // and otherwise what the node's own package database says — a patch the image its
+            // machine came up from already shipped is installed on it before any patching
+            // operation ran, which is what makes a scan of a live machine report what is on
+            // it rather than a machine that holds nothing.
+            let held = installed.get(&record.patch.id).cloned().or_else(|| {
+                let database = database?;
+                database
+                    .holds(&record.patch)
+                    .then(|| (STATE_INSTALLED.to_string(), database.installed_at))
+            });
             let approved = matches!(
                 record.deployment_status,
                 DEPLOYMENT_STATUS_APPROVED | DEPLOYMENT_STATUS_EXPLICIT_APPROVED
