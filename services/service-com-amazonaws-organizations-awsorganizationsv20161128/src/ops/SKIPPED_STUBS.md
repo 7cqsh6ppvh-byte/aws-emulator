@@ -30,3 +30,8 @@ handler returns an error, so it never has to construct a value.
 empty input is declared there as `smithy.api#Unit`, and `build.rs` wires the operation
 in from that file's `//! @op DescribeOrganization` header like any other. The decline
 line above records only that the GENERATOR did not emit it.
+
+`LeaveOrganization` and `DeleteOrganization` are hand-authored the same way, in
+`src/ops/leave_organization.rs` and `src/ops/delete_organization.rs`: they are the two
+membership writers whose input is `smithy.api#Unit`, and they are what makes an account
+that belongs to no organization reachable over the wire.

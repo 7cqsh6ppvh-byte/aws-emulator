@@ -581,6 +581,9 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     ///
     /// The roots, the OUs, the hierarchy edges and the account roster go with it: they are
     /// the organization's, so an account that belongs to none holds none of them.
+    ///
+    /// The requests that reach it are the membership writers a client has: a member
+    /// account's `LeaveOrganization`, and the management account's `DeleteOrganization`.
     pub fn clear_membership(&mut self) {
         self.organization = None;
         self.member_organization = None;
@@ -607,6 +610,59 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
             .as_ref()
             .filter(|_| self.accounts.contains_key(caller))
             .or(self.member_organization.as_ref())
+    }
+
+    /// Where the CALLING account stands in the organization it belongs to: the one
+    /// question every request whose answer depends on the caller's membership — including
+    /// every writer of that membership — decides from, so no two of them can answer it
+    /// differently.
+    ///
+    /// Built on [`Self::caller_organization`], which is what "belongs to" means here: the
+    /// caller manages the organization when it is that organization's management account,
+    /// and is a member of it otherwise.
+    pub fn caller_membership(&self) -> CallerMembership {
+        match self.caller_organization() {
+            None => CallerMembership::NoOrganization,
+            Some(organization) => {
+                if organization.master_account_id == ::engine::emulator_account_id() {
+                    CallerMembership::ManagementAccount
+                } else {
+                    CallerMembership::MemberAccount
+                }
+            }
+        }
+    }
+
+    /// Whether the organization this account manages still holds a record that has to be
+    /// removed before the organization itself can go: a member account other than its
+    /// management account, or an organizational unit.
+    ///
+    /// What `OrganizationNotEmptyException` ("The organization isn't empty. To delete an
+    /// organization, you must first remove all accounts except the management account.")
+    /// is: the management account is the one member that does NOT have to go first,
+    /// because it is the account making the request.
+    pub fn organization_holds_more_than_the_management_account(&self) -> bool {
+        let caller = ::engine::emulator_account_id();
+        self.accounts.keys().any(|id| id != caller) || !self.organizational_units.is_empty()
+    }
+
+    /// Remove the member account `account_id` from the organization this account manages:
+    /// the account record and the hierarchy edge under its parent go together, exactly as
+    /// [`Self::remove_organizational_unit`] keeps the two sides of an OU edge together, so
+    /// the roster and the hierarchy cannot drift apart.
+    ///
+    /// `false` when the organization holds no such account, which is what
+    /// `AccountNotFoundException` is for: nothing is written on that answer.
+    pub fn remove_member_account(&mut self, account_id: &str) -> bool {
+        if self.accounts.remove(account_id).is_none() {
+            return false;
+        }
+        for siblings in self.children.values_mut() {
+            siblings
+                .retain(|child| !(child.id == account_id && child.child_type == CHILD_TYPE_ACCOUNT));
+        }
+        self.children.retain(|_, siblings| !siblings.is_empty());
+        true
     }
 
     /// Mint a 12-digit account id for an account of this organization: `AccountId`'s
@@ -792,6 +848,27 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
     }
 }
 
+/// Where the calling account stands in the organization it belongs to, as
+/// [`ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_membership`] decides
+/// it.
+///
+/// Membership is per ACCOUNT and an account belongs to at most one organization, so these
+/// three cases are exhaustive — and they are what the membership-dependent refusals of
+/// this service are keyed on: a request made from an account that belongs to NO
+/// organization is `AWSOrganizationsNotInUseException`, and a request only an
+/// organization's management account may make is refused for an account that belongs to
+/// one it does not manage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallerMembership {
+    /// The calling account belongs to no organization: neither one it created nor one it
+    /// joined.
+    NoOrganization,
+    /// The calling account belongs to the organization it MANAGES, having created it.
+    ManagementAccount,
+    /// The calling account belongs to an organization ANOTHER account manages.
+    MemberAccount,
+}
+
 /// The `AWSOrganizationsNotInUseException` message every operation uses for a request
 /// made while this account is in no organization.
 ///
@@ -799,6 +876,36 @@ impl ComAmazonawsOrganizationsAwsorganizationsv20161128State {
 /// (`smithy_query(query="doc",shape="AWSOrganizationsNotInUseException")`): entirely
 /// fixed text, carrying nothing of the request.
 pub const NOT_IN_USE_MESSAGE: &str = "Your account isn't a member of an organization. To make this request, you must use the credentials of an account that belongs to an organization.";
+
+/// The `AccessDeniedException` message for a request only an organization's management
+/// account may make, made from an account that belongs to an organization it does not
+/// manage.
+///
+/// The sentence that error itself states, word for word
+/// (`smithy_query(query="doc",shape="AccessDeniedException")`): entirely fixed text,
+/// carrying nothing of the request or of the organization.
+pub const ACCESS_DENIED_MESSAGE: &str = "You don't have permissions to perform the requested operation. The user or role that is making the request must have at least one IAM permissions policy attached that grants the required permissions. For more information, see Access Management in the IAM User Guide.";
+
+/// The `MasterCannotLeaveOrganizationException` message for a request that would take an
+/// organization's management account out of it.
+///
+/// The sentence that error itself states, word for word
+/// (`smithy_query(query="doc",shape="MasterCannotLeaveOrganizationException")`).
+pub const MASTER_CANNOT_LEAVE_MESSAGE: &str = "You can't remove a management account from an organization. If you want the management account to become a member account in another organization, you must first delete the current organization of the management account.";
+
+/// The `OrganizationNotEmptyException` message for a delete of an organization that still
+/// holds records of its own.
+///
+/// The sentence that error itself states, word for word
+/// (`smithy_query(query="doc",shape="OrganizationNotEmptyException")`).
+pub const ORGANIZATION_NOT_EMPTY_MESSAGE: &str = "The organization isn't empty. To delete an organization, you must first remove all accounts except the management account.";
+
+/// The `AccountNotFoundException` message for an `AccountId` that names no member account
+/// of this organization.
+///
+/// The sentence that error itself states, word for word
+/// (`smithy_query(query="doc",shape="AccountNotFoundException")`).
+pub const ACCOUNT_NOT_FOUND_MESSAGE: &str = "We can't find an Amazon Web Services account with the AccountId that you specified, or the account whose credentials you used to make this request isn't a member of an organization.";
 
 /// The `AlreadyInOrganizationException` message `CreateOrganization` uses for a second
 /// create.

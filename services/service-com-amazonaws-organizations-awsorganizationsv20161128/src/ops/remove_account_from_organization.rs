@@ -1,15 +1,29 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! @op RemoveAccountFromOrganization
-//! SCAFFOLDED, NOT IMPLEMENTED: this operation answers HTTP 501 `NotImplemented` and
-//! asserts NOTHING about `RemoveAccountFromOrganization`'s real behaviour. Implement it here — this is
-//! the ONLY file to touch for this operation.
+//! Takes the member account the request names out of the organization the CALLING
+//! account manages, which is the management account's half of the two ways an account
+//! stops being a member. This is the ONLY file to touch for this operation.
 //!
-//! A 501 from this operation means "nobody has written it yet", never "the emulator is
-//! broken". Replace the `Err(..)` in [`RemoveAccountFromOrganization::handle`] with real behaviour and
-//! delete the SCAFFOLDED marker line above; that line is the machine-readable record of
-//! which operations are still stubs (`grep -rl '^//! SCAFFOLDED, NOT IMPLEMENTED:' */src/ops/`),
-//! so leaving it on an implemented operation under-reports progress.
+//! "You can only call this operation from the management account. Member accounts can
+//! remove themselves with `LeaveOrganization` instead", so what this is decided from is
+//! the caller's membership
+//! ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::caller_membership`]),
+//! the one place this service answers "is this account in an organization, and does it
+//! manage it":
+//!
+//! * an account that belongs to NO organization has no roster to remove from, which is
+//!   `AWSOrganizationsNotInUseException`;
+//! * an account that belongs to one ANOTHER account manages may not change its roster,
+//!   which is the modelled `AccessDeniedException`;
+//! * the management account itself cannot be removed — "You can't remove a management
+//!   account from an organization… you must first delete the current organization" —
+//!   which is `MasterCannotLeaveOrganizationException`;
+//! * an `AccountId` that names no member of the organization is
+//!   `AccountNotFoundException`, and writes nothing;
+//! * otherwise that account's record and its edge in the hierarchy go together
+//!   ([`crate::state::ComAmazonawsOrganizationsAwsorganizationsv20161128State::remove_member_account`]),
+//!   so the roster and the hierarchy cannot drift apart.
 //!
 //! ## Shape of an operation
 //!
@@ -218,18 +232,66 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         input: Self::Input,
         ctx: &smithy_server_runtime::OperationContext<'_>,
     ) -> Result<Self::Output, Self::Error> {
-        // The engine is reachable from `&self` (constructor-injected); `ctx` carries
-        // request metadata. Both are bound here so an implementer has them in scope.
-        let _ = (&input, ctx, &self.engine);
-        // Implement `RemoveAccountFromOrganization` here, then delete the SCAFFOLDED marker at the top of
-        // this file. Return modeled failures as
-        // `Err(RemoveAccountFromOrganizationErrorModeled::Variant(..).into())` — the `From` impl above lifts it.
-        //
-        // To refuse a bad request this operation models no error for, return
-        // `Err(crate::scaffolded::Scaffolded::validation("..."))` — a 400
-        // `ValidationException`. Do NOT answer 501 for it: 501 means "not written yet",
-        // not "bad request". Modeled constraints are already refused BEFORE this
-        // handler runs, so reaching here means the input satisfies every one of them.
-        Err(crate::scaffolded::Scaffolded::not_implemented("RemoveAccountFromOrganization"))
+        let _ = ctx;
+        let state = crate::state::service_state(&*self.engine)
+            .ok_or_else(crate::state::state_unavailable)?;
+
+        // `AccountId` carries `@pattern ^\d{12}$`, so the boundary already refused
+        // anything that is not a 12-digit account id before this handler ran.
+        let mut store = state.lock();
+        match store.caller_membership() {
+            // No organization, so no roster this request could change.
+            crate::state::CallerMembership::NoOrganization => Err(
+                RemoveAccountFromOrganizationErrorModeled::AWSOrganizationsNotInUseException(
+                    AWSOrganizationsNotInUseException {
+                        message: Some(crate::state::NOT_IN_USE_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            ),
+            // Removing an account from an organization is the management account's call;
+            // a member account's way out is `LeaveOrganization`.
+            crate::state::CallerMembership::MemberAccount => Err(
+                RemoveAccountFromOrganizationErrorModeled::AccessDeniedException(
+                    AccessDeniedException {
+                        message: Some(crate::state::ACCESS_DENIED_MESSAGE.to_string()),
+                    },
+                )
+                .into(),
+            ),
+            crate::state::CallerMembership::ManagementAccount => {
+                // The caller IS this organization's management account, so a request
+                // naming its own id is the one that asks for the management account to be
+                // removed — which this error's own sentence refuses.
+                if input.account_id == ::engine::emulator_account_id() {
+                    return Err(
+                        RemoveAccountFromOrganizationErrorModeled::MasterCannotLeaveOrganizationException(
+                            MasterCannotLeaveOrganizationException {
+                                message: Some(
+                                    crate::state::MASTER_CANNOT_LEAVE_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                // Only an account the organization really holds can be removed from it:
+                // an `AccountId` the roster does not carry is not found, and nothing is
+                // written for it.
+                if !store.remove_member_account(&input.account_id) {
+                    return Err(
+                        RemoveAccountFromOrganizationErrorModeled::AccountNotFoundException(
+                            AccountNotFoundException {
+                                message: Some(
+                                    crate::state::ACCOUNT_NOT_FOUND_MESSAGE.to_string(),
+                                ),
+                            },
+                        )
+                        .into(),
+                    );
+                }
+                Ok(RemoveAccountFromOrganizationOutput)
+            }
+        }
     }
 }

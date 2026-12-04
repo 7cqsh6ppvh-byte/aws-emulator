@@ -19,7 +19,10 @@
 //! The standalone store is the one this suite arranges ([`Emulator::standalone`]): the
 //! emulator presents an account that belongs to an organization another account manages, so
 //! being in no organization is a state of the Organizations store, reached by removing that
-//! membership from the store the handlers answer from.
+//! membership from the store the handlers answer from. The REQUEST that moves an account
+//! between the two topologies is asserted by the sibling suite
+//! `organization_membership_exit_reaches_the_standalone_account_plane`, which drives this
+//! same pair of control planes.
 //!
 //! Only a cross-service suite can pin this: the membership lives in the Organizations store,
 //! the self-target gate is Account Management's, and the client that must choose between the
@@ -52,11 +55,14 @@ const ORGANIZATIONS_TARGET_PREFIX: &str = "AWSOrganizationsV20161128";
 
 /// The `restJson1` paths of the Account Management operations this suite drives, from
 /// `smithy_query(query="operation", ..)`'s `http.uri`.
-const GET_ACCOUNT_INFORMATION: &str = "/getAccountInformation";
+///
+/// The ones a sibling suite drives too are `pub(crate)`, so there is one spelling of each
+/// path in this test target rather than a second copy per suite.
+pub(crate) const GET_ACCOUNT_INFORMATION: &str = "/getAccountInformation";
 const GET_PRIMARY_EMAIL: &str = "/getPrimaryEmail";
-const START_PRIMARY_EMAIL_UPDATE: &str = "/startPrimaryEmailUpdate";
+pub(crate) const START_PRIMARY_EMAIL_UPDATE: &str = "/startPrimaryEmailUpdate";
 const ACCEPT_PRIMARY_EMAIL_UPDATE: &str = "/acceptPrimaryEmailUpdate";
-const GET_PRIMARY_EMAIL_UPDATE_STATUS: &str = "/getPrimaryEmailUpdateStatus";
+pub(crate) const GET_PRIMARY_EMAIL_UPDATE_STATUS: &str = "/getPrimaryEmailUpdateStatus";
 const PUT_ACCOUNT_NAME: &str = "/putAccountName";
 
 /// The modelled refusal of an organization-scoped read made from an account that belongs to
@@ -68,7 +74,7 @@ const NOT_IN_USE_MESSAGE: &str = "Your account isn't a member of an organization
 
 /// The modelled refusal an Account Management operation answers a request it may not serve
 /// for the account it names with: HTTP 403 `AccessDeniedException`.
-const DENIED: (u16, &str) = (403, "AccessDeniedException");
+pub(crate) const DENIED: (u16, &str) = (403, "AccessDeniedException");
 
 /// The modelled refusal of a call that needs an in-flight primary email update on an account
 /// that has none: HTTP 400 `ValidationException`, with that condition's fixed sentence.
@@ -107,9 +113,11 @@ fn membership_probes() -> Vec<(&'static str, Value)> {
 }
 
 /// What the emulator answered: the HTTP status and the parsed body.
-struct Answer {
-    status: u16,
-    body: Value,
+///
+/// `pub(crate)` so a sibling suite in this test target reads an answer the same way.
+pub(crate) struct Answer {
+    pub(crate) status: u16,
+    pub(crate) body: Value,
 }
 
 impl Answer {
@@ -121,20 +129,23 @@ impl Answer {
     }
 
     /// The status and the error code together, which is what a refused row asserts.
-    fn refusal(&self) -> (u16, &str) {
+    pub(crate) fn refusal(&self) -> (u16, &str) {
         (self.status, self.error_code())
     }
 
     /// One string member of the body, or the empty string when it is absent: the two error
     /// envelopes spell the sentence differently (`Message` for Organizations' `awsJson1_1`,
     /// `message` for Account Management's `restJson1`).
-    fn member(&self, name: &str) -> &str {
+    pub(crate) fn member(&self, name: &str) -> &str {
         self.body[name].as_str().unwrap_or_default()
     }
 }
 
 /// Account Management and AWS Organizations on one engine.
-struct Emulator {
+///
+/// `pub(crate)` so a sibling suite drives the same two control planes over the same wire
+/// rather than keeping a second harness.
+pub(crate) struct Emulator {
     router: MultiServiceRouter,
 }
 
@@ -142,7 +153,7 @@ impl Emulator {
     /// Both services mounted on one fresh engine, and nothing else: the account this
     /// emulator presents, with the organization membership a mount records — one another
     /// account manages.
-    fn mounted() -> Self {
+    pub(crate) fn mounted() -> Self {
         Self::over(Arc::new(engine::InMemoryEngine::new()))
     }
 
@@ -193,7 +204,7 @@ impl Emulator {
     }
 
     /// One Account Management `restJson1` call: `POST path` with `body`.
-    async fn account(&self, path: &str, body: &Value) -> Answer {
+    pub(crate) async fn account(&self, path: &str, body: &Value) -> Answer {
         let request = ::http::Request::builder()
             .method("POST")
             .uri(path)
@@ -208,7 +219,7 @@ impl Emulator {
     }
 
     /// One AWS Organizations `awsJson1_1` call, routed by its `X-Amz-Target`.
-    async fn organizations(&self, operation: &str, body: &Value) -> Answer {
+    pub(crate) async fn organizations(&self, operation: &str, body: &Value) -> Answer {
         let request = ::http::Request::builder()
             .method("POST")
             .uri("/")
@@ -229,7 +240,7 @@ impl Emulator {
     /// The caller's own account id, read off Account Management's OWN standalone identity
     /// read (the call that omits the account-id member), so the self-targeted rows below
     /// name the account this service itself says the caller is in.
-    async fn own_account_id(&self, case: &str) -> String {
+    pub(crate) async fn own_account_id(&self, case: &str) -> String {
         let answer = self.account(GET_ACCOUNT_INFORMATION, &json!({})).await;
         assert_eq!(
             answer.status, 200,
@@ -247,7 +258,7 @@ impl Emulator {
 
     /// Assert every organization-scoped probe answers the modelled not-in-use refusal, each
     /// one twice: a read must not establish the membership it needed.
-    async fn assert_in_no_organization(&self, world: &str) {
+    pub(crate) async fn assert_in_no_organization(&self, world: &str) {
         for (operation, body) in membership_probes() {
             for round in 1..=2 {
                 let case = format!("{operation} {world}, call {round}");
@@ -272,7 +283,7 @@ impl Emulator {
     /// Assert the standalone status read reports no primary email update at all: the modelled
     /// 400 with that condition's fixed sentence, which is what "the refused start recorded
     /// nothing" looks like to a client.
-    async fn assert_no_update_started(&self, case: &str) {
+    pub(crate) async fn assert_no_update_started(&self, case: &str) {
         let answer = self
             .account(GET_PRIMARY_EMAIL_UPDATE_STATUS, &json!({}))
             .await;
