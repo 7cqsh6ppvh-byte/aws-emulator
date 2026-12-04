@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_list_id, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
 };
 
 use crate::catalog_drilldown::{array, ok, text};
@@ -140,7 +140,7 @@ async fn walk(
 /// handle rather than a form of a name (the defect published `…/logos/<name slug>.png`).
 ///
 /// `record_segments` are the path segments that belong to the RECORD — a media record's
-/// identifier and the image's file name, a reviews list's identifier — named by the caller
+/// identifier and the image's file name — named by the caller
 /// rather than counted off the end of the address, because the address also carries the
 /// AUTHENTICATOR this process mints for it (`state::media_address`), which is neither the
 /// record's nor this rule's: it is hexadecimal drawn from the system's randomness, so it spells
@@ -237,7 +237,7 @@ async fn catalog_addresses(
             Some(url) => {
                 assert_eq!(
                     *url,
-                    reviews_page_url(base, &reviews_list_id(&listing_id, source_id)),
+                    reviews_page_url(base, &listing_id, source_id),
                     "case {base:?} {listing_id}: expected this listing's own reviews page on \
                      this emulator's endpoint, got {url:?}"
                 );
@@ -246,13 +246,19 @@ async fn catalog_addresses(
                     "case {base:?} {listing_id}: an announced address must begin with the \
                      address this process answers requests at, got {url:?}"
                 );
-                assert_record_part_names_no_listing_text(
-                    base,
-                    &listing_id,
-                    &name,
-                    url,
-                    &[reviews_list_id(&listing_id, source_id).as_str()],
-                );
+                // The record's own part of a reviews address is the LISTING whose reviews are
+                // read there and the SOURCE that keeps them, each by the identifier the same
+                // response reports it under (`listingId`, `sourceId`) — so the address
+                // identifies the record it serves rather than carrying a handle no response
+                // hands out.
+                let segments: Vec<&str> = url.split('/').collect();
+                for segment in [listing_id.as_str(), source_id] {
+                    assert!(
+                        segments.contains(&segment),
+                        "case {base:?} {listing_id}: expected the announced reviews address to \
+                         name the record it serves by {segment:?}, got {url:?}"
+                    );
+                }
                 for host in UNSERVED_HOSTS {
                     assert!(
                         !url.contains(host),
@@ -489,7 +495,7 @@ async fn every_page_of_a_token_walk_announces_addresses_this_emulator_serves() {
 
             // The page this listing's reviews would be read at, whether or not its record
             // keeps one.
-            let would_be = reviews_page_url(base, &reviews_list_id(&listing_id, source_id));
+            let would_be = reviews_page_url(base, &listing_id, source_id);
             let Some(published) = &got.reviews else {
                 let answered = fetch(&router, "GET", &would_be).await;
                 assert_ne!(

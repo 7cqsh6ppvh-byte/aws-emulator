@@ -109,9 +109,9 @@ pub use listing_logo::{
 };
 
 pub use listing_reviews::{
-    reviews_list_id, reviews_page_not_found_page, reviews_page_path, reviews_page_route,
-    reviews_page_url, serves_the_reviews_of, ReviewRecord, LISTING_REVIEWS_PLANE_SEGMENT,
-    REVIEWS_PAGE_MEDIA_TYPE, REVIEW_SOURCE,
+    reviews_page_not_found_page, reviews_page_path, reviews_page_route, reviews_page_url,
+    serves_the_reviews_of, ReviewRecord, LISTING_REVIEWS_PLANE_SEGMENT, REVIEWS_PAGE_MEDIA_TYPE,
+    REVIEW_SOURCE,
 };
 
 use crate::ops::types::{

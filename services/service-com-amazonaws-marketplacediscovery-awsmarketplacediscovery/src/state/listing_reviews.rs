@@ -18,7 +18,12 @@
 //!   all, and the member is then absent, which is what tells that client to render no link;
 //!   and
 //! * where it is present it is the page of THAT listing's reviews, one address per listing,
-//!   never one address shared by every listing in the catalog.
+//!   never one address shared by every listing in the catalog — and it NAMES that listing, by
+//!   the very id the same response reports in `listingId`, exactly as AWS's own per-listing
+//!   reviews deep link does, so a client holding the address can tell whose reviews it reads
+//!   and this emulator resolves it back to that listing's record ([`reviews_page_path`]).
+//!   An address built from an identifier no response of this service hands out names a
+//!   resource the client can relate to nothing it holds.
 //!
 //! `ReviewSourceId` declares three sources — `AWS_MARKETPLACE`, `G2` and `PEERSPOT`
 //! (`smithy_query(query="shape",shape="ReviewSourceId")`) — and `sourceUrl` names where the
@@ -32,19 +37,22 @@
 //! published for one at all ([`serves_the_reviews_of`]): an address a client can render but
 //! never dereference is worse than the absent member that tells it to render no link.
 
+use std::collections::BTreeSet;
+
 use super::saas_fulfillment::{escaped, request_target_path};
 use super::*;
 
 /// The segment that names this service's listing-reviews plane, behind the reserved namespace
 /// segment every plane this emulator serves at its own front door is addressed under:
-/// `/_aws/marketplace-discovery-listing-reviews/reviews-list/{reviewsListId}`.
+/// `/_aws/marketplace-discovery-listing-reviews/reviews-list/{listingId}/{sourceId}`.
 ///
 /// Shared by the URL a record announces and by the route that answers there, so the address
 /// this service publishes is the address it serves.
 pub const LISTING_REVIEWS_PLANE_SEGMENT: &str = "marketplace-discovery-listing-reviews";
 
 /// The segment that names the collection a reviews page belongs to: the list of the reviews
-/// the source holds for one listing.
+/// the source holds for one listing, addressed by that listing and that source
+/// ([`reviews_page_path`]).
 const REVIEWS_LIST_SEGMENT: &str = "reviews-list";
 
 /// The media type a reviews page is served as: a web page, from this emulator's own origin.
@@ -69,21 +77,11 @@ pub fn serves_the_reviews_of(source_id: &str) -> bool {
     source_id == REVIEW_SOURCE.0
 }
 
-/// The namespace the catalog mints its reviews-list identifiers in: one fixed identifier of
-/// its own, so the id a listing's reviews list is issued is the same on every boot.
-const REVIEWS_LIST_NAMESPACE: ::uuid::Uuid =
-    ::uuid::Uuid::from_u128(0x7a2c_95d4_31fe_4b68_8c17_e0d9_45b2_36af);
-
-/// The identifier of the reviews list a source keeps for one listing, minted name-based over
-/// the listing and the source it is kept by: opaque, stable across restarts, and one id per
-/// listing per source, so no two listings' reviews pages are the same page.
-#[must_use]
-pub fn reviews_list_id(listing_id: &str, source_id: &str) -> String {
-    ::uuid::Uuid::new_v5(
-        &REVIEWS_LIST_NAMESPACE,
-        format!("{source_id}/{listing_id}").as_bytes(),
-    )
-    .to_string()
+/// What the authenticator of a reviews address is minted over: the listing whose reviews are
+/// read there and the source that keeps them, which together name one page
+/// ([`super::media_address`]).
+fn reviews_list_subject(listing_id: &str, source_id: &str) -> String {
+    format!("{source_id}/{listing_id}")
 }
 
 /// What a listing's review sources hold for it, as the catalog stores it.
@@ -92,15 +90,19 @@ pub fn reviews_list_id(listing_id: &str, source_id: &str) -> String {
 /// this emulator serves, which only the response being composed knows the authority of, so it
 /// is composed when the record is announced ([`Self::announced`]) and never stored. Which
 /// sources keep a reviews page for the listing is the record's own
-/// ([`Self::reviews_lists`]), so a listing announces a reviews page exactly where the catalog
-/// holds one for it.
+/// ([`Self::reviews_pages`]), so a listing announces a reviews page exactly where the catalog
+/// holds one for it, and the listing it belongs to is the record's own
+/// ([`Self::listing_id`]), because the address of that page names that listing.
 #[derive(Debug, Clone, Default)]
 pub struct ReviewRecord {
+    /// The listing these sources report about, which the page they are read at is addressed
+    /// by.
+    listing_id: String,
     /// One entry per review source, with the ratings that source reports.
     summary: ReviewSummary,
-    /// The reviews list each source keeps for this listing, keyed by `sourceId`. A source
+    /// The `sourceId` of every source that keeps a page of this listing's reviews. A source
     /// holding no reviews of it has no entry, and then its summary carries no `sourceUrl`.
-    reviews_lists: BTreeMap<String, String>,
+    reviews_pages: BTreeSet<String>,
 }
 
 impl ReviewRecord {
@@ -111,27 +113,23 @@ impl ReviewRecord {
     /// Which sources those are is read off the summary itself: a source states in
     /// `totalReviews` how many reviews of this listing it holds, and the reviews the
     /// marketplace holds are read at a page this emulator serves ([`reviews_page_url`]), so
-    /// the record keeps a reviews list for every such source reporting at least one — one list
+    /// the record keeps a reviews page for every such source reporting at least one — one page
     /// per listing per source — and none for a source reporting zero, which has no page of
     /// reviews to be read at, nor for a source whose reviews are read at that source's own
     /// site ([`serves_the_reviews_of`]), which this emulator cannot answer a fetch of.
     #[must_use]
     pub fn of_listing(listing_id: &str, summary: ReviewSummary) -> Self {
-        let reviews_lists = summary
+        let reviews_pages = summary
             .review_source_summaries
             .iter()
             .filter(|source| source.total_reviews > 0)
             .filter(|source| serves_the_reviews_of(&source.source_id))
-            .map(|source| {
-                (
-                    source.source_id.clone(),
-                    reviews_list_id(listing_id, &source.source_id),
-                )
-            })
+            .map(|source| source.source_id.clone())
             .collect();
         Self {
+            listing_id: listing_id.to_string(),
             summary,
-            reviews_lists,
+            reviews_pages,
         }
     }
 
@@ -151,56 +149,62 @@ impl ReviewRecord {
     pub fn announced(&self, endpoint_base: &str) -> ReviewSummary {
         let mut summary = self.summary.clone();
         for source in &mut summary.review_source_summaries {
-            source.source_url = self
-                .reviews_lists
-                .get(&source.source_id)
-                .map(|list_id| reviews_page_url(endpoint_base, list_id));
+            source.source_url = self.keeps_reviews_page(&source.source_id).then(|| {
+                reviews_page_url(endpoint_base, &self.listing_id, &source.source_id)
+            });
         }
         summary
     }
 
-    /// The reviews list the source `source_id` keeps for this listing, or `None` when it
-    /// holds no reviews of it or its reviews are read at that source's own site.
+    /// Whether the source `source_id` keeps a page of this listing's reviews: false when it
+    /// holds no reviews of it, and false when its reviews are read at that source's own site.
     #[must_use]
-    pub fn reviews_list(&self, source_id: &str) -> Option<&str> {
-        self.reviews_lists.get(source_id).map(String::as_str)
+    pub fn keeps_reviews_page(&self, source_id: &str) -> bool {
+        self.reviews_pages.contains(source_id)
     }
 }
 
-/// The request path the reviews list `reviews_list_id` is served at.
+/// The request path the reviews the source `source_id` keeps for the listing `listing_id` are
+/// served at.
 ///
-/// The address carries the authenticator this process minted for that list
+/// The page is addressed by the LISTING whose reviews it is and the SOURCE that keeps them:
+/// `listingId` is what every response of this service reports a listing by (`@pattern
+/// ^[\w\-]+$`, so it is one path segment), and `sourceId` is the `ReviewSourceId` the summary
+/// carries, so the address identifies the record it serves by the identifiers the API itself
+/// hands out rather than by a handle no response carries.
+///
+/// It also carries the authenticator this process minted for that page
 /// ([`super::media_address`]), because a fetch of it presents no credential of its own: an
-/// address assembled from the list id alone is one this service never handed out.
+/// address assembled from the two ids alone is one this service never handed out.
 #[must_use]
-pub fn reviews_page_path(reviews_list_id: &str) -> String {
+pub fn reviews_page_path(listing_id: &str, source_id: &str) -> String {
     format!(
-        "/{}/{LISTING_REVIEWS_PLANE_SEGMENT}/{REVIEWS_LIST_SEGMENT}/{reviews_list_id}/{}",
+        "/{}/{LISTING_REVIEWS_PLANE_SEGMENT}/{REVIEWS_LIST_SEGMENT}/{listing_id}/{source_id}/{}",
         ::service_common::data_plane_addressing::EMULATOR_PATH_NAMESPACE,
-        super::media_address::authenticator(reviews_list_id)
+        super::media_address::authenticator(&reviews_list_subject(listing_id, source_id))
     )
 }
 
-/// Where a client reads the reviews of the list `reviews_list_id`: the endpoint THIS emulator
-/// is served at (`endpoint_base`) followed by that page's own path.
+/// Where a client reads the reviews the source `source_id` holds of the listing `listing_id`:
+/// the endpoint THIS emulator is served at (`endpoint_base`) followed by that page's own path.
 #[must_use]
-pub fn reviews_page_url(endpoint_base: &str, reviews_list_id: &str) -> String {
+pub fn reviews_page_url(endpoint_base: &str, listing_id: &str, source_id: &str) -> String {
     format!(
         "{}{}",
         endpoint_base.trim_end_matches('/'),
-        reviews_page_path(reviews_list_id)
+        reviews_page_path(listing_id, source_id)
     )
 }
 
-/// The reviews list a request `uri` addresses, for a path of the form [`reviews_page_path`]
-/// mints, and `None` for every other path.
+/// The listing and the review source a request `uri` addresses the reviews page of, for a path
+/// of the form [`reviews_page_path`] mints, and `None` for every other path.
 ///
 /// The inverse of the minting above, so a URL this service published resolves back to the
 /// record behind it. The authenticator the address carries is checked here, before any store
 /// is reached, so a path a caller assembled addresses nothing. Nothing below the page's own
 /// segment is this route: a page is one document, not a path space.
 #[must_use]
-pub fn reviews_page_route(uri: &str) -> Option<&str> {
+pub fn reviews_page_route(uri: &str) -> Option<(&str, &str)> {
     use ::service_common::data_plane_addressing::{first_segment, EMULATOR_PATH_NAMESPACE};
     let (namespace, rest) = first_segment(request_target_path(uri))?;
     if namespace != EMULATOR_PATH_NAMESPACE {
@@ -214,31 +218,38 @@ pub fn reviews_page_route(uri: &str) -> Option<&str> {
     if collection != REVIEWS_LIST_SEGMENT {
         return None;
     }
-    let (reviews_list_id, rest) = first_segment(rest)?;
+    let (listing_id, rest) = first_segment(rest)?;
+    let (source_id, rest) = first_segment(rest)?;
     let (authenticator, below) = first_segment(rest)?;
-    if reviews_list_id.is_empty() || below != "/" {
+    if listing_id.is_empty() || source_id.is_empty() || below != "/" {
         return None;
     }
-    super::media_address::authenticates(reviews_list_id, authenticator).then_some(reviews_list_id)
+    super::media_address::authenticates(&reviews_list_subject(listing_id, source_id), authenticator)
+        .then_some((listing_id, source_id))
 }
 
 impl ComAmazonawsMarketplacediscoveryAwsmarketplacediscoveryState {
-    /// The page this emulator serves at the address a reviews list is published at.
+    /// The page this emulator serves at the address the reviews the source `source_id` keeps
+    /// for the listing `listing_id` are published at.
     ///
-    /// `None` when no listing of this catalog keeps that reviews list — so only an address
-    /// this service actually published answers with a page.
+    /// `None` when this catalog holds no such listing, or when that source keeps no page of
+    /// its reviews ([`ReviewRecord::keeps_reviews_page`]) — so only an address this service
+    /// actually published answers with a page.
     ///
     /// A READ of the catalog: the page restates the stored record, so opening it changes
     /// nothing a later caller sees.
     #[must_use]
-    pub fn listing_reviews_page(&self, reviews_list_id: &str) -> Option<String> {
-        let (listing, source) = self.listings.values().find_map(|listing| {
-            let record = listing.reviews.as_ref()?;
-            let source = record.summary.review_source_summaries.iter().find(|source| {
-                record.reviews_list(&source.source_id) == Some(reviews_list_id)
-            })?;
-            Some((listing, source))
-        })?;
+    pub fn listing_reviews_page(&self, listing_id: &str, source_id: &str) -> Option<String> {
+        let listing = self.listings.get(listing_id)?;
+        let record = listing.reviews.as_ref()?;
+        if !record.keeps_reviews_page(source_id) {
+            return None;
+        }
+        let source = record
+            .summary
+            .review_source_summaries
+            .iter()
+            .find(|source| source.source_id == source_id)?;
         Some(reviews_page(listing, source))
     }
 }
@@ -337,9 +348,8 @@ mod tests {
             );
             let announced = record.announced(BASE);
             for source in &announced.review_source_summaries {
-                let expected = announces.then(|| {
-                    reviews_page_url(BASE, &reviews_list_id(listing_id, &source.source_id))
-                });
+                let expected = announces
+                    .then(|| reviews_page_url(BASE, listing_id, &source.source_id));
                 assert_eq!(
                     source.source_url, expected,
                     "case {case:?}: expected the announced page {expected:?}, got {:?}",
@@ -352,11 +362,22 @@ mod tests {
                 "case {case:?}: announcing a page changes no source the record holds"
             );
             assert_eq!(
-                record.reviews_list(REVIEW_SOURCE.0).is_some(),
+                record.keeps_reviews_page(REVIEW_SOURCE.0),
                 *announces,
-                "case {case:?}: the record keeps a reviews list exactly where the source holds \
+                "case {case:?}: the record keeps a reviews page exactly where the source holds \
                  reviews"
             );
+            for source in &announced.review_source_summaries {
+                let Some(announced) = &source.source_url else {
+                    continue;
+                };
+                assert_eq!(
+                    reviews_page_route(announced.trim_start_matches(BASE)),
+                    Some((*listing_id, source.source_id.as_str())),
+                    "case {case:?}: the announced address must resolve back to this listing's \
+                     reviews at this source, got {announced:?}"
+                );
+            }
         }
     }
 
@@ -395,7 +416,7 @@ mod tests {
                     },
                 );
                 let expected = (*served_here && total_reviews > 0)
-                    .then(|| reviews_page_url(BASE, &reviews_list_id(&listing_id, source_id)));
+                    .then(|| reviews_page_url(BASE, &listing_id, source_id));
                 let got = record
                     .announced(BASE)
                     .review_source_summaries
@@ -406,9 +427,9 @@ mod tests {
                     "case {case}: expected the announced address {expected:?}, got {got:?}"
                 );
                 assert_eq!(
-                    record.reviews_list(source_id).is_some(),
+                    record.keeps_reviews_page(source_id),
                     expected.is_some(),
-                    "case {case}: the record keeps a reviews list exactly where this process \
+                    "case {case}: the record keeps a reviews page exactly where this process \
                      serves the page of a source holding reviews"
                 );
             }

@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_list_id, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
 };
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::EmulatedService;
 
@@ -184,7 +184,7 @@ fn split_url(url: &str) -> (String, String) {
 /// Whether `id` has the shape of an identifier this catalog ISSUES: the name-based
 /// (version 5) UUID form `8-4-4-4-12` in lowercase hex, which is how the catalog mints every
 /// opaque handle it hands out (`state::category_id` for a `categoryId`, `LogoMedia` for a
-/// logo's media id, `reviews_list_id` for a reviews list).
+/// logo's media id).
 ///
 /// An identifier of that shape carries none of the text the record is displayed by, which is
 /// what makes a published address an opaque handle rather than a form of a name.
@@ -403,8 +403,9 @@ async fn a_reviews_page_is_announced_wherever_the_source_holds_reviews() {
             );
 
             // The page this listing's reviews would be read at, whether or not the source holds
-            // reviews of it: the reviews list that source keeps for THIS listing.
-            let page_url = reviews_page_url(base, &reviews_list_id(&listing_id, source_id));
+            // reviews of it: the page that source keeps for THIS listing, addressed by the
+            // listing's own id.
+            let page_url = reviews_page_url(base, &listing_id, source_id);
             let reported = source
                 .get("totalReviews")
                 .and_then(Value::as_i64)
@@ -563,12 +564,12 @@ async fn only_a_published_address_is_served() {
             logo_url(base, "00000000-0000-0000-0000-000000000000"),
         ),
         (
-            "a reviews list this catalog keeps for no listing",
-            reviews_page_url(base, "00000000-0000-0000-0000-000000000000"),
+            "a reviews page this catalog keeps for no listing",
+            reviews_page_url(base, "l-no-such-listing", REVIEW_SOURCE.0),
         ),
         (
-            "a reviews list minted for another source",
-            reviews_page_url(base, &reviews_list_id(&listing_id, "OTHER_SOURCE")),
+            "a reviews page addressed to another source",
+            reviews_page_url(base, &listing_id, "OTHER_SOURCE"),
         ),
         (
             "a path below the image, which is one document",

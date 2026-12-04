@@ -87,15 +87,15 @@ pub fn answer<Eng: Send + Sync + 'static>(
             ),
         };
     }
-    let reviews_list_id = match crate::state::reviews_page_route(req.uri()) {
-        Some(reviews_list_id) => reviews_list_id,
+    let (listing_id, source_id) = match crate::state::reviews_page_route(req.uri()) {
+        Some(addressed) => addressed,
         // Every other address of a record this emulator publishes: a document page or an
         // image of the catalog-page plane, answered from the record that publishes it and
         // from nothing else.
         None => return catalog_page(engine, req, body_wanted),
     };
     let state = crate::state::service_state(engine)?;
-    let document = state.lock().listing_reviews_page(reviews_list_id);
+    let document = state.lock().listing_reviews_page(listing_id, source_id);
     let status = if document.is_some() { 200_u16 } else { 404 };
     let document = document.unwrap_or_else(crate::state::reviews_page_not_found_page);
     served_document(

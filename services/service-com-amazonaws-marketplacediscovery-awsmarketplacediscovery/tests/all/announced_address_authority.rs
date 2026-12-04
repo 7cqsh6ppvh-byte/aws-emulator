@@ -31,7 +31,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    logo_url, reviews_list_id, reviews_page_url, LogoMedia, REVIEW_SOURCE,
+    logo_url, reviews_page_url, LogoMedia, REVIEW_SOURCE,
 };
 
 use crate::catalog_drilldown::{array, text, AUTHORIZATION};
@@ -278,7 +278,7 @@ pub(crate) async fn assert_summary_addresses(
         assert_announced_on(case, "sourceUrl", expected_base, dialled, url);
         assert_eq!(
             *url,
-            reviews_page_url(expected_base, &reviews_list_id(&listing_id, source_id)),
+            reviews_page_url(expected_base, &listing_id, source_id),
             "case {case}: expected this listing's own reviews page on {expected_base:?}, got \
              {url:?}"
         );

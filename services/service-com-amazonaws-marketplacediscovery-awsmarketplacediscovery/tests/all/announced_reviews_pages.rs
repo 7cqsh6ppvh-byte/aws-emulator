@@ -32,7 +32,7 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use service_com_amazonaws_marketplacediscovery_awsmarketplacediscovery::state::{
-    reviews_list_id, reviews_page_url, REVIEW_SOURCE,
+    reviews_page_url, REVIEW_SOURCE,
 };
 
 use crate::catalog_drilldown::{array, ok, text};
@@ -171,7 +171,7 @@ async fn assert_announces_where_its_reviews_are_read(
     // `URL` of the modelled shape (`@length(1..2048)`, `@pattern ^https?://.*$`).
     assert_eq!(
         announced,
-        reviews_page_url(SERVED_BASE, &reviews_list_id(&listing_id, source_id)),
+        reviews_page_url(SERVED_BASE, &listing_id, source_id),
         "case {case} {listing_id}: expected this listing's own reviews page on the address this \
          process answers requests at, got {announced:?}"
     );
@@ -285,13 +285,14 @@ async fn get_listing_announces_the_same_page_the_search_row_did() {
     }
 }
 
-/// RULE: only the page of a reviews list a source of this catalog HOLDS is served, so an
-/// address naming a reviews list no source keeps answers with no record of this catalog.
+/// RULE: only the page of the reviews a source of this catalog HOLDS for a listing is served,
+/// so an address naming a listing or a source no record keeps reviews for answers with no
+/// record of this catalog.
 ///
-/// Rows: a reviews list minted for a source this catalog has none of, one minted for a listing
-/// it does not hold, and an identifier no listing's list is.
+/// Rows: a page addressed to a source this catalog has none of, one addressed to a listing it
+/// does not hold, and a listing identifier no record of it is.
 #[tokio::test]
-async fn an_address_naming_no_held_reviews_list_is_served_nothing() {
+async fn an_address_naming_no_held_reviews_page_is_served_nothing() {
     let router = router_served_at(SERVED_BASE);
     let page = ok(&router, "searchListings", &json!({ "maxResults": MAX_PAGE })).await;
     let summary = array(&page, "listingSummaries").remove(0);
@@ -299,29 +300,27 @@ async fn an_address_naming_no_held_reviews_list_is_served_nothing() {
 
     let cases: [(&str, String); 3] = [
         (
-            "a list minted for a source this catalog has none of",
-            reviews_page_url(
-                SERVED_BASE,
-                &reviews_list_id(&listing_id, "ANOTHER_REVIEW_SOURCE"),
-            ),
+            "a page addressed to a source this catalog has none of",
+            reviews_page_url(SERVED_BASE, &listing_id, "ANOTHER_REVIEW_SOURCE"),
         ),
         (
-            "a list minted for a listing this catalog does not hold",
-            reviews_page_url(
-                SERVED_BASE,
-                &reviews_list_id("l-no-such-listing", REVIEW_SOURCE.0),
-            ),
+            "a page addressed to a listing this catalog does not hold",
+            reviews_page_url(SERVED_BASE, "l-no-such-listing", REVIEW_SOURCE.0),
         ),
         (
-            "an identifier no reviews list of this catalog is",
-            reviews_page_url(SERVED_BASE, "00000000-0000-0000-0000-000000000000"),
+            "a listing identifier no record of this catalog is",
+            reviews_page_url(
+                SERVED_BASE,
+                "00000000-0000-0000-0000-000000000000",
+                REVIEW_SOURCE.0,
+            ),
         ),
     ];
     for (case, address) in cases {
         let answered = fetch(&router, "GET", &address).await;
         assert_ne!(
             answered.status, 200,
-            "case {case}: {address:?} names no reviews list this catalog holds, got {} ({:?})",
+            "case {case}: {address:?} names no reviews page this catalog holds, got {} ({:?})",
             answered.status,
             answered.as_text()
         );
