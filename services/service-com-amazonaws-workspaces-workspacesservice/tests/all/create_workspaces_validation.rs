@@ -48,7 +48,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 use service_com_amazonaws_workspaces_workspacesservice::state::{
-    service_state, DirectoryRegistrationState,
+    service_state, DirectoryRegistrationState, ERROR_CODE_INVALID_PERSONA,
 };
 use smithy_server_runtime::MultiServiceRouter;
 
@@ -778,4 +778,103 @@ async fn a_refusal_names_the_directory_before_the_bundle() {
         described, created_users,
         "DescribeWorkspaces must report exactly the satisfiable elements, got {described:?}"
     );
+}
+
+/// Every `AgenticPersonaConfigurationId` the persona table submits, with what makes
+/// it a different input.
+///
+/// Each satisfies the member's modelled constraints — `len 14..64`, `pattern
+/// ^wsapc-[0-9a-z]{8,58}$`, from
+/// `smithy_query(query="shape", shape="AgenticPersonaConfigurationId")` — at both
+/// published bounds and in between, so an element is refused for the persona
+/// configuration it names rather than for the shape of the identifier.
+fn persona_configuration_ids() -> Vec<(String, String)> {
+    vec![
+        (
+            "the shortest id the model admits".to_string(),
+            "wsapc-00000000".to_string(),
+        ),
+        (
+            "the longest id the model admits".to_string(),
+            format!("wsapc-{}", "z".repeat(58)),
+        ),
+        (
+            "digits and letters".to_string(),
+            "wsapc-0a1b2c3d4e5f".to_string(),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn an_element_naming_a_persona_configuration_is_refused_per_item() {
+    // The rule: an element whose `AgenticPersonaConfigurationId` names a persona
+    // configuration this service cannot apply creates no WorkSpace and is reported as
+    // its own `FailedRequests` entry under a 200, carrying the per-item code the
+    // member documents (`AgenticWorkspaceInvalidPersona`) — never a WorkSpace without
+    // the persona the caller asked for. A WorkSpace created with a persona
+    // configuration is of the `AGENTIC` category, and this service holds no persona
+    // configurations at all, so every identifier a request can carry names one that
+    // is not found.
+    //
+    // The rows vary the identifier's length and form, and the element's place in the
+    // batch, and each batch carries a satisfiable element with no persona id beside
+    // it: the judgment is the element's own, so the sibling is still created.
+    for (how, persona_id) in persona_configuration_ids() {
+        for position in [0usize, 1] {
+            let (router, engine) = emulator_with_engine();
+            let bundle = amazon_bundle_ids(&router).await[0].clone();
+            register_directory(&router, "d-aaaaaaaa11").await;
+
+            let refusing = json!({
+                "DirectoryId": "d-aaaaaaaa11",
+                "UserName": "agentic",
+                "BundleId": bundle,
+                "AgenticPersonaConfigurationId": persona_id,
+            });
+            let satisfiable = json!({
+                "DirectoryId": "d-aaaaaaaa11",
+                "UserName": "personal",
+                "BundleId": bundle,
+            });
+            let mut elements = vec![satisfiable.clone()];
+            elements.insert(position, refusing.clone());
+            let case = format!("{how} ({persona_id}) at {position}");
+
+            let (failed, pending) = create_batch(&router, &elements).await;
+            assert_eq!(
+                failed.len(),
+                1,
+                "case {case}: exactly the element naming a persona configuration fails, got \
+                 {failed:?}"
+            );
+            assert_eq!(
+                failed[0]["ErrorCode"].as_str(),
+                Some(ERROR_CODE_INVALID_PERSONA),
+                "case {case}: expected the per-item code {ERROR_CODE_INVALID_PERSONA}, got \
+                 {failed:?}"
+            );
+            assert_eq!(
+                &failed[0]["WorkspaceRequest"],
+                &expected_echo(&refusing),
+                "case {case}: the failure echoes the submitted request, persona id included, \
+                 got {failed:?}"
+            );
+            assert_eq!(
+                pending.len(),
+                1,
+                "case {case}: the element beside it is still created, got {pending:?}"
+            );
+
+            // Nothing is persisted for the refused element: the store holds the one
+            // WorkSpace the satisfiable element asked for and no other.
+            settle(&engine);
+            let described = described_user_names(&router).await;
+            assert_eq!(
+                described,
+                vec!["personal".to_string()],
+                "case {case}: an element naming a persona configuration persists nothing, got \
+                 {described:?}"
+            );
+        }
+    }
 }

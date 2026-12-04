@@ -21,11 +21,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
-use service_com_amazonaws_workspaces_workspacesservice::ops::types::WorkspaceRequest;
+use service_com_amazonaws_workspaces_workspacesservice::ops::types::{
+    WorkspaceRequest, WORKSPACE_CATEGORY_VALUES,
+};
 use service_com_amazonaws_workspaces_workspacesservice::state::{
     service_state, DEFAULT_RECYCLE_MODE, DEFAULT_RUNNING_MODE, ERROR_CODE_WORKSPACE_INVALID_STATE,
     ERROR_CODE_WORKSPACE_NOT_FOUND, MAX_STORED_WORKSPACES, MESSAGE_WORKSPACE_NOT_FOUND,
-    TRANSITION_DELAY,
+    TRANSITION_DELAY, WORKSPACE_CATEGORY_PERSONAL,
 };
 use service_com_amazonaws_workspaces_workspacesservice::EmulatedService;
 use smithy_server_runtime::MultiServiceRouter;
@@ -1034,6 +1036,86 @@ async fn paging_resumes_after_the_last_reported_workspace_when_the_store_changes
             walked,
             created[limit..].to_vec(),
             "case limit={limit} terminated={terminated}: resuming must report every later WorkSpace once, got {walked:?}"
+        );
+    }
+}
+
+/// RULE: every `Workspace` this service reports carries the CATEGORY of the
+/// WorkSpace it describes, reported from the stored record and therefore the same
+/// value on the create that minted it and on every later read, whatever the
+/// WorkSpace's lifecycle state.
+///
+/// `Workspace$WorkspaceCategory` is "the category of the WorkSpace: `PERSONAL` or
+/// `AGENTIC`", and a WorkSpace is `AGENTIC` only when it was created WITH an agentic
+/// persona configuration (`WorkspaceRequest$AgenticPersonaConfigurationId`: "A
+/// WorkSpace that you create with a persona configuration has the `AGENTIC`
+/// category."). This service holds no persona configurations, so an element naming
+/// one creates nothing at all — asserted in `create_workspaces_validation` — and
+/// every WorkSpace that does exist here is of the other category.
+///
+/// The rows are the whole create table, so the reported value is pinned over the
+/// optional-member space a create can vary (nothing optional, the encryption
+/// members, a full property set, tags and an IPv6 address, the user-decoupled form),
+/// and each one is read back in two lifecycle states.
+#[tokio::test]
+async fn every_reported_workspace_carries_the_category_it_was_created_with() {
+    let (router, engine) = emulator_with_engine();
+    for directory_id in ["d-1234567890", "d-00000000ab", "wsd-abcdef0123"] {
+        register_directory(&router, directory_id).await;
+    }
+
+    // The category is one of the model's own enum values, read off the generated
+    // value set rather than restated here.
+    assert!(
+        WORKSPACE_CATEGORY_VALUES.contains(&WORKSPACE_CATEGORY_PERSONAL),
+        "case \"the reported category is modelled\": {WORKSPACE_CATEGORY_PERSONAL:?} must be \
+         one of {WORKSPACE_CATEGORY_VALUES:?}"
+    );
+
+    let mut created: Vec<(Value, String)> = Vec::new();
+    for request in create_request_table() {
+        let (status, body) =
+            call(&router, "CreateWorkspaces", &json!({ "Workspaces": [&request] })).await;
+        assert_eq!(
+            status, 200,
+            "case {request:?}: CreateWorkspaces must answer 200, body {body:?}"
+        );
+        let pending = body["PendingRequests"]
+            .as_array()
+            .unwrap_or_else(|| panic!("case {request:?}: PendingRequests list, got {body:?}"));
+        assert_eq!(
+            pending[0]["WorkspaceCategory"].as_str(),
+            Some(WORKSPACE_CATEGORY_PERSONAL),
+            "case {request:?}: the created WorkSpace reports its category, got {pending:?}"
+        );
+        let workspace_id = pending[0]["WorkspaceId"]
+            .as_str()
+            .unwrap_or_else(|| panic!("case {request:?}: a minted WorkspaceId, got {pending:?}"))
+            .to_string();
+        // Still PENDING here: the same value must come back before and after the
+        // transition the clock owes.
+        let described = describe_one(&router, &workspace_id).await;
+        assert_eq!(
+            described["WorkspaceCategory"].as_str(),
+            Some(WORKSPACE_CATEGORY_PERSONAL),
+            "case {request:?}: a PENDING WorkSpace reports the same category, got {described:?}"
+        );
+        created.push((request, workspace_id));
+    }
+
+    settle(&engine);
+
+    for (request, workspace_id) in &created {
+        let described = describe_one(&router, workspace_id).await;
+        assert_eq!(
+            described["State"].as_str(),
+            Some("AVAILABLE"),
+            "case {request:?}: the WorkSpace has settled, got {described:?}"
+        );
+        assert_eq!(
+            described["WorkspaceCategory"].as_str(),
+            Some(WORKSPACE_CATEGORY_PERSONAL),
+            "case {request:?}: a settled WorkSpace reports the same category, got {described:?}"
         );
     }
 }

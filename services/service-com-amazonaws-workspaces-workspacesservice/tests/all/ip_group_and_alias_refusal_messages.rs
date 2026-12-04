@@ -626,3 +626,88 @@ async fn a_tag_request_about_an_absent_resource_is_refused_with_its_class_senten
          got {body}"
     );
 }
+
+/// RULE: a `ResourceNotFoundException` reports the resource it is about through the
+/// identifier the caller sent, and reports a resource TYPE only where the service
+/// knows one to report — `ResourceNotFoundException$ResourceType` is "the type of
+/// the resource that wasn't found. This field is present only when known", an open
+/// `string` for which this API publishes no value set, so this service answers the
+/// member absent rather than inventing a token for it.
+///
+/// Asserted over every operation of this service that reports the error and every
+/// resource class it resolves — an IP access control group, a connection alias, a
+/// kind-agnostic tag `ResourceId` and an account link — so the rule holds for the
+/// whole class rather than for one call.
+#[tokio::test]
+async fn a_not_found_refusal_reports_the_id_and_no_resource_type() {
+    let (router, _engine) = emulator_with_engine();
+
+    let mut cases: Vec<(String, &'static str, Value, String)> = Vec::new();
+    for (how, alias_id) in absent_alias_ids() {
+        cases.push((
+            format!("a connection alias, {how}"),
+            "DeleteConnectionAlias",
+            json!({ "AliasId": &alias_id }),
+            alias_id,
+        ));
+    }
+    for group_id in ["wsipg-00000000", "wsipg-deadbeef99"] {
+        for (operation, request) in ip_group_requests(group_id) {
+            cases.push((
+                format!("an IP access control group through {operation}"),
+                operation,
+                request,
+                group_id.to_string(),
+            ));
+        }
+    }
+    for (how, resource_id, _) in tag_refusal_table() {
+        for (operation, request) in tag_requests(&resource_id) {
+            cases.push((
+                format!("a tag request about {how} through {operation}"),
+                operation,
+                request,
+                resource_id.clone(),
+            ));
+        }
+    }
+    // The account-link family resolves its own identifier and reports the same shape.
+    for operation in [
+        "GetAccountLink",
+        "AcceptAccountLinkInvitation",
+        "RejectAccountLinkInvitation",
+        "DeleteAccountLinkInvitation",
+    ] {
+        let link_id = "link-doesnotexist0000";
+        cases.push((
+            format!("an account link through {operation}"),
+            operation,
+            json!({ "LinkId": link_id }),
+            link_id.to_string(),
+        ));
+    }
+
+    for (how, operation, request, resource_id) in cases {
+        let case = format!("{how} ({resource_id})");
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: the refusal is an HTTP 400, got {status} with {body}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ResourceNotFoundException",
+            "case {case:?}: the refusal is a ResourceNotFoundException, got {body}"
+        );
+        assert_eq!(
+            body["ResourceId"].as_str(),
+            Some(resource_id.as_str()),
+            "case {case:?}: ResourceId names the resource the caller asked for, got {body}"
+        );
+        assert!(
+            body.get("ResourceType").is_none(),
+            "case {case:?}: ResourceType is reported only when the service knows a type to \
+             report, and this API publishes no value set for it, got {body}"
+        );
+    }
+}

@@ -131,11 +131,13 @@ fn account_link_error(
                 message: Some(message),
             })
         }
-        AccountLinkFailure::Conflict(message) => {
-            CreateAccountLinkInvitationErrorModeled::ConflictException(ConflictException {
-                message: Some(message),
-            })
-        }
+        AccountLinkFailure::Conflict {
+            resource_id,
+            message,
+        } => CreateAccountLinkInvitationErrorModeled::ConflictException(crate::state::conflict(
+            &message,
+            resource_id.as_deref(),
+        )),
         // Creating names no existing link, so the store's not-found refusal
         // cannot arise here; it is still mapped to the request-level error this
         // operation models rather than dropped.

@@ -112,10 +112,10 @@ impl From<GetAccountLinkErrorModeled> for GetAccountLinkError {
 /// [`crate::state::ACCOUNT_LINK_NOT_FOUND_MESSAGE`], identical for every
 /// identifier, so no request value reaches the prose.
 fn not_found(resource_id: &str) -> GetAccountLinkError {
-    GetAccountLinkErrorModeled::ResourceNotFoundException(ResourceNotFoundException {
-        message: Some(crate::state::ACCOUNT_LINK_NOT_FOUND_MESSAGE.to_string()),
-        resource_id: Some(resource_id.to_string()),
-    })
+    GetAccountLinkErrorModeled::ResourceNotFoundException(crate::state::resource_not_found(
+        crate::state::ACCOUNT_LINK_NOT_FOUND_MESSAGE,
+        resource_id,
+    ))
     .into()
 }
 

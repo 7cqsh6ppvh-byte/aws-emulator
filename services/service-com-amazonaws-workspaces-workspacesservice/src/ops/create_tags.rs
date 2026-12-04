@@ -185,13 +185,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // found"), not in the sentence.
             Err(crate::state::TagRefusal::NotFound) => {
                 Err(CreateTagsErrorModeled::ResourceNotFoundException(
-                    ResourceNotFoundException {
-                        message: Some(
-                            crate::state::message_tag_resource_not_found(&input.resource_id)
-                                .to_string(),
-                        ),
-                        resource_id: Some(input.resource_id.clone()),
-                    },
+                    crate::state::resource_not_found(
+                        crate::state::message_tag_resource_not_found(&input.resource_id),
+                        &input.resource_id,
+                    ),
                 )
                 .into())
             }

@@ -29,7 +29,10 @@ traits, no hand-written schema or serializer. The same mechanism is used by
 - **Where it is declared**: `src/ops/types/workspace_properties_types.rs`, whose
   `WorkspaceProperties` is the single type every operation of this crate reads
   and reports those properties through (`CreateWorkspaces`,
-  `DescribeWorkspaces`, `ModifyWorkspaceProperties`). It is generated from
+  `DescribeWorkspaces`, `ModifyWorkspaceProperties`). Its `mod` line lives in
+  `src/ops/types_local/mod.rs`, reached as `crate::service::types_local`, rather
+  than in the `@generated` `types/mod.rs` — see "Keeping the two models in step"
+  below. It is generated from
   `local-additions.json`, which restates the nine modelled members — with their
   own targets, so every enum, range and list constraint is captured exactly as
   the snapshot spells it — and adds the tenth. An open `string`, because nothing
@@ -53,7 +56,7 @@ should then give way to the modelled shape.
 
 ## Keeping the two models in step
 
-Two things follow from the overlay being a second model file, and both have bitten
+Three things follow from the overlay being a second model file, and each has bitten
 a refresh already:
 
 - The scaffold generator renders the service's types from the snapshot AND this
@@ -63,9 +66,17 @@ a refresh already:
   the snapshot alone, which declares neither the member nor its shape. The shape
   therefore stays declared once, in `src/ops/types/workspace_properties_types.rs`
   against the overlay, and the duplicate the refresh writes into `shared_types.rs`
-  is removed, leaving the comment that points at this file. A refresh that writes
+  is replaced by a re-export of that declaration, so every module rendered against
+  the snapshot still resolves the type through `types/mod.rs`. A refresh that writes
   it again needs that one edit again — until the snapshot declares the member
   itself, when the local declaration goes away entirely.
+- A refresh also rewrites the `@generated` `src/ops/types/mod.rs` from the model,
+  listing exactly the modules the generator rendered — which drops the `mod` line
+  of a hand-authored module and stops the crate building. That line therefore lives
+  in `src/ops/types_local/mod.rs`, a module the generator does not write, declared
+  from `src/service.rs` (emitted once and never regenerated) and reached as
+  `crate::service::types_local`. The file itself stays beside the shapes it is
+  rendered with, so the `#[path]` there points back into `types/`.
 - `smithy_model!` reads the overlay during macro expansion, and a file a proc
   macro reads is invisible to cargo. `workspace_properties_types.rs` therefore
   `include_str!`s the overlay as well, so editing it recompiles the declaration —

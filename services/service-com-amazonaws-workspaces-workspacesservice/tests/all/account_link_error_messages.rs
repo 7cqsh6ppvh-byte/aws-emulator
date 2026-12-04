@@ -711,3 +711,101 @@ async fn this_services_other_operations_keep_the_frameworks_constraint_wording()
         );
     }
 }
+
+/// RULE: a `ConflictException` names the EXISTING resource the request conflicts
+/// with — `ConflictException$ResourceId` is "the identifier of the existing resource
+/// that the request conflicts with. This field is present only when known" — so the
+/// member carries the stored link the refusal is about, which for a conflict keyed
+/// on the target account is a link the caller never named.
+///
+/// The rows differ along what the rule generalises over: the operation, the stored
+/// status that forbids the change, and whether the conflicting link is the one the
+/// request named (a `LinkId` the caller sent) or one resolved from the request's
+/// target account.
+#[tokio::test]
+async fn a_conflict_names_the_existing_link_in_resource_id() {
+    let (router, engine) = emulator_with_engine();
+    let targets = ["000000000001", "000000000002"];
+    accounts_exist(&engine, &targets);
+
+    let accepted = invite(&router, targets[0]).await;
+    let (status, body) = call(
+        &router,
+        "AcceptAccountLinkInvitation",
+        &json!({ "LinkId": &accepted }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case accept a pending invitation: expected HTTP 200, got {status} with body {body:?}"
+    );
+
+    let rejected = invite(&router, targets[1]).await;
+    let (status, body) = call(
+        &router,
+        "RejectAccountLinkInvitation",
+        &json!({ "LinkId": &rejected }),
+    )
+    .await;
+    assert_eq!(
+        status, 200,
+        "case reject a pending invitation: expected HTTP 200, got {status} with body {body:?}"
+    );
+
+    // (case, operation, request, the stored link the conflict is about)
+    let rows: Vec<(&str, &str, Value, &str)> = vec![
+        (
+            "accept a link that is already linked",
+            "AcceptAccountLinkInvitation",
+            json!({ "LinkId": &accepted }),
+            accepted.as_str(),
+        ),
+        (
+            "reject a link that is already linked",
+            "RejectAccountLinkInvitation",
+            json!({ "LinkId": &accepted }),
+            accepted.as_str(),
+        ),
+        (
+            "delete a link that is already linked",
+            "DeleteAccountLinkInvitation",
+            json!({ "LinkId": &accepted }),
+            accepted.as_str(),
+        ),
+        (
+            "accept a link that was rejected",
+            "AcceptAccountLinkInvitation",
+            json!({ "LinkId": &rejected }),
+            rejected.as_str(),
+        ),
+        (
+            // The request names no link at all: the conflicting resource is the
+            // stored link that already holds the target account.
+            "invite a target that is already linked",
+            "CreateAccountLinkInvitation",
+            json!({ "TargetAccountId": targets[0] }),
+            accepted.as_str(),
+        ),
+    ];
+
+    for (case, operation, request, existing) in rows {
+        let (status, body) = call(&router, operation, &request).await;
+        assert_eq!(
+            status, 400,
+            "case {case:?}: expected HTTP 400, got {status} with body {body:?}"
+        );
+        assert_eq!(
+            error_code(&body),
+            "ConflictException",
+            "case {case:?}: expected ConflictException, got {body:?}"
+        );
+        assert_eq!(
+            body["ResourceId"].as_str(),
+            Some(existing),
+            "case {case:?}: ResourceId names the existing link the request conflicts with, \
+             got {body:?}"
+        );
+        // The identifier travels in that member, not in the class's sentence.
+        assert_request_independent(case, &error_message(&body), &[existing]);
+    }
+}

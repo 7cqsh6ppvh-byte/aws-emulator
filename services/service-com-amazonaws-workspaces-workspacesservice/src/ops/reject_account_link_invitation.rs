@@ -130,19 +130,18 @@ fn account_link_error(
                 message: Some(message),
             })
         }
-        AccountLinkFailure::Conflict(message) => {
-            RejectAccountLinkInvitationErrorModeled::ConflictException(ConflictException {
-                message: Some(message),
-            })
-        }
+        AccountLinkFailure::Conflict {
+            resource_id,
+            message,
+        } => RejectAccountLinkInvitationErrorModeled::ConflictException(crate::state::conflict(
+            &message,
+            resource_id.as_deref(),
+        )),
         AccountLinkFailure::NotFound {
             resource_id,
             message,
         } => RejectAccountLinkInvitationErrorModeled::ResourceNotFoundException(
-            ResourceNotFoundException {
-                message: Some(message),
-                resource_id: Some(resource_id),
-            },
+            crate::state::resource_not_found(&message, &resource_id),
         ),
     }
     .into()

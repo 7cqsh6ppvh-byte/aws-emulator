@@ -15,12 +15,28 @@
 //! ambiguous inside `ops` (`E0659`).
 
 pub mod accept_account_link_invitation_types;
+pub mod associate_account_models_types;
+pub mod associate_agent_enforced_policy_types;
 pub mod associate_connection_alias_types;
 pub mod associate_ip_groups_types;
+pub mod associate_workspace_agentic_connectors_types;
+pub mod associate_workspace_agentic_contexts_types;
 pub mod associate_workspace_application_types;
+pub mod associate_workspace_enforced_policy_types;
+pub mod associate_workspace_models_types;
 pub mod authorize_ip_rules_types;
+pub mod batch_get_agent_enforced_policy_types;
+pub mod batch_get_agent_runtime_types;
+pub mod batch_get_agentic_connector_types;
+pub mod batch_get_agentic_context_metadata_types;
+pub mod batch_get_agentic_persona_configuration_types;
+pub mod batch_get_model_types;
+pub mod batch_get_workspace_enforced_policy_types;
 pub mod copy_workspace_image_types;
 pub mod create_account_link_invitation_types;
+pub mod create_agent_enforced_policy_types;
+pub mod create_agentic_context_types;
+pub mod create_agentic_persona_configuration_types;
 pub mod create_connect_client_add_in_types;
 pub mod create_connection_alias_types;
 pub mod create_ip_group_types;
@@ -28,16 +44,21 @@ pub mod create_standby_workspaces_types;
 pub mod create_tags_types;
 pub mod create_updated_workspace_image_types;
 pub mod create_workspace_bundle_types;
+pub mod create_workspace_enforced_policy_types;
 pub mod create_workspace_image_types;
 pub mod create_workspaces_pool_types;
 pub mod create_workspaces_types;
 pub mod delete_account_link_invitation_types;
+pub mod delete_agent_enforced_policy_types;
+pub mod delete_agentic_context_types;
+pub mod delete_agentic_persona_configuration_types;
 pub mod delete_client_branding_types;
 pub mod delete_connect_client_add_in_types;
 pub mod delete_connection_alias_types;
 pub mod delete_ip_group_types;
 pub mod delete_tags_types;
 pub mod delete_workspace_bundle_types;
+pub mod delete_workspace_enforced_policy_types;
 pub mod delete_workspace_image_types;
 pub mod deploy_workspace_applications_types;
 pub mod deregister_workspace_directory_types;
@@ -65,15 +86,29 @@ pub mod describe_workspaces_connection_status_types;
 pub mod describe_workspaces_pool_sessions_types;
 pub mod describe_workspaces_pools_types;
 pub mod describe_workspaces_types;
+pub mod disassociate_account_models_types;
 pub mod disassociate_connection_alias_types;
 pub mod disassociate_ip_groups_types;
+pub mod disassociate_workspace_agentic_connectors_types;
+pub mod disassociate_workspace_agentic_contexts_types;
 pub mod disassociate_workspace_application_types;
+pub mod disassociate_workspace_models_types;
 pub mod get_account_link_types;
+pub mod get_agentic_account_setup_types;
+pub mod get_agentic_context_types;
+pub mod get_agentic_workspace_configuration_types;
 pub mod import_client_branding_types;
 pub mod import_custom_workspace_image_types;
 pub mod import_workspace_image_types;
 pub mod list_account_links_types;
+pub mod list_account_models_types;
+pub mod list_agent_enforced_policies_types;
+pub mod list_agentic_connectors_types;
+pub mod list_agentic_contexts_types;
+pub mod list_agentic_persona_configurations_types;
 pub mod list_available_management_cidr_ranges_types;
+pub mod list_supported_models_types;
+pub mod list_workspace_enforced_policies_types;
 pub mod migrate_workspace_types;
 pub mod modify_account_types;
 pub mod modify_certificate_based_auth_properties_types;
@@ -93,6 +128,7 @@ pub mod reject_account_link_invitation_types;
 pub mod restore_workspace_types;
 pub mod revoke_ip_rules_types;
 pub mod shared_types;
+pub mod start_agentic_account_setup_types;
 pub mod start_workspaces_pool_types;
 pub mod start_workspaces_types;
 pub mod stop_workspaces_pool_types;
@@ -100,31 +136,60 @@ pub mod stop_workspaces_types;
 pub mod terminate_workspaces_pool_session_types;
 pub mod terminate_workspaces_pool_types;
 pub mod terminate_workspaces_types;
+pub mod update_agentic_connector_activation_status_types;
 pub mod update_connect_client_add_in_types;
 pub mod update_connection_alias_permission_types;
 pub mod update_rules_of_ip_group_types;
 pub mod update_workspace_bundle_types;
 pub mod update_workspace_image_permission_types;
 pub mod update_workspaces_pool_types;
-/// `WorkspaceProperties`, declared from the local overlay model rather than from
-/// the published snapshot: AWS carries a member the snapshot does not declare
-/// (see `smithy-model/LOCAL-ADDITIONS.md`).
-pub mod workspace_properties_types;
 
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use accept_account_link_invitation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_account_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_agent_enforced_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_connection_alias_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_ip_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_workspace_agentic_connectors_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_workspace_agentic_contexts_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use associate_workspace_application_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_workspace_enforced_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use associate_workspace_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use authorize_ip_rules_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_agent_enforced_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_agent_runtime_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_agentic_connector_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_agentic_context_metadata_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_agentic_persona_configuration_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_model_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use batch_get_workspace_enforced_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use copy_workspace_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_account_link_invitation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_agent_enforced_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_agentic_context_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_agentic_persona_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_connect_client_add_in_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -140,6 +205,8 @@ pub use create_updated_workspace_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_workspace_bundle_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use create_workspace_enforced_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_workspace_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use create_workspaces_pool_types::*;
@@ -147,6 +214,12 @@ pub use create_workspaces_pool_types::*;
 pub use create_workspaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_account_link_invitation_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_agent_enforced_policy_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_agentic_context_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_agentic_persona_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_client_branding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -159,6 +232,8 @@ pub use delete_ip_group_types::*;
 pub use delete_tags_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_workspace_bundle_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use delete_workspace_enforced_policy_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use delete_workspace_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -214,13 +289,27 @@ pub use describe_workspaces_pools_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use describe_workspaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_account_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_connection_alias_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_ip_groups_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_workspace_agentic_connectors_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_workspace_agentic_contexts_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use disassociate_workspace_application_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use disassociate_workspace_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use get_account_link_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agentic_account_setup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agentic_context_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use get_agentic_workspace_configuration_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use import_client_branding_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -230,7 +319,21 @@ pub use import_workspace_image_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_account_links_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_account_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agent_enforced_policies_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agentic_connectors_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agentic_contexts_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_agentic_persona_configurations_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use list_available_management_cidr_ranges_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_supported_models_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
+pub use list_workspace_enforced_policies_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use migrate_workspace_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
@@ -270,6 +373,8 @@ pub use revoke_ip_rules_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use shared_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use start_agentic_account_setup_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_workspaces_pool_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use start_workspaces_types::*;
@@ -284,6 +389,8 @@ pub use terminate_workspaces_pool_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use terminate_workspaces_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
+pub use update_agentic_connector_activation_status_types::*;
+#[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_connect_client_add_in_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_connection_alias_permission_types::*;
@@ -295,6 +402,4 @@ pub use update_workspace_bundle_types::*;
 pub use update_workspace_image_permission_types::*;
 #[allow(ambiguous_glob_reexports, unused_imports)]
 pub use update_workspaces_pool_types::*;
-#[allow(ambiguous_glob_reexports, unused_imports)]
-pub use workspace_properties_types::*;
 

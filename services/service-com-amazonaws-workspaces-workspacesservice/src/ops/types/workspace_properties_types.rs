@@ -30,9 +30,22 @@
 //! the shape no longer: a model refresh renders it there from the snapshot and this
 //! overlay together, with a member the module's own model does not declare. See
 //! `smithy-model/LOCAL-ADDITIONS.md`.
+//!
+//! WHERE THIS MODULE IS DECLARED: `src/ops/types_local/mod.rs`, reached as
+//! [`crate::service::types_local`]. `types/mod.rs` carries `@generated`, so a
+//! model update rewrites it from the model and lists only the modules the
+//! generator rendered — which drops a hand-authored module's `mod` line and stops
+//! the crate building. The declaration therefore lives in the module the generator
+//! does not write, and the file stays here beside the shapes it is rendered with.
 #![allow(unused_imports)]
 
-use super::*;
+// The shapes this one's members target are the MODELLED ones, rendered from the
+// snapshot beside the other generated types: only `WorkspaceProperties` itself is
+// declared here, so its members read and write exactly the types every other shape
+// of this crate does. Reached by their absolute path rather than through `super`,
+// because this module is declared from `crate::service::types_local` (the module a
+// model update does not rewrite) rather than from the generated `types/mod.rs`.
+use crate::ops::types::*;
 
 smithy_macros::smithy_model!("smithy-model/local-additions.json");
 

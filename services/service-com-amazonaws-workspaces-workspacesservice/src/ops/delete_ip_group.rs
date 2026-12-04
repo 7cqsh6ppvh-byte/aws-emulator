@@ -166,10 +166,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // named in the shape's separate `ResourceId` member — "The ID of the
             // resource that could not be found".
             return Err(DeleteIpGroupErrorModeled::ResourceNotFoundException(
-                ResourceNotFoundException {
-                    message: Some(crate::state::MESSAGE_IP_GROUP_NOT_FOUND.to_string()),
-                    resource_id: Some(input.group_id.clone()),
-                },
+                crate::state::resource_not_found(
+                    crate::state::MESSAGE_IP_GROUP_NOT_FOUND,
+                    &input.group_id,
+                ),
             )
             .into());
         }

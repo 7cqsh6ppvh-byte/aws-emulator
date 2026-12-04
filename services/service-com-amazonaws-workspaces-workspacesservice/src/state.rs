@@ -61,10 +61,44 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::ops::types::{
-    AccountLink, ComputeType, ConnectionAlias, ConnectionAliasAssociation, IpRuleItem, RootStorage,
-    Tag, UserStorage, Workspace, WorkspaceBundle, WorkspaceProperties, WorkspaceRequest,
-    WorkspacesIpGroup, COMPUTE_VALUES,
+    AccountLink, ComputeType, ConflictException, ConnectionAlias, ConnectionAliasAssociation,
+    IpRuleItem, ResourceNotFoundException, RootStorage, Tag, UserStorage, Workspace,
+    WorkspaceBundle, WorkspaceProperties, WorkspaceRequest, WorkspacesIpGroup, COMPUTE_VALUES,
 };
+
+/// The `ResourceNotFoundException` this service answers a request naming a
+/// resource it does not hold with: the error class's own fixed sentence, and the
+/// identifier the caller sent in the shape's separate `ResourceId` member ("The
+/// ID of the resource that could not be found").
+///
+/// One constructor for every operation that reports that error, so the shape's
+/// member list is read in one place. `ResourceType` ("The type of the resource
+/// that wasn't found. This field is present only when known") stays absent: it
+/// targets an open `string` whose value set this API publishes nowhere, so any
+/// token put there would be a spelling the service itself never answers with.
+pub fn resource_not_found(message: &str, resource_id: &str) -> ResourceNotFoundException {
+    ResourceNotFoundException {
+        message: Some(message.to_string()),
+        resource_id: Some(resource_id.to_string()),
+        resource_type: None,
+    }
+}
+
+/// The `ConflictException` this service answers a request that conflicts with the
+/// current state of a resource with: the error class's own sentence, and the
+/// identifier of the EXISTING resource the request conflicts with ("The
+/// identifier of the existing resource that the request conflicts with. This
+/// field is present only when known").
+///
+/// `resource_id` is `None` where the conflict is not with one stored resource —
+/// an account-wide bound, say — which is the case the shape's member is optional
+/// for.
+pub fn conflict(message: &str, resource_id: Option<&str>) -> ConflictException {
+    ConflictException {
+        message: Some(message.to_string()),
+        resource_id: resource_id.map(str::to_string),
+    }
+}
 
 /// How long a lifecycle transition the clock owes stays in its transient state.
 ///
@@ -219,6 +253,39 @@ pub const DEFAULT_RUNNING_MODE: &str = "ALWAYS_ON";
 /// `DISABLED`/`ENABLED`), so a WorkSpace nobody asked to recycle reports the
 /// off value rather than nothing.
 pub const DEFAULT_RECYCLE_MODE: &str = "DISABLED";
+
+/// The `WorkspaceCategory` of a WorkSpace created without an agentic persona
+/// configuration.
+///
+/// `Workspace$WorkspaceCategory` is "the category of the WorkSpace: `PERSONAL` or
+/// `AGENTIC`" and carries the model's `@default` of `PERSONAL` (one of
+/// `WORKSPACE_CATEGORY_VALUES` in `ops::types`).
+/// `WorkspaceRequest$AgenticPersonaConfigurationId` is what asks for the other
+/// one: "A WorkSpace that you create with a persona configuration has the
+/// `AGENTIC` category." This store holds no persona configurations, so
+/// [`ComAmazonawsWorkspacesWorkspacesserviceState::create_workspace`] refuses
+/// every element that names one and every WorkSpace it does hold is of this
+/// category.
+pub const WORKSPACE_CATEGORY_PERSONAL: &str = "PERSONAL";
+
+/// Per-item `ErrorType` code for a create request whose
+/// `AgenticPersonaConfigurationId` names a persona configuration this service
+/// cannot apply.
+///
+/// Published by the member's own documentation: "If the persona configuration
+/// isn't found or your account can't use it, the request is listed in
+/// `FailedRequests` with the error code `AgenticWorkspaceInvalidPersona`, and the
+/// WorkSpace isn't created."
+pub const ERROR_CODE_INVALID_PERSONA: &str = "AgenticWorkspaceInvalidPersona";
+
+/// The `ErrorMessage` reported beside [`ERROR_CODE_INVALID_PERSONA`].
+///
+/// AWS publishes no wording for this member (see [`MESSAGE_DIRECTORY_NOT_FOUND`]);
+/// what is load-bearing is the CODE beside it. The sentence describes the state
+/// this service refuses from: it holds no agentic persona configurations, so no
+/// identifier a request carries names one.
+pub const MESSAGE_INVALID_PERSONA: &str =
+    "The specified agentic persona configuration could not be found in the specified region.";
 
 /// The EFFECTIVE property set for a create request's `WorkspaceProperties`.
 ///
@@ -562,6 +629,11 @@ impl WorkspaceRecord {
             related_workspaces: None,
             data_replication_settings: None,
             standby_workspaces_properties: None,
+            // Every WorkSpace this store holds was created without an agentic
+            // persona configuration — a create that names one is refused
+            // ([`ERROR_CODE_INVALID_PERSONA`]) — so each is of the category the
+            // model defaults the member to.
+            workspace_category: WORKSPACE_CATEGORY_PERSONAL.to_string(),
         }
     }
 
@@ -1290,7 +1362,16 @@ pub enum AccountLinkFailure {
     Validation(String),
     /// The link's current state forbids the change, or the target account is
     /// already linked or invited: `ConflictException`.
-    Conflict(String),
+    ///
+    /// Carries the identifier of the EXISTING link the request conflicts with,
+    /// for that shape's `ResourceId` member ("The identifier of the existing
+    /// resource that the request conflicts with. This field is present only when
+    /// known"), and leaves it absent where the conflict is with an account-wide
+    /// bound rather than with one stored link.
+    Conflict {
+        resource_id: Option<String>,
+        message: String,
+    },
     /// No stored link answers to the identifier: `ResourceNotFoundException`.
     /// Carries the identifier for that shape's `ResourceId` member.
     NotFound {
@@ -1325,6 +1406,15 @@ impl AccountLinkFailure {
     /// [`ACCOUNT_LINK_INVALID_REQUEST_MESSAGE`].
     fn invalid() -> Self {
         Self::Validation(ACCOUNT_LINK_INVALID_REQUEST_MESSAGE.to_string())
+    }
+
+    /// The `ConflictException` for a request the STORED link `resource_id` names
+    /// conflicts with: that link is the existing resource the conflict is about.
+    fn conflict(resource_id: &str, message: &str) -> Self {
+        Self::Conflict {
+            resource_id: Some(resource_id.to_string()),
+            message: message.to_string(),
+        }
     }
 }
 
@@ -1775,6 +1865,22 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
             return Err((
                 ERROR_CODE_BUNDLE_NOT_FOUND,
                 MESSAGE_BUNDLE_NOT_FOUND.to_string(),
+            ));
+        }
+
+        // ... and a WorkSpace is created WITH a persona configuration when the
+        // element names one: `WorkspaceRequest$AgenticPersonaConfigurationId` is
+        // "the identifier of the agentic persona configuration to apply when you
+        // create the WorkSpace", which "must be in your account". This service
+        // holds no persona configurations — nothing creates one — so every
+        // identifier names one that is not found, which the member documents as a
+        // `FailedRequests` entry carrying [`ERROR_CODE_INVALID_PERSONA`] with no
+        // WorkSpace created, rather than a WorkSpace without the persona the
+        // caller asked for.
+        if request.agentic_persona_configuration_id.is_some() {
+            return Err((
+                ERROR_CODE_INVALID_PERSONA,
+                MESSAGE_INVALID_PERSONA.to_string(),
             ));
         }
 
@@ -2320,21 +2426,27 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
         }
 
         // `ConflictException`: "The TargetAccountId is already linked or invited."
-        if self.account_links.values().any(|record| {
+        // The link that already holds the target account is the EXISTING resource
+        // the request conflicts with, so it is the one named in the error.
+        if let Some(existing) = self.account_links.values().find(|record| {
             record.source_account_id == source_account_id
                 && record.target_account_id == target_account_id
                 && record.status.holds_target_account()
         }) {
-            return Err(AccountLinkFailure::Conflict(
-                ACCOUNT_LINK_ALREADY_LINKED_MESSAGE.to_string(),
+            return Err(AccountLinkFailure::conflict(
+                &existing.account_link_id,
+                ACCOUNT_LINK_ALREADY_LINKED_MESSAGE,
             ));
         }
 
         // The store is bounded: refuse rather than grow without end.
         if self.account_links.len() >= MAX_STORED_ACCOUNT_LINKS {
-            return Err(AccountLinkFailure::Conflict(format!(
-                "At most {MAX_STORED_ACCOUNT_LINKS} account links can exist."
-            )));
+            // The conflict is with an account-wide bound and not with one stored
+            // link, so no existing resource is named.
+            return Err(AccountLinkFailure::Conflict {
+                resource_id: None,
+                message: format!("At most {MAX_STORED_ACCOUNT_LINKS} account links can exist."),
+            });
         }
 
         let seq = self.mint_account_link_seq();
@@ -2384,8 +2496,10 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
     ) -> Result<AccountLinkRecord, AccountLinkFailure> {
         let record = self.account_link_mut(account_link_id)?;
         if record.status == AccountLinkStatus::Linked {
-            return Err(AccountLinkFailure::Conflict(
-                ACCOUNT_LINK_STATUS_CONFLICT_MESSAGE.to_string(),
+            let resource_id = record.account_link_id.clone();
+            return Err(AccountLinkFailure::conflict(
+                &resource_id,
+                ACCOUNT_LINK_STATUS_CONFLICT_MESSAGE,
             ));
         }
         let mut removed = record.clone();
@@ -2406,8 +2520,10 @@ impl ComAmazonawsWorkspacesWorkspacesserviceState {
     ) -> Result<AccountLinkRecord, AccountLinkFailure> {
         let record = self.account_link_mut(account_link_id)?;
         if record.status != AccountLinkStatus::PendingAcceptanceByTargetAccount {
-            return Err(AccountLinkFailure::Conflict(
-                ACCOUNT_LINK_STATUS_CONFLICT_MESSAGE.to_string(),
+            let resource_id = record.account_link_id.clone();
+            return Err(AccountLinkFailure::conflict(
+                &resource_id,
+                ACCOUNT_LINK_STATUS_CONFLICT_MESSAGE,
             ));
         }
         record.status = answered;

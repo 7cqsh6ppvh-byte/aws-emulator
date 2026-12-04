@@ -61,6 +61,12 @@
 //! below), and the wrapper refuses a request that breaks a modelled constraint in
 //! the account-link API's own words before the operation runs.
 
+/// This service's HAND-AUTHORED type modules, declared from here because the
+/// generated `ops/types/mod.rs` is rewritten by every model update and would drop
+/// their `mod` lines. See `src/ops/types_local/mod.rs`.
+#[path = "ops/types_local/mod.rs"]
+pub mod types_local;
+
 use aws_smithy_runtime_api::http::{Request as RtRequest, Response as RtResponse};
 use aws_smithy_schema::serde::SerdeError;
 use aws_smithy_schema_server::{constraints, ProtocolError};
@@ -348,13 +354,58 @@ mod tests {
         "/smithy-model/com-amazonaws-workspaces-workspacesservice.json"
     );
 
-    /// The error shape that marks the account-link family: it is the client-input
-    /// error those operations model, and no other operation of this service
-    /// declares it.
+    /// The error shape the fixed refusal wording belongs to: the client-input
+    /// error the account-link operations model.
     const VALIDATION_EXCEPTION_SHAPE: &str = "com.amazonaws.workspaces#ValidationException";
 
-    /// Every operation whose model declares `ValidationException`, by shape name.
-    fn operations_modelling_validation_exception() -> Vec<String> {
+    /// The shape that marks an operation as part of the account-link API: the
+    /// link record those operations report. Every operation of that family
+    /// answers with one, directly or as a list of them, and no other operation of
+    /// this service reaches it.
+    const ACCOUNT_LINK_SHAPE: &str = "com.amazonaws.workspaces#AccountLink";
+
+    /// Whether `shape_id`'s own definition reaches [`ACCOUNT_LINK_SHAPE`].
+    ///
+    /// Walks the member, list-member, map-value and union-member targets the
+    /// model declares, so a family member that reports a LIST of links is found
+    /// the same way as one that reports a single link. `seen` makes the walk
+    /// terminate on a model that refers back to a shape already visited.
+    fn reaches_account_link(
+        shape_id: &str,
+        shapes: &serde_json::Map<String, serde_json::Value>,
+        seen: &mut std::collections::BTreeSet<String>,
+    ) -> bool {
+        if shape_id == ACCOUNT_LINK_SHAPE {
+            return true;
+        }
+        if !seen.insert(shape_id.to_string()) {
+            return false;
+        }
+        let Some(shape) = shapes.get(shape_id) else {
+            return false;
+        };
+        let mut targets: Vec<&str> = Vec::new();
+        if let Some(members) = shape["members"].as_object() {
+            targets.extend(members.values().filter_map(|m| m["target"].as_str()));
+        }
+        for key in ["member", "value"] {
+            if let Some(target) = shape[key]["target"].as_str() {
+                targets.push(target);
+            }
+        }
+        targets
+            .into_iter()
+            .any(|target| reaches_account_link(target, shapes, seen))
+    }
+
+    /// The account-link family, read off the model: every operation that models
+    /// `ValidationException` — the refusal this wording is about — AND reports the
+    /// account-link record, which is what makes it part of that API.
+    ///
+    /// The error alone no longer names the family: this service models
+    /// `ValidationException` on operations outside it, whose refusals keep the
+    /// framework's own wording.
+    fn account_link_family() -> Vec<String> {
         let model = std::fs::read_to_string(MODEL_PATH)
             .expect("the model that generated this crate ships beside it");
         let model: serde_json::Value =
@@ -371,6 +422,17 @@ mod tests {
                     .as_array()
                     .is_some_and(|errors| errors.iter().any(|e| e["target"] == VALIDATION_EXCEPTION_SHAPE))
             })
+            .filter(|(_, shape)| {
+                ["input", "output"].iter().any(|io| {
+                    shape[io]["target"].as_str().is_some_and(|target| {
+                        reaches_account_link(
+                            target,
+                            &shapes,
+                            &mut std::collections::BTreeSet::new(),
+                        )
+                    })
+                })
+            })
             .filter_map(|(id, _)| id.rsplit('#').next().map(str::to_string))
             .collect();
         names.sort();
@@ -378,21 +440,20 @@ mod tests {
     }
 
     /// RULE, over the whole modelled surface: an operation is served behind
-    /// [`AccountLinkRefusal`] exactly when its model declares
-    /// `ValidationException` — the account-link family the fixed refusal wording
-    /// belongs to. An operation that joins the family and is left out of
-    /// `wrap_operations!` fails here instead of silently answering a constraint
-    /// refusal in the framework's `N validation error detected: …` wording, and one
-    /// wrapped that does not model the error fails here instead of silently losing
-    /// that wording.
+    /// [`AccountLinkRefusal`] exactly when it belongs to the account-link API —
+    /// it models `ValidationException` and reports the account-link record. An
+    /// operation that joins the family and is left out of `wrap_operations!`
+    /// fails here instead of silently answering a constraint refusal in the
+    /// framework's `N validation error detected: …` wording, and one wrapped that
+    /// is outside the family fails here instead of silently losing that wording.
     #[test]
     fn exactly_the_account_link_family_is_served_behind_the_fixed_refusal() {
-        let family = operations_modelling_validation_exception();
+        let family = account_link_family();
         assert_eq!(
             family.len(),
             6,
-            "case the model's surface: expected the six account-link operations to \
-             model ValidationException, got {family:?}"
+            "case the model's surface: expected the six account-link operations, \
+             got {family:?}"
         );
 
         let service = EmulatedService::new(Arc::new(engine::InMemoryEngine::new()));
@@ -431,7 +492,7 @@ mod tests {
         for operation in outside {
             assert!(
                 service.account_link.get(&operation).is_none(),
-                "case {operation}: an operation that does not model ValidationException \
+                "case {operation}: an operation outside the account-link family \
                  must keep the framework's own constraint wording, but it is wrapped"
             );
         }

@@ -165,12 +165,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
         // the caller asked about travels in the shape's own `ResourceId` member
         // ("The ID of the resource that could not be found"), not in the sentence.
         Err(DeleteTagsErrorModeled::ResourceNotFoundException(
-            ResourceNotFoundException {
-                message: Some(
-                    crate::state::message_tag_resource_not_found(&input.resource_id).to_string(),
-                ),
-                resource_id: Some(input.resource_id.clone()),
-            },
+            crate::state::resource_not_found(
+                crate::state::message_tag_resource_not_found(&input.resource_id),
+                &input.resource_id,
+            ),
         )
         .into())
     }

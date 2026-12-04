@@ -30,6 +30,7 @@ pub struct AccessDeniedException {
 #[derive(Debug, Clone, Default)]
 pub struct ConflictException {
     pub message: Option<String>,
+    pub resource_id: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#InternalServerException")]
@@ -43,11 +44,34 @@ pub struct InternalServerException {
 pub struct ResourceNotFoundException {
     pub message: Option<String>,
     pub resource_id: Option<String>,
+    pub resource_type: Option<String>,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#ValidationException")]
 #[derive(Debug, Clone, Default)]
 pub struct ValidationException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#ServiceQuotaExceededException")]
+#[derive(Debug, Clone, Default)]
+pub struct ServiceQuotaExceededException {
+    pub message: String,
+    pub resource_id: Option<String>,
+    pub resource_type: Option<String>,
+    pub service_code: Option<String>,
+    pub quota_code: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#ThrottlingException")]
+#[derive(Debug, Clone, Default)]
+pub struct ThrottlingException {
+    pub message: Option<String>,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#PolicyApplyFailedException")]
+#[derive(Debug, Clone, Default)]
+pub struct PolicyApplyFailedException {
     pub message: Option<String>,
 }
 
@@ -126,6 +150,36 @@ pub struct IpRuleItem {
     pub rule_desc: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#AgenticConnector")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticConnector {
+    pub id: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub server_type: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Option<Vec<String>>,
+    pub auth_type: String,
+    pub o_auth_config: Option<AgenticConnectorOAuthConfig>,
+    pub api_key_secret_arn: Option<String>,
+    pub allowed_tools: Option<Vec<String>>,
+    pub blocked_tools: Option<Vec<String>>,
+    pub created_at: Option<::aws_smithy_types::DateTime>,
+    pub updated_at: Option<::aws_smithy_types::DateTime>,
+    pub activation_status: String,
+}
+
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#AgenticConnectorOAuthConfig")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticConnectorOAuthConfig {
+    pub client_id: Option<String>,
+    pub client_secret_arn: Option<String>,
+    pub scopes: Option<Vec<String>>,
+    pub authorization_url: Option<String>,
+    pub token_url: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#Tag")]
 #[derive(Debug, Clone, Default)]
 pub struct Tag {
@@ -187,11 +241,14 @@ pub struct OperatingSystem {
     pub r#type: Option<String>,
 }
 
-// `WorkspaceProperties` is declared in `workspace_properties_types`, against the
-// local model extension that also declares the member AWS reports and the shipped
-// snapshot does not. `types/mod.rs` re-exports that module too, so `use
-// super::types::*` resolves the shape from here exactly as before. That module and
-// `smithy-model/LOCAL-ADDITIONS.md` say why it is declared there.
+// `WorkspaceProperties` is NOT declared here: AWS answers with one member the
+// model snapshot does not declare, and the derive admits only members the model
+// it is given declares. The type is declared instead in
+// `crate::service::types_local::workspace_properties_types`, from the overlay
+// model beside the snapshot (`smithy-model/LOCAL-ADDITIONS.md`), and re-exported
+// here so every module rendered against the snapshot resolves it through
+// `types/mod.rs` exactly as it resolves a shape declared here.
+pub use crate::service::types_local::workspace_properties_types::WorkspaceProperties;
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#GlobalAcceleratorForWorkSpace")]
 #[derive(Debug, Clone, Default)]
@@ -223,6 +280,7 @@ pub struct Workspace {
     pub related_workspaces: Option<Vec<RelatedWorkspaceProperties>>,
     pub data_replication_settings: Option<DataReplicationSettings>,
     pub standby_workspaces_properties: Option<Vec<StandbyWorkspacesProperties>>,
+    pub workspace_category: String,
 }
 
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#ModificationState")]
@@ -466,6 +524,14 @@ pub struct GlobalAcceleratorForDirectory {
     pub preferred_protocol: Option<String>,
 }
 
+#[smithy_macros::smithy(shape = "com.amazonaws.workspaces#AgenticAccountSetup")]
+#[derive(Debug, Clone, Default)]
+pub struct AgenticAccountSetup {
+    pub status: String,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+}
+
 #[smithy_macros::smithy(shape = "com.amazonaws.workspaces#OperationInProgressException")]
 #[derive(Debug, Clone, Default)]
 pub struct OperationInProgressException {
@@ -506,6 +572,66 @@ pub const ACCESS_PROPERTY_VALUE_VALUES: &[&str] = &["ALLOW", "DENY"];
 
 /// The values `AccountLinkStatusEnum` accepts on the wire.
 pub const ACCOUNT_LINK_STATUS_ENUM_VALUES: &[&str] = &["LINKED", "LINKING_FAILED", "LINK_NOT_FOUND", "PENDING_ACCEPTANCE_BY_TARGET_ACCOUNT", "REJECTED"];
+
+
+/// The values `AccountModelStatus` accepts on the wire.
+pub const ACCOUNT_MODEL_STATUS_VALUES: &[&str] = &["ASSOCIATED"];
+
+
+/// The values `AgentEnforcedPolicyErrorCode` accepts on the wire.
+pub const AGENT_ENFORCED_POLICY_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `AgentRuntimeErrorCode` accepts on the wire.
+pub const AGENT_RUNTIME_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `AgenticAccountSetupErrorCode` accepts on the wire.
+pub const AGENTIC_ACCOUNT_SETUP_ERROR_CODE_VALUES: &[&str] = &["GATEWAY_FAILED", "INFERENCE_PROVIDER_ACCESS_DENIED", "INSUFFICIENT_CAPACITY", "INTERNAL_ERROR", "ROLE_NOT_ASSUMABLE", "UNKNOWN"];
+
+
+/// The values `AgenticAccountSetupStatus` accepts on the wire.
+pub const AGENTIC_ACCOUNT_SETUP_STATUS_VALUES: &[&str] = &["FAILED", "NOT_SET_UP", "READY", "SETTING_UP", "SETUP_FAILED", "UPDATE_FAILED", "UPDATING"];
+
+
+/// The values `AgenticConnectorActivationStatus` accepts on the wire.
+pub const AGENTIC_CONNECTOR_ACTIVATION_STATUS_VALUES: &[&str] = &["ACTIVATED", "ACTIVATION_ERROR", "DEACTIVATED", "DEACTIVATION_ERROR", "PENDING", "PENDING_DELETE"];
+
+
+/// The values `AgenticConnectorAuthType` accepts on the wire.
+pub const AGENTIC_CONNECTOR_AUTH_TYPE_VALUES: &[&str] = &["API_KEY", "NONE", "OAUTH"];
+
+
+/// The values `AgenticConnectorErrorCode` accepts on the wire.
+pub const AGENTIC_CONNECTOR_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `AgenticConnectorServerType` accepts on the wire.
+pub const AGENTIC_CONNECTOR_SERVER_TYPE_VALUES: &[&str] = &["HOSTED", "LOCAL"];
+
+
+/// The values `AgenticConnectorTargetActivationStatus` accepts on the wire.
+pub const AGENTIC_CONNECTOR_TARGET_ACTIVATION_STATUS_VALUES: &[&str] = &["ACTIVATED", "DEACTIVATED"];
+
+
+/// The values `AgenticContextErrorCode` accepts on the wire.
+pub const AGENTIC_CONTEXT_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `AgenticContextType` accepts on the wire.
+pub const AGENTIC_CONTEXT_TYPE_VALUES: &[&str] = &["SKILL", "STEERING", "WORKFLOW"];
+
+
+/// The values `AgenticPersonaConfigurationErrorCode` accepts on the wire.
+pub const AGENTIC_PERSONA_CONFIGURATION_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
+
+
+/// The values `AgenticRuntimeErrorCode` accepts on the wire.
+pub const AGENTIC_RUNTIME_ERROR_CODE_VALUES: &[&str] = &["AGENT_UNREACHABLE", "AGENT_UPDATE_REQUIRED", "BOOT", "BOOT_TIMED_OUT", "CODING_AGENT_BINARY_CORRUPT", "CODING_AGENT_BINARY_MISSING", "CONFIG_APPLY_FAILED", "CREDENTIALS_EXPIRED", "CREDENTIAL_REFRESH_FAILING", "DCV_CHANNEL_UNAVAILABLE", "INSTALL", "PERMISSION_DENIED", "RECONCILE", "RECONCILE_TIMED_OUT", "ROLLBACK", "SELF_UPDATE", "SESSION_CAPACITY_EXHAUSTED", "WORKSPACE_NOT_RUNNING"];
+
+
+/// The values `AgenticRuntimeStatus` accepts on the wire.
+pub const AGENTIC_RUNTIME_STATUS_VALUES: &[&str] = &["AVAILABLE", "ERROR", "IMPAIRED", "PENDING", "UNKNOWN"];
 
 
 /// The values `Application` accepts on the wire.
@@ -616,6 +742,14 @@ pub const DESCRIBE_WORKSPACES_POOLS_FILTER_OPERATOR_VALUES: &[&str] = &["CONTAIN
 pub const ENDPOINT_ENCRYPTION_MODE_VALUES: &[&str] = &["FIPS_VALIDATED", "STANDARD_TLS"];
 
 
+/// The values `EnforcedPolicyErrorCode` accepts on the wire.
+pub const ENFORCED_POLICY_ERROR_CODE_VALUES: &[&str] = &["POLICY_APPLY_FAILED"];
+
+
+/// The values `EnforcedPolicySyncStatus` accepts on the wire.
+pub const ENFORCED_POLICY_SYNC_STATUS_VALUES: &[&str] = &["FAILED", "IN_SYNC", "PENDING_UPDATE"];
+
+
 /// The values `ImageAssociatedResourceType` accepts on the wire.
 pub const IMAGE_ASSOCIATED_RESOURCE_TYPE_VALUES: &[&str] = &["APPLICATION"];
 
@@ -638,6 +772,10 @@ pub const INTERNET_FALLBACK_PROTOCOL_VALUES: &[&str] = &["PCOIP"];
 
 /// The values `LogUploadEnum` accepts on the wire.
 pub const LOG_UPLOAD_ENUM_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `ModelErrorCode` accepts on the wire.
+pub const MODEL_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
 
 
 /// The values `ModificationResourceEnum` accepts on the wire.
@@ -674,6 +812,10 @@ pub const PROTOCOL_VALUES: &[&str] = &["PCOIP", "WSP"];
 
 /// The values `ReconnectEnum` accepts on the wire.
 pub const RECONNECT_ENUM_VALUES: &[&str] = &["DISABLED", "ENABLED"];
+
+
+/// The values `ResourceOwnerType` accepts on the wire.
+pub const RESOURCE_OWNER_TYPE_VALUES: &[&str] = &["AMAZON", "SELF"];
 
 
 /// The values `RunningMode` accepts on the wire.
@@ -740,12 +882,20 @@ pub const WORK_SPACE_ASSOCIATED_RESOURCE_TYPE_VALUES: &[&str] = &["APPLICATION"]
 pub const WORKSPACE_BUNDLE_STATE_VALUES: &[&str] = &["AVAILABLE", "ERROR", "PENDING"];
 
 
+/// The values `WorkspaceCategory` accepts on the wire.
+pub const WORKSPACE_CATEGORY_VALUES: &[&str] = &["AGENTIC", "PERSONAL"];
+
+
 /// The values `WorkspaceDirectoryState` accepts on the wire.
 pub const WORKSPACE_DIRECTORY_STATE_VALUES: &[&str] = &["DEREGISTERED", "DEREGISTERING", "ERROR", "REGISTERED", "REGISTERING"];
 
 
 /// The values `WorkspaceDirectoryType` accepts on the wire.
 pub const WORKSPACE_DIRECTORY_TYPE_VALUES: &[&str] = &["AD_CONNECTOR", "AWS_IAM_IDENTITY_CENTER", "CUSTOMER_MANAGED", "SIMPLE_AD"];
+
+
+/// The values `WorkspaceEnforcedPolicyErrorCode` accepts on the wire.
+pub const WORKSPACE_ENFORCED_POLICY_ERROR_CODE_VALUES: &[&str] = &["NOT_FOUND"];
 
 
 /// The values `WorkspaceImageErrorDetailCode` accepts on the wire.
