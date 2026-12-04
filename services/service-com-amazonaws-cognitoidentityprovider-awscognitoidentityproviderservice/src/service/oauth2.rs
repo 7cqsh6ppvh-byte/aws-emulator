@@ -16,12 +16,24 @@
 //!
 //! ## Where they are served
 //!
-//! On THIS emulator's endpoint, under the domain the pool holds:
-//! `<endpoint>/<domain>/oauth2/token` and its two siblings. The domain string resolves to one
-//! pool ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain`]),
-//! which is what makes the path the pool's own, exactly as `<domain>.auth.<region>.amazoncognito.com`
-//! does on AWS — and the document that announces them names this address, because a URL a
-//! service hands a caller to fetch later has to lead back to the emulator the caller reached.
+//! On THIS emulator's endpoint, at the paths a pool's hosted authorization server answers
+//! them at: `<endpoint>/oauth2/token` and its two siblings. On AWS the DOMAIN is the HOST
+//! those paths are served on (`<domain>.auth.<region>.amazoncognito.com/oauth2/token`), and
+//! the path never carries the domain name — a client that follows the pool's discovery
+//! document builds exactly those paths — so they are served at the root of the one endpoint
+//! this emulator is reached on, because a URL a service hands a caller to fetch later has to
+//! lead back to the emulator the caller reached and this emulator answers one address.
+//!
+//! WHICH pool's authorization server answers one request is therefore read from the request:
+//! the HOST it addressed, whose whole name is a CUSTOM domain and whose first label is a
+//! PREFIX domain one pool holds ([`addressed_domains`]) — which is where AWS carries it — and
+//! otherwise the app client it authenticates as or names, or the access token the user-info
+//! endpoint presents ([`addressed_pool`]), so a client that resolves no name of this emulator
+//! and dials its endpoint directly is served too. The DOMAIN-prefixed paths
+//! (`<endpoint>/<domain>/oauth2/token`) are served beside them, where the domain string
+//! resolves to one pool
+//! ([`crate::state::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::domain`]),
+//! for a client that was handed one of those addresses.
 //!
 //! ## What each one does
 //!
@@ -157,11 +169,11 @@ type State =
 /// Which endpoint of a pool's authorization server a request addresses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Endpoint {
-    /// `/<domain>/oauth2/token`.
+    /// `/oauth2/token`, and `/<domain>/oauth2/token`.
     Token,
-    /// `/<domain>/oauth2/userInfo`.
+    /// `/oauth2/userInfo`, and `/<domain>/oauth2/userInfo`.
     UserInfo,
-    /// `/<domain>/oauth2/revoke`.
+    /// `/oauth2/revoke`, and `/<domain>/oauth2/revoke`.
     Revoke,
 }
 
@@ -190,11 +202,19 @@ impl Endpoint {
     }
 }
 
-/// The domain and the endpoint `path` addresses: `/<domain>/oauth2/<endpoint>` and nothing
-/// else, so a path of a different shape is no endpoint of a pool's authorization server.
-fn addressed(path: &str) -> Option<(&str, Endpoint)> {
+/// The endpoint `path` addresses, and the DOMAIN it names it under where it names one:
+/// `/oauth2/<endpoint>`, the path a pool's hosted authorization server answers at, and
+/// `/<domain>/oauth2/<endpoint>` beside it — and nothing else, so a path of any other shape
+/// is no endpoint of an authorization server.
+fn addressed(path: &str) -> Option<(Option<&str>, Endpoint)> {
     let mut segments = path.trim_start_matches('/').split('/');
-    let domain = segments.next().filter(|domain| !domain.is_empty())?;
+    let first = segments.next().filter(|segment| !segment.is_empty())?;
+    // The path of the endpoint itself, which is where a client that followed the pool's
+    // discovery document arrives.
+    if first == OAUTH2_SEGMENT {
+        let endpoint = Endpoint::of(segments.next()?)?;
+        return segments.next().is_none().then_some((None, endpoint));
+    }
     if segments.next()? != OAUTH2_SEGMENT {
         return None;
     }
@@ -203,7 +223,7 @@ fn addressed(path: &str) -> Option<(&str, Endpoint)> {
     if segments.next().is_some() {
         return None;
     }
-    Some((domain, endpoint))
+    Some((Some(first), endpoint))
 }
 
 /// The path of a request, read the one way this service's non-modelled seams read it
@@ -224,8 +244,8 @@ pub fn is_endpoint(parts: &::http::request::Parts) -> bool {
 }
 
 /// What this service answers the OAuth2 request `req`, or `None` for a request that addresses
-/// none of these endpoints, or addresses one with a method it does not answer, or names a
-/// domain this emulator holds no pool under — each of which keeps whatever answer the caller
+/// none of these endpoints, addresses one with a method it does not answer, or names a
+/// DOMAIN this emulator holds no pool under — each of which keeps whatever answer the caller
 /// would otherwise give.
 pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Option<RtResponse> {
     let (domain, endpoint) = addressed(request_path(req.uri()))?;
@@ -244,20 +264,102 @@ pub fn answer<Eng: Send + Sync + 'static>(engine: &Eng, req: &RtRequest) -> Opti
     }
     let state = crate::state::service_state(engine)?;
     let now = ::std::time::SystemTime::now();
-    // The pool the domain belongs to, resolved before anything of the request is read: a
-    // domain no pool of this emulator holds serves no authorization server at all.
-    let user_pool_id = state
-        .lock()
-        .domain(domain)
-        .map(|stored| stored.user_pool_id.clone())?;
     let fields = fields_of(req);
     let presented = presented_credential(req, AuthScheme::Bearer);
+    // The pool whose authorization server answers, resolved before anything else of the
+    // request is read. A path naming a DOMAIN no pool of this emulator holds serves no
+    // authorization server at all; one naming the endpoint's own path is served by the pool
+    // the request itself names ([`addressed_pool`]), and a request that names none of this
+    // emulator's is refused the credential it presented rather than served.
+    let user_pool_id = {
+        let guard = state.lock();
+        match domain {
+            Some(domain) => guard.domain(domain).map(|stored| stored.user_pool_id.clone())?,
+            None => {
+                // The HOST a client that resolved the pool's hosted domain addressed, which
+                // is where AWS carries the domain.
+                let by_host = addressed_domains(req)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|named| guard.domain(named))
+                    .map(|stored| stored.user_pool_id.clone());
+                let resolved = by_host.or_else(|| {
+                    addressed_pool(&guard, req, &fields, presented.as_deref(), now)
+                });
+                match resolved {
+                    Some(user_pool_id) => user_pool_id,
+                    None => return Some(unknown_client(endpoint)),
+                }
+            }
+        }
+    };
     let mut guard = state.lock();
     Some(match endpoint {
         Endpoint::Token => token(&mut guard, &user_pool_id, req, &fields, now),
         Endpoint::UserInfo => user_info(&guard, &user_pool_id, presented.as_deref(), now),
         Endpoint::Revoke => revoke(&mut guard, &user_pool_id, req, &fields),
     })
+}
+
+/// The DOMAIN candidates the HOST a request addressed names, in the order they are resolved:
+/// the whole host, which is what a CUSTOM domain is — "for custom domains, this is the
+/// fully-qualified domain name, such as auth.example.com" — and its first label, which is
+/// what a PREFIX domain is: "for prefix domains, this is the prefix alone, such as myprefix.
+/// A prefix value of myprefix for a user pool in the us-east-1 Region results in a domain of
+/// myprefix.auth.us-east-1.amazoncognito.com" (`CreateUserPoolDomain.Domain` in this
+/// service's model). That host is where a pool's hosted authorization server carries the
+/// domain, so a request addressed on it is that pool's.
+///
+/// Empty for a request naming no host, and a host that names no labels of its own carries no
+/// prefix candidate — an address names no domain.
+fn addressed_domains(req: &RtRequest) -> [Option<&str>; 2] {
+    let Some(host) = req
+        .headers()
+        .get("host")
+        .map(::service_common::data_plane_addressing::host_only)
+        .filter(|host| !host.is_empty())
+    else {
+        return [None, None];
+    };
+    let prefix = host
+        .split_once('.')
+        .and_then(|(label, rest)| (!label.is_empty() && !rest.is_empty()).then_some(label));
+    [Some(host), prefix]
+}
+
+/// The pool whose authorization server answers a request made at the ENDPOINT's own path,
+/// which names no domain: the pool of the app client the request authenticates as or names,
+/// and the pool that issued the access token a user-info request presents. `None` for a
+/// request that names no app client and presents no token of this emulator, which names no
+/// authorization server of it.
+fn addressed_pool(
+    state: &State,
+    req: &RtRequest,
+    fields: &[(String, String)],
+    presented: Option<&str>,
+    now: ::std::time::SystemTime,
+) -> Option<String> {
+    let named_client = authenticated_client(req, fields)
+        .and_then(|credential| state.pool_of_client(&credential.client_id))
+        .map(|pool| pool.id.clone());
+    if let Some(user_pool_id) = named_client {
+        return Some(user_pool_id);
+    }
+    // The user-info endpoint's request names no app client: the credential it presents is the
+    // access token, which one pool of this emulator issued.
+    let (pool, _user) = state.signed_in_user(presented?, now).ok()?;
+    Some(pool.id.clone())
+}
+
+/// The refusal a request to one of these endpoints that names no app client and no token of
+/// this emulator earns: the credential each endpoint authenticates its caller by is the one
+/// that was not accepted — the app client's own at the token and revocation endpoints (RFC
+/// 6749 §5.2), the bearer access token at the user-info endpoint (RFC 6750 §3.1).
+fn unknown_client(endpoint: Endpoint) -> RtResponse {
+    match endpoint {
+        Endpoint::Token | Endpoint::Revoke => error(400, INVALID_CLIENT, None),
+        Endpoint::UserInfo => error(401, INVALID_TOKEN, Some(AuthScheme::Bearer)),
+    }
 }
 
 /// The refusal a request a browser sent from ANOTHER SITE earns on these endpoints, or `None`
@@ -376,12 +478,19 @@ fn token(
     let Some(credential) = authenticated_client(req, fields) else {
         return error(400, INVALID_REQUEST, None);
     };
-    let accepted = state
+    // Whether the pool holds the app client the request names at all, and whether that
+    // client accepts the secret it presented: a request naming none of this pool's app
+    // clients is refused the code for a client this server does not know, and one naming a
+    // client whose secret it does not accept is refused the authentication itself
+    // ([`client_authentication_refused`]).
+    let authenticated = state
         .pool(user_pool_id)
         .and_then(|pool| pool.clients.get(&credential.client_id))
-        .is_some_and(|client| client.accepts_client_secret(credential.client_secret.as_deref()));
-    if !accepted {
-        return error(401, INVALID_CLIENT, Some(AuthScheme::Basic));
+        .map(|client| client.accepts_client_secret(credential.client_secret.as_deref()));
+    match authenticated {
+        None => return error(400, INVALID_CLIENT, None),
+        Some(false) => return client_authentication_refused(),
+        Some(true) => {}
     }
     let client_id = credential.client_id;
     let Some(grant) = field(fields, GRANT_TYPE_FIELD) else {
@@ -471,7 +580,7 @@ fn client_credentials_grant(
         .pool(user_pool_id)
         .and_then(|pool| pool.clients.get(client_id))
     else {
-        return error(401, INVALID_CLIENT, Some(AuthScheme::Basic));
+        return error(400, INVALID_CLIENT, None);
     };
     let serves_grant = client
         .allowed_oauth_flows
@@ -588,11 +697,12 @@ fn revoke(
     let client = state
         .pool(user_pool_id)
         .and_then(|pool| pool.clients.get(&credential.client_id));
-    let Some(client) = client
-        .filter(|client| client.accepts_client_secret(credential.client_secret.as_deref()))
-    else {
-        return error(401, INVALID_CLIENT, Some(AuthScheme::Basic));
+    let Some(client) = client else {
+        return error(400, INVALID_CLIENT, None);
     };
+    if !client.accepts_client_secret(credential.client_secret.as_deref()) {
+        return client_authentication_refused();
+    }
     if !client.enable_token_revocation {
         return error(400, UNSUPPORTED_TOKEN_TYPE, None);
     }
@@ -617,12 +727,38 @@ fn revoke(
     response
 }
 
+/// The refusal a request whose app client AUTHENTICATION the pool does not accept earns at
+/// the token and revocation endpoints: the client named one of this pool's app clients but
+/// presented a secret that client does not accept, or presented none where it requires one.
+///
+/// Amazon Cognito answers it `400` with the `invalid_client` code of RFC 6749 §5.2 and
+/// `invalid_client_secret` as the `error_description` — the description names WHICH of the
+/// credential's halves was not accepted, which is what a client branches on beside the code,
+/// and the status is the one the specification gives for a client that authenticated "via the
+/// `Authorization` request header field" OR in the request body alike.
+fn client_authentication_refused() -> RtResponse {
+    described_error(400, INVALID_CLIENT, INVALID_CLIENT_SECRET_DESCRIPTION)
+}
+
 /// One JSON answer of these endpoints.
 fn answered_json(status: u16, document: ::serde_json::Value) -> RtResponse {
     let status = StatusCode::try_from(status).unwrap_or_else(|_| server_fault_status());
     let mut response = RtResponse::new(status, SdkBody::from(document.to_string()));
     set_header(&mut response, "content-type", JSON_MEDIA_TYPE);
     response
+}
+
+/// The `error_description` a refused app-client authentication carries
+/// ([`client_authentication_refused`]).
+const INVALID_CLIENT_SECRET_DESCRIPTION: &str = "invalid_client_secret";
+
+/// One refusal of these endpoints carrying the `error_description` that says WHICH part of
+/// the request was not accepted beside the code (RFC 6749 §5.2).
+fn described_error(status: u16, code: &str, description: &str) -> RtResponse {
+    answered_json(
+        status,
+        ::serde_json::json!({ "error": code, "error_description": description }),
+    )
 }
 
 /// One refusal of these endpoints: the `error` code alone, which is what a client branches on,
@@ -658,41 +794,60 @@ fn set_header(response: &mut RtResponse, name: &'static str, value: &str) {
 mod tests {
     use super::*;
 
-    /// One row of [`only_the_three_published_paths_name_a_domain_and_an_endpoint`]: the case,
-    /// the path, and the domain and endpoint it addresses.
-    type AddressRow<'r> = (&'r str, &'r str, Option<(&'r str, Endpoint)>);
+    /// One row of [`only_the_published_paths_name_an_endpoint_of_an_authorization_server`]:
+    /// the case, the path, and the domain and endpoint it addresses.
+    type AddressRow<'r> = (&'r str, &'r str, Option<(Option<&'r str>, Endpoint)>);
 
     /// Which paths address an endpoint of a pool's authorization server: the rows differ along
     /// the shape of the path and the endpoint its last segment names.
     #[test]
-    fn only_the_three_published_paths_name_a_domain_and_an_endpoint() {
-        let rows: [AddressRow<'_>; 10] = [
+    fn only_the_published_paths_name_an_endpoint_of_an_authorization_server() {
+        let rows: [AddressRow<'_>; 14] = [
             (
-                "the token endpoint",
+                "the token endpoint, at the path the discovery document names",
+                "/oauth2/token",
+                Some((None, Endpoint::Token)),
+            ),
+            (
+                "the user-info endpoint at its own path",
+                "/oauth2/userInfo",
+                Some((None, Endpoint::UserInfo)),
+            ),
+            (
+                "the revocation endpoint at its own path",
+                "/oauth2/revoke",
+                Some((None, Endpoint::Revoke)),
+            ),
+            (
+                "an absolute URI of the token endpoint's own path",
+                "https://127.0.0.1:9297/oauth2/token",
+                Some((None, Endpoint::Token)),
+            ),
+            (
+                "the token endpoint under a domain",
                 "/auth-example/oauth2/token",
-                Some(("auth-example", Endpoint::Token)),
+                Some((Some("auth-example"), Endpoint::Token)),
             ),
             (
-                "the user-info endpoint",
+                "the user-info endpoint under a domain",
                 "/auth-example/oauth2/userInfo",
-                Some(("auth-example", Endpoint::UserInfo)),
+                Some((Some("auth-example"), Endpoint::UserInfo)),
             ),
             (
-                "the revocation endpoint",
+                "the revocation endpoint under a domain",
                 "/auth-example/oauth2/revoke",
-                Some(("auth-example", Endpoint::Revoke)),
+                Some((Some("auth-example"), Endpoint::Revoke)),
             ),
             (
-                "an absolute URI of the token endpoint",
+                "an absolute URI of the token endpoint under a domain",
                 "https://127.0.0.1:9297/auth-example/oauth2/token",
-                Some(("auth-example", Endpoint::Token)),
+                Some((Some("auth-example"), Endpoint::Token)),
             ),
             (
                 "the token endpoint with a query",
                 "/auth-example/oauth2/token?x=1",
-                Some(("auth-example", Endpoint::Token)),
+                Some((Some("auth-example"), Endpoint::Token)),
             ),
-            ("no domain at all", "/oauth2/token", None),
             ("another segment in place of oauth2", "/d/oauth/token", None),
             (
                 "an endpoint this server does not serve",
@@ -701,6 +856,11 @@ mod tests {
             ),
             (
                 "a segment after the endpoint",
+                "/oauth2/token/extra",
+                None,
+            ),
+            (
+                "a segment after the endpoint under a domain",
                 "/auth-example/oauth2/token/extra",
                 None,
             ),

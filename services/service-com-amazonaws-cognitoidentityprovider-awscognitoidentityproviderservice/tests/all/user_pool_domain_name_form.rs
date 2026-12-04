@@ -365,8 +365,8 @@ async fn a_delete_addressed_by_a_name_of_neither_form_is_refused_with_the_form_p
 }
 
 /// A custom domain's hosted authorization server is announced and served at the address this
-/// emulator reports it on, exactly as a prefix domain's is: the domain string is the path
-/// segment, whichever form it has.
+/// emulator reports it on, exactly as a prefix domain's is: the endpoints are paths under the
+/// root of that address, whichever form the domain string has.
 #[tokio::test]
 async fn a_custom_domain_hosts_the_oauth2_endpoints_this_emulator_serves() {
     let router = router();
@@ -402,20 +402,17 @@ async fn a_custom_domain_hosts_the_oauth2_endpoints_this_emulator_serves() {
         .as_str()
         .expect("the document names an issuer")
         .to_string();
+    // The hosted endpoints are paths under the ROOT of the address the server answers on: on
+    // AWS the domain is the HOST (`<domain>.auth.<region>.amazoncognito.com/oauth2/token`),
+    // so the path never carries the domain name, whichever form that domain has.
     let origin = issuer
         .rsplit_once('/')
         .map(|(origin, _)| origin.to_string())
         .expect("the issuer carries the pool as its path");
     for (member, expected) in [
-        ("token_endpoint", format!("{origin}/{domain}/oauth2/token")),
-        (
-            "userinfo_endpoint",
-            format!("{origin}/{domain}/oauth2/userInfo"),
-        ),
-        (
-            "revocation_endpoint",
-            format!("{origin}/{domain}/oauth2/revoke"),
-        ),
+        ("token_endpoint", format!("{origin}/oauth2/token")),
+        ("userinfo_endpoint", format!("{origin}/oauth2/userInfo")),
+        ("revocation_endpoint", format!("{origin}/oauth2/revoke")),
     ] {
         assert_eq!(
             document[member].as_str(),
@@ -425,11 +422,26 @@ async fn a_custom_domain_hosts_the_oauth2_endpoints_this_emulator_serves() {
         );
     }
 
-    // And the endpoint announced there answers: a grant naming an app client this pool does
-    // not hold is the OAuth2 refusal of that endpoint, not a route that resolves nowhere.
+    // And the endpoint ANNOUNCED there answers, at the path the document named: a grant
+    // naming an app client this emulator does not hold is the OAuth2 refusal of that
+    // endpoint, not a route that resolves nowhere.
+    let announced = document["token_endpoint"]
+        .as_str()
+        .expect("the document announces a token endpoint");
+    let authority = announced
+        .split_once("://")
+        .map_or(announced, |(_scheme, rest)| rest);
+    let announced_path = authority
+        .find('/')
+        .map_or_else(|| "/".to_string(), |at| authority[at..].to_string());
+    assert!(
+        !announced_path.contains(domain),
+        "the announced token endpoint's path must not carry the domain name, got \
+         {announced_path:?}"
+    );
     let token_request = http::Request::builder()
         .method("POST")
-        .uri(format!("/{domain}/oauth2/token"))
+        .uri(announced_path.clone())
         .header("host", "127.0.0.1:9297")
         .header("content-type", "application/x-www-form-urlencoded")
         .body(Bytes::from("grant_type=refresh_token&client_id=nosuchclient"))
@@ -439,8 +451,27 @@ async fn a_custom_domain_hosts_the_oauth2_endpoints_this_emulator_serves() {
     let body: Value = serde_json::from_slice(answered.body()).unwrap_or(Value::Null);
     assert_eq!(
         (status, body["error"].as_str()),
-        (401, Some("invalid_client")),
-        "expected the announced token endpoint to answer the OAuth2 refusal, got {status} with \
-         {body}"
+        (400, Some("invalid_client")),
+        "expected the token endpoint announced at {announced_path:?} to answer the OAuth2 \
+         refusal, got {status} with {body}"
+    );
+
+    // ...and the custom domain this pool holds is served at the same path when a client
+    // addresses the HOST that domain names, which is where AWS carries it.
+    let on_the_domain = http::Request::builder()
+        .method("POST")
+        .uri(announced_path.clone())
+        .header("host", format!("{domain}:9297"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Bytes::from("grant_type=refresh_token&client_id=nosuchclient"))
+        .expect("the request is well formed");
+    let answered = router.dispatch(on_the_domain).await;
+    let status = answered.status().as_u16();
+    let body: Value = serde_json::from_slice(answered.body()).unwrap_or(Value::Null);
+    assert_eq!(
+        (status, body["error"].as_str()),
+        (400, Some("invalid_client")),
+        "expected the token endpoint to answer on the host the domain names, got {status} \
+         with {body}"
     );
 }

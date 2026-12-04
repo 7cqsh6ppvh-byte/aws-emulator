@@ -828,6 +828,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminCreateUser<E
             // Nothing has been attempted against this user yet, so its threat
             // protection history is empty.
             auth_events: Vec::new(),
+            minted_event_id: None,
         };
 
         // What the pool's pre-sign-up function is handed, built while this lock is still

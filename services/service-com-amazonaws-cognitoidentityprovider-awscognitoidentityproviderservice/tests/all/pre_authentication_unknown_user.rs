@@ -61,9 +61,6 @@ const LAMBDA_SCOPE: &str = "/lambda/aws4_request";
 /// A password satisfying a default pool's password policy.
 const GOOD_PASSWORD: &str = "Passw0rd!2024";
 
-/// `callerContext.clientId` of an event fired by an operation that names no app client.
-const CLIENT_ID_NOT_APPLICABLE: &str = "CLIENT_ID_NOT_APPLICABLE";
-
 /// The one `triggerSource` a pre-authentication event carries.
 const PRE_AUTHENTICATION_SOURCE: &str = "PreAuthentication_Authentication";
 
@@ -422,11 +419,17 @@ impl SignIn {
         (signed, body)
     }
 
-    /// What `callerContext.clientId` of an event this operation fired reports.
+    /// What `callerContext.clientId` of an event this operation fired reports: the app
+    /// client the request named.
+    ///
+    /// `callerContext.clientId` is "the ID of the client associated with the user pool", and
+    /// BOTH of these operations name a `ClientId` — the `CLIENT_ID_NOT_APPLICABLE`
+    /// placeholder is for the operations that name no app client at all (`AdminCreateUser`,
+    /// `AdminConfirmSignUp`), which is where `crate::pre_sign_up_trigger` and
+    /// `crate::post_confirmation_trigger` assert it.
     fn caller_client(self, client_id: &str) -> String {
         match self {
-            Self::Client => client_id.to_string(),
-            Self::Administrative => CLIENT_ID_NOT_APPLICABLE.to_string(),
+            Self::Client | Self::Administrative => client_id.to_string(),
         }
     }
 }

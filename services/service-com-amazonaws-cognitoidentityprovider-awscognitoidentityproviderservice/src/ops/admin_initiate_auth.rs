@@ -524,11 +524,15 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
         let now = ::std::time::SystemTime::now();
         let auth_parameters = input.auth_parameters.unwrap_or_default();
         let client_metadata = input.client_metadata.as_ref();
-        // An `Admin*` operation is authorized by IAM credentials rather than by an app
-        // client, so the event a trigger receives names no caller client id;
-        // `ClientMetadata` is the "input for any custom workflows that this action
-        // triggers" that reaches the function.
-        let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), None);
+        // The app client this sign-in names is the client the event's caller context
+        // reports: `callerContext.clientId` is "the ID of the client associated with the user
+        // pool", and this request names one — only an operation that names NO app client is
+        // reported the placeholder in its place
+        // (`crate::state::lambda_triggers::Caller::of`). `ClientMetadata` is the "input for
+        // any custom workflows that this action triggers" that reaches the functions this
+        // request's own documentation lists.
+        let caller =
+            crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id));
         let username = auth_parameters
             .get("USERNAME")
             .ok_or_else(|| missing_auth_parameter("USERNAME"))?
@@ -746,7 +750,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     &username,
                     auth_parameters.get(DEVICE_KEY).map(String::as_str),
                     caller,
-                    client_metadata,
+                    // Post authentication is among the triggers this request "invokes … but
+                    // doesn't pass `ClientMetadata`" to
+                    // (`AdminInitiateAuth.ClientMetadata` in this service's model).
+                    None,
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -761,7 +768,11 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminInitiateAuth
                     &username,
                     crate::state::lambda_triggers::TokenGeneration::Authentication,
                     caller,
-                    client_metadata,
+                    // This request "also invokes the functions for the following triggers,
+                    // but doesn't pass `ClientMetadata`: Post authentication … Pre token
+                    // generation …" (`AdminInitiateAuth.ClientMetadata` in this service's
+                    // model), so the function this generation fires sees none of it.
+                    None,
                 )
                 .await
                 .map_err(trigger_failed)?;
@@ -975,10 +986,9 @@ async fn refresh_sign_in(
         .get(REFRESH_TOKEN)
         .ok_or_else(|| missing_auth_parameter(REFRESH_TOKEN))?
         .clone();
-    // An `Admin*` operation is authorized by IAM credentials rather than by an app
-    // client, so the event a trigger receives names no caller client id.
-    let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), None);
-    let client_metadata = input.client_metadata.as_ref();
+    // The app client this refresh names is what the event's caller context reports (see the
+    // sign-in above).
+    let caller = crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id));
 
     // The stored state decides the refresh under ONE lock, which this block RELEASES
     // before the pool's own Lambda trigger is invoked.
@@ -1037,7 +1047,10 @@ async fn refresh_sign_in(
         &username,
         crate::state::lambda_triggers::TokenGeneration::RefreshTokens,
         caller,
-        client_metadata,
+        // The pre-token-generation function of an `AdminInitiateAuth` is one of the triggers
+        // this request "invokes … but doesn't pass `ClientMetadata`" to
+        // (`AdminInitiateAuth.ClientMetadata` in this service's model).
+        None,
     )
     .await
     .map_err(trigger_failed)?;

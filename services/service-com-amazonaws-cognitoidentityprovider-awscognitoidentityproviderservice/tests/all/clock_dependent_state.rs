@@ -126,6 +126,7 @@ fn stored_user(password_permanent: bool, password_set_at: Option<SystemTime>) ->
         software_token_spent_step: None,
         web_authn_mfa_enabled: None,
         auth_events: Vec::new(),
+        minted_event_id: None,
     }
 }
 

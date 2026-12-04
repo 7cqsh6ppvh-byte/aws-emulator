@@ -112,7 +112,11 @@ fn authorization(service: &str) -> String {
 }
 
 /// One Cognito call: `awsJson1_1`, addressed by `X-Amz-Target`.
-async fn cognito(router: &MultiServiceRouter, operation: &str, body: &Value) -> (u16, Value) {
+pub(crate) async fn cognito(
+    router: &MultiServiceRouter,
+    operation: &str,
+    body: &Value,
+) -> (u16, Value) {
     let request = http::Request::builder()
         .method("POST")
         .uri("/")
@@ -186,17 +190,21 @@ fn package(source: &str) -> Vec<u8> {
 }
 
 /// The handler the trigger function runs: it answers with the override document the call's
-/// `ClientMetadata` asked for, under the `response` half of the event it was handed.
+/// `ClientMetadata` asked for, or — for a generation that is handed no `ClientMetadata` — the
+/// one the signing user's own profile attribute carries, under the `response` half of the
+/// event it was handed.
 ///
 /// So every override a row asserts is one this Python code returned: the test states what to
-/// override in the call it makes, and the function is what puts it in the answer.
+/// override in the call it makes, or on the user it signs in, and the function is what puts
+/// it in the answer.
 const HANDLER_SOURCE: &str = r#"
 import json
 
 
 def lambda_handler(event, context):
     metadata = event["request"].get("clientMetadata") or {}
-    asked = metadata.get("overrides")
+    attributes = event["request"].get("userAttributes") or {}
+    asked = metadata.get("overrides") or attributes.get("profile")
     if asked:
         event["response"] = json.loads(asked)
     return event
@@ -209,6 +217,34 @@ def lambda_handler(event, context):
 /// handler builds, so a row that later reads an override out of a token is reading the
 /// return value of code that had already run once.
 pub(crate) async fn trigger_function(router: &MultiServiceRouter, name: &str) -> String {
+    let arn = running_function(router, name, HANDLER_SOURCE).await;
+    let (status, answered) = lambda(
+        router,
+        "POST",
+        &format!("{FUNCTIONS_URI}/{name}/invocations"),
+        &json!({ "request": { "clientMetadata": { "overrides": "{\"warm\": true}" } } }),
+    )
+    .await;
+    assert_eq!(
+        (status, answered["response"].clone()),
+        (200, json!({ "warm": true })),
+        "the trigger function's own package must run and answer with what it was asked for, \
+         got {status} with {answered}"
+    );
+    arn
+}
+
+/// Create the function `name` running `source`, wait until Lambda reports it `Active`, grant
+/// Amazon Cognito the permission to invoke it, and return the ARN Lambda minted for it.
+///
+/// The fixture every suite that drives a user-pool trigger shares: a pool's trigger reaches
+/// only a function this emulator's Lambda really runs, and only one whose resource policy
+/// admits the Cognito service principal.
+pub(crate) async fn running_function(
+    router: &MultiServiceRouter,
+    name: &str,
+    source: &str,
+) -> String {
     let (status, created) = lambda(
         router,
         "POST",
@@ -220,7 +256,7 @@ pub(crate) async fn trigger_function(router: &MultiServiceRouter, name: &str) ->
             "Handler": HANDLER,
             "Timeout": 10,
             "Code": {
-                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(HANDLER_SOURCE)),
+                "ZipFile": base64::engine::general_purpose::STANDARD.encode(package(source)),
             },
         }),
     )
@@ -260,20 +296,6 @@ pub(crate) async fn trigger_function(router: &MultiServiceRouter, name: &str) ->
     // pool's `LambdaConfig` names, written through the one spelling of it this crate has
     // (`crate::trigger_invoke_permission`, the suite that owns that rule).
     crate::trigger_invoke_permission::grant_cognito_trigger_invoke(router, REGION, name).await;
-
-    let (status, answered) = lambda(
-        router,
-        "POST",
-        &format!("{FUNCTIONS_URI}/{name}/invocations"),
-        &json!({ "request": { "clientMetadata": { "overrides": "{\"warm\": true}" } } }),
-    )
-    .await;
-    assert_eq!(
-        (status, answered["response"].clone()),
-        (200, json!({ "warm": true })),
-        "the trigger function's own package must run and answer with what it was asked for, \
-         got {status} with {answered}"
-    );
     arn
 }
 
@@ -371,6 +393,38 @@ pub(crate) async fn grouped_user(router: &MultiServiceRouter, user_pool_id: &str
 /// The `ClientMetadata` that asks the handler to answer with `response`.
 pub(crate) fn asking_for(response: &Value) -> Value {
     json!({ "overrides": response.to_string() })
+}
+
+/// The user attribute a generation that is handed NO `ClientMetadata` carries the override
+/// document in ([`asking_through_the_user`]): a standard attribute of the profile, which the
+/// trigger event reports under `request.userAttributes` whatever operation fired it.
+pub(crate) const OVERRIDE_ATTRIBUTE: &str = "profile";
+
+/// Ask the handler to answer with `response` through the SIGNING USER's own profile.
+///
+/// `(Admin)InitiateAuth` "invokes the functions for the following triggers, but doesn't pass
+/// `ClientMetadata`: … Pre token generation …" (that operation's own `ClientMetadata`
+/// documentation), so a generation fired by one of those operations is asked through the
+/// user it is signing in — written just before the call it is for, so each generation's
+/// answer is still its own invocation's.
+pub(crate) async fn asking_through_the_user(
+    router: &MultiServiceRouter,
+    user_pool_id: &str,
+    username: &str,
+    response: &Value,
+) {
+    ok(
+        router,
+        "AdminUpdateUserAttributes",
+        &json!({
+            "UserPoolId": user_pool_id,
+            "Username": username,
+            "UserAttributes": [
+                { "Name": OVERRIDE_ATTRIBUTE, "Value": response.to_string() },
+            ],
+        }),
+    )
+    .await;
 }
 
 /// The decoded claims of a JWT this service issued: the payload segment, read the way every
@@ -721,6 +775,10 @@ async fn a_pre_token_generation_answer_decides_the_minted_tokens_claims() {
             pool_with_client(&router, &format!("overridden{index}"), row.lambda_config).await;
         let username = format!("signer{index}");
         grouped_user(&router, &user_pool_id, &username).await;
+        // An administrative sign-in hands the pre-token-generation function no
+        // `ClientMetadata`, so what this row asks the function to answer travels on the user
+        // it signs in ([`asking_through_the_user`]).
+        asking_through_the_user(&router, &user_pool_id, &username, &row.answered).await;
 
         let (status, payload) = cognito(
             &router,
@@ -730,7 +788,6 @@ async fn a_pre_token_generation_answer_decides_the_minted_tokens_claims() {
                 "ClientId": client_id,
                 "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
                 "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
-                "ClientMetadata": asking_for(&row.answered),
             }),
         )
         .await;
@@ -802,6 +859,15 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
 
     // A first sign-in, through the self-service password flow, hands back the refresh token
     // the two refreshing generations exchange — and is itself the first generation asserted.
+    // A self-service sign-in hands its pre-token-generation function no `ClientMetadata`, so
+    // this generation's answer travels on the user it signs in.
+    asking_through_the_user(
+        &router,
+        &user_pool_id,
+        "refreshed",
+        &overriding("by-initiate-auth"),
+    )
+    .await;
     let signed_in = ok(
         &router,
         "InitiateAuth",
@@ -809,7 +875,6 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
             "ClientId": client_id,
             "AuthFlow": "USER_PASSWORD_AUTH",
             "AuthParameters": { "USERNAME": "refreshed", "PASSWORD": GOOD_PASSWORD },
-            "ClientMetadata": asking_for(&overriding("by-initiate-auth")),
         }),
     )
     .await;
@@ -833,12 +898,14 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
         .unwrap_or_else(|| panic!("the challenge must carry a session, got {challenged}"))
         .to_string();
 
-    // (case, the operation, its body, the group its answer overrides with)
+    // (case, the operation, its body, the user the generation's answer travels on where the
+    // operation passes it no `ClientMetadata`, the group its answer overrides with)
     let calls = [
         (
             "a self-service password sign-in through InitiateAuth",
             "",
             Value::Null,
+            None,
             "by-initiate-auth",
         ),
         (
@@ -849,8 +916,8 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
                 "ClientId": client_id,
                 "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
                 "AuthParameters": { "USERNAME": "refreshed", "PASSWORD": GOOD_PASSWORD },
-                "ClientMetadata": asking_for(&overriding("by-admin-initiate-auth")),
             }),
+            Some("refreshed"),
             "by-admin-initiate-auth",
         ),
         (
@@ -860,8 +927,8 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
                 "ClientId": client_id,
                 "AuthFlow": "REFRESH_TOKEN_AUTH",
                 "AuthParameters": { "REFRESH_TOKEN": refresh_token },
-                "ClientMetadata": asking_for(&overriding("by-refresh-token-auth")),
             }),
+            Some("refreshed"),
             "by-refresh-token-auth",
         ),
         (
@@ -872,6 +939,7 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
                 "RefreshToken": refresh_token,
                 "ClientMetadata": asking_for(&overriding("by-get-tokens")),
             }),
+            None,
             "by-get-tokens",
         ),
         (
@@ -888,11 +956,15 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
                 },
                 "ClientMetadata": asking_for(&overriding("by-challenge-response")),
             }),
+            None,
             "by-challenge-response",
         ),
     ];
 
-    for (case, operation, body, group) in calls {
+    for (case, operation, body, asked_through_the_user, group) in calls {
+        if let Some(username) = asked_through_the_user {
+            asking_through_the_user(&router, &user_pool_id, username, &overriding(group)).await;
+        }
         // The first row's generation is the sign-in already made above, whose answer is
         // read back rather than made again: its refresh token is what the rows after it
         // exchange.
@@ -946,7 +1018,6 @@ async fn every_token_minting_operation_applies_what_its_trigger_answered() {
             "ClientId": rotating_client,
             "AuthFlow": "USER_PASSWORD_AUTH",
             "AuthParameters": { "USERNAME": "refreshed", "PASSWORD": GOOD_PASSWORD },
-            "ClientMetadata": asking_for(&overriding("by-rotating-sign-in")),
         }),
     )
     .await;

@@ -16,7 +16,9 @@
 //! > the authority it is handed and dials it, and the only authority it resolves to this
 //! > process is one this emulator is reached at. Only a deployment with no address of its own
 //! > — an emulator served on no port, reached by a client that resolves AWS's own hostnames —
-//! > publishes the host its model documents (`cognito-idp.<region>.amazonaws.com`).
+//! > publishes the host its model documents (`cognito-idp.<region>.amazonaws.com`). The
+//! > hosted server's endpoints are the PATHS under that authority AWS serves them at under
+//! > the domain's own host, so no path carries the domain name either.
 //!
 //! The issuer itself is token content, which this service's model does not describe:
 //! `IssuerConfigurationType.Type`
@@ -64,6 +66,17 @@ const USERNAME: &str = "dialled";
 const PUBLISHED_LOCATORS: [&str; 7] = [
     "issuer",
     "jwks_uri",
+    "authorization_endpoint",
+    "token_endpoint",
+    "userinfo_endpoint",
+    "revocation_endpoint",
+    "end_session_endpoint",
+];
+
+/// The members that carry an endpoint of the pool's HOSTED authorization server, whose paths
+/// carry no domain name because AWS serves them at the root of the domain's own host
+/// (`CreateUserPoolDomain.Domain`).
+const HOSTED_LOCATORS: [&str; 5] = [
     "authorization_endpoint",
     "token_endpoint",
     "userinfo_endpoint",
@@ -343,23 +356,33 @@ async fn every_locator_a_pool_publishes_carries_an_authority_this_emulator_answe
                  client of a served emulator resolves"
             );
         }
+        // The hosted authorization server's endpoints are PATHS under that same authority:
+        // on AWS the pool's domain is the HOST they are served on, so the path never carries
+        // the domain name.
+        for locator in HOSTED_LOCATORS {
+            let published = member(case, &document, locator);
+            let path = published
+                .strip_prefix(&format!("https://{}", row.expected_authority))
+                .unwrap_or(&published)
+                .to_string();
+            assert!(
+                !path.contains(&pool.domain),
+                "case {case:?}: {locator}'s path must not carry the domain name, got \
+                 {path:?}"
+            );
+        }
         let jwks_uri = member(case, &document, "jwks_uri");
         assert_eq!(
             jwks_uri,
             format!("{issuer}{JWKS}"),
             "case {case:?}: the key set must sit under the issuer, got {jwks_uri:?}"
         );
-        // The hosted authorization server's endpoints are served under the domain it was
-        // created on, on that same authority.
         let token_endpoint = member(case, &document, "token_endpoint");
         assert_eq!(
             token_endpoint,
-            format!(
-                "https://{}/{}/oauth2/token",
-                row.expected_authority, pool.domain
-            ),
-            "case {case:?}: the token endpoint must sit under the hosted domain, got \
-             {token_endpoint:?}"
+            format!("https://{}/oauth2/token", row.expected_authority),
+            "case {case:?}: the token endpoint must sit at the root of the authority this \
+             emulator answers on, got {token_endpoint:?}"
         );
 
         // The key set, fetched from the locator the document published, verifies both tokens

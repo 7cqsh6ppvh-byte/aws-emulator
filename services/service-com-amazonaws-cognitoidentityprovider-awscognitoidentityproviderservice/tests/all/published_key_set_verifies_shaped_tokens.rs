@@ -36,7 +36,8 @@ use serde_json::{json, Value};
 use smithy_server_runtime::MultiServiceRouter;
 
 use crate::pre_token_generation_overrides::{
-    asking_for, assert_claims, grouped_user, ok, pool_with_client, router, trigger_function,
+    asking_through_the_user, assert_claims, grouped_user, ok, pool_with_client, router,
+    trigger_function,
     Expect, GOOD_PASSWORD, GRANTED_SCOPE, STORED_GROUP,
 };
 
@@ -367,6 +368,9 @@ async fn a_pools_published_key_verifies_the_tokens_its_trigger_shaped() {
     ];
 
     for row in &rows {
+        // A self-service sign-in hands the pre-token-generation function no `ClientMetadata`,
+        // so this row's answer travels on the user it signs in.
+        asking_through_the_user(&router, &user_pool_id, username, &row.answered).await;
         let signed_in = ok(
             &router,
             "InitiateAuth",
@@ -374,7 +378,6 @@ async fn a_pools_published_key_verifies_the_tokens_its_trigger_shaped() {
                 "ClientId": client_id,
                 "AuthFlow": "USER_PASSWORD_AUTH",
                 "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
-                "ClientMetadata": asking_for(&row.answered),
             }),
         )
         .await;
@@ -402,6 +405,17 @@ async fn a_pools_published_key_verifies_the_tokens_its_trigger_shaped() {
     // did not answer with is no longer a token this key accepts: the verification above is a
     // real check of the published parameters and not a formality.
     let case = "a payload rewritten after signing";
+    asking_through_the_user(
+        &router,
+        &user_pool_id,
+        username,
+        &json!({
+            "claimsAndScopeOverrideDetails": {
+                "accessTokenGeneration": { "claimsToAddOrOverride": { "tier": "free" } },
+            },
+        }),
+    )
+    .await;
     let signed_in = ok(
         &router,
         "InitiateAuth",
@@ -409,11 +423,6 @@ async fn a_pools_published_key_verifies_the_tokens_its_trigger_shaped() {
             "ClientId": client_id,
             "AuthFlow": "USER_PASSWORD_AUTH",
             "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
-            "ClientMetadata": asking_for(&json!({
-                "claimsAndScopeOverrideDetails": {
-                    "accessTokenGeneration": { "claimsToAddOrOverride": { "tier": "free" } },
-                },
-            })),
         }),
     )
     .await;

@@ -5,8 +5,9 @@
 //!
 //! RULE under test: **a pool that holds a domain serves that domain's OAuth2 endpoints at the
 //! address its own discovery document announces** — so the document a relying party bootstraps
-//! from names an address on THIS emulator (the endpoint the document was fetched on, with the
-//! domain as the first path segment), and each endpoint named there answers the OAuth2 wire:
+//! from names an address on THIS emulator (the endpoint the pool publishes its issuer on),
+//! with each endpoint a path under the root of it, and each endpoint named there answers the
+//! OAuth2 wire:
 //!
 //! * `POST .../oauth2/token` with `grant_type=refresh_token` answers a new access and id token
 //!   for the sign-in the presented refresh token names and NO new refresh token, and with
@@ -310,17 +311,21 @@ async fn the_discovery_document_announces_the_endpoints_this_emulator_serves() {
 
     // The rows differ along the endpoint the document is fetched on: a pool answers on every
     // address its callers use, and the document names THAT address.
+    //
+    // The hosted endpoints are PATHS under the ROOT of the address the server answers on,
+    // with the domain name nowhere in them: on AWS the domain is the HOST
+    // (`<domain>.auth.<region>.amazoncognito.com/oauth2/token`), and a client that follows
+    // this document appends nothing of its own.
     for host in [PUBLISHED_HOST, LOCAL_HOST] {
         let document = discovery(&router, host, &hosted.user_pool_id).await;
         let issuer = document["issuer"]
             .as_str()
             .expect("the document names an issuer")
             .to_string();
-        let origin = issuer
+        let base = issuer
             .rsplit_once('/')
             .map(|(origin, _)| origin.to_string())
             .expect("the issuer carries the pool as its path");
-        let base = format!("{origin}/{}", hosted.domain);
         for (member, expected) in [
             ("authorization_endpoint", format!("{base}/oauth2/authorize")),
             ("token_endpoint", format!("{base}/oauth2/token")),
@@ -509,8 +514,221 @@ async fn the_hosted_endpoints_refresh_read_and_revoke_a_sign_in() {
     );
 }
 
-/// The `client_credentials` grant: the app client's own token, carrying the scopes the grant
-/// authorizes, authenticated with the two methods the pool advertises.
+/// The endpoints the discovery document ANNOUNCES answer at the paths it names, for the pool
+/// the request itself names — and a request naming no app client and no token of this
+/// emulator is refused the credential its endpoint authenticates callers by.
+///
+/// The paths are taken FROM the document rather than written out here, so the address this
+/// suite drives is the address a relying party that bootstrapped from it would.
+#[tokio::test]
+async fn the_endpoints_the_document_announces_answer_at_the_paths_it_names() {
+    let router = router();
+    let hosted = hosted_pool(&router, "oauth2-announced-pool", "oauth2-announced").await;
+    // A SECOND pool with a domain of its own, so the rows below can tell the pool a request
+    // names from the pool that merely exists beside it.
+    let other = hosted_pool(&router, "oauth2-other-pool", "oauth2-other").await;
+    let document = discovery(&router, LOCAL_HOST, &hosted.user_pool_id).await;
+
+    /// The PATH of the endpoint `member` the document announces: everything from the first
+    /// `/` of its authority onwards.
+    fn announced_path(document: &Value, member: &str) -> String {
+        let announced = document[member]
+            .as_str()
+            .unwrap_or_else(|| panic!("the document must announce {member}, got {document}"));
+        let authority = announced
+            .split_once("://")
+            .map_or(announced, |(_scheme, rest)| rest);
+        authority
+            .find('/')
+            .map_or_else(|| "/".to_string(), |at| authority[at..].to_string())
+    }
+
+    let token_path = announced_path(&document, "token_endpoint");
+    let user_info_path = announced_path(&document, "userinfo_endpoint");
+    let revoke_path = announced_path(&document, "revocation_endpoint");
+    for (member, path) in [
+        ("token_endpoint", token_path.as_str()),
+        ("userinfo_endpoint", user_info_path.as_str()),
+        ("revocation_endpoint", revoke_path.as_str()),
+    ] {
+        assert!(
+            !path.contains(&hosted.domain),
+            "the announced {member} path must not carry the domain name, got {path:?}"
+        );
+    }
+
+    // The refresh grant at the announced path, where the app client the body names is the
+    // only statement of which pool's authorization server answers.
+    let refreshed = post_form(
+        &router,
+        &token_path,
+        &[],
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", &hosted.client_id),
+            ("refresh_token", &hosted.refresh_token),
+        ],
+    )
+    .await;
+    assert_eq!(
+        refreshed.status,
+        200,
+        "the announced token endpoint must serve the refresh grant, got {} with {}",
+        refreshed.status,
+        refreshed.json()
+    );
+    let granted = refreshed.json();
+    let access_token = granted["access_token"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the grant must answer an access token, got {granted}"))
+        .to_string();
+    let bearer = format!("Bearer {access_token}");
+
+    // The access token that grant answered reads the user's claims at the announced
+    // user-info path, where the access token itself is what names the pool.
+    let claims = send(
+        &router,
+        "GET",
+        LOCAL_HOST,
+        &user_info_path,
+        &[("authorization", bearer.as_str())],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (claims.status, claims.json()["username"].as_str()),
+        (200, Some(hosted.username.as_str())),
+        "the announced user-info endpoint must answer the signed-in user's claims, got {} \
+         with {}",
+        claims.status,
+        claims.json()
+    );
+
+    // The HOST is where AWS carries the domain, so a request addressed on ANOTHER pool's
+    // hosted host is that pool's: a token of this pool authorizes nothing there.
+    let elsewhere = send(
+        &router,
+        "GET",
+        &format!("{}.auth.us-east-1.amazoncognito.com", other.domain),
+        &user_info_path,
+        &[("authorization", bearer.as_str())],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (elsewhere.status, elsewhere.error().as_str()),
+        (401, "invalid_token"),
+        "a token of another pool must authorize nothing on the host a domain names, got {} \
+         with {}",
+        elsewhere.status,
+        elsewhere.json()
+    );
+    // ...and the same request on THIS pool's hosted host is served.
+    let own_host = send(
+        &router,
+        "GET",
+        &format!("{}.auth.us-east-1.amazoncognito.com", hosted.domain),
+        &user_info_path,
+        &[("authorization", bearer.as_str())],
+        "",
+    )
+    .await;
+    assert_eq!(
+        (own_host.status, own_host.json()["username"].as_str()),
+        (200, Some(hosted.username.as_str())),
+        "the pool's own hosted host must serve its user-info endpoint, got {} with {}",
+        own_host.status,
+        own_host.json()
+    );
+
+    // The announced revocation path ends the sign-in those tokens belong to.
+    let revoked = post_form(
+        &router,
+        &revoke_path,
+        &[],
+        &[
+            ("token", &hosted.refresh_token),
+            ("client_id", &hosted.client_id),
+        ],
+    )
+    .await;
+    assert_eq!(
+        revoked.status, 200,
+        "the announced revocation endpoint must be served, got {} with {}",
+        revoked.status,
+        revoked.json()
+    );
+    let after = post_form(
+        &router,
+        &token_path,
+        &[],
+        &[
+            ("grant_type", "refresh_token"),
+            ("client_id", &hosted.client_id),
+            ("refresh_token", &hosted.refresh_token),
+        ],
+    )
+    .await;
+    assert_eq!(
+        (after.status, after.error().as_str()),
+        (400, "invalid_grant"),
+        "a revoked refresh token must grant nothing at the announced path, got {} with {}",
+        after.status,
+        after.json()
+    );
+
+    // A request that names no app client of this emulator and presents no token of it names
+    // no authorization server of it: each endpoint refuses the credential it authenticates
+    // its caller by.
+    let unnamed: [RefusalRow<'_>; 4] = [
+        (
+            "a token request naming no app client at all",
+            &token_path,
+            vec![("grant_type", "refresh_token")],
+            400,
+            "invalid_client",
+        ),
+        (
+            "a token request naming an app client no pool of this emulator holds",
+            &token_path,
+            vec![
+                ("grant_type", "refresh_token"),
+                ("client_id", "nosuchclientanywhere"),
+            ],
+            400,
+            "invalid_client",
+        ),
+        (
+            "a revocation naming no app client at all",
+            &revoke_path,
+            vec![("token", &hosted.refresh_token)],
+            400,
+            "invalid_client",
+        ),
+        (
+            "a user-info request presenting no credential",
+            &user_info_path,
+            vec![],
+            401,
+            "invalid_token",
+        ),
+    ];
+    for (case, path, fields, status, code) in unnamed {
+        let answered = if path == user_info_path.as_str() {
+            send(&router, "GET", LOCAL_HOST, path, &[], "").await
+        } else {
+            post_form(&router, path, &[], &fields).await
+        };
+        assert_eq!(
+            (answered.status, answered.error().as_str()),
+            (status, code),
+            "case {case:?}: expected ({status}, {code:?}), got ({}, {:?}) with {}",
+            answered.status,
+            answered.error(),
+            answered.json()
+        );
+    }
+}
 #[tokio::test]
 async fn the_token_endpoint_serves_the_client_credentials_grant() {
     let router = router();
@@ -689,7 +907,7 @@ async fn the_hosted_endpoints_refuse_a_request_they_cannot_serve() {
                 ("grant_type", "refresh_token"),
                 ("client_id", "nosuchclient"),
             ],
-            401,
+            400,
             "invalid_client",
         ),
         (

@@ -39,7 +39,7 @@
 use serde_json::{json, Value};
 
 use crate::pre_token_generation_overrides::{
-    assert_claims, asking_for, claims, grouped_user, ok, pool_with_client, router,
+    asking_through_the_user, assert_claims, claims, grouped_user, ok, pool_with_client, router,
     trigger_function, Expect, GOOD_PASSWORD, GRANTED_SCOPE, STORED_GROUP,
 };
 
@@ -216,6 +216,9 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
     ];
 
     for row in &rows {
+        // A self-service sign-in hands the pre-token-generation function no `ClientMetadata`,
+        // so this row's answer travels on the user it signs in.
+        asking_through_the_user(&router, &user_pool_id, username, &answering(&row.section)).await;
         let signed_in = ok(
             &router,
             "InitiateAuth",
@@ -223,7 +226,6 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
                 "ClientId": client_id,
                 "AuthFlow": "USER_PASSWORD_AUTH",
                 "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
-                "ClientMetadata": asking_for(&answering(&row.section)),
             }),
         )
         .await;
@@ -240,6 +242,15 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
     // The same section customises the access token of a REFRESH's generation, which is a
     // generation of its own: its own invocation's answer decides its own token.
     let case = "a refresh of the same sign-in";
+    asking_through_the_user(
+        &router,
+        &user_pool_id,
+        username,
+        &answering(&json!({
+            "claimsToAddOrOverride": { "tenant": "before-refresh" },
+        })),
+    )
+    .await;
     let first = ok(
         &router,
         "InitiateAuth",
@@ -247,9 +258,6 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
             "ClientId": client_id,
             "AuthFlow": "USER_PASSWORD_AUTH",
             "AuthParameters": { "USERNAME": username, "PASSWORD": GOOD_PASSWORD },
-            "ClientMetadata": asking_for(&answering(&json!({
-                "claimsToAddOrOverride": { "tenant": "before-refresh" },
-            }))),
         }),
     )
     .await;
@@ -264,6 +272,17 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
         .as_str()
         .unwrap_or_else(|| panic!("case {case:?}: expected a refresh token, got {first}"))
         .to_string();
+    asking_through_the_user(
+        &router,
+        &user_pool_id,
+        username,
+        &answering(&json!({
+            "claimsToAddOrOverride": { "tenant": "after-refresh" },
+            "claimsToSuppress": ["cognito:groups"],
+            "scopesToAdd": ["store/read"],
+        })),
+    )
+    .await;
     let refreshed = ok(
         &router,
         "InitiateAuth",
@@ -271,11 +290,6 @@ async fn the_access_token_section_of_a_v2_answer_decides_the_minted_access_token
             "ClientId": client_id,
             "AuthFlow": "REFRESH_TOKEN_AUTH",
             "AuthParameters": { "REFRESH_TOKEN": refresh_token },
-            "ClientMetadata": asking_for(&answering(&json!({
-                "claimsToAddOrOverride": { "tenant": "after-refresh" },
-                "claimsToSuppress": ["cognito:groups"],
-                "scopesToAdd": ["store/read"],
-            }))),
         }),
     )
     .await;

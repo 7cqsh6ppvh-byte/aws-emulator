@@ -366,6 +366,7 @@ fn store_migrated_user(
         software_token_key: None,
         web_authn_mfa_enabled: None,
         auth_events: Vec::new(),
+        minted_event_id: None,
     };
     if let Some(pool) = state.pool_mut(user_pool_id) {
         pool.users.insert(key, user);

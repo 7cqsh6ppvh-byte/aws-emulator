@@ -1054,7 +1054,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
                         &username,
                         &attribute,
                         crate::state::lambda_triggers::message_delivery::Stage::Authentication,
-                        crate::state::lambda_triggers::Caller::of(ctx.parts(), None),
+                        crate::state::lambda_triggers::Caller::of(
+                            ctx.parts(),
+                            Some(&input.client_id),
+                        ),
                         input.client_metadata.as_ref(),
                         &code,
                     )
@@ -1076,7 +1079,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             &input.user_pool_id,
             &username,
             responses.get(DEVICE_KEY).map(String::as_str),
-            crate::state::lambda_triggers::Caller::of(ctx.parts(), None),
+            crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id)),
             input.client_metadata.as_ref(),
         )
         .await
@@ -1093,9 +1096,10 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> AdminRespondToAut
             &input.user_pool_id,
             &username,
             generation,
-            // An `Admin*` operation is authorized by IAM credentials rather than by an app
-            // client, so the event names no caller client id.
-            crate::state::lambda_triggers::Caller::of(ctx.parts(), None),
+            // `callerContext.clientId` is "the ID of the client associated with the user
+            // pool", and this request names one: only an operation that names NO app client
+            // is reported the placeholder in its place.
+            crate::state::lambda_triggers::Caller::of(ctx.parts(), Some(&input.client_id)),
             input.client_metadata.as_ref(),
         )
         .await

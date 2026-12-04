@@ -958,7 +958,10 @@ async fn password_sign_in(
                 &username,
                 auth_parameters.get(DEVICE_KEY).map(String::as_str),
                 caller,
-                client_metadata,
+                // Post authentication is among the triggers this request "invokes … but
+                // doesn't pass `ClientMetadata`" to (`InitiateAuth.ClientMetadata` in this
+                // service's model).
+                None,
             )
             .await
             .map_err(trigger_failed)?;
@@ -973,7 +976,11 @@ async fn password_sign_in(
                 &username,
                 crate::state::lambda_triggers::TokenGeneration::Authentication,
                 caller,
-                client_metadata,
+                // This request "also invokes the functions for the following triggers, but
+                // doesn't pass `ClientMetadata`: Post authentication … Pre token
+                // generation …" (`InitiateAuth.ClientMetadata` in this service's model),
+                // so the function this generation fires sees none of it.
+                None,
             )
             .await
             .map_err(trigger_failed)?;
@@ -1599,7 +1606,12 @@ async fn refresh_sign_in(
     ctx: &smithy_server_runtime::OperationContext<'_>,
     client_id: &str,
     auth_parameters: &::std::collections::HashMap<String, String>,
-    client_metadata: Option<&::std::collections::HashMap<String, String>>,
+    // This flow's own `ClientMetadata` reaches no trigger it fires: the pre-token-generation
+    // function is one this request "invokes … but doesn't pass `ClientMetadata`" to
+    // (`InitiateAuth.ClientMetadata` in this service's model), and it is the only trigger a
+    // refresh fires. The member is kept so every flow of this operation takes the same
+    // request parts.
+    _client_metadata: Option<&::std::collections::HashMap<String, String>>,
     caller: crate::state::lambda_triggers::Caller<'_>,
     auth_flow: &str,
     now: ::std::time::SystemTime,
@@ -1671,7 +1683,10 @@ async fn refresh_sign_in(
         &username,
         crate::state::lambda_triggers::TokenGeneration::RefreshTokens,
         caller,
-        client_metadata,
+        // The pre-token-generation function of an `InitiateAuth` is one of the triggers
+        // this request "invokes … but doesn't pass `ClientMetadata`" to
+        // (`InitiateAuth.ClientMetadata` in this service's model).
+        None,
     )
     .await
     .map_err(trigger_failed)?;

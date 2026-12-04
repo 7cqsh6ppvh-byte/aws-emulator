@@ -198,9 +198,35 @@ pub struct User {
     /// bounded by [`auth_events::MAX_AUTH_EVENTS_PER_USER`]. It belongs to the
     /// user, so a deleted user's history is gone with it.
     pub auth_events: Vec<auth_events::AuthEvent>,
+    /// The id of the authentication event the tokens of this user's latest token
+    /// generation carry (their `event_id` claim), until the log of that same
+    /// attempt takes it for the event it records
+    /// ([`auth_events::record`]) — so one sign-in's tokens and the record of
+    /// that sign-in name the same event. `None` once it has been taken, and for
+    /// a user whose last generation finished an attempt that was already logged,
+    /// whose tokens carry THAT event's id instead
+    /// ([`User::open_attempt_event_id`]). Never rendered: no modelled member
+    /// reports it.
+    pub minted_event_id: Option<String>,
 }
 
 impl User {
+    /// The id of the authentication event of the attempt this user has still OPEN — the
+    /// most recent logged event that is waiting on a challenge response — or `None` when
+    /// no attempt of this user is waiting on one.
+    ///
+    /// The tokens that FINISH such an attempt belong to the event the attempt was logged
+    /// under, so they carry its id rather than one of their own
+    /// ([`ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::mint_tokens`]).
+    #[must_use]
+    pub fn open_attempt_event_id(&self) -> Option<String> {
+        self.auth_events
+            .iter()
+            .rev()
+            .find(|event| event.outstanding_session.is_some())
+            .map(|event| event.event_id.clone())
+    }
+
     /// The stored attributes as the modelled list, in name order, with the
     /// [`IDENTITIES_ATTRIBUTE`] this profile's provider links render among
     /// them.

@@ -524,7 +524,10 @@ async fn the_sign_in_trigger_events_report_the_pool_the_user_and_the_stage() {
                 generation,
                 caller,
                 assigned,
-            ),
+            )
+            // The pre-token-generation dispatch reports the trigger CONTRACT the pool
+            // configured beside it; this fixture is about the event that is delivered.
+            .map(|(dispatch, _contract)| dispatch),
         };
         let dispatch = dispatch.unwrap_or_else(|| {
             panic!("case {case:?}: a pool configuring this trigger owes an invocation")
@@ -761,7 +764,7 @@ async fn a_pool_that_configures_no_sign_in_trigger_invokes_nothing() {
                 assert!(
                     dispatch.is_none(),
                     "case {case:?} ({generation:?}): expected no invocation, got {:?}",
-                    dispatch.map(|dispatch| dispatch.event().clone())
+                    dispatch.map(|(dispatch, _contract)| dispatch.event().clone())
                 );
             }
         }

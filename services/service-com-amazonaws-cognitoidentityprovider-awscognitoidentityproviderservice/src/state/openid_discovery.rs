@@ -41,8 +41,8 @@ const TOKEN_ENDPOINT_AUTH_METHODS_SUPPORTED: [&str; 2] =
 
 impl UserPool {
     /// Where this pool's HOSTED authorization server is reached: the address this emulator
-    /// serves its OAuth2 endpoints for this pool's domain on, or `None` for a pool that holds
-    /// no domain and therefore hosts none.
+    /// serves its OAuth2 and managed-login endpoints for this pool's domain on, or `None` for
+    /// a pool that holds no domain and therefore hosts none.
     ///
     /// A pool's managed login pages and its OAuth2 endpoints are served on the domain
     /// `CreateUserPoolDomain` created — "a user pool domain hosts managed login, an
@@ -51,19 +51,25 @@ impl UserPool {
     /// both, as it is for the relying party its passkeys name
     /// ([`UserPool::relying_party_id`]).
     ///
-    /// The ADDRESS is this emulator's own, the one the pool publishes its issuer on
-    /// ([`UserPool::issuer`]), with the domain as the first path segment: a URL this service
-    /// hands a caller to fetch later has to lead back to the emulator that caller reached, and
-    /// the domain string resolves to one pool, which is what makes the path this pool's own.
-    /// `crate::service` is where those paths are answered.
+    /// On AWS the domain is the HOST that server answers on
+    /// (`<domain>.auth.<region>.amazoncognito.com`), and each endpoint of it is a PATH under
+    /// the ROOT of that host: `/oauth2/authorize`, `/oauth2/token`, `/oauth2/userInfo`,
+    /// `/oauth2/revoke` and `/logout`, with the domain name nowhere in the path. A client
+    /// that follows this document builds exactly those paths and supplies no prefix of its
+    /// own, so the base is an ORIGIN — and it is the origin of THIS emulator, the one the
+    /// pool publishes its issuer under ([`UserPool::issuer`]): a URL this service hands a
+    /// caller to fetch later has to lead back to the emulator that caller reached, and a
+    /// name under the pool's own domain is not an address this emulator answers at. WHICH
+    /// pool's server a request there is for is read from the request itself — the domain its
+    /// `Host` carries, else the app client it names (`crate::service::oauth2`), which is
+    /// where those paths are answered.
     pub fn hosted_ui_base(&self) -> Option<String> {
-        let domain = self.custom_domain.as_ref().or(self.domain.as_ref())?;
+        self.custom_domain.as_ref().or(self.domain.as_ref())?;
         let issuer = self.issuer();
-        let origin = match issuer.rsplit_once('/') {
-            Some((origin, _)) => origin.to_string(),
+        Some(match issuer.rsplit_once('/') {
+            Some((origin, _pool_id)) => origin.to_string(),
             None => issuer,
-        };
-        Some(format!("{origin}/{}", domain.domain))
+        })
     }
 
     /// This pool's OpenID Connect discovery document, as served at

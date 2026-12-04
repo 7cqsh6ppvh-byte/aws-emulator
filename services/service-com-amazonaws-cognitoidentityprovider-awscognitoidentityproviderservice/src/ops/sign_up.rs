@@ -723,6 +723,7 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> SignUp<Eng> {
             // The registration this call logs is appended once the user is
             // stored, so the history it starts out with is empty.
             auth_events: Vec::new(),
+            minted_event_id: None,
         };
 
         // What the pool's pre-sign-up function is handed, built while this lock is still

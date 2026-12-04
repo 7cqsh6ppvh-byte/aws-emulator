@@ -490,6 +490,7 @@ fn place_row(
         software_token_key: None,
         web_authn_mfa_enabled: None,
         auth_events: Vec::new(),
+        minted_event_id: None,
     };
     if mfa_enabled {
         // The imported user's MFA is the one option an `MFAOptionType` can

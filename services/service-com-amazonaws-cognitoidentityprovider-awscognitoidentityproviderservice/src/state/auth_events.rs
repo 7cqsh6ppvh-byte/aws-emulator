@@ -534,6 +534,15 @@ impl Entry {
 fn log(user: &mut User, logged: &Logged<'_>, at: SystemTime) -> Entry {
     let event_type = logged.event_type.as_str();
     if let Some(answered) = logged.answered_session.as_deref() {
+        // The attempt this call continues was logged when it STARTED, so the tokens it
+        // minted carry that event's id ([`User::open_attempt_event_id`]) and the minting
+        // left none for a later event to take.
+        let continues_a_logged_attempt = user.auth_events.iter().any(|event| {
+            event.outstanding_session.as_deref() == Some(answered) && event.event_type == event_type
+        });
+        if continues_a_logged_attempt {
+            user.minted_event_id = None;
+        }
         // The attempt this call continues is the one WAITING ON the session the
         // call answered, so a user with two sign-ins in flight has each response
         // finish its own attempt's event.
@@ -556,7 +565,17 @@ fn log(user: &mut User, logged: &Logged<'_>, at: SystemTime) -> Entry {
         }
     }
     let event = AuthEvent {
-        event_id: new_event_id(),
+        // The tokens of this attempt, where it minted any, carry the id of the event that
+        // attempt is logged under, so an attempt this call COMPLETED takes the id the
+        // minting left for it ([`User::minted_event_id`]); an attempt that minted no token
+        // of its own — one refused, and one still waiting on a challenge — is logged under
+        // an id of the log's own, and leaves whatever the last minting recorded for the
+        // attempt it belongs to standing.
+        event_id: match logged.attempt {
+            Attempt::Completed => user.minted_event_id.take(),
+            Attempt::Refused | Attempt::Outstanding => None,
+        }
+        .unwrap_or_else(new_event_id),
         event_type: event_type.to_string(),
         creation_date: at,
         response: event_response(logged.attempt).to_string(),
@@ -593,7 +612,11 @@ fn challenge_result(challenge: &str, attempt: Attempt) -> ChallengeResponseType 
 /// A fresh `EventId`: a v4 UUID, which is 36 characters of the randomness every
 /// other minted value of this service draws on ([`super::new_uuid`]) and
 /// satisfies `EventIdType`'s modelled length 1..50 and pattern `^[\w+-]+$`.
-fn new_event_id() -> String {
+///
+/// Minted by the log for an attempt that minted no token, and by the token minting for one
+/// that did, whose tokens state the id of the event they belong to
+/// ([`super::ComAmazonawsCognitoidentityproviderAwscognitoidentityproviderserviceState::mint_tokens`]).
+pub(crate) fn new_event_id() -> String {
     super::new_uuid()
 }
 

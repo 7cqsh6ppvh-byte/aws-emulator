@@ -506,7 +506,7 @@ pub fn pre_token_generation(
     generation: TokenGeneration,
     caller: Caller<'_>,
     client_metadata: Option<&HashMap<String, String>>,
-) -> Option<Dispatch> {
+) -> Option<(Dispatch, token_overrides::TriggerContract)> {
     let pool = state.pool(user_pool_id)?;
     let user = pool.user(username)?;
     let configured = &pool.lambda_config;
@@ -563,11 +563,14 @@ pub fn pre_token_generation(
         client_metadata,
         members,
     );
-    Some(dispatch(
-        pool,
-        function_arn,
-        PRE_TOKEN_GENERATION_TRIGGER,
-        event,
+    Some((
+        dispatch(
+            pool,
+            function_arn,
+            PRE_TOKEN_GENERATION_TRIGGER,
+            event,
+        ),
+        token_overrides::TriggerContract::of_version(&trigger_version),
     ))
 }
 
@@ -884,18 +887,19 @@ pub async fn fire_pre_token_generation(
         client_metadata,
     );
     match dispatch {
-        Some(dispatch) => {
+        Some((dispatch, contract)) => {
             let answered = invoke_gating(ctx, &dispatch).await?;
-            // The overrides are read from the contract member that carries them, and each
-            // of those members is an object: one answered as anything else carries no
-            // overrides to read, so there is no answer in it to apply
+            // The overrides are read from the member of the contract the POOL configured,
+            // and every member of that contract has one form: an answer that states one in
+            // another form is no answer to read, so the generation is refused rather than
+            // served with whatever could be salvaged
             // ([`token_overrides::answer_is_unreadable`]).
-            if token_overrides::answer_is_unreadable(&answered) {
+            if token_overrides::answer_is_unreadable(&answered, contract) {
                 return Err(Failure::Unrecognized(
                     UNRECOGNIZABLE_OUTPUT_MESSAGE.to_string(),
                 ));
             }
-            Ok(TokenOverrides::read(&answered))
+            Ok(TokenOverrides::read(&answered, contract))
         }
         None => Ok(TokenOverrides::none()),
     }
