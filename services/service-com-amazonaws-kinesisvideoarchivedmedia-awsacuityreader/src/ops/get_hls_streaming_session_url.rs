@@ -237,7 +237,7 @@ use super::types::*;
 // on the media a session plays, classified by the one reader of this plane.
 use crate::service::media_requirements::{session_media_refusal, MediaRefusal, SessionContainer};
 use crate::state::{
-    date_time_millis, epoch_millis, service_state, session_parameters, session_url, PlaylistCap,
+    date_time_millis, service_state, session_parameters, session_url, PlaylistCap,
     SelectedTimestampRange, SessionParameters, SessionProtocol, SessionRequest, SessionWindow,
     StreamLookupError, StreamingSession, TimestampOrigin, NO_DATA_RETENTION_MESSAGE,
     NO_FRAGMENTS_MESSAGE,
@@ -468,16 +468,14 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
 
             // How far BACK a session's range may reach is the stream's own
             // retention period: a range whose end falls before the period starts
-            // asks only about media this stream does not retain, which is a
-            // parameter it may not be asked about rather than an empty window of
-            // the archive — so it is refused BEFORE the playlist below decides
-            // there is nothing to serve.
+            // asks only about media this stream dropped for being older than it
+            // retains, which is a parameter it may not be asked about rather
+            // than an empty window of the archive — so it is refused BEFORE the
+            // playlist below decides there is nothing to serve. An archive
+            // holding no media has dropped nothing and bounds nothing, so every
+            // window over it is the archive's own answer below.
             if let SessionWindow::Range { end_millis, .. } = window {
-                if let Some(message) = stream.out_of_retention_refusal(
-                    origin,
-                    end_millis,
-                    epoch_millis(SystemTime::now()),
-                ) {
+                if let Some(message) = stream.out_of_retention_refusal(origin, end_millis) {
                     return Err(invalid(message));
                 }
             }

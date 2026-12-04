@@ -297,20 +297,14 @@ fn retention_gated_operations() -> Vec<(&'static str, serde_json::Value)> {
 }
 
 /// What a retention-gated read answers for a stream that RETAINS data but whose
-/// archive holds nothing in the window [`window`] asks for, per operation.
+/// archive holds nothing in the window [`window`] asks for.
 ///
-/// Both are refusals for what the stream cannot serve rather than for the stream
-/// being absent, and they differ because the two planes bound a range
-/// differently: a streaming session may only be minted over a range the stream's
-/// retention period covers, and a stream retaining no media covers no instant of
-/// the past at all, so the session request is an argument refusal; the clip's
-/// range carries only the clauses on its own two bounds, so an empty window is
-/// the absence of fragments.
-fn empty_archive_refusal(path: &str) -> (u16, &'static str) {
-    match path {
-        "/getHLSStreamingSessionURL" => (400, "InvalidArgumentException"),
-        _ => (404, "ResourceNotFoundException"),
-    }
+/// The same answer on both planes: a refusal for what the stream cannot serve
+/// rather than for the stream being absent, and an archive holding no media
+/// bounds no range of either plane, so the window is simply one the archive has
+/// no fragment in — the absence of fragments.
+fn empty_archive_refusal() -> (u16, &'static str) {
+    (404, "ResourceNotFoundException")
 }
 
 /// Every archived-media read, with a body that succeeds for a retaining stream
@@ -382,7 +376,7 @@ async fn the_retention_gate_reads_the_registered_streams_retention() {
                 } else {
                     // Past the gate: a retaining stream with an empty archive is
                     // refused for what it cannot serve, not for being absent.
-                    let (expected_status, expected_code) = empty_archive_refusal(path);
+                    let (expected_status, expected_code) = empty_archive_refusal();
                     assert_eq!(
                         status, expected_status,
                         "case {case}: expected HTTP {expected_status}, got {status} with {body:?}"
@@ -482,7 +476,7 @@ async fn a_moved_retention_is_observed_by_the_next_read() {
             let (expected_status, expected_code) = if gated {
                 (400, "NoDataRetentionException")
             } else {
-                empty_archive_refusal(path)
+                empty_archive_refusal()
             };
             assert_eq!(
                 status, expected_status,

@@ -560,42 +560,46 @@ impl ResolvedStream<'_> {
     }
 
     /// Where this stream's retention period STARTS, in epoch milliseconds on the
-    /// clock `origin` selects, as of `now_millis`.
+    /// clock `origin` selects, or `None` for a stream whose archive holds no
+    /// media at all.
     ///
     /// A stream retains the last `DataRetentionInHours` of the media it took, so
     /// the period is that span ending at the stream head — the newest instant the
-    /// archive reaches ([`Self::head_millis`]). A stream that retains no media
-    /// reaches no instant of the past at all, so its period is the empty span at
-    /// the present instant: there is no earlier moment it can be asked about.
+    /// archive reaches ([`Self::head_millis`]). The period describes which of the
+    /// media the stream TOOK it still keeps, so a stream that took none has no
+    /// such span: nothing has been dropped for being older than it, and there is
+    /// therefore no instant the period places behind itself.
     #[must_use]
-    pub fn retention_period_start_millis(&self, origin: TimestampOrigin, now_millis: i64) -> i64 {
-        match self.head_millis(origin) {
-            Some(head_millis) => head_millis.saturating_sub(
+    pub fn retention_period_start_millis(&self, origin: TimestampOrigin) -> Option<i64> {
+        self.head_millis(origin).map(|head_millis| {
+            head_millis.saturating_sub(
                 self.data_retention_in_hours
                     .saturating_mul(MILLIS_PER_HOUR),
-            ),
-            None => now_millis,
-        }
+            )
+        })
     }
 
     /// The sentence that refuses a timestamp range whose end this stream's
-    /// retention period no longer covers, or `None` when the period covers it.
+    /// retention period no longer covers, or `None` when nothing places that end
+    /// behind the period.
     ///
     /// A range is asked about media the stream RETAINS: its end — the newest
     /// instant it asks about, and therefore the whole range when it is outside —
     /// may not fall before the start of the retention period
     /// ([`Self::retention_period_start_millis`]). An end AFTER the period is not
     /// refused here: it names media nothing has ingested yet, which is the
-    /// absence a read of this plane reports as `ResourceNotFoundException`.
+    /// absence a read of this plane reports as `ResourceNotFoundException`. An
+    /// archive holding no media has no period at all, so EVERY range over it is
+    /// that same absence rather than an argument error.
     #[must_use]
     pub fn out_of_retention_refusal(
         &self,
         origin: TimestampOrigin,
         end_millis: i64,
-        now_millis: i64,
     ) -> Option<String> {
-        (end_millis < self.retention_period_start_millis(origin, now_millis))
-            .then(|| out_of_retention_end_message(end_millis))
+        self.retention_period_start_millis(origin)
+            .filter(|start_millis| end_millis < *start_millis)
+            .map(|_| out_of_retention_end_message(end_millis))
     }
 
     /// The manifest/playlist a streaming session over this stream serves from

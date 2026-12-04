@@ -4,12 +4,14 @@
 //! own retention period.
 //!
 //! The rule both streaming-session operations follow — a session is minted over
-//! media the stream RETAINS, so the end of its range must fall inside the span
-//! of the stream's `DataRetentionInHours` that ends at the newest media the
-//! archive holds, and a stream retaining no media reaches no instant of the past
-//! at all. An end before that span is `InvalidArgumentException` (400) naming
+//! media the stream RETAINS, so the end of its range may not fall before the
+//! span of the stream's `DataRetentionInHours` that ends at the newest media the
+//! archive holds, which is the media older than that span that the stream has
+//! dropped. An end before that span is `InvalidArgumentException` (400) naming
 //! that end in epoch milliseconds; an end inside it or after it is answered from
-//! the archive, which either holds fragments for the window or does not.
+//! the archive, which either holds fragments for the window or does not. An
+//! archive holding no media has dropped nothing and so bounds nothing: every
+//! window over it is answered from that empty archive.
 //!
 //! Every case drives one router carrying the archived-media reader AND the
 //! Kinesis Video Streams control plane over ONE shared engine, so each stream is
@@ -463,37 +465,68 @@ async fn the_retention_period_bounds_the_end_of_every_session_range() {
     }
 }
 
-/// RULE (the other half): a stream that retains NO media reaches no instant of
-/// the past, so its retention period covers none — every session range ending
-/// behind the clock is refused with the same sentence, however long the stream's
-/// `DataRetentionInHours` is, while a range ending ahead of the clock is answered
-/// from the archive as the empty window it is.
+/// The sentence a session request over a window the archive holds no fragment in
+/// is answered with — entirely fixed text, naming neither the stream nor the
+/// window
+/// (`smithy_query(query="doc",shape="ResourceNotFoundException")`: the streaming
+/// -session operations "throw this error if a session with a PlaybackMode of
+/// ON_DEMAND or LIVE_REPLAY is requested for a stream that has no fragments
+/// within the requested time range").
+const NO_FRAGMENTS: &str = "No fragments found in the stream for the streaming request.";
+
+/// The sentence a range wider than the documented 24 hours is refused with
+/// (`smithy_query(query="doc",shape="HLSTimestampRange",member="EndTimestamp")`:
+/// the end "must be within 24 hours of the specified StartTimestamp").
+const RANGE_TOO_WIDE: &str = "EndTimestamp must be within 24 hours of StartTimestamp.";
+
+/// RULE (the other half): the retention period is the stretch of the media a
+/// stream TOOK that it still keeps, so a stream whose archive holds no media has
+/// no such stretch and places no requested instant behind it — every range the
+/// documented bounds on its own two timestamps admit is answered from that empty
+/// archive, as the absence of fragments (404 `ResourceNotFoundException` with
+/// [`NO_FRAGMENTS`]), whatever the stream's `DataRetentionInHours` is.
 ///
 /// The rows differ along what the rule generalises over: the retention the stream
-/// carries, and how far behind or ahead of the clock the end sits (a day, an
-/// hour, a minute, and ahead of it).
+/// carries (the smallest retaining value, a day, a year), where the window sits
+/// relative to the clock (two days behind it, a day, an hour, ending at the very
+/// instant the client read, and ahead of it) and how wide it is (a minute, an
+/// hour, exactly the published 24-hour maximum); and each row is driven through
+/// both streaming-session operations, in both playback modes that carry a range,
+/// on both timestamps a selector reads.
 #[tokio::test]
-async fn a_stream_retaining_no_media_covers_no_instant_of_the_past() {
-    // (case, retention hours, the end in seconds from the clock, the answer)
-    let rows: &[(&str, i32, i64, Answer)] = &[
-        ("a day behind the clock", 2, -24 * HOUR_SECS, Answer::OutsideRetention),
-        ("an hour behind the clock", 2, -HOUR_SECS, Answer::OutsideRetention),
-        ("a minute behind the clock", 2, -60, Answer::OutsideRetention),
+async fn an_empty_archive_bounds_no_window_and_answers_every_one_as_no_fragments() {
+    // (case, retention hours, the end in seconds from the clock, the width in
+    // seconds)
+    let rows: &[(&str, i32, i64, i64)] = &[
+        ("a minute ending at the clock, an hour of retention", 1, 0, 60),
+        ("an hour ending at the clock, an hour of retention", 1, 0, HOUR_SECS),
+        ("a minute an hour behind the clock", 2, -HOUR_SECS, 60),
+        ("an hour a day behind the clock", 2, -24 * HOUR_SECS, HOUR_SECS),
         (
-            "a minute behind the clock, a year of retention",
-            8_760,
-            -60,
-            Answer::OutsideRetention,
+            "exactly the published width, two days behind the clock",
+            1,
+            -24 * HOUR_SECS,
+            24 * HOUR_SECS,
         ),
-        ("an hour ahead of the clock", 2, HOUR_SECS, Answer::NoFragments),
+        (
+            "exactly the published width, two days behind the clock, a day of retention",
+            24,
+            -24 * HOUR_SECS,
+            24 * HOUR_SECS,
+        ),
+        ("a minute a year behind the clock", 8_760, -8_760 * HOUR_SECS, 60),
+        ("an hour ahead of the clock", 2, HOUR_SECS, HOUR_SECS),
     ];
 
     let harness = Harness::new();
+    let mut retentions: Vec<i32> = rows.iter().map(|(_, retention, _, _)| *retention).collect();
+    retentions.sort_unstable();
+    retentions.dedup();
     let mut streams: Vec<(i32, String)> = Vec::new();
-    for retention in [2, 8_760] {
+    for retention in &retentions {
         let name = format!("empty-archive-{retention}-stream");
-        let arn = harness.request_stream(&name, retention).await;
-        streams.push((retention, name.clone()));
+        let arn = harness.request_stream(&name, *retention).await;
+        streams.push((*retention, name.clone()));
         // Registered, retaining, and holding nothing at all.
         harness.seed_archive(&name, &arn, None);
     }
@@ -501,50 +534,110 @@ async fn a_stream_retaining_no_media_covers_no_instant_of_the_past() {
         harness.await_active(name).await;
     }
 
-    for (case, retention_hours, end_from_now_secs, expect) in rows {
+    for (case, retention_hours, end_from_now_secs, width_secs) in rows {
         let (_, stream) = streams
             .iter()
             .find(|(retention, _)| retention == retention_hours)
             .expect("a stream for every retention the rows name");
         for operation in SESSION_OPERATIONS {
             for mode in RANGED_PLAYBACK_MODES {
-                let case = format!("{case} over {} in {mode}", operation.path);
-                // The clock is read per request, so the bounds are placed
-                // against it per request too.
-                let end_secs = now_secs() + end_from_now_secs;
-                let body = serde_json::json!({
-                    "StreamName": stream,
-                    "PlaybackMode": mode,
-                    operation.selector_member: {
-                        "FragmentSelectorType": "SERVER_TIMESTAMP",
-                        "TimestampRange": {
-                            "StartTimestamp": end_secs - 60,
-                            "EndTimestamp": end_secs,
+                for selector_type in SELECTOR_TYPES {
+                    let case =
+                        format!("{case} over {} in {mode} on {selector_type}", operation.path);
+                    // The clock is read per request, so the bounds are placed
+                    // against it per request too.
+                    let end_secs = now_secs() + end_from_now_secs;
+                    let body = serde_json::json!({
+                        "StreamName": stream,
+                        "PlaybackMode": mode,
+                        operation.selector_member: {
+                            "FragmentSelectorType": selector_type,
+                            "TimestampRange": {
+                                "StartTimestamp": end_secs - width_secs,
+                                "EndTimestamp": end_secs,
+                            },
                         },
-                    },
-                });
-                let (status, code, reported) = harness.call(operation.path, body).await;
-                let message = reported["Message"].as_str().unwrap_or_default().to_string();
-                match expect {
-                    Answer::OutsideRetention => {
-                        let expected = outside_retention_message(end_secs * 1_000);
-                        assert_eq!(
-                            (status, code.as_str(), message.as_str()),
-                            (400, "InvalidArgumentException", expected.as_str()),
-                            "case {case}: expected (400, \"InvalidArgumentException\", \
-                             {expected:?}), got ({status}, {code:?}, {message:?})"
-                        );
-                    }
-                    _ => {
-                        assert_eq!(
-                            (status, code.as_str()),
-                            (404, "ResourceNotFoundException"),
-                            "case {case}: expected (404, \"ResourceNotFoundException\"), got \
-                             ({status}, {code:?}) with {message:?}"
-                        );
-                    }
+                    });
+                    let (status, code, reported) = harness.call(operation.path, body).await;
+                    let message = reported["Message"].as_str().unwrap_or_default().to_string();
+                    assert_eq!(
+                        (status, code.as_str(), message.as_str()),
+                        (404, "ResourceNotFoundException", NO_FRAGMENTS),
+                        "case {case}: expected (404, \"ResourceNotFoundException\", \
+                         {NO_FRAGMENTS:?}), got ({status}, {code:?}, {message:?})"
+                    );
                 }
             }
+        }
+    }
+}
+
+/// RULE: the documented bounds a session range carries are the ones on its own
+/// two timestamps — the end later than the start and within 24 hours of it — so
+/// over an archive holding no media those are the ONLY refusals a window can
+/// draw: a window of exactly the published width is answered from the archive
+/// (404 with [`NO_FRAGMENTS`]) and only a wider one is the argument refusal
+/// [`RANGE_TOO_WIDE`], wherever on the time line the window sits.
+///
+/// The rows differ along what the rule generalises over: the width (one second
+/// inside the bound, exactly at it, a second past it, and an hour past it) and
+/// where the window sits relative to the clock (behind it and ending at it).
+#[tokio::test]
+async fn the_published_span_is_the_only_bound_a_window_over_an_empty_archive_can_break() {
+    // (case, the end in seconds from the clock, the width in seconds, whether
+    // the width is one the published bound admits)
+    let rows: &[(&str, i64, i64, bool)] = &[
+        ("one second inside the bound, ending at the clock", 0, 24 * HOUR_SECS - 1, true),
+        ("exactly the bound, ending at the clock", 0, 24 * HOUR_SECS, true),
+        ("one second past the bound, ending at the clock", 0, 24 * HOUR_SECS + 1, false),
+        ("an hour past the bound, ending at the clock", 0, 25 * HOUR_SECS, false),
+        (
+            "exactly the bound, two days behind the clock",
+            -24 * HOUR_SECS,
+            24 * HOUR_SECS,
+            true,
+        ),
+        (
+            "one second past the bound, two days behind the clock",
+            -24 * HOUR_SECS,
+            24 * HOUR_SECS + 1,
+            false,
+        ),
+    ];
+
+    let harness = Harness::new();
+    let stream = "span-over-empty-archive-stream";
+    let arn = harness.request_stream(stream, 1).await;
+    harness.seed_archive(stream, &arn, None);
+    harness.await_active(stream).await;
+
+    for (case, end_from_now_secs, width_secs, within_bound) in rows {
+        for operation in SESSION_OPERATIONS {
+            let case = format!("{case} over {}", operation.path);
+            let end_secs = now_secs() + end_from_now_secs;
+            let body = serde_json::json!({
+                "StreamName": stream,
+                "PlaybackMode": "ON_DEMAND",
+                operation.selector_member: {
+                    "FragmentSelectorType": "PRODUCER_TIMESTAMP",
+                    "TimestampRange": {
+                        "StartTimestamp": end_secs - width_secs,
+                        "EndTimestamp": end_secs,
+                    },
+                },
+            });
+            let (status, code, reported) = harness.call(operation.path, body).await;
+            let message = reported["Message"].as_str().unwrap_or_default().to_string();
+            let expected = if *within_bound {
+                (404, "ResourceNotFoundException", NO_FRAGMENTS)
+            } else {
+                (400, "InvalidArgumentException", RANGE_TOO_WIDE)
+            };
+            assert_eq!(
+                (status, code.as_str(), message.as_str()),
+                expected,
+                "case {case}: expected {expected:?}, got ({status}, {code:?}, {message:?})"
+            );
         }
     }
 }
