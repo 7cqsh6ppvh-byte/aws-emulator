@@ -717,22 +717,9 @@ fn optional_name(
         )?,
     };
     // A name every member of which was removed is no name at all, so it is reported
-    // absent rather than as an empty object.
-    Ok((!empty_name(&name)).then_some(name))
-}
-
-/// Whether every member of `name` is absent.
-fn empty_name(name: &Name) -> bool {
-    [
-        &name.formatted,
-        &name.family_name,
-        &name.given_name,
-        &name.middle_name,
-        &name.honorific_prefix,
-        &name.honorific_suffix,
-    ]
-    .iter()
-    .all(|member| member.is_none())
+    // absent rather than as an empty object — the rule `crate::state` states once for
+    // every door a name arrives through, this one and `CreateUser` alike.
+    Ok(crate::state::stored_name(Some(name)))
 }
 
 /// Set one sub-attribute of the user's `Name` to the already-decoded `text`, leaving its
@@ -750,7 +737,7 @@ fn set_name_part(
     }
     let name = user.name.get_or_insert_with(Name::default);
     *part(name) = text;
-    if empty_name(name) {
+    if crate::state::empty_name(name) {
         user.name = None;
     }
 }

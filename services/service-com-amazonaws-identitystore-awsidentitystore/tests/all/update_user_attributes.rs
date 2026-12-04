@@ -3098,3 +3098,197 @@ async fn an_extension_operation_leaves_the_users_other_attributes_alone() {
     )
     .await;
 }
+
+/// Every member of the modelled `Name` object, from
+/// `smithy_query(query="shape",shape="Name")`. All six are optional, so an object
+/// carrying none of them says nothing about the user's name.
+const NAME_MEMBERS: &[&str] = &[
+    "Formatted",
+    "FamilyName",
+    "GivenName",
+    "MiddleName",
+    "HonorificPrefix",
+    "HonorificSuffix",
+];
+
+/// A `Name` object carrying exactly `members`.
+fn name_object(members: &[(&str, &str)]) -> Value {
+    Value::Object(
+        members
+            .iter()
+            .map(|(member, value)| ((*member).to_string(), json!(value)))
+            .collect(),
+    )
+}
+
+/// A value for one `Name` member: letters and spaces, which the modelled
+/// `SensitiveStringType` pattern admits.
+fn name_member_value(member: &str) -> String {
+    format!("the {member} of Ada")
+}
+
+/// Assert the reported `Name` carries exactly `expected` — the members the request
+/// supplied and no other.
+fn assert_name(reported: &Value, expected: Option<&Value>, case: &str) {
+    match expected {
+        None => assert_absent(reported, "Name", case),
+        Some(expected) => {
+            assert_member(reported, "Name", expected, case);
+            for member in NAME_MEMBERS {
+                if expected.get(member).is_none() {
+                    assert_absent(&reported["Name"], member, case);
+                }
+            }
+        }
+    }
+}
+
+/// A `Name` whose every member is absent is no name at all: `CreateUser` stores no name
+/// for it and both readers report the member absent rather than as an empty object,
+/// while an object carrying ANY member is stored and reported as it was supplied.
+///
+/// The rows differ along what the rule generalises over: whether the create carries a
+/// `Name` member at all or an object with no members, and which of the modelled members
+/// a non-empty object carries — each one of the catalog alone, including the members no
+/// other suite drives, and all six at once. Every row is read back through BOTH readers,
+/// `DescribeUser` and `ListUsers`.
+#[tokio::test]
+async fn a_created_name_with_no_members_is_no_name_at_all() {
+    let router = emulator();
+    // (case, the `Name` the create sends — `None` for a request carrying no `Name` at
+    // all, the `Name` both readers must then report — `None` for no `Name` member)
+    let mut rows: Vec<(String, Option<Value>, Option<Value>)> = vec![
+        ("no Name member at all".to_string(), None, None),
+        ("an empty Name object".to_string(), Some(json!({})), None),
+    ];
+    let full: Vec<(&str, String)> = NAME_MEMBERS
+        .iter()
+        .map(|member| (*member, name_member_value(member)))
+        .collect();
+    for (member, value) in &full {
+        let object = name_object(&[(member, value)]);
+        rows.push((
+            format!("{member} alone"),
+            Some(object.clone()),
+            Some(object),
+        ));
+    }
+    let every_member: Vec<(&str, &str)> = full
+        .iter()
+        .map(|(member, value)| (*member, value.as_str()))
+        .collect();
+    let every_member = name_object(&every_member);
+    rows.push((
+        "every modelled member".to_string(),
+        Some(every_member.clone()),
+        Some(every_member),
+    ));
+
+    for (index, (case, sent, expected)) in rows.iter().enumerate() {
+        let case = case.as_str();
+        let mut body = json!({ "UserName": user_name(case, index) });
+        if let Some(sent) = sent {
+            body["Name"] = sent.clone();
+        }
+        let user = create_user(&router, body, case).await;
+        let described = describe(&router, &user, case).await;
+        assert_name(
+            &described,
+            expected.as_ref(),
+            &format!("{case}, read back through DescribeUser"),
+        );
+        let listed = listed(&router, &user, case).await;
+        assert_name(
+            &listed,
+            expected.as_ref(),
+            &format!("{case}, read back through ListUsers"),
+        );
+    }
+}
+
+/// One `AttributeOperation` sequence, naming a door onto the user's `Name` that leaves it
+/// with no member at all.
+#[derive(Debug, Clone, Copy)]
+enum EmptyNameDoor {
+    /// A create carrying an object with no members.
+    Created,
+    /// A stored name replaced wholesale by an object with no members.
+    Replaced,
+    /// A stored name removed by an operation carrying no value.
+    Removed,
+    /// A stored name's LAST sub-attribute removed.
+    LastSubAttribute,
+}
+
+/// One end state is reported one way, whichever door produced it: a user whose name
+/// carries no member reports no `Name` member whether the create stored the empty
+/// object, an update replaced the name with one, an update removed the whole attribute,
+/// or an update removed its last sub-attribute.
+#[tokio::test]
+async fn an_empty_name_is_reported_the_same_way_whichever_door_produced_it() {
+    let router = emulator();
+    let rows = [
+        ("created with an object carrying no members", EmptyNameDoor::Created),
+        ("a stored name replaced by one", EmptyNameDoor::Replaced),
+        ("the whole name removed", EmptyNameDoor::Removed),
+        ("the last sub-attribute removed", EmptyNameDoor::LastSubAttribute),
+    ];
+    let mut reports: Vec<(&str, Value)> = Vec::new();
+
+    for (index, (case, door)) in rows.iter().enumerate() {
+        let seeded = match door {
+            EmptyNameDoor::Created => json!({}),
+            EmptyNameDoor::Replaced | EmptyNameDoor::Removed => {
+                name_object(&[("GivenName", "Ada"), ("FamilyName", "Lovelace")])
+            }
+            EmptyNameDoor::LastSubAttribute => name_object(&[("GivenName", "Ada")]),
+        };
+        let user = create_user(
+            &router,
+            json!({ "UserName": user_name(case, index), "Name": seeded.clone() }),
+            case,
+        )
+        .await;
+        // A seeded name with a member of its own IS a name, so each door starts from a
+        // reported one and the case is about the state it ends in.
+        if !matches!(door, EmptyNameDoor::Created) {
+            assert_member(
+                &describe(&router, &user, case).await,
+                "Name",
+                &seeded,
+                &format!("{case}: the seeded name"),
+            );
+        }
+        match door {
+            EmptyNameDoor::Created => {}
+            EmptyNameDoor::Replaced => {
+                update(&router, &user, set("name", json!({})), case).await;
+            }
+            EmptyNameDoor::Removed => {
+                update(&router, &user, json!([{ "AttributePath": "name" }]), case).await;
+            }
+            EmptyNameDoor::LastSubAttribute => {
+                update(
+                    &router,
+                    &user,
+                    json!([{ "AttributePath": "name.givenName" }]),
+                    case,
+                )
+                .await;
+            }
+        }
+
+        let described = describe(&router, &user, case).await;
+        assert_absent(&described, "Name", case);
+        assert_absent(&listed(&router, &user, case).await, "Name", case);
+        reports.push((case, described.get("Name").cloned().unwrap_or(Value::Null)));
+    }
+
+    let (first_case, first) = reports[0].clone();
+    for (case, report) in &reports {
+        assert_eq!(
+            report, &first,
+            "case {case:?}: expected the same Name report as {first_case:?}, got {report:?}"
+        );
+    }
+}

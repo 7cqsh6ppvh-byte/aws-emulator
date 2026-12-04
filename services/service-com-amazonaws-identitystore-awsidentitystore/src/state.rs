@@ -396,6 +396,37 @@ impl User {
 }
 
 // ---------------------------------------------------------------------------
+// The user's `Name` — the one structure-valued attribute a user carries
+// (`smithy_query(query="shape",shape="User")`) — shared by every door a name arrives
+// through: the create that stores a whole object, the update that replaces one, and the
+// update that sets or removes a single sub-attribute.
+// ---------------------------------------------------------------------------
+
+/// The `Name` a user RECORD holds for the object a request supplied.
+///
+/// Every member of the modelled `Name` is optional, so an object carrying none of them
+/// says nothing about the user's name: the record holds NO name, and a later read
+/// reports the member absent rather than as an empty object. Stated once here so one
+/// and the same end state is reported one way whichever operation produced it.
+pub fn stored_name(name: Option<Name>) -> Option<Name> {
+    name.filter(|name| !empty_name(name))
+}
+
+/// Whether every member of `name` is absent.
+pub fn empty_name(name: &Name) -> bool {
+    [
+        &name.formatted,
+        &name.family_name,
+        &name.given_name,
+        &name.middle_name,
+        &name.honorific_prefix,
+        &name.honorific_suffix,
+    ]
+    .iter()
+    .all(|member| member.is_none())
+}
+
+// ---------------------------------------------------------------------------
 // The NAMES a user's `Extensions` map is keyed by, shared by the door that stores a
 // whole map (`CreateUser`, where the request boundary applies the modelled map key
 // traits) and the door that changes one (`UpdateUser`, where the value travels in an

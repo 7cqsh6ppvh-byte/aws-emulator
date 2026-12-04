@@ -304,7 +304,12 @@ impl<Eng: ::std::marker::Send + ::std::marker::Sync + 'static> smithy_server_run
             // A create is revision 1; an UpdateUser bumps it from there.
             revision: 1,
             user_name: input.user_name,
-            name: input.name,
+            // Every member of the modelled `Name` is optional, so an object carrying
+            // none of them says nothing about the user's name: the record holds no name
+            // at all, and a later read reports the member absent rather than as an empty
+            // object (`crate::state::stored_name`, the one statement of that rule, which
+            // `UpdateUser`'s doors onto the same attribute share).
+            name: crate::state::stored_name(input.name),
             display_name: input.display_name,
             nick_name: input.nick_name,
             profile_url: input.profile_url,
