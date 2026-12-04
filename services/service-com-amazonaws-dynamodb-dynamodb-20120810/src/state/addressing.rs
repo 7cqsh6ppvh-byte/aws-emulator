@@ -321,11 +321,25 @@ pub(super) fn table_name_violation(name: &str) -> Option<String> {
 /// shape="com.amazonaws.dynamodb#TableArn")` gives `@length` 1..1024), so a request whose name
 /// is refused ahead of the handler is refused by THIS form — the same clauses the handler
 /// would have worded for the same value ([`table_name_form_clauses`]).
+///
+/// Its CEILING is the one exception, and the reason is the same one: the longest value the
+/// member can carry is a table's ARN, so the maximum a value is held to before it has been
+/// read as one spelling or the other is the one the MEMBER declares, which is the maximum the
+/// validating walk itself reports ([`MAX_ECHOED_TABLE_NAME`] is that same figure). The 255
+/// characters a NAME may carry is a fact of the name the value RESOLVES to, so it is stated by
+/// the handler that resolved it ([`table_name_violations`]) — exactly as the per-element
+/// table-naming members of the transactional surfaces are refused by their declared 1024 and
+/// diagnosed at 255 only once a handler reads them. The floor and the pattern are the other
+/// way round: NO spelling of the value reaches below a table name's own minimum, so both are
+/// stated here.
 pub fn submitted_table_name_rules(submitted: &str) -> Vec<TableNameRule> {
     if submitted.starts_with(ARN_PREFIX) {
         return Vec::new();
     }
     table_name_rules(submitted)
+        .into_iter()
+        .filter(|rule| !matches!(rule, TableNameRule::TooLong(_)))
+        .collect()
 }
 
 /// The requirement phrase an ARN addressing a REGION other than the one the request arrived

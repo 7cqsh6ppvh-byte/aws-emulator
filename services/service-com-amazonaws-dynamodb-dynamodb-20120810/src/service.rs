@@ -820,6 +820,48 @@ fn holds_table_name_to_its_form(operation: &str) -> bool {
     TABLE_NAME_FORM_OPERATIONS.binary_search(&operation).is_ok()
 }
 
+/// The operations whose refusal of a table-naming member too short to name a table at all is
+/// this service's OWN check of that selector ([`unusable_table_name_clause`]) rather than the
+/// request validator's clauses about the form a table NAME takes.
+///
+/// Two refusals are observed for the same value, and the operation being served is what
+/// decides which one is stated. The operations below answer the selector check — the member
+/// as the model spells it on the wire, the minimum the member declares and nothing echoed,
+/// stated alone — while every other operation is refused by the validator, which reports
+/// EVERY rule of the name form the value broke, at the lowerCamel path with the value quoted
+/// and counted in the envelope beside any other member's clause
+/// ([`request_constraints::table_name_form_violations`]): `CreateBackup` answers an empty name
+/// with the form's floor AND the name pattern, both over `tableName`, which is also what every
+/// operation answers for a name the validator reaches with any other member of the same
+/// request unread.
+///
+/// Nothing about the model distinguishes the two groups — the same member, the same target
+/// shape, the same `@length` 1..1024 — so this list is the only place the difference is
+/// recorded, and an operation later observed to state the selector check needs its own entry
+/// here. `tests/all/empty_table_name_names_no_table.rs` and
+/// `tests/all/absent_table_name_refusal_wording.rs` pin the operations that state it, and
+/// `tests/all/create_backup_table_name_form_refusal.rs` the form the rest state.
+///
+/// Sorted, which [`states_unusable_table_name_clause`] relies on for `binary_search` and
+/// `unusable_table_name_clause_operations_are_sorted` pins.
+const UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS: &[&str] = &[
+    "DeleteItem",
+    "DeleteTable",
+    "DescribeTable",
+    "GetItem",
+    "PutItem",
+    "Query",
+    "Scan",
+    "UpdateItem",
+];
+
+/// Whether `operation` answers that selector check.
+fn states_unusable_table_name_clause(operation: &str) -> bool {
+    UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS
+        .binary_search(&operation)
+        .is_ok()
+}
+
 /// The REQUIRED TAG LISTS of that same surface, each as the member path the validating walk
 /// reports it under and the entry its own sentence names
 /// (`crate::state::no_tag_entries_message`).
@@ -1408,6 +1450,11 @@ tokio::task_local! {
     /// checks ([`SELF_CHECKED_MEMBER_OPERATIONS`]), set and read back the same way.
     static SERVED_MEMBER_CHECK: bool;
 
+    /// Whether that operation answers a table-naming member too short to name a table with
+    /// this service's own check of that selector ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]),
+    /// set and read back the same way.
+    static SERVED_SELECTOR_CHECK: bool;
+
     /// The clauses the `TableName` of the request this task is serving earns for breaking
     /// the table-name form, for an operation that holds it to that form
     /// ([`TABLE_NAME_FORM_OPERATIONS`]), set and read back the same way.
@@ -1510,6 +1557,17 @@ fn served_states_absent_member_as_clause() -> bool {
 fn served_checks_its_own_members() -> bool {
     SERVED_MEMBER_CHECK
         .try_with(|checked| *checked)
+        .unwrap_or(false)
+}
+
+/// Whether the operation this task is serving answers a table-naming member too short to name
+/// a table with its own check of that selector. Absent altogether is a refusal raised outside
+/// an operation's run, where there is no served operation to read that off — and the request
+/// validator's own clauses are what such a refusal states, as they are for every operation
+/// [`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`] does not name.
+fn served_states_unusable_table_name_clause() -> bool {
+    SERVED_SELECTOR_CHECK
+        .try_with(|selector| *selector)
         .unwrap_or(false)
 }
 
@@ -1767,6 +1825,8 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                             states_absent_member_as_clause(operation),
                             SERVED_MEMBER_CHECK.scope(
                                 checks_its_own_members(operation),
+                                SERVED_SELECTOR_CHECK.scope(
+                                    states_unusable_table_name_clause(operation),
                                 SERVED_ENVELOPED_SENTENCE.scope(
                                     states_sentence_in_the_envelope(operation),
                                     SERVED_TABLE_NAME_CLAUSES.scope(
@@ -1804,6 +1864,7 @@ impl<Eng: Send + Sync + 'static> ErasedOperation for OperationScopedClauseForm<E
                                         ),
                                         ),
                                     ),
+                                ),
                                 ),
                             ),
                         ),
@@ -1891,6 +1952,9 @@ fn body_violation_refusal(
         SERVED_BARE_CLAUSE.sync_scope(states_service_checked_clause_bare(operation), || {
             SERVED_NULL_CLAUSE.sync_scope(states_absent_member_as_clause(operation), || {
                 SERVED_MEMBER_CHECK.sync_scope(checks_its_own_members(operation), || {
+                    SERVED_SELECTOR_CHECK.sync_scope(
+                        states_unusable_table_name_clause(operation),
+                        || {
                     SERVED_TABLE_NAME_CLAUSES.sync_scope(
                         request_constraints::table_name_form_clauses(operation, req),
                         || {
@@ -1910,6 +1974,8 @@ fn body_violation_refusal(
                                 },
                             )
                             })
+                        },
+                    )
                         },
                     )
                 })
@@ -2440,8 +2506,9 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
             return Some(crate::state::missing_parameter_message(&absent));
         }
     }
-    // A request whose table-name member states no name at all names no table to address,
-    // and that one clause is the whole refusal ([`unusable_table_name_clause`]).
+    // A request whose table-name member states no name at all names no table to address, and
+    // on the operations that answer that check with this service's own selector sentence that
+    // one clause is the whole refusal ([`unusable_table_name_clause`]).
     if let Some(clause) = unusable_table_name_clause(violations) {
         return crate::state::validation_message([clause]);
     }
@@ -2529,14 +2596,21 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 /// `reported` with every clause about the member that NAMES the table restated as the form a
 /// table NAME must take ([`request_constraints::table_name_form_violations`]).
 ///
-/// The member admits a table's ARN as well as its name, so the bound the MODEL declares on it
-/// (`@length` 1..1024 on `TableArn`) is wider than the form a name takes — 3..255 characters
-/// of `[a-zA-Z0-9_.-]`, the form the HANDLER of a request that reaches it holds the same value
-/// to (`crate::state::submitted_table_name_rules`). A refusal raised ahead of that handler
+/// The member admits a table's ARN as well as its name, so the FLOOR the model declares on it
+/// (`@length` min 1 on `TableArn`) is lower than the one a name takes — 3 characters of
+/// `[a-zA-Z0-9_.-]`, the form the HANDLER of a request that reaches it holds the same value to
+/// (`crate::state::submitted_table_name_rules`). A refusal raised ahead of that handler
 /// therefore states that form too: ONE clause per rule the submitted name breaks, so a name
 /// that breaks two of them is reported by both, in the position the member's own clause held —
 /// or first, the member being the first the input declares, when the walk reported nothing
 /// about it at all and the name nevertheless breaks the form.
+///
+/// The member's declared CEILING is the half the form has nothing to say about, because the
+/// longest value the member can carry is an ARN: a value past the 1024 characters it declares
+/// is refused by that bound and keeps the walk's own clause about it, exactly as the
+/// per-element table-naming members of the transactional surfaces do
+/// (`tests/all/transaction_slot_member_paths.rs`), and the 255 characters a NAME may carry is
+/// diagnosed by the handler that resolved one.
 ///
 /// A member the request carries NO value for keeps the reading its absence is given: there is
 /// no name to hold to a form. So does a value spelled as an ARN, which is read by its own
@@ -2545,8 +2619,9 @@ fn validation_envelope(violations: &[Violation]) -> Option<String> {
 /// so a refusal never reports one violation fewer than was found.
 ///
 /// The one refusal this does not reach is the one that states a single clause and masks the
-/// rest: a table-name member too short to name a table at all names NO table, which is
-/// answered before this ([`unusable_table_name_clause`]).
+/// rest: on the operations that answer this service's own check of that selector
+/// ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]), a table-name member too short to name a table
+/// at all names NO table, which is answered before this ([`unusable_table_name_clause`]).
 fn stating_the_table_name_form(reported: &[&Violation]) -> Vec<Violation> {
     let form = served_table_name_form_violations();
     if form.is_empty() {
@@ -2818,11 +2893,17 @@ const SERVICE_REQUIRED_MEMBERS: &[&str] = &[crate::state::TABLE_NAME_MEMBER_PATH
 /// The table name is the whole SELECTOR a request addresses a table by, so a value too short
 /// for the member to name one leaves the request pointed at nothing: this service's own check
 /// of that selector answers for it, with the member named as the model spells it on the wire
-/// and NOTHING echoed — the words that check states, whichever operation was served, exactly
-/// as the created table's own name form ([`TABLE_NAME_FORM_OPERATIONS`]) and the enums this
-/// service checks itself ([`SERVICE_CHECKED_ENUMS`]) keep their own words. And no other
-/// member's violation is reported beside it: the remaining field checks are not reached at
-/// all once the request names no table.
+/// and NOTHING echoed — the words that check states, exactly as the created table's own name
+/// form ([`TABLE_NAME_FORM_OPERATIONS`]) and the enums this service checks itself
+/// ([`SERVICE_CHECKED_ENUMS`]) keep their own words. And no other member's violation is
+/// reported beside it: the remaining field checks are not reached at all once the request
+/// names no table.
+///
+/// Only for the operations that answer that check ([`UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS`]).
+/// Every other operation's refusal of the same value is the request validator's own, which
+/// states every rule of the table-name form the value broke rather than the minimum the
+/// ARN-accepting member declares — so this returns `None` for them and the clauses the
+/// validator states are built from the form ([`stating_the_table_name_form`]).
 ///
 /// A request the reader could not BUILD is a different refusal: a member the input requires
 /// and the body omits stops that reading, and what is reported is the reading's own account
@@ -2830,6 +2911,9 @@ const SERVICE_REQUIRED_MEMBERS: &[&str] = &[crate::state::TABLE_NAME_MEMBER_PATH
 /// [`validation_envelope`]) — so this check answers only for a request whose every required
 /// member carries a value.
 fn unusable_table_name_clause(violations: &[Violation]) -> Option<String> {
+    if !served_states_unusable_table_name_clause() {
+        return None;
+    }
     if violations
         .iter()
         .any(|violation| matches!(violation.kind, ViolationKind::MissingRequiredMember))
@@ -3128,11 +3212,12 @@ mod tests {
         checks_its_own_members, clause_forms, holds_table_name_to_its_form,
         reads_body_with_its_own_reader, served_clause_form, stated_enum_order,
         states_absent_member_as_clause, states_sentence_in_the_envelope,
-        states_service_checked_clause_bare, ClauseForm, ATTRIBUTES_TO_GET_MEMBER,
+        states_service_checked_clause_bare, states_unusable_table_name_clause, ClauseForm,
+        ATTRIBUTES_TO_GET_MEMBER,
         BARE_CLAUSE_OPERATIONS,
         BODY_READER_OPERATIONS, CLAUSE_FORMS, ENVELOPED_SENTENCE_OPERATIONS,
         PUBLISHED_ENUM_ORDERS, SELF_CHECKED_MEMBER_OPERATIONS, TABLE_NAME_FORM_OPERATIONS,
-        VALIDATOR_NULL_CLAUSE_OPERATIONS,
+        UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS, VALIDATOR_NULL_CLAUSE_OPERATIONS,
     };
 
     /// The admissible sets as the walk hands them over.
@@ -3351,6 +3436,40 @@ mod tests {
             assert!(
                 !holds_table_name_to_its_form(operation),
                 "case {operation:?}: expected the walk's clause, got the table-name form"
+            );
+        }
+    }
+
+    #[test]
+    fn unusable_table_name_clause_operations_are_sorted() {
+        let mut sorted = UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS.to_vec();
+        sorted.sort_unstable();
+        assert_eq!(
+            UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS,
+            sorted.as_slice(),
+            "case the selector-check list: expected it sorted for `binary_search`, got \
+             {UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS:?}"
+        );
+        for operation in UNUSABLE_TABLE_NAME_CLAUSE_OPERATIONS {
+            assert!(
+                states_unusable_table_name_clause(operation),
+                "case {operation:?}: expected this service's own selector check, got the \
+                 validator's clauses"
+            );
+        }
+        // The operations whose refusal of the same value is the request validator's own, so
+        // it states every rule of the table-name form the value broke.
+        for operation in [
+            "CreateBackup",
+            "CreateTable",
+            "DescribeContinuousBackups",
+            "UpdateTable",
+            "UpdateTimeToLive",
+        ] {
+            assert!(
+                !states_unusable_table_name_clause(operation),
+                "case {operation:?}: expected the validator's clauses, got this service's own \
+                 selector check"
             );
         }
     }
